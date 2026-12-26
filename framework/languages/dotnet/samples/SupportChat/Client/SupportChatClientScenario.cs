@@ -137,44 +137,9 @@ internal sealed class SupportChatClientScenario
             "Assertion failed: joined1Agent.Payload.State.Subject == \"checkout payment failed\""
         );
 
-        // Agent greets, customer replies; sequence is assigned per conversation.
-        var greeting1ForCustomer = customer1.WaitFor<ChatMessageNotify>().Async(cancellationToken);
-        var greet1 = await agentRoom1.SendChatAsync("How can I help?", cancellationToken);
-        ZlinkStreamAssert.Ensure(
-            greet1.Message.MessageSeq == 1UL,
-            "Assertion failed: greet1.Message.MessageSeq == 1UL"
-        );
-        var greeting1 = await greeting1ForCustomer;
-        ZlinkStreamAssert.Ensure(
-            greeting1.Payload.ConversationId == cid1,
-            "Assertion failed: greeting1.Payload.ConversationId == cid1"
-        );
-        ZlinkStreamAssert.Ensure(
-            greeting1.Payload.Message.MessageSeq == 1UL,
-            "Assertion failed: greeting1.Payload.Message.MessageSeq == 1UL"
-        );
-
-        var reply1ForAgent = agent.WaitFor<ChatMessageNotify>().Async(cancellationToken);
-        var reply1 = await customerRoom1.SendChatAsync("Payment keeps failing.", cancellationToken);
-        ZlinkStreamAssert.Ensure(
-            reply1.Message.MessageSeq == 2UL,
-            "Assertion failed: reply1.Message.MessageSeq == 2UL"
-        );
-        var reply1Push = await reply1ForAgent;
-        ZlinkStreamAssert.Ensure(
-            reply1Push.ActorId == agentJoin1.ActorId,
-            "Assertion failed: room 1 chat push arrived on its Actor"
-        );
-        ZlinkStreamAssert.Ensure(
-            reply1Push.Payload.ConversationId == cid1,
-            "Assertion failed: reply1Push.Payload.ConversationId == cid1"
-        );
-        ZlinkStreamAssert.Ensure(
-            reply1Push.Payload.Message.MessageSeq == 2UL,
-            "Assertion failed: reply1Push.Payload.Message.MessageSeq == 2UL"
-        );
-
         // Customer 2 opens a second conversation handled by the SAME agent.
+        // Finish conversation 2 before sending chat in conversation 1 so conversation 1
+        // has no chat-driven idle deadline while conversation 2 runs.
         await customer2.Connect.Async(cancellationToken);
         ZlinkStreamAssert.Ensure(
             (
@@ -227,76 +192,10 @@ internal sealed class SupportChatClientScenario
             "Assertion failed: room 2 push arrived on its Actor with the expected subject"
         );
 
-        // The rooms are independent: cid2 starts its own MessageSeq at 1.
-        var greeting2ForCustomer = customer2.WaitFor<ChatMessageNotify>().Async(cancellationToken);
-        var greet2 = await agentRoom2.SendChatAsync(
-            "Let me check your account.",
-            cancellationToken
-        );
-        ZlinkStreamAssert.Ensure(
-            greet2.Message.MessageSeq == 1UL,
-            "Assertion failed: greet2.Message.MessageSeq == 1UL"
-        );
-        var greeting2 = await greeting2ForCustomer;
-        ZlinkStreamAssert.Ensure(
-            greeting2.Payload.ConversationId == cid2,
-            "Assertion failed: greeting2.Payload.ConversationId == cid2"
-        );
-        ZlinkStreamAssert.Ensure(
-            greeting2.Payload.Message.MessageSeq == 1UL,
-            "Assertion failed: greeting2.Payload.Message.MessageSeq == 1UL"
-        );
-
-        // Typing is a one-way send; only the other participant is notified.
-        var typingForCustomer1 = customer1.WaitFor<TypingChangedNotify>().Async(cancellationToken);
-        await agentRoom1.SendTypingAsync(true, cancellationToken);
-        var typing1 = await typingForCustomer1;
-        ZlinkStreamAssert.Ensure(
-            typing1.Payload.ConversationId == cid1,
-            "Assertion failed: typing1.Payload.ConversationId == cid1"
-        );
-        ZlinkStreamAssert.Ensure(
-            typing1.Payload.ActorId == "agent-1",
-            "Assertion failed: typing1.Payload.ActorId == \"agent-1\""
-        );
-        ZlinkStreamAssert.Ensure(
-            typing1.Payload.IsTyping,
-            "Assertion failed: typing1.Payload.IsTyping"
-        );
-
-        // Reconnect customer 1 with the same token and re-read the current room state.
-        await customer1.Close.Async(cancellationToken);
-        await reconnectingCustomer.Connect.Async(cancellationToken);
-        ZlinkStreamAssert.Ensure(
-            (
-                await reconnectingCustomer
-                    .Request(new AuthenticateReq("customer-1"))
-                    .Async<AuthenticateRes>(cancellationToken)
-            ).ActorId == "customer-1",
-            "Assertion failed: (await reconnectingCustomer.Request(new AuthenticateReq(\"customer-1\")) .Async<AuthenticateRes>(cancellationToken)).ActorId == \"customer-1\""
-        );
-        customerRoom1 = Conversation(reconnectingCustomer, cid1);
-        var customerRejoin1 = await customerRoom1.JoinAsync(cancellationToken);
-        ZlinkStreamAssert.Ensure(
-            !customerRejoin1.Scheduled,
-            "Assertion failed: !customerRejoin1.Scheduled"
-        );
-        ZlinkStreamAssert.Ensure(
-            customerRejoin1.State.Subject == "checkout payment failed",
-            "Assertion failed: customerRejoin1.State.Subject == \"checkout payment failed\""
-        );
-        ZlinkStreamAssert.Ensure(
-            customerRejoin1.State.Status == ConversationStatuses.Active,
-            "Assertion failed: customerRejoin1.State.Status == ConversationStatuses.Active"
-        );
-        ZlinkStreamAssert.Ensure(
-            customerRejoin1.State.LastMessageSeq == 2UL,
-            "Assertion failed: customerRejoin1.State.LastMessageSeq == 2UL"
-        );
-
-        // Reconnect the agent on a fresh session. Close the old connection first (as a
-        // real reconnect does), re-declare availability so the roster's push route
-        // follows the new session, then re-join both rooms.
+        // Reconnect the agent on a fresh session while both rooms are open and have no
+        // chat-driven idle deadline yet. Close the old connection first (as a real reconnect
+        // does), re-declare availability so the roster's push route follows the new session,
+        // then re-join both rooms.
         await agent.Close.Async(cancellationToken);
         await reconnectingAgent.Connect.Async(cancellationToken);
         ZlinkStreamAssert.Ensure(
@@ -341,27 +240,28 @@ internal sealed class SupportChatClientScenario
             "Assertion failed: rejoinedRoom2.State.Subject == \"cannot log in\""
         );
 
-        // Arm cid1 idle + auto-close waiters (both sides) before cid1 can close.
         var idleTimeout =
             SampleNames.IdleTimeout + SampleNames.CloseGraceTimeout + SampleNames.RequestTimeout;
-        var idle1ForCustomer = reconnectingCustomer
-            .WaitFor<ConversationIdleNotify>()
-            .Timeout(idleTimeout)
-            .Async(cancellationToken);
-        var idle1ForAgent = reconnectingAgent
-            .WaitFor<ConversationIdleNotify>()
-            .Where(m => m.ActorId == rejoinedRoom1.ActorId)
-            .Timeout(idleTimeout)
-            .Async(cancellationToken);
-        var closed1ForCustomer = reconnectingCustomer
-            .WaitFor<ConversationClosedNotify>()
-            .Timeout(idleTimeout)
-            .Async(cancellationToken);
-        var closed1ForAgent = reconnectingAgent
-            .WaitFor<ConversationClosedNotify>()
-            .Where(m => m.ActorId == rejoinedRoom1.ActorId)
-            .Timeout(idleTimeout)
-            .Async(cancellationToken);
+
+        // The rooms are independent: cid2 starts its own MessageSeq at 1.
+        var greeting2ForCustomer = customer2.WaitFor<ChatMessageNotify>().Async(cancellationToken);
+        var greet2 = await reconnectedRoom2.SendChatAsync(
+            "Let me check your account.",
+            cancellationToken
+        );
+        ZlinkStreamAssert.Ensure(
+            greet2.Message.MessageSeq == 1UL,
+            "Assertion failed: greet2.Message.MessageSeq == 1UL"
+        );
+        var greeting2 = await greeting2ForCustomer;
+        ZlinkStreamAssert.Ensure(
+            greeting2.Payload.ConversationId == cid2,
+            "Assertion failed: greeting2.Payload.ConversationId == cid2"
+        );
+        ZlinkStreamAssert.Ensure(
+            greeting2.Payload.Message.MessageSeq == 1UL,
+            "Assertion failed: greeting2.Payload.Message.MessageSeq == 1UL"
+        );
 
         // Explicitly close cid2 from the customer; only the agent is notified.
         var closed2ForAgent = reconnectingAgent
@@ -388,6 +288,112 @@ internal sealed class SupportChatClientScenario
         await ZlinkStreamAssert.ExpectFailureAsync(
             async ct => _ = await customerRoom2.CloseAsync("again", ct),
             nameof(ZlinkStreamErrorCode.RemoteError)
+        );
+
+        // Arm cid1 idle + auto-close waiters (agent side) before cid1 sends its first chat.
+        var idle1ForAgent = reconnectingAgent
+            .WaitFor<ConversationIdleNotify>()
+            .Where(m => m.ActorId == rejoinedRoom1.ActorId)
+            .Timeout(idleTimeout)
+            .Async(cancellationToken);
+        var closed1ForAgent = reconnectingAgent
+            .WaitFor<ConversationClosedNotify>()
+            .Where(m => m.ActorId == rejoinedRoom1.ActorId)
+            .Timeout(idleTimeout)
+            .Async(cancellationToken);
+
+        // Agent greets, customer replies; sequence is assigned per conversation.
+        var greeting1ForCustomer = customer1.WaitFor<ChatMessageNotify>().Async(cancellationToken);
+        var greet1 = await reconnectedRoom1.SendChatAsync("How can I help?", cancellationToken);
+        ZlinkStreamAssert.Ensure(
+            greet1.Message.MessageSeq == 1UL,
+            "Assertion failed: greet1.Message.MessageSeq == 1UL"
+        );
+        var greeting1 = await greeting1ForCustomer;
+        ZlinkStreamAssert.Ensure(
+            greeting1.Payload.ConversationId == cid1,
+            "Assertion failed: greeting1.Payload.ConversationId == cid1"
+        );
+        ZlinkStreamAssert.Ensure(
+            greeting1.Payload.Message.MessageSeq == 1UL,
+            "Assertion failed: greeting1.Payload.Message.MessageSeq == 1UL"
+        );
+
+        var reply1ForAgent = reconnectingAgent
+            .WaitFor<ChatMessageNotify>()
+            .Async(cancellationToken);
+        var reply1 = await customerRoom1.SendChatAsync("Payment keeps failing.", cancellationToken);
+        ZlinkStreamAssert.Ensure(
+            reply1.Message.MessageSeq == 2UL,
+            "Assertion failed: reply1.Message.MessageSeq == 2UL"
+        );
+        var reply1Push = await reply1ForAgent;
+        ZlinkStreamAssert.Ensure(
+            reply1Push.ActorId == rejoinedRoom1.ActorId,
+            "Assertion failed: room 1 chat push arrived on its Actor"
+        );
+        ZlinkStreamAssert.Ensure(
+            reply1Push.Payload.ConversationId == cid1,
+            "Assertion failed: reply1Push.Payload.ConversationId == cid1"
+        );
+        ZlinkStreamAssert.Ensure(
+            reply1Push.Payload.Message.MessageSeq == 2UL,
+            "Assertion failed: reply1Push.Payload.Message.MessageSeq == 2UL"
+        );
+
+        // Typing is a one-way send; only the other participant is notified.
+        var typingForCustomer1 = customer1.WaitFor<TypingChangedNotify>().Async(cancellationToken);
+        await reconnectedRoom1.SendTypingAsync(true, cancellationToken);
+        var typing1 = await typingForCustomer1;
+        ZlinkStreamAssert.Ensure(
+            typing1.Payload.ConversationId == cid1,
+            "Assertion failed: typing1.Payload.ConversationId == cid1"
+        );
+        ZlinkStreamAssert.Ensure(
+            typing1.Payload.ActorId == "agent-1",
+            "Assertion failed: typing1.Payload.ActorId == \"agent-1\""
+        );
+        ZlinkStreamAssert.Ensure(
+            typing1.Payload.IsTyping,
+            "Assertion failed: typing1.Payload.IsTyping"
+        );
+
+        // Reconnect customer 1 with the same token and re-read the current room state.
+        await customer1.Close.Async(cancellationToken);
+        await reconnectingCustomer.Connect.Async(cancellationToken);
+        ZlinkStreamAssert.Ensure(
+            (
+                await reconnectingCustomer
+                    .Request(new AuthenticateReq("customer-1"))
+                    .Async<AuthenticateRes>(cancellationToken)
+            ).ActorId == "customer-1",
+            "Assertion failed: (await reconnectingCustomer.Request(new AuthenticateReq(\"customer-1\")) .Async<AuthenticateRes>(cancellationToken)).ActorId == \"customer-1\""
+        );
+        var idle1ForCustomer = reconnectingCustomer
+            .WaitFor<ConversationIdleNotify>()
+            .Timeout(idleTimeout)
+            .Async(cancellationToken);
+        var closed1ForCustomer = reconnectingCustomer
+            .WaitFor<ConversationClosedNotify>()
+            .Timeout(idleTimeout)
+            .Async(cancellationToken);
+        customerRoom1 = Conversation(reconnectingCustomer, cid1);
+        var customerRejoin1 = await customerRoom1.JoinAsync(cancellationToken);
+        ZlinkStreamAssert.Ensure(
+            !customerRejoin1.Scheduled,
+            "Assertion failed: !customerRejoin1.Scheduled"
+        );
+        ZlinkStreamAssert.Ensure(
+            customerRejoin1.State.Subject == "checkout payment failed",
+            "Assertion failed: customerRejoin1.State.Subject == \"checkout payment failed\""
+        );
+        ZlinkStreamAssert.Ensure(
+            customerRejoin1.State.Status == ConversationStatuses.Active,
+            "Assertion failed: customerRejoin1.State.Status == ConversationStatuses.Active"
+        );
+        ZlinkStreamAssert.Ensure(
+            customerRejoin1.State.LastMessageSeq == 2UL,
+            "Assertion failed: customerRejoin1.State.LastMessageSeq == 2UL"
         );
 
         // cid1 idles first (both sides notified WaitingForClose), then auto-closes.

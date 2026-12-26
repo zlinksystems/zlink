@@ -868,11 +868,6 @@ internal sealed class ZLinkActorRemoteJoiner(
                 )
                 .ConfigureAwait(false);
             var committedFrames = actorState.Handoff.SnapshotFrames();
-            var relocationStore =
-                registration.Locations.ResolveRelocationStore()
-                ?? throw new ZLinkConfigurationException(
-                    "Cross-node Actor relocation requires a Relocation Store."
-                );
             var relocationId = Guid.ParseExact(handoffId, "N");
             var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.Context.ActorId);
             // The immutable root cannot contain its own reference, checksum, or
@@ -1014,20 +1009,6 @@ internal sealed class ZLinkActorRemoteJoiner(
                 initialEnvelope,
                 effectiveChunkLimit
             );
-            var prepared = new ZLinkPreparedRelocation(
-                new ZLinkRelocationStored(
-                    string.Empty,
-                    transferPayload.ChecksumCrc32c,
-                    default,
-                    default
-                ),
-                initialEnvelope
-            )
-            {
-                LogicalLength = transferPayload.TotalLength,
-                LogicalChecksumCrc32c = transferPayload.ChecksumCrc32c,
-                ChunkCount = transferPayload.ChunkCount,
-            };
             precommitSnapshot = await precommit
                 .CaptureAsync(
                     precommitSnapshot,

@@ -124,40 +124,9 @@ class supportchat_client_scenario_t
         expect_public_contract (customer_joined_notify, "customer participant notification");
         expect_public_contract (agent_joined_notify, "agent participant notification");
 
-        auto greeting_for_customer = wait_chat (
-          customer, opened.conversation_id, "How can I help?");
-        auto greeting = request<send_chat_message_res_t> (
-          agent_room, send_chat_message_req_t{"How can I help?"}, "agent greeting failed");
-        expect (greeting.message.message_seq == 1
-                  && greeting.state.status == conversation_status_t::active,
-                "agent greeting sequence mismatch");
-        expect (greeting.message.sent_at_unix_ms > 0, "greeting timestamp must be positive");
-        const auto greeting_notify = greeting_for_customer.get ();
-        expect (greeting_notify.message.message_seq == 1
-                  && greeting_notify.message.sender_actor_id == "agent-1"
-                  && greeting_notify.state.subject == conversation_subject,
-                "customer did not receive agent greeting");
-        expect_public_contract (greeting, "agent greeting response");
-        expect_public_contract (greeting_notify, "customer greeting notification");
-        std::cout << "supportchat bound-push=verified" << std::endl;
-
-        auto reply_for_agent = wait_chat (
-          agent, opened.conversation_id, "Payment keeps failing.", agent_joined.actor_id);
-        auto reply = request<send_chat_message_res_t> (
-          customer, send_chat_message_req_t{"Payment keeps failing."}, "customer reply failed");
-        expect (reply.message.message_seq == 2
-                  && reply.state.status == conversation_status_t::active,
-                "customer reply sequence mismatch");
-        const auto reply_notify = reply_for_agent.get ();
-        expect (reply_notify.state.conversation_id == opened.conversation_id,
-                "agent room push conversation mismatch");
-        expect (reply_notify.message.message_seq == 2
-                  && reply_notify.message.sender_actor_id == "customer-1",
-                "agent did not receive customer reply");
-        expect_public_contract (reply, "customer reply response");
-        expect_public_contract (reply_notify, "agent reply notification");
-
-        /* 같은 상담원이 용량 안에서 두 번째 방을 받는다(공통 sample spec §17-13~17). */
+        /* 같은 상담원이 용량 안에서 두 번째 방을 받는다(공통 sample spec §17-13~17).
+         * 첫 대화의 첫 chat보다 먼저 둘째 대화의 요청과 메시지를 끝내 첫 대화에
+         * idle deadline이 걸리지 않게 한다. */
         auto second_customer_core = make_connector (endpoint);
         auto second_customer = zlink::stream_e2e_client::use (second_customer_core);
         expect (static_cast<bool> (second_customer.connect ().submit ()),
@@ -229,52 +198,8 @@ class supportchat_client_scenario_t
         expect (second_reply_for_agent.get ().message.message_seq == 2,
                 "second room push did not reach its actor");
 
-        auto customer_typing = wait_typing (customer, opened.conversation_id, "agent-1", true);
-        auto agent_typing_none = wait_no_typing (agent);
-        agent_room->send (set_typing_msg_t{true}).submit ();
-        expect (customer_typing.get ().is_typing, "customer did not receive typing notification");
-        agent_typing_none.get ();
-
-        /* Keep the first conversation active while the second conversation and
-         * reconnect assertions run. This is a real domain message, so the
-         * reconnect check observes the latest committed sequence. */
-        auto reconnect_keepalive_for_agent = wait_chat (
-          agent, opened.conversation_id, "Still looking into it.", agent_joined.actor_id);
-        auto reconnect_keepalive = request<send_chat_message_res_t> (
-          customer,
-          send_chat_message_req_t{"Still looking into it."},
-          "reconnect keepalive failed");
-        expect (reconnect_keepalive.message.message_seq == 3
-                  && reconnect_keepalive.state.status == conversation_status_t::active,
-                "reconnect keepalive sequence mismatch");
-        expect (reconnect_keepalive_for_agent.get ().message.message_seq == 3,
-                "agent did not receive reconnect keepalive");
-
-        /* reconnect: 같은 token으로 새 stream을 열고 열려 있던 방에 다시 join한다(§15, §17-19~20). */
-        expect (static_cast<bool> (customer_core.close ()), "customer disconnect failed");
-        auto reconnected_customer_core = make_connector (endpoint);
-        auto reconnected_customer = zlink::stream_e2e_client::use (reconnected_customer_core);
-        expect (static_cast<bool> (reconnected_customer.connect ().submit ()),
-                "customer reconnect failed");
-        auto reconnected_customer_auth = request<authenticate_res_t> (
-          reconnected_customer,
-          authenticate_req_t{"customer"},
-          "customer re-authentication failed");
-        expect (reconnected_customer_auth.actor_id == customer_auth.actor_id,
-                "reconnected customer must bind the same actor");
-        auto customer_rejoined = request<join_conversation_res_t> (
-          reconnected_customer,
-          join_conversation_req_t{
-            opened.conversation_id, "customer-1", role_t::customer, "Customer One"},
-          "reconnected customer could not re-join the first conversation");
-        expect (customer_rejoined.actor_id == customer_auth.actor_id,
-                "customer join must use the identity actor");
-        expect (!customer_rejoined.scheduled
-                  && customer_rejoined.state.status == conversation_status_t::active
-                  && customer_rejoined.state.subject == conversation_subject
-                  && customer_rejoined.state.last_message_seq == 3,
-                "customer reconnect did not preserve conversation state");
-
+        /* reconnect: 같은 token으로 새 stream을 열고 열려 있던 방에 다시 join한다(§15, §17-19~20).
+         * 첫 대화에는 아직 chat을 보내지 않아 idle deadline이 걸리지 않은 상태다. */
         expect (static_cast<bool> (agent_core.close ()), "agent disconnect failed");
         auto reconnected_core = make_connector (endpoint);
         auto reconnected_agent = zlink::stream_e2e_client::use (reconnected_core);
@@ -299,7 +224,7 @@ class supportchat_client_scenario_t
         expect (rejoined_first.state.status == conversation_status_t::active,
                 "first conversation state must survive the reconnect");
         expect (rejoined_first.state.subject == conversation_subject
-                  && rejoined_first.state.last_message_seq == 3,
+                  && rejoined_first.state.last_message_seq == 0,
                 "first conversation history must survive the reconnect");
         auto rejoined_second = request<join_conversation_res_t> (
           reconnected_agent,
@@ -315,17 +240,6 @@ class supportchat_client_scenario_t
         expect (!rejoined_second.scheduled, "second reconnect must return current state");
         expect (rejoined_second.state.last_message_seq == 2,
                 "second conversation history must survive the reconnect");
-        std::cout << "supportchat reconnect=verified" << std::endl;
-
-        /* Register both idle waits before the timer can publish. The first idle
-         * transition is resumed within the grace window, then the next idle
-         * transition is allowed to close the conversation. */
-        auto first_idle_customer = wait_idle (
-          reconnected_customer, opened.conversation_id, "customer idle notification wait failed");
-        auto first_idle_agent = wait_idle (reconnected_agent,
-                                           opened.conversation_id,
-                                           "agent idle notification wait failed",
-                                           rejoined_first.actor_id);
 
         /* 명시적 close와 closed 대화 오류(§17-22, 명시적 close 시나리오). */
         auto second_closed_notify = wait_closed (
@@ -360,6 +274,96 @@ class supportchat_client_scenario_t
         second_customer.send (set_typing_msg_t{true}).submit ();
         closed_typing_none.get ();
         std::cout << "supportchat-closed-typing-ignore=verified" << std::endl;
+
+        /* 첫 대화의 chat과 typing은 둘째 대화가 끝난 뒤 실행한다. */
+        auto first_idle_agent = wait_idle (reconnected_agent,
+                                           opened.conversation_id,
+                                           "agent idle notification wait failed",
+                                           rejoined_first.actor_id);
+
+        auto greeting_for_customer = wait_chat (
+          customer, opened.conversation_id, "How can I help?");
+        auto greeting = request<send_chat_message_res_t> (
+          rejoined_first_room, send_chat_message_req_t{"How can I help?"}, "agent greeting failed");
+        expect (greeting.message.message_seq == 1
+                  && greeting.state.status == conversation_status_t::active,
+                "agent greeting sequence mismatch");
+        expect (greeting.message.sent_at_unix_ms > 0, "greeting timestamp must be positive");
+        const auto greeting_notify = greeting_for_customer.get ();
+        expect (greeting_notify.message.message_seq == 1
+                  && greeting_notify.message.sender_actor_id == "agent-1"
+                  && greeting_notify.state.subject == conversation_subject,
+                "customer did not receive agent greeting");
+        expect_public_contract (greeting, "agent greeting response");
+        expect_public_contract (greeting_notify, "customer greeting notification");
+        std::cout << "supportchat bound-push=verified" << std::endl;
+
+        auto reply_for_agent = wait_chat (reconnected_agent,
+                                          opened.conversation_id,
+                                          "Payment keeps failing.",
+                                          agent_joined.actor_id);
+        auto reply = request<send_chat_message_res_t> (
+          customer, send_chat_message_req_t{"Payment keeps failing."}, "customer reply failed");
+        expect (reply.message.message_seq == 2
+                  && reply.state.status == conversation_status_t::active,
+                "customer reply sequence mismatch");
+        const auto reply_notify = reply_for_agent.get ();
+        expect (reply_notify.state.conversation_id == opened.conversation_id,
+                "agent room push conversation mismatch");
+        expect (reply_notify.message.message_seq == 2
+                  && reply_notify.message.sender_actor_id == "customer-1",
+                "agent did not receive customer reply");
+        expect_public_contract (reply, "customer reply response");
+        expect_public_contract (reply_notify, "agent reply notification");
+
+        auto customer_typing = wait_typing (customer, opened.conversation_id, "agent-1", true);
+        auto agent_typing_none = wait_no_typing (reconnected_agent);
+        rejoined_first_room->send (set_typing_msg_t{true}).submit ();
+        expect (customer_typing.get ().is_typing, "customer did not receive typing notification");
+        agent_typing_none.get ();
+
+        /* Refresh the first conversation immediately before the customer reconnect
+         * so the reconnect check observes the latest committed sequence. */
+        auto reconnect_keepalive_for_agent = wait_chat (reconnected_agent,
+                                                        opened.conversation_id,
+                                                        "Still looking into it.",
+                                                        agent_joined.actor_id);
+        auto reconnect_keepalive = request<send_chat_message_res_t> (
+          customer,
+          send_chat_message_req_t{"Still looking into it."},
+          "reconnect keepalive failed");
+        expect (reconnect_keepalive.message.message_seq == 3
+                  && reconnect_keepalive.state.status == conversation_status_t::active,
+                "reconnect keepalive sequence mismatch");
+        expect (reconnect_keepalive_for_agent.get ().message.message_seq == 3,
+                "agent did not receive reconnect keepalive");
+
+        expect (static_cast<bool> (customer_core.close ()), "customer disconnect failed");
+        auto reconnected_customer_core = make_connector (endpoint);
+        auto reconnected_customer = zlink::stream_e2e_client::use (reconnected_customer_core);
+        expect (static_cast<bool> (reconnected_customer.connect ().submit ()),
+                "customer reconnect failed");
+        auto reconnected_customer_auth = request<authenticate_res_t> (
+          reconnected_customer,
+          authenticate_req_t{"customer"},
+          "customer re-authentication failed");
+        expect (reconnected_customer_auth.actor_id == customer_auth.actor_id,
+                "reconnected customer must bind the same actor");
+        auto first_idle_customer = wait_idle (
+          reconnected_customer, opened.conversation_id, "customer idle notification wait failed");
+        auto customer_rejoined = request<join_conversation_res_t> (
+          reconnected_customer,
+          join_conversation_req_t{
+            opened.conversation_id, "customer-1", role_t::customer, "Customer One"},
+          "reconnected customer could not re-join the first conversation");
+        expect (customer_rejoined.actor_id == customer_auth.actor_id,
+                "customer join must use the identity actor");
+        expect (!customer_rejoined.scheduled
+                  && customer_rejoined.state.status == conversation_status_t::active
+                  && customer_rejoined.state.subject == conversation_subject
+                  && customer_rejoined.state.last_message_seq == 3,
+                "customer reconnect did not preserve conversation state");
+        std::cout << "supportchat reconnect=verified" << std::endl;
 
         expect (first_idle_customer.get ().state.status == conversation_status_t::waiting_for_close,
                 "customer did not receive idle notification");

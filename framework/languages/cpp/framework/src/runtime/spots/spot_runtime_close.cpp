@@ -63,6 +63,15 @@ task_t<T> run_close_step (std::function<task_t<T> ()> step, const detail::task_s
 
 } // namespace
 
+framework_exception_t spot_context_state_t::make_relocation_out_close_failure () const
+{
+    return detail::with_failure_code (
+      detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
+                                               is_instance_spot () ? "Instance Spot owner is moving"
+                                                                   : "Spot owner is moving"),
+      static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
+}
+
 void spot_context_state_t::close_now (
   runtime::host::spot_close_begin_t begin,
   runtime::host::spot_close_done_t done,
@@ -82,6 +91,10 @@ void spot_context_state_t::close_now (
       owner->lane
         .run ([this, &owner, reason] {
             close_start_t result;
+            if (is_relocation_out_close_conflict_core (reason)) {
+                result.path = close_path_t::moving;
+                return result;
+            }
             // Idle cleanup sealed the activation first.
             if (close_reservation != 0)
                 return result;
@@ -120,6 +133,10 @@ void spot_context_state_t::close_now (
         .get ();
     if (start.path == close_path_t::not_executed) {
         done (result_t<bool>::success (false));
+        return;
+    }
+    if (start.path == close_path_t::moving) {
+        done (detail::result_access_t::failure<bool> (make_relocation_out_close_failure ()));
         return;
     }
     if (start.path == close_path_t::failed) {
@@ -857,13 +874,13 @@ void spot_context_state_t::defer_relocation_ready ()
     if (execution_mode != user_spot_execution_mode_t::spot_wide
         || relocation_coordination_mode != spot_relocation_coordination_mode_t::application_signaled
         || is_entry_spot () || is_instance_spot () || !owns_current_serial_turn ()) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "relocation readiness can be deferred only from an "
                                      "application-signaled SpotWide User Spot turn");
     }
     if (state_sync (
           [this] { return relocation_ready.phase != relocation_ready_phase_t::unregistered; })) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "relocation readiness is already deferred");
     }
     // Collect membership when this lifecycle item reaches its FIFO position:

@@ -71,22 +71,6 @@ class SupportChatClientScenario {
         ensure(joined1.actorId == "agent-1")
         ensure(joined1.state.status == ConversationStatuses.Active)
 
-        val greeting1ForCustomer = async { customer1.waitFor<ChatMessageNotify>().await() }
-        val greet1 = agentRoom1.sendChat("How can I help?")
-        ensure(greet1.message.messageSeq == 1L)
-        val greeting1 = greeting1ForCustomer.await().payload()
-        ensure(greeting1.conversationId == cid1)
-        ensure(greeting1.message.messageSeq == 1L)
-
-        val reply1ForAgent = async { agent.waitFor<ChatMessageNotify>().await() }
-        val reply1 = customerRoom1.sendChat("Payment keeps failing.")
-        ensure(reply1.message.messageSeq == 2L)
-        val reply1Message = reply1ForAgent.await()
-        ensure(reply1Message.actorId() == agentJoin1.actorId)
-        val reply1Push = reply1Message.payload()
-        ensure(reply1Push.conversationId == cid1)
-        ensure(reply1Push.message.messageSeq == 2L)
-
         customer2.connect().await()
         val customer2Auth =
             customer2.request<AuthenticateRes>(AuthenticateReq("customer-2")).await()
@@ -108,32 +92,7 @@ class SupportChatClientScenario {
         ensure(agentJoin2.state.status == ConversationStatuses.WaitingForAgent)
         ensure(joined2ForCustomer.await().payload().conversationId == cid2)
 
-        val greeting2ForCustomer = async { customer2.waitFor<ChatMessageNotify>().await() }
-        val greet2 = agentRoom2.sendChat("Let me check your account.")
-        ensure(greet2.message.messageSeq == 1L)
-        val greeting2 = greeting2ForCustomer.await().payload()
-        ensure(greeting2.conversationId == cid2)
-        ensure(greeting2.message.messageSeq == 1L)
-
-        val typingForCustomer1 = async { customer1.waitFor<TypingChangedNotify>().await() }
-        agentRoom1.sendTyping(true)
-        val typing1 = typingForCustomer1.await().payload()
-        ensure(typing1.conversationId == cid1)
-        ensure(typing1.actorId == "agent-1")
-        ensure(typing1.isTyping)
-
-        customer1.close().await()
-        reconnectingCustomer.connect().await()
-        val reconnectedCustomerAuth =
-            reconnectingCustomer.request<AuthenticateRes>(AuthenticateReq("customer-1")).await()
-        ensure(reconnectedCustomerAuth.actorId == "customer-1")
-        customerRoom1 = ConversationClient(reconnectingCustomer, cid1, reconnectedCustomerAuth)
-        val customerRejoin1 = customerRoom1.join()
-        ensure(!customerRejoin1.scheduled)
-        ensure(customerRejoin1.state.subject == "checkout payment failed")
-        ensure(customerRejoin1.state.status == ConversationStatuses.Active)
-        ensure(customerRejoin1.state.lastMessageSeq == 2L)
-
+        // Reconnect the agent while both rooms are open and have no chat-driven idle deadline yet.
         agent.close().await()
         reconnectingAgent.connect().await()
         val reconnectedAgentAuth =
@@ -159,33 +118,16 @@ class SupportChatClientScenario {
         val idleTimeout =
             SampleTimings.IdleTimeout.plus(SampleTimings.CloseGraceTimeout)
                 .plus(SampleTimings.RequestTimeout)
-        val idle1ForCustomer =
-            async(start = CoroutineStart.UNDISPATCHED) {
-                reconnectingCustomer.waitFor<ConversationIdleNotify>().timeout(idleTimeout).await()
-            }
-        val idle1ForAgent =
-            async(start = CoroutineStart.UNDISPATCHED) {
-                reconnectingAgent
-                    .waitFor<ConversationIdleNotify>()
-                    .where { it.payload().conversationId == cid1 }
-                    .timeout(idleTimeout)
-                    .await()
-            }
-        val closed1ForCustomer =
-            async(start = CoroutineStart.UNDISPATCHED) {
-                reconnectingCustomer
-                    .waitFor<ConversationClosedNotify>()
-                    .timeout(idleTimeout)
-                    .await()
-            }
-        val closed1ForAgent =
-            async(start = CoroutineStart.UNDISPATCHED) {
-                reconnectingAgent
-                    .waitFor<ConversationClosedNotify>()
-                    .where { it.payload().conversationId == cid1 }
-                    .timeout(idleTimeout)
-                    .await()
-            }
+
+        // Complete conversation 2 before sending chat in conversation 1 so conversation 1 stays
+        // without an idle deadline while conversation 2 runs.
+        val greeting2ForCustomer = async { customer2.waitFor<ChatMessageNotify>().await() }
+        val greet2 = reconnectedRoom2.sendChat("Let me check your account.")
+        ensure(greet2.message.messageSeq == 1L)
+        val greeting2 = greeting2ForCustomer.await().payload()
+        ensure(greeting2.conversationId == cid2)
+        ensure(greeting2.message.messageSeq == 1L)
+
         val closed2ForAgent =
             async(start = CoroutineStart.UNDISPATCHED) {
                 reconnectingAgent
@@ -205,6 +147,69 @@ class SupportChatClientScenario {
         // --8<-- [start:doc-e2e-failure]
         ZLinkKotlinStreamAssert.expectFailure { customerRoom2.close("again") }
         // --8<-- [end:doc-e2e-failure]
+
+        val idle1ForAgent =
+            async(start = CoroutineStart.UNDISPATCHED) {
+                reconnectingAgent
+                    .waitFor<ConversationIdleNotify>()
+                    .where { it.payload().conversationId == cid1 }
+                    .timeout(idleTimeout)
+                    .await()
+            }
+        val closed1ForAgent =
+            async(start = CoroutineStart.UNDISPATCHED) {
+                reconnectingAgent
+                    .waitFor<ConversationClosedNotify>()
+                    .where { it.payload().conversationId == cid1 }
+                    .timeout(idleTimeout)
+                    .await()
+            }
+
+        val greeting1ForCustomer = async { customer1.waitFor<ChatMessageNotify>().await() }
+        val greet1 = reconnectedRoom1.sendChat("How can I help?")
+        ensure(greet1.message.messageSeq == 1L)
+        val greeting1 = greeting1ForCustomer.await().payload()
+        ensure(greeting1.conversationId == cid1)
+        ensure(greeting1.message.messageSeq == 1L)
+
+        val reply1ForAgent = async { reconnectingAgent.waitFor<ChatMessageNotify>().await() }
+        val reply1 = customerRoom1.sendChat("Payment keeps failing.")
+        ensure(reply1.message.messageSeq == 2L)
+        val reply1Message = reply1ForAgent.await()
+        ensure(reply1Message.actorId() == agentRejoin1.actorId)
+        val reply1Push = reply1Message.payload()
+        ensure(reply1Push.conversationId == cid1)
+        ensure(reply1Push.message.messageSeq == 2L)
+
+        val typingForCustomer1 = async { customer1.waitFor<TypingChangedNotify>().await() }
+        reconnectedRoom1.sendTyping(true)
+        val typing1 = typingForCustomer1.await().payload()
+        ensure(typing1.conversationId == cid1)
+        ensure(typing1.actorId == "agent-1")
+        ensure(typing1.isTyping)
+
+        customer1.close().await()
+        reconnectingCustomer.connect().await()
+        val reconnectedCustomerAuth =
+            reconnectingCustomer.request<AuthenticateRes>(AuthenticateReq("customer-1")).await()
+        ensure(reconnectedCustomerAuth.actorId == "customer-1")
+        val idle1ForCustomer =
+            async(start = CoroutineStart.UNDISPATCHED) {
+                reconnectingCustomer.waitFor<ConversationIdleNotify>().timeout(idleTimeout).await()
+            }
+        val closed1ForCustomer =
+            async(start = CoroutineStart.UNDISPATCHED) {
+                reconnectingCustomer
+                    .waitFor<ConversationClosedNotify>()
+                    .timeout(idleTimeout)
+                    .await()
+            }
+        customerRoom1 = ConversationClient(reconnectingCustomer, cid1, reconnectedCustomerAuth)
+        val customerRejoin1 = customerRoom1.join()
+        ensure(!customerRejoin1.scheduled)
+        ensure(customerRejoin1.state.subject == "checkout payment failed")
+        ensure(customerRejoin1.state.status == ConversationStatuses.Active)
+        ensure(customerRejoin1.state.lastMessageSeq == 2L)
 
         ensure(
             idle1ForCustomer.await().payload().state.status == ConversationStatuses.WaitingForClose

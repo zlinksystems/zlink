@@ -19,7 +19,6 @@ const {
   ServiceStaleGenerationError
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-registry');
 const n = require('../../packages/nestjs/dist');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const { ServiceRelocationObjectRestoreOwner } = require('../../packages/framework/dist/internal');
 
 test(
@@ -32,7 +31,6 @@ test(
     const requesterRoutingId = `requester-${run}`;
     const targetRoutingId = `target-${run}`;
     const locationStore = new ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     const apps = [];
     const handled = [];
 
@@ -114,8 +112,7 @@ test(
       Injectable()(Factory);
       const builder = n
         .zlinkFramework()
-        .addLocationStore(locationStore)
-        .addRelocationStore(relocationStore);
+        .addLocationStore(locationStore);
       builder.configureDispatch().messageFlow('normal');
       builder
         .configureLocations()

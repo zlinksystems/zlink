@@ -5,7 +5,6 @@ const { NestFactory } = require('@nestjs/core');
 const framework = require('../../../packages/framework/dist');
 const nestjs = require('../../../packages/nestjs/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../../helpers/fixed-rid-host-clock');
-const { MemoryRelocationStore } = require('./instance-relocation-memory-store');
 
 const mode = process.argv[2] ?? 'normal';
 const resources = new Map();
@@ -45,7 +44,7 @@ async function main() {
   const hostClock = fixedRidHostClock();
   const builder = nestjs.zlinkFramework().options({
     locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
-  }).addRelocationStore(new MemoryRelocationStore());
+  });
   builder.addRouteMesh('shutdown-test')
     .listen('tcp://127.0.0.1:0')
     .routingId('shutdown-node')

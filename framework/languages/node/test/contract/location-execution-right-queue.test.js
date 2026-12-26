@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const internal = require('../../packages/framework/dist/internal');
+const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
 
 const tick = () => new Promise((r) => setImmediate(r));
 
@@ -46,12 +47,27 @@ async function open(t) {
       ownerLeaseFencingMarginMs: 5000
     }
   });
+  const otherLease = await repo.claimOwnerLease('other-owner', 30_000);
+  assert.equal(otherLease.kind, 'claimed');
+  const otherDescriptor = aggregateDescriptor(
+    {
+      meshName: 'm',
+      nodeRid: 'other',
+      nodeLifecycleGeneration: 1n,
+      owner: otherLease.token
+    },
+    10
+  );
+  const storedOther = await repo.updateMeshNode(
+    otherDescriptor,
+    internal.ZLinkLocationWriteIntent.NewClaim
+  );
+  assert.equal(storedOther.status, internal.ZLinkLocationWriteStatus.Stored);
   await runtime.start('n');
   t.after(() => runtime.stop());
   runtime.confirmOwnerPublication(runtime.currentOwnerToken);
   await tick();
   await tick();
-  runtime.executionRight.otherObjectHostsListed(true);
   assert.equal(runtime.ownerAdmissionOpen, true);
   const renew = repo.renewOwnerLease.bind(repo);
   repo.renewOwnerLease = async (...a) => {
@@ -67,10 +83,12 @@ async function open(t) {
 
 function queueFor(policy, owner) {
   const q = new internal.ZLinkSpotSerialTurnExecutor();
-  q.scheduler.setExecutionPolicy(
+  const barrier = new internal.ZLinkExecutionBarrier();
+  barrier.setExecutionPolicy(
     () => policy,
     () => owner
   );
+  q.setExecutionBarrier(barrier);
   return q;
 }
 
@@ -204,7 +222,7 @@ test('nested execution right change inside notification triggers discard and wak
     );
     c.mono += 15000;
     // Trigger the nested state change while onExecutionRightChanged is still active.
-    runtime.executionRight.check(runtime.captureExecutionTerm());
+    runtime.executionDecision(owner);
   });
   c.mono += 5000;
   await runtime.renewOwnerLeaseOnce();

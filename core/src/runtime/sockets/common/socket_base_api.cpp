@@ -469,6 +469,12 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
                     reject_pipes[2] = pair.completion;
                 } else {
                     pair.ready = true;
+                    uint32_t advertised_weight = 100;
+                    if (pair.application->local_advertised_peer_weight (
+                          &advertised_weight))
+                        pair.local_peer_weight_advertised = advertised_weight;
+                    else
+                        pair.local_peer_weight_advertised = 100;
                     ready_connection_id = application_connection_id;
                     pair.application->set_transport_pair_completion_pipe (
                       pair.expected_lane_count == 2u ? pair.completion : NULL);
@@ -1898,7 +1904,8 @@ void zlink::socket_base_t::read_activated (pipe_t *pipe_)
             transport_pairs_t::const_iterator it =
               _transport_pairs.find (transport_pair_key_t (
                 pair_id, pipe_->get_transport_pair_generation ()));
-            if (it == _transport_pairs.end () || !it->second.ready)
+            if (it == _transport_pairs.end ()
+                || (!it->second.ready && !pipe_->is_peer_close_draining ()))
                 return;
         }
     }
@@ -2021,7 +2028,8 @@ void zlink::socket_base_t::pipe_peer_terminated (pipe_t *pipe_, bool drain_compl
         // Retire routing at the logical termination transition, after its
         // receive scope ends. Waiting for final pipe release lets an unread
         // preamble retain the RID and reject every subsequent reconnect.
-        defer_socket_msg_pipe_termination (pipe_);
+        if (pipe_->try_mark_route_retired ())
+            defer_socket_msg_pipe_termination (pipe_);
     }
     // A blocked reply ends with its pair and gets no credit edge any more.
     // The retry that this wake allows reports the end.
@@ -2210,8 +2218,17 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
         get_ctx ()->schedule_auto_hwm_recalculate ();
 
     if (paired_pipe) {
-        if (!is_terminating ())
+        const bool drain_application =
+          completion && application_attached && !is_terminating ()
+          && !close_requested () && pipe_->peer_eof_terminated ();
+        if (drain_application) {
+            if (paired_pipe->try_mark_route_retired ())
+                defer_socket_msg_pipe_termination (paired_pipe);
+            publish_send_recovery_ready (send_recovery_pair_ended);
+            paired_pipe->begin_peer_close_drain ();
+        } else if (!is_terminating ()) {
             paired_pipe->terminate (false);
+        }
         //  Releases the pin taken above; this is the last reference when the
         //  sibling already completed its own termination, so the deallocation
         //  happens here instead of racing us.

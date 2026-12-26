@@ -39,4 +39,3 @@ export * from './Writes';
 export * from './Diagnostics';
 export * from './RuntimeQuery';
 export * from './Readiness';
-export * from './RelocationStore';

@@ -3,10 +3,14 @@ package systems.zlink.framework.runtime.locations;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -16,7 +20,7 @@ final class ZLinkOwnerLeaseTracker {
     private final ZLinkLocationRepository store;
     private final Duration pollingInterval;
     private final LongSupplier nanoTime;
-    private final Map<String, ObservedLease> observed = new ConcurrentHashMap<>();
+    private final Map<String, OwnerState> observed = new ConcurrentHashMap<>();
 
     ZLinkOwnerLeaseTracker(ZLinkLocationRepository store, Duration pollingInterval) {
         this(store, pollingInterval, System::nanoTime);
@@ -40,12 +44,11 @@ final class ZLinkOwnerLeaseTracker {
     CompletionStage<Duration> remainingAdmissionLifetime(
             String ownerId,
             long expectedGeneration,
-            systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation.Admission
-                    cancellation) {
+            ZLinkStoreCancellation.Admission cancellation) {
         return admittedLease(
                 ownerId,
                 expectedGeneration,
-                (remaining, sampledAtNanos) -> remaining,
+                (remaining, sampledAtNanos, leaseExpiresAt) -> remaining,
                 cancellation);
     }
 
@@ -53,13 +56,120 @@ final class ZLinkOwnerLeaseTracker {
         return admittedLease(ownerId, expectedGeneration, LeaseAdmission::new, () -> false);
     }
 
+    /**
+     * Reads an owner's lease from the Store without skipping for {@code pollingInterval}. Each
+     * caller starts its own read with its own cancellation; overlapping answers are ordered by
+     * start sequence via {@link ZLinkOwnerLeaseReadOrder}.
+     */
+    CompletionStage<LeaseRead> refreshOwnerLease(
+            String ownerId, ZLinkStoreCancellation.Admission cancellation) {
+        if (cancellation.isCancellationRequested()) {
+            return CompletableFuture.failedFuture(new CancellationException());
+        }
+        return readOwnerLease(ownerId, cancellation);
+    }
+
+    private CompletionStage<LeaseRead> readOwnerLease(
+            String ownerId, ZLinkStoreCancellation.Admission cancellation) {
+        long sequence = beginRead(ownerId);
+        CompletionStage<ZLinkOwnerLeaseReadResult> read;
+        try {
+            read = store.readOwnerLease(ownerId, cancellation);
+        } catch (Throwable failure) {
+            completeRead(ownerId, sequence, null, failure, 0L);
+            return CompletableFuture.failedFuture(failure);
+        }
+        return read.handle(
+                (result, failure) -> {
+                    if (failure != null) {
+                        completeRead(ownerId, sequence, null, failure, 0L);
+                        rethrow(failure);
+                    }
+                    if (cancellation.isCancellationRequested()) {
+                        CancellationException cancelled = new CancellationException();
+                        completeRead(ownerId, sequence, null, cancelled, 0L);
+                        throw cancelled;
+                    }
+                    long fetchedAt = nanoTime.getAsLong();
+                    completeRead(ownerId, sequence, result, null, fetchedAt);
+                    return new LeaseRead(sequence, result, fetchedAt);
+                });
+    }
+
+    private long beginRead(String ownerId) {
+        long sequence = ZLinkOwnerLeaseReadOrder.nextSequence();
+        observed.compute(
+                ownerId,
+                (id, state) -> {
+                    OwnerState next = state == null ? new OwnerState() : state;
+                    next.activeReads++;
+                    return next;
+                });
+        return sequence;
+    }
+
+    private void completeRead(
+            String ownerId,
+            long sequence,
+            ZLinkOwnerLeaseReadResult result,
+            Throwable failure,
+            long fetchedAt) {
+        observed.compute(
+                ownerId,
+                (id, state) -> {
+                    if (state == null) {
+                        return null;
+                    }
+                    state.activeReads--;
+                    if (failure == null
+                            && ZLinkOwnerLeaseReadOrder.shouldApply(
+                                    state.appliedSequence, sequence)) {
+                        state.appliedSequence = sequence;
+                        if (result instanceof ZLinkOwnerLeaseFound found) {
+                            state.lease =
+                                    new ObservedLease(
+                                            found.token(),
+                                            Duration.between(
+                                                    found.storeNow(), found.leaseExpiresAt()),
+                                            fetchedAt,
+                                            found.leaseExpiresAt());
+                        } else {
+                            state.lease = null;
+                        }
+                    }
+                    return state.lease == null && state.activeReads == 0 ? null : state;
+                });
+    }
+
+    private static void rethrow(Throwable failure) {
+        if (failure instanceof RuntimeException runtime) {
+            throw runtime;
+        }
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        throw new java.util.concurrent.CompletionException(failure);
+    }
+
+    boolean isAdmitted(String ownerId, long expectedGeneration, ZLinkOwnerLeaseReadResult result) {
+        if (!(result instanceof ZLinkOwnerLeaseFound found)) {
+            return false;
+        }
+        return found.token().ownerId().equals(ownerId)
+                && (expectedGeneration == 0L
+                        || found.token().leaseGeneration() == expectedGeneration)
+                && Duration.between(found.storeNow(), found.leaseExpiresAt())
+                                .compareTo(Duration.ZERO)
+                        > 0;
+    }
+
     private <T> CompletionStage<T> admittedLease(
             String ownerId,
             long expectedGeneration,
             LeaseProjection<T> projection,
-            systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation.Admission
-                    cancellation) {
-        ObservedLease current = observed.get(ownerId);
+            ZLinkStoreCancellation.Admission cancellation) {
+        OwnerState state = observed.get(ownerId);
+        ObservedLease current = state == null ? null : state.lease;
         long now = nanoTime.getAsLong();
         if (current != null
                 && !current.replacedBy(expectedGeneration)
@@ -67,36 +177,38 @@ final class ZLinkOwnerLeaseTracker {
             return CompletableFuture.completedFuture(
                     current.admit(ownerId, expectedGeneration, now, projection));
         }
-        return store.readOwnerLease(ownerId, cancellation)
+        return readOwnerLease(ownerId, cancellation)
                 .thenApply(
-                        result -> {
-                            if (cancellation.isCancellationRequested())
-                                throw new java.util.concurrent.CancellationException();
-                            if (result instanceof ZLinkOwnerLeaseFound found) {
-                                long fetchedAt = nanoTime.getAsLong();
+                        read -> {
+                            if (read.result() instanceof ZLinkOwnerLeaseFound found) {
                                 ObservedLease refreshed =
                                         new ObservedLease(
                                                 found.token(),
                                                 Duration.between(
                                                         found.storeNow(), found.leaseExpiresAt()),
-                                                fetchedAt);
-                                observed.put(ownerId, refreshed);
+                                                read.fetchedAtNanos(),
+                                                found.leaseExpiresAt());
                                 return refreshed.admit(
-                                        ownerId, expectedGeneration, fetchedAt, projection);
+                                        ownerId,
+                                        expectedGeneration,
+                                        read.fetchedAtNanos(),
+                                        projection);
                             }
-                            observed.remove(ownerId);
                             return null;
                         });
     }
 
-    record LeaseAdmission(Duration remaining, long sampledAtNanos) {}
+    record LeaseRead(long sequence, ZLinkOwnerLeaseReadResult result, long fetchedAtNanos) {}
+
+    record LeaseAdmission(Duration remaining, long sampledAtNanos, Instant leaseExpiresAt) {}
 
     private interface LeaseProjection<T> {
-        T project(Duration remaining, long sampledAtNanos);
+        T project(Duration remaining, long sampledAtNanos, Instant leaseExpiresAt);
     }
 
     boolean hasObservedLiveLease(String ownerId, long expectedGeneration) {
-        ObservedLease current = observed.get(ownerId);
+        OwnerState state = observed.get(ownerId);
+        ObservedLease current = state == null ? null : state.lease;
         return current != null
                 && current.matches(ownerId, expectedGeneration)
                 && current.remaining(nanoTime.getAsLong()).compareTo(Duration.ZERO) > 0;
@@ -109,8 +221,17 @@ final class ZLinkOwnerLeaseTracker {
         return value;
     }
 
+    private static final class OwnerState {
+        private volatile ObservedLease lease;
+        private long appliedSequence;
+        private int activeReads;
+    }
+
     private record ObservedLease(
-            ZLinkLocationOwnerToken token, Duration storeRemaining, long fetchedAtNanos) {
+            ZLinkLocationOwnerToken token,
+            Duration storeRemaining,
+            long fetchedAtNanos,
+            Instant leaseExpiresAt) {
         /** The caller read a newer lease of this owner, so this observation cannot deny it. */
         private boolean replacedBy(long expectedGeneration) {
             return expectedGeneration > token.leaseGeneration();
@@ -126,7 +247,7 @@ final class ZLinkOwnerLeaseTracker {
             if (!matches(ownerId, generation)) return null;
             Duration remaining = remaining(nowNanos);
             return remaining.compareTo(Duration.ZERO) > 0
-                    ? projection.project(remaining, nowNanos)
+                    ? projection.project(remaining, nowNanos, leaseExpiresAt)
                     : null;
         }
 

@@ -4,7 +4,6 @@ import {
   createGameQuestLocationStore,
   gameQuestLocationOptions
 } from '../Configuration/location-store';
-import { createGameQuestRelocationStore } from '../Configuration/relocation-store';
 import { GAMEQUEST_INSTANCE_ID, GAMEQUEST_LOCATION_STORE } from '../Configuration/tokens';
 import {
   GAMEQUEST_SAMPLE_CONFIG,
@@ -55,7 +54,6 @@ function createGameApiModule(instanceId: 'api-a' | 'api-b') {
           const builder = zlinkFramework();
           builder.configureDispatch().messageFlow('normal');
           builder.addLocationStore(createGameQuestLocationStore(config));
-          builder.addRelocationStore(createGameQuestRelocationStore(config));
           gameQuestLocationOptions(builder.configureLocations());
           // --8<-- [start:doc-gq-api-register]
           builder

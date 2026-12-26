@@ -401,7 +401,7 @@ TEST (ActorMaintenanceJoin, RelayedSourceCleanupFailureDoesNotFailDeferredJoin)
             return fw::result_t<std::shared_ptr<fw::detail::deferred_barrier_t>>::success (
               std::make_shared<observed_join_barrier_t> (reserved.value (), terminal));
         });
-        gateway.on_join_spot ([target, kind] (const auto &, auto, const auto &, auto, auto,
+        gateway.on_join_spot ([target, kind] (const auto &, auto, const auto &, auto,
                                               auto) -> fw::task_t<fw::detail::actor_join_reply_t> {
             co_return fw::detail::actor_join_reply_t{
               fw::detail::actor_join_reply_t::relayed, target, {}, [kind] {

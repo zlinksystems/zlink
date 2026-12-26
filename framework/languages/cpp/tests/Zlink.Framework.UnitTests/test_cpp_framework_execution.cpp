@@ -649,6 +649,10 @@ int main (int argc, char **argv)
         std::cerr << "Spot Close kept its lifecycle turn while a Store step was pending\n";
         return 137;
     }
+    if (!verify_relocation_out_close_returns_spot_moving ()) {
+        std::cerr << "Spot Close after relocation_out did not return Unavailable(SPOT_MOVING)\n";
+        return 143;
+    }
     if (!verify_remote_actor_prepare_is_idempotent ()) {
         return 58;
     }

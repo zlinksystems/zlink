@@ -161,7 +161,6 @@ async function startTarget() {
     spotManager: () => undefined,
     locationLifecycle: () => undefined,
     currentOwner: () => ({ ownerId: authority.ownerId, leaseGeneration: authority.ownerLeaseGeneration }),
-    relocationStore: () => undefined,
     routeTransport: {},
     primaryMeshNode: () => ({
       status: () => ({ routingId: 'source', lifecycleGeneration: 2n })

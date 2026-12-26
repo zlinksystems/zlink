@@ -1,10 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { Pool } = require('pg');
-const {
-  ZLinkPostgresqlLocationStore,
-  ZLinkPostgresqlRelocationStore
-} = require('../../../packages/framework-locations-postgresql/dist');
+const { ZLinkPostgresqlLocationStore } = require('../../../packages/framework-locations-postgresql/dist');
 
 const connectionString = process.env.ZLINK_POSTGRESQL_CONNECTION_STRING;
 const initialClock = 1700000000000n;
@@ -38,7 +35,6 @@ async function postgresqlFixture(
   const identifier = `"${schema.replaceAll('"', '""')}"`;
   const clock = `${identifier}.zlink_store_clock`;
   const records = `${identifier}.zlink_location_record`;
-  const blobs = `${identifier}.zlink_relocation_blob`;
   const versions = `${identifier}.zlink_location_version`;
   const stores = [];
   let created = false;
@@ -50,7 +46,6 @@ async function postgresqlFixture(
       return store;
     };
   const createLocation = create(ZLinkPostgresqlLocationStore);
-  const createRelocation = create(ZLinkPostgresqlRelocationStore);
   t.after(async () => {
     try {
       await Promise.all(stores.map((store) => store.dispose()));
@@ -67,11 +62,6 @@ async function postgresqlFixture(
       version bigint NOT NULL, expires_ms bigint NULL, PRIMARY KEY (namespace,key)
     );
     CREATE INDEX zlink_location_record_expiry ON ${records}(namespace,expires_ms) WHERE expires_ms IS NOT NULL;
-    CREATE TABLE ${blobs} (
-      namespace text NOT NULL, reference bytea NOT NULL, payload bytea NOT NULL,
-      expires_ms bigint NOT NULL, PRIMARY KEY (namespace,reference)
-    );
-    CREATE INDEX zlink_relocation_blob_expiry ON ${blobs}(namespace,expires_ms);
     CREATE SEQUENCE ${versions} AS bigint MINVALUE 1 NO CYCLE;
   `);
   created = true;
@@ -89,33 +79,23 @@ async function postgresqlFixture(
     );
   }
   const location = createLocation();
-  const relocation = createRelocation();
   return {
     location,
     async atStoreTime(now, apply) {
       await advanceClockTo(now);
-      return apply({ location, relocation });
+      return apply({ location });
     },
     createLocation,
-    relocation,
-    createRelocation,
     sql,
     clock,
     records,
-    blobs,
     versions,
     namespace,
     identifier,
     endpoint,
     responseMarker: () => Buffer.from('COMMIT\0'),
     advanceClock,
-    advanceClockTo,
-    async atRelocationExpiry(expiresAt, apply, reference) {
-      await advanceClockTo(expiresAt.getTime());
-      const result = await apply(relocation, reference);
-      assert.deepEqual(result.storeNow, expiresAt);
-      return result;
-    }
+    advanceClockTo
   };
 }
 

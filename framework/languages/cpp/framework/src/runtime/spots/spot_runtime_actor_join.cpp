@@ -308,7 +308,9 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
   std::uint64_t operation_id_high,
   std::uint64_t operation_id_low,
   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::string create_content_type,
+  bool *has_reply)
 {
     /* Host relocation §15: reject new actor joins while Relocating, Relocated,
      * or Draining; already-admitted source claims and transfer commits continue. */
@@ -415,6 +417,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
         ? spot_actor_join_result_t::accept ()
         : admission_callbacks.join (join_snapshot.spot_instance.get (),
                                     actor_ref.actor_id ().value (), request, serializers);
+    if (has_reply)
+        *has_reply = response.reply.has_value ();
     if (!response.accepted) {
         co_return result_t<actor_join_reply_t>::success (
           actor_join_reply_t{1, actor_ref, framework_reply_or_empty (response.reply, serializers)});
@@ -456,15 +460,20 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
         if (!registration.create_context_instance) {
             registration.configure_instance (actor_instance.get (), committed, nullptr);
         }
+        // An Actor already placed in a Spot on this node returns to the Entry Spot without
+        // invoking on_create_actor (Spot-Actor membership §4.1).
+        const bool brings_known_actor =
+          context._state->is_entry_spot () && !join_snapshot.source_spot_id.empty ();
         auto leave = co_await commit_accepted_actor_join (
           key, context, committed, registration.actor_type, actor_instance.get (),
-          admission_callbacks, true, request,
+          admission_callbacks, !brings_known_actor, request,
           /* The operation id string only feeds the actor-transfer marker —
            * do not assemble it when the marker gate is off (spec 26 §4). */
           !actor_transfer_marker_enabled () || (operation_id_high == 0 && operation_id_low == 0)
             ? std::string{}
             : std::to_string (operation_id_high) + ":" + std::to_string (operation_id_low),
-          authority_committed, deadline);
+          authority_committed, deadline, std::nullopt, std::nullopt,
+          brings_known_actor ? std::string_view{} : std::string_view (create_content_type));
         if (source_leave)
             *source_leave = std::move (leave);
         else if (leave)
@@ -644,7 +653,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_entry_spot_erased 
   const std::optional<zlink::message_t> &actor_snapshot,
   actor_context_t actor_context,
   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::string create_content_type)
 {
     /* Host relocation §15: reject new actor joins while Relocating, Relocated,
      * or Draining; already-admitted source claims and transfer commits continue. */
@@ -704,9 +714,9 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_entry_spot_erased 
         co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::not_found,
                                                          "entry spot is not created");
     }
-    co_return co_await join_actor_to_spot_erased (actor_ref, *entry.entry_id, request,
-                                                  actor_snapshot, std::move (actor_context), 0, 0,
-                                                  source_leave, deadline);
+    co_return co_await join_actor_to_spot_erased (
+      actor_ref, *entry.entry_id, request, actor_snapshot, std::move (actor_context), 0, 0,
+      source_leave, deadline, std::move (create_content_type));
 }
 
 void spot_node_runtime_t::record_core_actor_transfer_activation (std::string actor_id,
@@ -852,7 +862,9 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
   service_provider_t &services,
   serializer_registry_t &serializers,
   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::string create_content_type,
+  bool *has_reply)
 {
     spot_node_runtime_t owner (_state);
     if (remote_transfer) {
@@ -864,6 +876,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
             co_return detail::propagate_failure<actor_join_reply_t> (
               admitted, "remote actor admission failed");
         }
+        if (has_reply)
+            *has_reply = admitted.value ().reply.has_value ();
         const auto admission_reply =
           framework_reply_or_empty (admitted.value ().reply, serializers);
         if (!admitted.value ().accepted) {
@@ -936,10 +950,11 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
               "Actor gateway Context has no serializer registry");
         co_return co_await owner.join_actor_to_entry_spot_erased (
           actor, node_rid_t::from_string (local_node_rid), request, std::nullopt,
-          std::move (actor_context), source_leave, deadline);
+          std::move (actor_context), source_leave, deadline, std::move (create_content_type));
     }
-    co_return co_await owner.join_actor_to_spot_erased (
-      actor, spot_id_t (join_spot_id), request, std::nullopt, {}, 0, 0, source_leave, deadline);
+    co_return co_await owner.join_actor_to_spot_erased (actor, spot_id_t (join_spot_id), request,
+                                                        std::nullopt, {}, 0, 0, source_leave,
+                                                        deadline, {}, has_reply);
 }
 
 } // namespace detail

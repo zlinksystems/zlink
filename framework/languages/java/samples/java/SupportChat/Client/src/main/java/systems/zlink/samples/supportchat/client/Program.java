@@ -112,18 +112,6 @@ final class SupportChatClientScenario {
         ensure(SampleNames.Statuses.WaitingForAgent.equals(agentJoined1.state().status()));
         ensure(join(joined1).payload().conversationId().equals(conversation1));
 
-        CompletionStage<ZLinkStreamMessage<Messages.ChatMessageNotify>> greeting1 =
-                waitFor(customer1, Messages.ChatMessageNotify.class);
-        ensure(agentRoom1.sendChat("How can I help?").message().messageSeq() == 1);
-        ensure(join(greeting1).payload().message().messageSeq() == 1);
-
-        CompletionStage<ZLinkStreamMessage<Messages.ChatMessageNotify>> reply1 =
-                waitFor(agent, Messages.ChatMessageNotify.class);
-        ensure(customerRoom1.sendChat("Payment keeps failing.").message().messageSeq() == 2);
-        ZLinkStreamMessage<Messages.ChatMessageNotify> reply1Push = join(reply1);
-        ensure(reply1Push.payload().message().messageSeq() == 2);
-        ensure(agentRoom1.actorId().equals(reply1Push.actorId()));
-
         connectAndAuthenticate(customer2, "customer-2", SampleNames.Roles.Customer);
         CompletionStage<ZLinkStreamMessage<Messages.ConversationAssignedNotify>> assigned2 =
                 waitFor(agent, Messages.ConversationAssignedNotify.class);
@@ -145,34 +133,9 @@ final class SupportChatClientScenario {
         ensure(agentJoined2.scheduled());
         ensure(SampleNames.Statuses.WaitingForAgent.equals(agentJoined2.state().status()));
         ensure(join(joined2).payload().conversationId().equals(conversation2));
-        CompletionStage<ZLinkStreamMessage<Messages.ChatMessageNotify>> greeting2 =
-                waitFor(customer2, Messages.ChatMessageNotify.class);
-        ensure(agentRoom2.sendChat("Let me check your account.").message().messageSeq() == 1);
-        ensure(join(greeting2).payload().conversationId().equals(conversation2));
-        CompletionStage<ZLinkStreamMessage<Messages.ChatMessageNotify>> reply2 =
-                waitFor(agent, Messages.ChatMessageNotify.class);
-        ensure(customerRoom2.sendChat("I still cannot log in.").message().messageSeq() == 2);
-        ZLinkStreamMessage<Messages.ChatMessageNotify> reply2Push = join(reply2);
-        ensure(reply2Push.payload().conversationId().equals(conversation2));
-        ensure(agentRoom2.actorId().equals(reply2Push.actorId()));
         ensure(!agentRoom1.actorId().equals(agentRoom2.actorId()));
 
-        CompletionStage<ZLinkStreamMessage<Messages.TypingChangedNotify>> typing1 =
-                waitFor(customer1, Messages.TypingChangedNotify.class);
-        agentRoom1.sendTyping(true);
-        Messages.TypingChangedNotify typing = join(typing1).payload();
-        ensure(typing.conversationId().equals(conversation1));
-        ensure("agent-1".equals(typing.actorId()) && typing.isTyping());
-
-        close(customer1);
-        connectAndAuthenticate(reconnectingCustomer, "customer-1", SampleNames.Roles.Customer);
-        customerRoom1 = new ConversationClient(reconnectingCustomer, conversation1, false);
-        Messages.JoinConversationRes customerRejoined = customerRoom1.join();
-        ensure(!customerRejoined.scheduled());
-        Messages.ConversationState customerRejoin = customerRejoined.state();
-        ensure(SampleNames.Statuses.Active.equals(customerRejoin.status()));
-        ensure(customerRejoin.lastMessageSeq() == 2);
-
+        // Reconnect the agent while both rooms are open and have no chat-driven idle deadline yet.
         close(agent);
         connectAndAuthenticate(reconnectingAgent, "agent-1", SampleNames.Roles.Agent);
         ensure(setAvailability(reconnectingAgent, true).isAvailable());
@@ -188,15 +151,72 @@ final class SupportChatClientScenario {
         Duration lifecycleTimeout =
                 SampleTimings.IdleTimeout.plus(SampleTimings.CloseGraceTimeout)
                         .plus(SampleTimings.RequestTimeout);
-        CompletionStage<ZLinkStreamMessage<Messages.ConversationIdleNotify>> idleCustomer1 =
+
+        // Complete conversation 2 before sending chat in conversation 1 so conversation 1 stays
+        // without an idle deadline while conversation 2 runs.
+        CompletionStage<ZLinkStreamMessage<Messages.ChatMessageNotify>> greeting2 =
+                waitFor(customer2, Messages.ChatMessageNotify.class);
+        ensure(agentRoom2.sendChat("Let me check your account.").message().messageSeq() == 1);
+        ensure(join(greeting2).payload().conversationId().equals(conversation2));
+        CompletionStage<ZLinkStreamMessage<Messages.ChatMessageNotify>> reply2 =
+                waitFor(reconnectingAgent, Messages.ChatMessageNotify.class);
+        ensure(customerRoom2.sendChat("I still cannot log in.").message().messageSeq() == 2);
+        ZLinkStreamMessage<Messages.ChatMessageNotify> reply2Push = join(reply2);
+        ensure(reply2Push.payload().conversationId().equals(conversation2));
+        ensure(agentRoom2.actorId().equals(reply2Push.actorId()));
+
+        CompletionStage<ZLinkStreamMessage<Messages.ConversationClosedNotify>> closedAgent2 =
                 waitFor(
-                        reconnectingCustomer,
-                        Messages.ConversationIdleNotify.class,
+                        reconnectingAgent,
+                        Messages.ConversationClosedNotify.class,
                         lifecycleTimeout,
-                        conversation1);
+                        conversation2);
+        ensure(
+                SampleNames.Statuses.Closed.equals(
+                        customerRoom2.close("resolved").state().status()));
+        ensure(join(closedAgent2).payload().conversationId().equals(conversation2));
+        // --8<-- [start:doc-e2e-failure]
+        ConversationClient closedRoom2 = customerRoom2;
+        ZLinkStreamAssert.expectFailure(() -> closedRoom2.close("again"), null);
+        // --8<-- [end:doc-e2e-failure]
+
         CompletionStage<ZLinkStreamMessage<Messages.ConversationIdleNotify>> idleAgent1 =
                 waitFor(
                         reconnectingAgent,
+                        Messages.ConversationIdleNotify.class,
+                        lifecycleTimeout,
+                        conversation1);
+        CompletionStage<ZLinkStreamMessage<Messages.ConversationClosedNotify>> closedAgent1 =
+                waitFor(
+                        reconnectingAgent,
+                        Messages.ConversationClosedNotify.class,
+                        lifecycleTimeout,
+                        conversation1);
+
+        CompletionStage<ZLinkStreamMessage<Messages.ChatMessageNotify>> greeting1 =
+                waitFor(customer1, Messages.ChatMessageNotify.class);
+        ensure(agentRoom1.sendChat("How can I help?").message().messageSeq() == 1);
+        ensure(join(greeting1).payload().message().messageSeq() == 1);
+
+        CompletionStage<ZLinkStreamMessage<Messages.ChatMessageNotify>> reply1 =
+                waitFor(reconnectingAgent, Messages.ChatMessageNotify.class);
+        ensure(customerRoom1.sendChat("Payment keeps failing.").message().messageSeq() == 2);
+        ZLinkStreamMessage<Messages.ChatMessageNotify> reply1Push = join(reply1);
+        ensure(reply1Push.payload().message().messageSeq() == 2);
+        ensure(agentRoom1.actorId().equals(reply1Push.actorId()));
+
+        CompletionStage<ZLinkStreamMessage<Messages.TypingChangedNotify>> typing1 =
+                waitFor(customer1, Messages.TypingChangedNotify.class);
+        agentRoom1.sendTyping(true);
+        Messages.TypingChangedNotify typing = join(typing1).payload();
+        ensure(typing.conversationId().equals(conversation1));
+        ensure("agent-1".equals(typing.actorId()) && typing.isTyping());
+
+        close(customer1);
+        connectAndAuthenticate(reconnectingCustomer, "customer-1", SampleNames.Roles.Customer);
+        CompletionStage<ZLinkStreamMessage<Messages.ConversationIdleNotify>> idleCustomer1 =
+                waitFor(
+                        reconnectingCustomer,
                         Messages.ConversationIdleNotify.class,
                         lifecycleTimeout,
                         conversation1);
@@ -206,27 +226,12 @@ final class SupportChatClientScenario {
                         Messages.ConversationClosedNotify.class,
                         lifecycleTimeout,
                         conversation1);
-        CompletionStage<ZLinkStreamMessage<Messages.ConversationClosedNotify>> closedAgent1 =
-                waitFor(
-                        reconnectingAgent,
-                        Messages.ConversationClosedNotify.class,
-                        lifecycleTimeout,
-                        conversation1);
-        CompletionStage<ZLinkStreamMessage<Messages.ConversationClosedNotify>> closedAgent2 =
-                waitFor(
-                        reconnectingAgent,
-                        Messages.ConversationClosedNotify.class,
-                        lifecycleTimeout,
-                        conversation2);
-
-        ensure(
-                SampleNames.Statuses.Closed.equals(
-                        customerRoom2.close("resolved").state().status()));
-        ensure(join(closedAgent2).payload().conversationId().equals(conversation2));
-        // --8<-- [start:doc-e2e-failure]
-        ConversationClient closedRoom2 = customerRoom2;
-        ZLinkStreamAssert.expectFailure(() -> closedRoom2.close("again"), null);
-        // --8<-- [end:doc-e2e-failure]
+        customerRoom1 = new ConversationClient(reconnectingCustomer, conversation1, false);
+        Messages.JoinConversationRes customerRejoined = customerRoom1.join();
+        ensure(!customerRejoined.scheduled());
+        Messages.ConversationState customerRejoin = customerRejoined.state();
+        ensure(SampleNames.Statuses.Active.equals(customerRejoin.status()));
+        ensure(customerRejoin.lastMessageSeq() == 2);
 
         ensure(
                 SampleNames.Statuses.WaitingForClose.equals(

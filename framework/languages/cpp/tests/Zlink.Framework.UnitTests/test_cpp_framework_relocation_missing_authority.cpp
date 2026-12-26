@@ -189,7 +189,8 @@ stateful::relocation_result_t run_missing_authority (
         post_lost.source_kind = protocol::frozen_source_kind_t::node;
         post_lost.source = {"source-owner", 1, {'s', 'r', 'c'}, 3};
         post_lost.operation = {0x67, 0x83};
-        post_lost.operation_kind = service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
+        post_lost.operation_kind =
+          ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
         post_lost.reply_route_id = 99;
         post_lost.body =
           protocol::frozen_actor_application_body_t{{actor.key,
@@ -311,7 +312,8 @@ TEST (RelocationMissingAuthority, PostLostSettlementRejectsFollowupRequestsImmed
         post_lost.source_kind = protocol::frozen_source_kind_t::node;
         post_lost.source = {"source-owner", 1, {'s', 'r', 'c'}, 3};
         post_lost.operation = {0x67, 0x81};
-        post_lost.operation_kind = service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
+        post_lost.operation_kind =
+          ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
         post_lost.reply_route_id = 99;
         post_lost.body =
           protocol::frozen_actor_application_body_t{{actor.key,

@@ -761,7 +761,8 @@ TEST (SpotPreparationDeathTest, CancelledCreationReleasesBlockingWorkerWhileDisc
               context->enter_callback ();
               return std::make_shared<int> (1);
           };
-          lifecycle.on_create = [&] (void *, const zlink::message_t &, serializer_registry_t &) {
+          lifecycle.on_create = [&] (void *, const zlink::message_t &, serializer_registry_t &,
+                                     std::string_view) {
               entered.set_value ();
               return initializer.task ();
           };

@@ -662,10 +662,6 @@ async function userSpotJoinSource(afterJoin) {
         const builder = nestjs.zlinkFramework();
         builder.configureDispatch().messageFlow('normal');
         builder.addLocationStore(locationStore(builder, keyPrefix, false));
-        builder.addRelocationStore(new locations.ZLinkRedisRelocationStore({
-          url: `redis://${require_('redis-endpoint')}`,
-          keyPrefix: `${keyPrefix}:relocation`
-        }));
         const mesh = builder.addRouteMesh(meshName)
           .listen(require_('bind-endpoint'))
           .routingId(require_('node-rid'))
@@ -875,10 +871,6 @@ async function userSpotJoinTarget(afterProbe) {
         const builder = nestjs.zlinkFramework();
         builder.configureDispatch().messageFlow('normal');
         builder.addLocationStore(locationStore(builder, keyPrefix, true));
-        builder.addRelocationStore(new locations.ZLinkRedisRelocationStore({
-          url: `redis://${require_('redis-endpoint')}`,
-          keyPrefix: `${keyPrefix}:relocation`
-        }));
         const mesh = builder.addRouteMesh(meshName)
           .listen(require_('bind-endpoint'))
           .routingId(require_('node-rid'))

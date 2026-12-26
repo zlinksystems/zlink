@@ -329,7 +329,7 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
         auto materialization = co_await owner.create_spot_context (
           frozen.stable_type, spot_id_t (target.key), zlink::message_t{}, target.object_generation,
           target.mesh_name, std::move (staged_restore), target.authority_owner_generation, {},
-          nullptr, {}, true);
+          nullptr, {}, {}, true);
         auto materialized = std::move (*materialization);
         const auto created = materialized.state == spot_create_state_t::created;
         if (created && materialized.context._state

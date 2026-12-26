@@ -211,6 +211,10 @@ struct i_pipe_events
     {
         LIBZLINK_UNUSED (pipe_);
     }
+    virtual void pipe_peer_draining (zlink::pipe_t *pipe_)
+    {
+        LIBZLINK_UNUSED (pipe_);
+    }
     virtual void pipe_peer_terminated (zlink::pipe_t *pipe_, bool drain_complete_) = 0;
     virtual void pipe_terminated (zlink::pipe_t *pipe_) = 0;
 
@@ -364,6 +368,7 @@ class pipe_t ZLINK_FINAL : public object_t,
                                uint64_t *rcv_bytes_) const;
     bool peer_weight (uint32_t *weight_out_) const;
     bool initial_peer_weight (uint32_t *weight_out_) const;
+    bool local_advertised_peer_weight (uint32_t *weight_out_) const;
     uint64_t get_snd_pending_msgs () const;
     uint64_t get_rcv_pending_msgs_approx () const;
     uint64_t get_snd_pending_bytes () const;
@@ -657,6 +662,13 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  Ensure the pipe won't block on receiving pipe_term.
     void set_nodelay ();
 
+    //  Ask the peer session to keep receiving until its EOF or drain deadline.
+    void begin_peer_close_drain ();
+    bool is_peer_close_draining () const;
+    void mark_peer_eof_terminated ();
+    bool peer_eof_terminated () const;
+    bool try_mark_route_retired ();
+
     //  Ask pipe to terminate. The termination will happen asynchronously
     //  and user will be notified about actual deallocation by 'terminated'
     //  event. If delay is true, the pending messages will be processed
@@ -676,6 +688,9 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Initial peer weight advertised in ZMP READY metadata before attach.
     void set_initial_peer_weight (uint32_t weight_, uint64_t connection_id_);
+    //  Local peer weight written into ZMP READY metadata for this connection.
+    void set_local_advertised_peer_weight (uint32_t weight_,
+                                           uint64_t connection_id_);
 
     // send command to peer for notify the change of hwm
     void send_hwms_to_peer (uint64_t inhwm_, uint64_t outhwm_);
@@ -781,6 +796,7 @@ class pipe_t ZLINK_FINAL : public object_t,
                                  uint64_t msgs_read_,
                                  uint64_t bytes_read_) ZLINK_OVERRIDE;
     void process_hiccup (void *pipe_, uint64_t generation_) ZLINK_OVERRIDE;
+    void process_pipe_drain () ZLINK_OVERRIDE;
     void process_pipe_term () ZLINK_OVERRIDE;
     void process_pipe_term_ack () ZLINK_OVERRIDE;
     void process_pipe_hwm (uint64_t inhwm_, uint64_t outhwm_) ZLINK_OVERRIDE;
@@ -1197,6 +1213,9 @@ class pipe_t ZLINK_FINAL : public object_t,
     transport_lane_t _transport_lane;
     std::atomic<unsigned char> _transport_lane_count;
     std::atomic<bool> _transport_pair_application_ready;
+    std::atomic<bool> _peer_eof_terminated;
+    std::atomic<bool> _peer_close_draining;
+    std::atomic<bool> _route_retired;
     pipe_t *_transport_pair_completion_pipe;
     const bool _registry_accounting;
     uint64_t _transport_pair_id;
@@ -1207,6 +1226,8 @@ class pipe_t ZLINK_FINAL : public object_t,
     std::atomic<uint32_t> _peer_weight;
     std::atomic<uint64_t> _initial_peer_weight_connection_id;
     std::atomic<uint32_t> _initial_peer_weight;
+    std::atomic<uint64_t> _local_advertised_peer_weight_connection_id;
+    std::atomic<uint32_t> _local_advertised_peer_weight;
     std::atomic<uint64_t> _transport_disconnected_event_connection_id;
 
     // Disconnect msg

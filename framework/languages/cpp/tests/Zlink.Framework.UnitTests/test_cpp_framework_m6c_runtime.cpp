@@ -211,6 +211,7 @@ int main (int argc, char **argv)
     test_relocation_ready_completion_runs_once_on_spot_turn (test);
     test_relocation_ready_defer_rejects_only_its_own_turn (test);
     test_relocation_ready_defer_holds_queued_timer_turn (test);
+    test_relocation_ready_defer_rejects_invalid_targets_without_mutation (test);
     test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test);
     test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callbacks (
       test, std::make_shared<memory_authority_store_t> ());

@@ -449,11 +449,10 @@ internal sealed class ZLinkSpotNodeCatalog(
     )
     {
         var location = registration.Locations.ResolveStore();
-        var relocation = registration.Locations.ResolveRelocationStore();
         var target = services.GetService<IZLinkSpotRetireTarget>();
-        return location is null || relocation is null || target is null
+        return location is null || target is null
             ? null
-            : new ZLinkSpotRetireScheduler(location, relocation, target, runtime, node);
+            : new ZLinkSpotRetireScheduler(location, target, runtime, node);
     }
 
     internal async ValueTask RequestStopAsync()
@@ -1616,8 +1615,7 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     internal async ValueTask<bool> CloseFromContextAsync(
         ZLinkSpotActivation activation,
-        CancellationToken cancellationToken,
-        ZLinkSerialTurn? callerTurn = null
+        CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1631,15 +1629,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             return await joined.ConfigureAwait(false);
 
         var transaction = claimed.Owner!.Value.Transaction;
-        // Only the caller that submits a lifecycle record needs to yield its turn.
-        return callerTurn is null
-            ? await RunContextCloseOwnerAsync(activation, transaction).ConfigureAwait(false)
-            : await callerTurn
-                .YieldFrameworkCallAsync(
-                    _ => RunContextCloseOwnerAsync(activation, transaction),
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
+        return await RunContextCloseOwnerAsync(activation, transaction).ConfigureAwait(false);
     }
 
     private async ValueTask<bool> RunContextCloseOwnerAsync(

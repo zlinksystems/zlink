@@ -17,8 +17,7 @@ const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fix
 const { laterStore } = require('./helpers/later-store');
 const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
 const {
-  ZLinkRedisLocationStore,
-  ZLinkRedisRelocationStore
+  ZLinkRedisLocationStore
 } = require('@zlink-systems/framework-locations-redis');
 
 test('fixed RID publishes service readiness after host preparation', { timeout: 45000 }, async (t) => {
@@ -107,9 +106,7 @@ test('fixed RID publishes service readiness after host preparation', { timeout: 
   Inject(nestjs.ZLINK_FRAMEWORK_RUNTIME)(Bootstrap, undefined, 1);
   Inject(nestjs.ZLINK_ROUTE_MESH_RUNTIME)(Bootstrap, undefined, 2);
   Injectable()(Bootstrap);
-  const builder = nestjs.zlinkFramework()
-    .addLocationStore(locationStore)
-    .addRelocationStore(new ZLinkRedisRelocationStore({ url, keyPrefix: `${prefix}:blob` }));
+  const builder = nestjs.zlinkFramework().addLocationStore(locationStore);
   builder.configureDispatch().messageFlow('detailed');
   const objects = builder.addRouteMesh('mesh').listen('tcp://127.0.0.1:0')
     .routingId('fixed-node').objects();
@@ -123,11 +120,14 @@ test('fixed RID publishes service readiness after host preparation', { timeout: 
   const app = await NestFactory.createApplicationContext(App, { logger: false, abortOnError: false });
   let release;
   try {
-    await t.test('bootstrap request ends with the section 4.1 terminal', () => {
+    await t.test('bootstrap request ends with the section 5 terminal', () => {
       assert.equal(bootstrap.state, framework.ZLinkFrameworkRuntimeState.Preparing);
       if (bootstrap.explicit.error) {
-        assert.equal(bootstrap.explicit.error.kind, framework.ZLinkFrameworkErrorKind.NotFound,
-          bootstrap.explicit.error.stack);
+        assert.equal(
+          bootstrap.explicit.error.kind,
+          framework.ZLinkFrameworkErrorKind.ShuttingDown,
+          bootstrap.explicit.error.stack
+        );
       } else {
         assert.equal(bootstrap.completedState, framework.ZLinkFrameworkRuntimeState.Serving);
         assert.deepEqual(bootstrap.explicit.reply, { ok: true });
@@ -135,8 +135,11 @@ test('fixed RID publishes service readiness after host preparation', { timeout: 
     });
     await t.test('Preparing excludes the local node from inferred Instance placement', () => {
       assert.equal(bootstrap.placement.isAvailable, false);
-      assert.equal(bootstrap.inferred.error?.kind, framework.ZLinkFrameworkErrorKind.NotFound,
-        bootstrap.inferred.error?.stack);
+      assert.equal(
+        bootstrap.inferred.error?.kind,
+        framework.ZLinkFrameworkErrorKind.ShuttingDown,
+        bootstrap.inferred.error?.stack
+      );
       assert.equal(bootstrap.initialized, 0);
     });
     const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);

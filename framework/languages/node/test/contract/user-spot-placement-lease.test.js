@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
-const { createMeshHost } = require('./fixtures/mesh-host');
+const { createStartedMeshHost } = require('./fixtures/mesh-host');
 const {
   createSpotNodeLocationAutoConnectContext
 } = require('../../packages/framework/dist/runtime/spots/spot-node-autoconnect');
@@ -14,7 +14,7 @@ const {
 for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
   test(`User Spot placement validates a ${leaseState} descriptor owner lease`, async (t) => {
     const provider = new framework.ZLinkInMemoryProviderLocationStore();
-    const { host, meshRuntime } = createMeshHost({
+    const { host, meshRuntime } = createStartedMeshHost({
       registration: framework.createFrameworkRegistration({
         locations: { storeInstance: provider },
         spotNodes: {
@@ -116,7 +116,7 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
 for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
   test(`Actor placement validates a ${leaseState} descriptor owner lease`, async (t) => {
     const provider = new framework.ZLinkInMemoryProviderLocationStore();
-    const { host, meshRuntime } = createMeshHost({
+    const { host, meshRuntime } = createStartedMeshHost({
       registration: framework.createFrameworkRegistration({
         locations: { storeInstance: provider },
         spotNodes: {

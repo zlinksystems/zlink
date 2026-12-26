@@ -490,7 +490,8 @@ class spot_node_builder_state_t
         std::uint64_t completion_operation_id_high = 0;
         std::uint64_t completion_operation_id_low = 0;
         bool completion_requested = false;
-        std::vector<std::uint8_t> admission_reply;
+        // nullopt when the target Spot gave no reply; a reply may have 0 bytes.
+        std::optional<std::vector<std::uint8_t>> admission_reply;
         std::uint64_t source_spot_generation = 0;
         std::chrono::steady_clock::time_point deadline;
     };
@@ -920,6 +921,17 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
                     std::stop_token cleanup_cancellation,
                     framework_error_kind_t member_disposal);
 
+    /* Moving a Spot out preserves its incarnation on the target owner, so a
+     * non-shutdown Close conflict is Unavailable(SPOT_MOVING) rather than
+     * false (Spot address messaging §7.1, §9). Runs on the owner lane. */
+    bool is_relocation_out_close_conflict_core (spot_close_reason_t reason) const noexcept
+    {
+        return reason != spot_close_reason_t::host_shutdown
+               && closed == spot_close_reason_t::relocation_out;
+    }
+
+    framework_exception_t make_relocation_out_close_failure () const;
+
     /* Runs a Close on this Spot's lifecycle lane after the lifecycle work
      * accepted before it (Spot address messaging §7). */
     void request_close (service::spot_close_begin_t begin,
@@ -1141,6 +1153,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     enum class close_path_t
     {
         not_executed, // not the current activation or has Actor membership: `false`
+        moving,       // relocation_out already moved this incarnation: Unavailable(SPOT_MOVING)
         start,        // steps 1-4
         failed        // a prior Close sealed this activation but failed
     };
@@ -1322,7 +1335,8 @@ class spot_node_runtime_t
                               std::uint64_t object_generation = 1,
                               std::string mesh_name = {},
                               std::uint64_t authority_owner_generation = 1,
-                              std::function<task_t<void> (bool)> *preparation_terminal = nullptr);
+                              std::function<task_t<void> (bool)> *preparation_terminal = nullptr,
+                              std::string content_type = {});
     task_t<zlink::message_t> dispatch_instance_activation (
       const spot_id_t &spot_id,
       std::string packet_name,
@@ -1561,7 +1575,9 @@ class spot_node_runtime_t
       std::uint64_t completion_operation_id_high = 0,
       std::uint64_t completion_operation_id_low = 0,
       std::function<void (std::function<void (result_t<void>)>)> *source_leave = nullptr,
-      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+      std::string create_content_type = {},
+      bool *has_reply = nullptr);
     task_t<actor_join_reply_t> join_remote_actor_to_spot_erased (
       const actor_ref_t &actor_ref,
       spot_id_t spot_id,
@@ -1848,7 +1864,8 @@ class spot_node_runtime_t
       const std::optional<zlink::message_t> &actor_snapshot,
       actor_context_t actor_context,
       std::function<void (std::function<void (result_t<void>)>)> *source_leave = nullptr,
-      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+      std::string create_content_type = {});
     task_t<std::optional<zlink::message_t>>
     relay_actor_packet (const actor_ref_t &actor_ref,
                         actor_context_t actor_context,
@@ -2029,7 +2046,9 @@ class spot_node_runtime_t
                                    std::string local_node_rid,
                                    service_provider_t *services,
                                    serializer_registry_t *serializers,
-                                   std::optional<std::chrono::steady_clock::time_point> deadline);
+                                   std::optional<std::chrono::steady_clock::time_point> deadline,
+                                   std::string create_content_type = {});
+    // `has_reply` tells a reply of 0 bytes from no reply.
     task_t<actor_join_reply_t> run_actor_join_control (
       const actor_ref_t &actor,
       const service::actor_control_t &control,
@@ -2042,7 +2061,9 @@ class spot_node_runtime_t
       service_provider_t &services,
       serializer_registry_t &serializers,
       std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-      std::optional<std::chrono::steady_clock::time_point> deadline);
+      std::optional<std::chrono::steady_clock::time_point> deadline,
+      std::string create_content_type = {},
+      bool *has_reply = nullptr);
     // The runtime value lives in the coroutine frame; the call copies its inputs.
     static task_t<bool>
     materialize_relocation_state_in (spot_node_runtime_t self,
@@ -2068,6 +2089,7 @@ class spot_node_runtime_t
       std::shared_ptr<runtime::serial_execution_queue_t> retained_queue = {},
       std::function<task_t<void> (bool)> *preparation_terminal = nullptr,
       std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation = {},
+      std::string content_type = {},
       bool admission_reserved = false);
     struct actor_join_state_snapshot_t
     {
@@ -2102,7 +2124,8 @@ class spot_node_runtime_t
       bool &authority_committed,
       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
       std::optional<spot_id_t> source = std::nullopt,
-      std::optional<std::uint64_t> expected_source_membership_epoch = std::nullopt);
+      std::optional<std::uint64_t> expected_source_membership_epoch = std::nullopt,
+      std::string_view create_content_type = {});
     /* Commits the membership in this node's Entry Spot, runs its joined callback and submits
      * the leave callback of the source Spot. Completes before the leave callback runs. */
     task_t<actor_ref_t> return_actor_to_entry_spot (

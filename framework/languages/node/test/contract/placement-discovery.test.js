@@ -5,7 +5,7 @@ const test = require('node:test');
 const { repeatCount } = require('../helpers/repeat-count');
 const { setImmediate: boundary } = require('node:timers/promises');
 const framework = require('../../packages/framework/dist/internal');
-const { createMeshHost } = require('./fixtures/mesh-host');
+const { createStartedMeshHost } = require('./fixtures/mesh-host');
 const {
   createSpotNodeLocationAutoConnectContext
 } = require('../../packages/framework/dist/runtime/spots/spot-node-autoconnect');
@@ -51,7 +51,7 @@ async function fixture(t, kind, initial, timeoutMs = 1000) {
   };
   const discovery = createSpotNodeLocationAutoConnectContext(runtime, {}, {});
   await discovery.requestSources.observeLiveDescriptors('play', rows);
-  const { host, meshRuntime } = createMeshHost({
+  const { host, meshRuntime } = createStartedMeshHost({
     registration: framework.createFrameworkRegistration({
       locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
       spotNodes: {

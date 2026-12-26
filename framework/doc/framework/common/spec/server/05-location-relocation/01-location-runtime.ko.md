@@ -1932,9 +1932,12 @@ route update 적용은 target application message 처리를 막지 않는다. �
 target runtime이 이 후속 작업을 각자 계속한다.
 
 Owner 변경이 commit되면 resolver는 target을 그 object의 route로 반환한다. 위 `Ready` 조건을
-아직 다 만족하지 않은 target은 그 route로 온 message를 거절(`NotFound` 등)하지 않고 이 절 첫
-문단의 temporary queue에 받아, application dispatch를 열 때 순서대로 실행한다. 그래서 caller는
-commit과 dispatch 개방 사이에 보낸 첫 요청도 실패 없이 처리받는다. Target dispatch 전환 뒤 이전
+아직 다 만족하지 않은 target은 그 route로 온 message를 거절(`NotFound` 등)하지 않는다. Regular route로
+전환하기 전에는 이 절 첫 문단의 temporary queue에, 전환한 뒤에는 실제 execution queue의 이미 넣은 작업
+뒤에 받아 application dispatch를 열 때 순서대로 실행한다. 그래서 dispatch가 정상으로 열리면 caller는
+commit과 dispatch 개방 사이에 보낸 첫 요청도 실패 없이 처리받는다. Lifecycle이나 Join completion이 계속 실패해
+dispatch를 열지 못하면 [Spot과 Actor membership §4](../03-spot-actor/05-spot-actor-membership.ko.md#4-actor-join과-commit-순서)의
+규칙으로 끝낸다. Target dispatch 전환 뒤 이전
 owner를 통한 reply 전달(§9.3 row)은 `Ready`와 `Completed`를 막지 않는다. (#5576)
 
 `PerActor` User Spot의 target shell은 Spot authority CAS, source Spot queue relay와 target
