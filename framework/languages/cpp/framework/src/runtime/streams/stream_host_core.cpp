@@ -1063,8 +1063,8 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
               _runtime, *current->session, current->stream, _stream.name, header, payload,
               std::move (accepted_packet->permit),
               [this, self = shared_from_this (), current, rid, flow = flow_context_t::current (),
-               header, accepted_packet] (
-                const result_t<void> &result, detail::stream_metadata_t metadata = {}) {
+               header, accepted_packet] (const result_t<void> &result,
+                                         detail::stream_metadata_t metadata = {}) {
                   (void) accepted_packet;
                   trace_stream_host (
                     "core-dispatch-complete", _stream, header,
@@ -1222,9 +1222,8 @@ bool stream_host_service_t::listener_t::process_core_packet (
         auto submitted = _runtime.dispatch_infrastructure_async (
           current->stream,
           [self = shared_from_this (), current, rid, header = std::move (header),
-           payload = std::move (packet.body ()),
-           accepted_packet = std::move (accepted_packet), unreliable_kind,
-           flow = flow_context_t::current ()] () mutable {
+           payload = std::move (packet.body ()), accepted_packet = std::move (accepted_packet),
+           unreliable_kind, flow = flow_context_t::current ()] () mutable {
               if (unreliable_kind) {
                   const auto *transport = self->find_core_transport (rid);
                   if (transport && transport->route == core_route_t::datagram) {

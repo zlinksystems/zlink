@@ -961,7 +961,8 @@ TEST (SessionShutdownLivePeer, ContinuousSendsOnExistingSessionsStopWellBeforeDe
     std::vector<std::unique_ptr<connector_client_t>> peers;
     const auto send_live = [] (connector_client_t &peer) {
         peer.connector
-          .send (client::packet_t{.name = "drain.live", .codec = client::codec_t::raw, .payload = {}})
+          .send (
+            client::packet_t{.name = "drain.live", .codec = client::codec_t::raw, .payload = {}})
           .submit ();
     };
     for (int i = 0; i < 4; ++i) {
@@ -970,7 +971,8 @@ TEST (SessionShutdownLivePeer, ContinuousSendsOnExistingSessionsStopWellBeforeDe
         send_live (*peers.back ());
     }
     const auto ready_by = std::chrono::steady_clock::now () + wait_limit;
-    while (session_obs->live_packets < peers.size () && std::chrono::steady_clock::now () < ready_by)
+    while (session_obs->live_packets < peers.size ()
+           && std::chrono::steady_clock::now () < ready_by)
         std::this_thread::sleep_for (1ms);
     ASSERT_EQ (peers.size (), session_obs->live_packets.load ());
 
