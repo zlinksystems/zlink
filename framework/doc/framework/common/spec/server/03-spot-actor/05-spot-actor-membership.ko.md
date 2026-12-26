@@ -142,8 +142,8 @@ authority·pending capacity를 정리하면서 `Rejected` terminal record를 공
 application rejection이 아니라 기존 typed creation failure다.
 
 동시에 요청했지만 생성 권한을 얻지 못한 caller는 다른 factory를 시작하지 않는다.
-서로 다른 operation은 authority 변경을 기다린다. Authority가 Ready가 되면 `Existing`을
-받고, callback rejection·failure cleanup으로 Missing이 되면 새 reservation을 경쟁하여
+서로 다른 operation은 authority 변경을 기다린다. Authority가 Ready가 되면 `GetOrCreate`는 `Existing`을,
+`Create`는 `AlreadyExists`를 받는다. Callback rejection·failure cleanup으로 Missing이 되면 새 reservation을 경쟁하여
 자신의 creation request를 처리한다. 앞선 operation의 `Rejected` state나 application
 reply는 공유하지 않는다.
 Terminal call의 deadline 하나가 resolve, 대기, reservation, factory와
@@ -883,7 +883,7 @@ Session owner 쪽 검증·처리 절차를 소유한다 — 이 문서는 그 �
 - Creation reservation이 global key authority와 pending capacity를 atomic하게 고정한다.
 - 동시에 같은 Actor 생성을 요청해도 `Reserve`에 성공한 target만 factory와 creation
   callback을 실행하며, 나머지 요청은 authority 변경을 기다린다.
-- 서로 다른 operation은 Ready 뒤 `Existing`을 받고 cleanup 뒤 새 reservation을
+- 서로 다른 operation은 Ready 뒤 `GetOrCreate`이면 `Existing`, `Create`이면 `AlreadyExists`를 받고 cleanup 뒤 새 reservation을
   경쟁하며, 같은 source lifecycle·`OperationId`의 재전송만 terminal을 다시 적용한다.
 - `Rejected`와 `Failed`가 Ready authority와 active capacity를 만들지 않고 pending
   capacity를 반환한다.

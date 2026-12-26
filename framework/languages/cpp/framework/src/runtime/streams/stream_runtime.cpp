@@ -142,15 +142,20 @@ std::shared_ptr<runtime::offload_executor_t> &stream_dispatch_executor_ref ()
     return executor;
 }
 
+std::size_t &stream_dispatch_executor_host_owners ()
+{
+    static std::size_t owners = 0;
+    return owners;
+}
+
 std::shared_ptr<runtime::offload_executor_t> stream_dispatch_executor ()
 {
     std::lock_guard lock (stream_dispatch_executor_mutex ());
     return stream_dispatch_executor_ref ();
 }
 
-void ensure_stream_dispatch_executor ()
+void ensure_stream_dispatch_executor_locked ()
 {
-    std::lock_guard lock (stream_dispatch_executor_mutex ());
     if (!stream_dispatch_executor_ref ()) {
         stream_dispatch_executor_ref () = std::make_shared<runtime::offload_executor_t> (
           0, ::zlink::framework::runtime::default_channel_handler_worker_count (),
@@ -623,9 +628,14 @@ task_t<void> dispatch_packet_session (
                                              std::move (authentication));
 }
 
-void configure_stream_dispatch_executor ()
+static void start_stream_dispatch_executor (bool acquire_host)
 {
-    ensure_stream_dispatch_executor ();
+    {
+        std::lock_guard lock (stream_dispatch_executor_mutex ());
+        ensure_stream_dispatch_executor_locked ();
+        if (acquire_host)
+            ++stream_dispatch_executor_host_owners ();
+    }
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     if (trace_value != nullptr && std::string_view (trace_value) != "0"
         && std::string_view (trace_value) != "") {
@@ -633,16 +643,31 @@ void configure_stream_dispatch_executor ()
     }
 }
 
+void configure_stream_dispatch_executor ()
+{
+    start_stream_dispatch_executor (false);
+}
+
+void acquire_stream_dispatch_executor ()
+{
+    start_stream_dispatch_executor (true);
+}
+
 std::shared_ptr<runtime::offload_executor_t> stream_dispatch_executor_for_batch ()
 {
     return stream_dispatch_executor ();
 }
 
-void shutdown_stream_dispatch_executor () noexcept
+static void stop_stream_dispatch_executor (bool release_host) noexcept
 {
     std::shared_ptr<runtime::offload_executor_t> executor;
     {
         std::lock_guard lock (stream_dispatch_executor_mutex ());
+        auto &owners = stream_dispatch_executor_host_owners ();
+        if (release_host && owners > 0)
+            --owners;
+        if (owners != 0)
+            return;
         executor = std::move (stream_dispatch_executor_ref ());
     }
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
@@ -653,6 +678,16 @@ void shutdown_stream_dispatch_executor () noexcept
     if (executor) {
         executor->drain ();
     }
+}
+
+void shutdown_stream_dispatch_executor () noexcept
+{
+    stop_stream_dispatch_executor (false);
+}
+
+void release_stream_dispatch_executor () noexcept
+{
+    stop_stream_dispatch_executor (true);
 }
 
 } // namespace detail

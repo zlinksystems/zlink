@@ -200,6 +200,10 @@ void verify_actor_route_resolver_preserves_unavailable ()
     handler_registry_t handlers;
     zlink_builder_t stream_zlink = zlink::framework::test::runtime_failure_builder ();
     detail::configure_stream_dispatch_executor ();
+    struct stream_dispatch_executor_guard_t
+    {
+        ~stream_dispatch_executor_guard_t () { detail::shutdown_stream_dispatch_executor (); }
+    } stream_dispatch_guard;
     zlink_framework_options_t stream_options (services, handlers, serializers, stream_zlink);
     stream_options.add_stream_node ("expired-actor-stream")
       .bind (zlink::framework::tests::loopback_tcp_any_port)

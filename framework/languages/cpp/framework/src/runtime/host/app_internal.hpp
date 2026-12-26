@@ -239,6 +239,7 @@ class app_state_t
     std::unique_ptr<zlink_framework_options_t> framework_options;
     std::optional<std::size_t> framework_hosted_service_position;
     bool framework_applied = false;
+    bool stream_dispatch_executor_configured = false;
     std::vector<std::unique_ptr<hosted_service_t>> hosted_services;
     std::vector<std::shared_ptr<mesh_node_runtime_t>> route_mesh_nodes;
     std::function<bool ()> has_manual_service_topology;

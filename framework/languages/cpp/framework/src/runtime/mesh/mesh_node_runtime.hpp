@@ -352,7 +352,8 @@ class mesh_node_runtime_t
       std::uint64_t owner_lease_generation = 0,
       std::optional<runtime::protocol::actor_message_header_t::bound_session_source_t>
         bound_session_source = std::nullopt,
-      std::uint64_t node_generation = 0);
+      std::uint64_t node_generation = 0,
+      bool blocks_drain = true);
     zlink::context_t &native_context ();
     host::public_host_runtime_t &native_node ();
     result_t<actor_ref_t>
@@ -402,7 +403,8 @@ class mesh_node_runtime_t
       std::chrono::milliseconds timeout,
       bool await_remote_admission = false,
       std::optional<bound_session_relay_source_t> bound_session_source = std::nullopt,
-      runtime::protocol::actor_route_fence_t stale_route = {});
+      runtime::protocol::actor_route_fence_t stale_route = {},
+      bool blocks_drain = true);
     request_task_t<std::optional<zlink::message_t>>
     relay_application_actor (const actor_ref_t &actor,
                              const runtime::messaging::envelope_header_t &header,
@@ -419,7 +421,8 @@ class mesh_node_runtime_t
       runtime::protocol::wire_operation_id_t operation,
       std::uint64_t reply_route_id,
       bool await_remote_admission = false,
-      std::optional<bound_session_relay_source_t> bound_session_source = std::nullopt);
+      std::optional<bound_session_relay_source_t> bound_session_source = std::nullopt,
+      bool blocks_drain = true);
     request_task_t<runtime::protocol::stream_bind_reply_tail_t>
     bind_application_actor_session (const actor_ref_t &actor,
                                     const zlink::routing_id_t &session_rid,

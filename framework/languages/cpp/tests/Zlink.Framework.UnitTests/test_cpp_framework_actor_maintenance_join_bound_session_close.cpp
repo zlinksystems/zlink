@@ -494,31 +494,15 @@ TEST (BoundSessionDisconnect, HostShutdownDrainsSessionAfterItsHandlerReplies)
     app.advanced ().services ().add_factory<held_reply_session_t> (
       [held] (fw::service_provider_t &) { return std::make_unique<held_reply_session_t> (held); },
       fw::service_lifetime_t::scoped);
+    // Release the accepted handler before the STREAM service waits for it.
+    app.add_hosted_service (std::make_unique<accepted_work_probe_t> ([&] (auto deadline) {
+        held->release.complete (fw::result_t<void>::success ());
+        return replied.wait_until (deadline) == std::future_status::ready;
+    }));
     app.add_zlink_framework ()
       .add_stream_node ("held-reply")
       .bind ("tcp://127.0.0.1:0")
       .register_session<held_reply_session_t> ();
-    app.add_hosted_service (std::make_unique<accepted_work_probe_t> ([&] (auto deadline) {
-        if (!response.valid ())
-            return true;
-        held->release.complete (fw::result_t<void>::success ());
-        return replied.wait_until (deadline) == std::future_status::ready;
-    }));
-    app.add_hosted_service (std::make_unique<accepted_work_probe_t> ([&] (auto deadline) {
-        if (!client || response.valid ())
-            return true;
-        response = std::async (std::launch::async, [&] {
-            const auto result = client
-                                  ->request (zlink::stream_connector::packet_t{
-                                    .name = "held-reply",
-                                    .codec = zlink::stream_connector::codec_t::raw,
-                                    .payload = {1, 2, 3}})
-                                  .timeout (wait_budget)
-                                  .submit<std::vector<std::uint8_t>> ();
-            return static_cast<bool> (result);
-        });
-        return entered.wait_until (deadline) == std::future_status::ready;
-    }));
 
     std::jthread running ([&] { app.run (0, nullptr); });
     struct stop_on_exit_t
@@ -544,6 +528,18 @@ TEST (BoundSessionDisconnect, HostShutdownDrainsSessionAfterItsHandlerReplies)
     client.emplace (zlink::stream_connector::connector_factory_t::create (options));
     ASSERT_TRUE (client->connect ());
     ASSERT_EQ (connected.wait_for (wait_budget), std::future_status::ready);
+
+    response = std::async (std::launch::async, [&] {
+        const auto result = client
+                              ->request (zlink::stream_connector::packet_t{
+                                .name = "held-reply",
+                                .codec = zlink::stream_connector::codec_t::raw,
+                                .payload = {1, 2, 3}})
+                              .timeout (wait_budget)
+                              .submit<std::vector<std::uint8_t>> ();
+        return static_cast<bool> (result);
+    });
+    ASSERT_EQ (entered.wait_for (wait_budget), std::future_status::ready);
 
     const auto terminal = app.shutdown (wait_budget).result ();
     ASSERT_TRUE (terminal);

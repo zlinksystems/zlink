@@ -193,13 +193,18 @@ TEST (FrameworkRelocationSealContract, closed_admission_leaves_committed_target_
       std::make_shared<stateful::public_authority_store_adapter_t> (store),
       std::make_shared<stateful::public_relocation_store_adapter_t> (
         std::make_shared<runtime::provider_relocation_repository_t> (blobs)));
+    const auto claimed =
+      store.claim_owner_lease ("closed-target-owner", std::chrono::seconds (30)).result ();
+    ASSERT_TRUE (claimed);
+    const auto *lease = std::get_if<owner_lease_claimed_t> (&claimed.value ());
+    ASSERT_NE (lease, nullptr);
     auto access = std::make_shared<location_repository_t::access_t> ();
     access->admit = [] { return false; };
     store.configure_access (std::move (access));
     const stateful::object_ref_t target{
       stateful::object_kind_t::actor, "actor", 1, 2, "mesh", "target"};
-    const auto finished =
-      host::public_host_runtime_test_access_t::finish_relocation_target (*host, target);
+    const auto finished = host::public_host_runtime_test_access_t::finish_relocation_target (
+      *host, target, lease->token);
     // A thrown failure would be reported as a runtime failure on every poll.
     ASSERT_TRUE (finished);
     EXPECT_FALSE (finished.value ());

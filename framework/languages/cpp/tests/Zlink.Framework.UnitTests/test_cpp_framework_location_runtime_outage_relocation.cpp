@@ -3,7 +3,10 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/location_runtime_outage_fixture.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 
 #include <functional>
@@ -100,7 +103,7 @@ class LocationOutageAfterRelocation : public testing::Test
           .result ();
     }
 
-    void check (origin_t origin)
+    void check (origin_t origin, const std::function<void (rt::location_runtime_t &)> &discard = {})
     {
         ASSERT_NO_FATAL_FAILURE (start (source, first_rid, evidence));
         auto source_services = source.app.advanced ().services ().build_provider ();
@@ -205,7 +208,11 @@ class LocationOutageAfterRelocation : public testing::Test
         ASSERT_TRUE (baseline) << (baseline.error () ? baseline.error ()->what () : "");
         ASSERT_EQ (baseline.value ().value, 17);
 
-        ASSERT_NO_FATAL_FAILURE (lose_lease (runtime));
+        if (discard) {
+            ASSERT_NO_FATAL_FAILURE (discard (runtime));
+        } else {
+            ASSERT_NO_FATAL_FAILURE (lose_lease (runtime));
+        }
 
         // The new lease never takes over the object, however it had come to this host.
         bool taken_over = false;
@@ -254,6 +261,43 @@ TEST_F (LocationOutageAfterRelocation, RemoteJoinTarget)
 TEST_F (LocationOutageAfterRelocation, ReturnedSource)
 {
     check (origin_t::returned);
+}
+
+TEST_F (LocationOutageAfterRelocation, LeaseLostMemberActorCleanup)
+{
+    const auto spot = rt::spot_authority_key (local_spot);
+    const auto discard = [&] (rt::location_runtime_t &runtime) {
+        ASSERT_TRUE (read (spot));
+        const auto &registrations =
+          fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ());
+        ASSERT_FALSE (registrations.empty ());
+        const auto state = registrations.front ()->spot_state;
+        ASSERT_TRUE (state);
+        const auto native = fw::detail::spot_node_runtime_t (state).native_node ();
+        ASSERT_TRUE (native);
+        const auto executor = state->lane.run_sync ([&] {
+            return fw::detail::spot_context_access_t::state (
+                     state->spot_contexts_by_id.at (local_spot))
+              ->spot_serial_executor;
+        });
+        ASSERT_TRUE (executor);
+        ASSERT_EQ (executor->actor_queues ().size (), 1u);
+        using access_t = rt::stateful::stateful_object_runtime_test_access_t;
+        ASSERT_TRUE (access_t::has_actor_location_fence (native->objects (), actor_id));
+        auto release = access_t::hold_lane (native->objects ());
+        ASSERT_NO_FATAL_FAILURE (lose_lease (runtime));
+        ASSERT_TRUE (rt::eventually (
+          [&] { return state->lane.run_sync ([&] { return executor->actor_queues ().empty (); }); },
+          wait_budget));
+        const auto ended =
+          executor->spot_queue ()->started_handlers_ended ().result_for (wait_budget);
+        ASSERT_TRUE (ended && *ended);
+        release.set_value ();
+    };
+    ASSERT_NO_FATAL_FAILURE (check (origin_t::joined, discard));
+    auto services = target.app.advanced ().services ().build_provider ();
+    auto &runtime = services.get_required<rt::location_runtime_t> ();
+    EXPECT_TRUE (renew_until (runtime, [&] { return !read (spot); }));
 }
 
 TEST_F (LocationOutageAfterRelocation, UnfinishedDiscardDelaysNoOtherObject)

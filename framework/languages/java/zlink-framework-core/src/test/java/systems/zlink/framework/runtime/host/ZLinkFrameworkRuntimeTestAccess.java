@@ -48,9 +48,23 @@ public final class ZLinkFrameworkRuntimeTestAccess {
 
     public static final class Construction {
         private java.util.function.Consumer<Runnable> callServicesPublication = Runnable::run;
+        private java.util.function.LongSupplier joinNanoTime;
+        private java.time.InstantSource joinClock;
+        private java.util.function.BiConsumer<Duration, Runnable> joinDelayScheduler;
 
         public Construction callServicesPublication(java.util.function.Consumer<Runnable> value) {
             callServicesPublication = value;
+            return this;
+        }
+
+        public Construction joinClock(
+                java.util.function.LongSupplier nanoTime,
+                java.time.InstantSource clock,
+                java.util.function.BiConsumer<Duration, Runnable> delayScheduler) {
+            joinNanoTime = nanoTime;
+            joinClock = clock;
+            channelRequestNanoTime = nanoTime;
+            joinDelayScheduler = delayScheduler;
             return this;
         }
 
@@ -274,7 +288,10 @@ public final class ZLinkFrameworkRuntimeTestAccess {
                             targetAdmissionSealed,
                             stateMachines,
                             aggregateRelocationAuthorityStoreDecorator,
-                            targetNormalizerDecorator) ->
+                            targetNormalizerDecorator,
+                            joinNanoTime,
+                            joinClock,
+                            joinDelayScheduler) ->
                             systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess
                                     .userSpotRetireRuntimeWithStateMachines(
                                             spots,
@@ -292,8 +309,14 @@ public final class ZLinkFrameworkRuntimeTestAccess {
                                             targetAdmissionSealed,
                                             stateMachines,
                                             aggregateRelocationAuthorityStoreDecorator,
-                                            targetNormalizerDecorator),
-                    callServicesPublication);
+                                            targetNormalizerDecorator,
+                                            joinNanoTime,
+                                            joinClock,
+                                            joinDelayScheduler),
+                    callServicesPublication,
+                    joinNanoTime,
+                    joinClock,
+                    joinDelayScheduler);
         }
     }
 
