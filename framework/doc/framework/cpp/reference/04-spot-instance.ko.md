@@ -319,7 +319,7 @@ co_await entry_context_.destroy_actor(actor); // Entry Spot: Actor를 완전히 
 
 **`leave_actor`의 반환 시점.** 이 Spot의 handler나 내보낼 Actor 자신의 handler에서 부르면 요청을 받은 때에 성공으로 돌아오고, Actor는
 handler가 끝난 뒤에 Entry Spot으로 돌아간다. 그때까지 Actor는 이 Spot의 member로 남고, 돌려보내다 난 실패는 이 호출로 알 수
-없다. `per_actor` Spot에서 한 Actor의 handler가 다른 Actor를 내보내면 Actor가 돌아간 뒤에 결과가 온다
+없다. `per_actor` Spot에서 한 Actor의 handler가 다른 Actor를 내보내면 돌려보내는 일의 결과를 기다린다
 ([실행 계약 §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.ko.md#leave-actor-gate)).
 
 **`close`는 handler 안에서 기다리지 않는다.** Spot의 종료는 이미 시작한 handler와 timer callback이 끝나야 진행한다. 자기 Spot의

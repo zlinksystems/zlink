@@ -139,17 +139,17 @@ the Actor to the Entry Spot. In `SpotWide`, that work needs the gate the current
 waiting for the result and that work do not wait for each other, the runtime does one of the following, even when the
 application does not choose `Yield`.
 
-- **It releases the gate while the caller waits.** As with `Yield`, other turns can run first. The call completes after
-  the Actor has returned.
+- **It releases the gate while the caller waits.** As with `Yield`, other turns can run first. The call completes with
+  the result of returning the Actor.
 - **It postpones the work until the current processing ends.** The gate is not released. Success means that the request
   was accepted, and the Actor stays a member of this Spot until then. A failure while returning it later is not visible
   through this call.
 
-.NET, Java, and Node release the gate. .NET, however, postpones the work when an Actor removes itself while it handles
-a request from its bound session. C++ postpones it when the current turn is a turn of this Spot, of the Actor being
-removed, or of the Entry Spot. A call that does not need the gate of the current turn neither releases a gate nor
-postpones the work; it waits until the Actor has returned. An example is a handler of one Actor removing another Actor
-in `PerActor`.
+In `SpotWide`, .NET, Java, and Node release the gate. .NET, however, postpones the work when an Actor removes itself
+while it handles a request from its bound session. C++ postpones it when the current turn is a turn of this Spot, of
+the Actor being removed, or of the Entry Spot. When a handler of one Actor removes another Actor in `PerActor`, the
+gates of the two Actors are independent, so C++ does not postpone the work either and waits for the result of returning
+the Actor.
 
 **When a member Actor of a `SpotWide` User Spot calls `Yield`, only the
 shared Spot gate is returned — the Actor queue claim is held.**

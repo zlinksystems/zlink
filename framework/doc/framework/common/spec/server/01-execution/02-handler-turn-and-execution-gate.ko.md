@@ -133,13 +133,13 @@ gate의 다음 turn이 실행되어 Spot과 다른 Actor의 상태를 바꿀 수
 `SpotWide`에서는 이 일에 지금 handler가 쥔 gate가 필요하다. Handler가 결과를 기다려도 서로를 기다리지 않도록 runtime은 다음 둘 중
 하나로 처리하며, application이 `Yield`를 고르지 않아도 같다.
 
-- **기다리는 동안 gate를 돌려준다.** `Yield`와 같이 다른 turn이 먼저 실행될 수 있다. 호출은 Actor가 돌아간 뒤에 끝난다.
+- **기다리는 동안 gate를 돌려준다.** `Yield`와 같이 다른 turn이 먼저 실행될 수 있다. 호출은 돌려보내는 일의 결과가 나온 뒤에 끝난다.
 - **지금 하는 처리가 끝난 뒤로 미룬다.** Gate를 돌려주지 않는다. 성공은 요청을 받았다는 뜻이고, 그때까지 Actor는 이 Spot의
   member로 남는다. 나중에 돌려보내다 난 실패는 이 호출로 알 수 없다.
 
-.NET·Java·Node는 gate를 돌려준다. 다만 .NET은 Actor가 bound session의 요청을 처리하는 동안 자기 자신을 내보내면 미룬다. C++는 지금 turn이
-이 Spot, 내보낼 Actor, Entry Spot 가운데 하나의 turn이면 미룬다. 지금 turn의 gate가 필요하지 않은 호출은 gate를 돌려주거나 미루지
-않고 Actor가 돌아갈 때까지 기다린다. 예를 들어 `PerActor`에서 한 Actor의 handler가 다른 Actor를 내보내는 호출이다.
+`SpotWide`에서 .NET·Java·Node는 gate를 돌려준다. 다만 .NET은 Actor가 bound session의 요청을 처리하는 동안 자기 자신을 내보내면
+미룬다. C++는 지금 turn이 이 Spot, 내보낼 Actor, Entry Spot 가운데 하나의 turn이면 미룬다. `PerActor`에서 한 Actor의 handler가 다른
+Actor를 내보낼 때는 두 Actor의 gate가 독립이므로, C++도 미루지 않고 돌려보낸 결과를 기다린다.
 
 **`SpotWide` member Actor가 `Yield`하면 shared Spot gate만 반납하고 Actor queue claim은
 유지한다.**

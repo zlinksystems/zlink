@@ -339,7 +339,7 @@ it removes the Actor itself rather than releasing membership.
 **When `leave_actor` returns.** Called in a handler of this Spot or of the Actor being removed, it returns success once the
 request is accepted, and the Actor returns to the Entry Spot after the handler ends. Until then the Actor stays a member
 of this Spot, and a failure while returning it is not visible through this call. When a handler of one Actor removes
-another Actor in a `per_actor` Spot, the result comes after the Actor has returned
+another Actor in a `per_actor` Spot, it waits for the result of returning that Actor
 ([execution contract §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.en.md#leave-actor-gate)).
 
 **Do not wait for `close` inside a handler.** The Spot closes only after the handlers and timer callbacks that have already
