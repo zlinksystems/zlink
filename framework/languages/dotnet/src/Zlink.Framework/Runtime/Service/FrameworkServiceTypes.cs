@@ -1036,6 +1036,8 @@ internal struct MeshReceiveRecord
             _ => null,
         };
 
+    internal Func<RequestResult, uint, SubmitResult>? CaptureTerminalReplyRoute() => _terminalReply;
+
     public SubmitResult Reply(IReadOnlyList<Message> parts) =>
         _replyRoute switch
         {

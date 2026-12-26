@@ -132,8 +132,28 @@ class router_t : public routing_socket_base_t
                                                      ZLINK_SEND_NOT_FOUND);
         revoke_router_reply_targets_for_rid (peer_rid_);
         *delay_out_ = false;
-        return prepare_out_pipe_termination_by_routing_id (peer_rid_,
-                                                            target_out_);
+        const int rc =
+          prepare_out_pipe_termination_by_routing_id (peer_rid_, target_out_);
+        if (rc == 0)
+            return 0;
+        const int saved_errno = errno;
+        if (saved_errno == ENOENT && peer_rid_ && peer_rid_->size > 0
+            && target_out_) {
+            std::lock_guard<std::mutex> lock (_out_pipes_sync);
+            const blob_t rid (const_cast<unsigned char *> (peer_rid_->data),
+                              peer_rid_->size, reference_tag_t ());
+            const std::map<blob_t, pipe_t *>::const_iterator ended =
+              _ended_routes.find (rid);
+            if (ended != _ended_routes.end () && ended->second
+                && ended->second->is_peer_close_draining ()
+                && ended->second->retain_lifetime_ref ()) {
+                *target_out_ = ended->second;
+                errno = 0;
+                return 0;
+            }
+        }
+        errno = saved_errno;
+        return rc;
     }
     int get_peer_state (const void *routing_id_, size_t routing_id_size_) const ZLINK_FINAL;
 #ifdef ZLINK_BUILD_TESTS
@@ -176,6 +196,7 @@ class router_t : public routing_socket_base_t
         std::deque<msg_t> messages;
         part_helper_internal::recv_part_buffer_t staged_parts;
         std::vector<followup_t> followups;
+        std::vector<pipe_t *> terminate_draining_pipes;
         //  The part helper stages at most one record per socket, so one
         //  discard batch releases at most one staged record.
         socket_base_t *staged_hold_socket;

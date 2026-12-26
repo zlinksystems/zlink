@@ -156,10 +156,6 @@ export interface DeliverPlayerJoinedMsg {
 }
 export const DeliverPlayerJoinedMsg = zlink.samples.bingo.DeliverPlayerJoinedMsg as MessageClass<DeliverPlayerJoinedMsg>;
 
-export interface DestroyBingoActorMsg {
-}
-export const DestroyBingoActorMsg = zlink.samples.bingo.DestroyBingoActorMsg as MessageClass<DestroyBingoActorMsg>;
-
 export interface GetBingoObservationReq {
 }
 export const GetBingoObservationReq = zlink.samples.bingo.GetBingoObservationReq as MessageClass<GetBingoObservationReq>;

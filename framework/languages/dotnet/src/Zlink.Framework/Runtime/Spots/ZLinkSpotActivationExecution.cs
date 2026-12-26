@@ -1456,14 +1456,16 @@ internal abstract partial class ZLinkSpotActivation
     internal ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken) =>
         _serial.BeginCloseBoundaryAsync(cancellationToken);
 
-    internal async ValueTask InvokeExplicitClosingAsync(ZLinkSpotClosingDeadline deadline)
+    internal async ValueTask InvokeExplicitClosingAsync(
+        ZLinkSpotClosingDeadline deadline,
+        ZLinkSpotCloseReason reason = ZLinkSpotCloseReason.ExplicitClose
+    )
     {
         if (!TryBeginClosing())
             return;
         try
         {
-            await RunClosingAsync(ZLinkSpotCloseReason.ExplicitClose, deadline)
-                .ConfigureAwait(false);
+            await RunClosingAsync(reason, deadline).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -1471,22 +1473,23 @@ internal abstract partial class ZLinkSpotActivation
         }
     }
 
-    internal bool HasIdleRelocationParticipation
+    internal bool HasIdleRelocationParticipation =>
+        HasRelocationParticipation(includeBarrier: true);
+
+    internal bool HasIdleRelocationParticipationWithoutBarrier =>
+        HasRelocationParticipation(includeBarrier: false);
+
+    private bool HasRelocationParticipation(bool includeBarrier)
     {
-        get
-        {
-            if (
-                _serial.HasRelocationBarrier
-                || PerActorShellRelocationPlan is not null
-                || Volatile.Read(ref _messageFollow) is not null
-            )
-                return true;
-            return AwaitStateLane(
-                _lane.RunAsync(() =>
-                    _holdIngressForMessageFollow || _messageFollowPending.Count != 0
-                )
-            );
-        }
+        if (
+            (includeBarrier && _serial.HasRelocationBarrier)
+            || PerActorShellRelocationPlan is not null
+            || Volatile.Read(ref _messageFollow) is not null
+        )
+            return true;
+        return AwaitStateLane(
+            _lane.RunAsync(() => _holdIngressForMessageFollow || _messageFollowPending.Count != 0)
+        );
     }
 
     internal bool HasPendingApplicationWork => _serial.HasPendingApplicationWork;
@@ -1838,7 +1841,26 @@ internal abstract partial class ZLinkSpotActivation
             received.Dispose
         );
 
-        void RejectAdmission(ZLinkAcceptedWorkAdmission admission) =>
+        void RejectAdmission(ZLinkAcceptedWorkAdmission admission)
+        {
+            if (
+                received.InstanceIntent
+                && admission == ZLinkAcceptedWorkAdmission.Closing
+                && received.TryReplyTerminal(
+                    RequestResult.Conflict,
+                    (uint)Pb.FrameworkErrorCode.SpotMoving,
+                    out var submitResult
+                )
+            )
+            {
+                if (submitResult != SubmitResult.Ok)
+                    _runtime.ErrorSink.ReportRuntimeTaskException(
+                        "instance-spot-closing-reply",
+                        new ZlinkSubmitException((ZlinkSubmitException.ErrorCode)(int)submitResult)
+                    );
+                received.Dispose();
+                return;
+            }
             ZLinkSpotActivationDispatcher.RejectApplicationRouteForDrain(
                 received,
                 ChannelName,
@@ -1849,6 +1871,7 @@ internal abstract partial class ZLinkSpotActivation
                     ? null
                     : CommittedClose
             );
+        }
     }
 
     private async ValueTask DispatchQueuedApplicationRouteAsync(

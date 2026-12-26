@@ -427,7 +427,7 @@ export declare class ZLinkHttpClientModule {
 [inbound 설정 투영](01-foundation-configuration.ko.md#3-handler-decorator와-dispatch-option)을 제공한다.
 HWM과 Application job queue의 의미·기본값·범위는
 [Application job queue와 backpressure §2](../../../01-execution/04-application-job-queue-and-backpressure.ko.md#2-설정과-profile-경계)가 소유한다.
-Application listener의 `maxMessageSize` 기본값은 `16_777_216` bytes다.
+Application listener의 `maxMessageSize`를 지정하지 않으면 `0`과 같고 크기를 제한하지 않는다.
 
 NestJS builder도 Entry Spot 구현 type과 그 Entry Spot이 받는 Actor stable type(`actorType`)만 등록하며, `actorType`의 의미는 [기본 builder](01-foundation-configuration.ko.md)와 같다. Entry Spot의 `SpotId`는 Framework가
 `<prefix>-entry-<lowercase-canonical-uuid-v4>` 형식으로 발급하며 caller 지정 identity option은 없다.

@@ -11,7 +11,6 @@ const nest = require('../../packages/nestjs/dist');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const telemetry = require('./helpers/telemetry-log-capture');
 
 function deferred() {
@@ -33,7 +32,6 @@ for (const request of [false, true]) {
       const sourceRid = `source-${suffix}`;
       const targetRid = `target-${suffix}`;
       const locationStore = new ZLinkInMemoryProviderLocationStore();
-      const relocationStore = new MemoryRelocationStore();
       const moveEntered = deferred();
       const releaseMove = deferred();
       const commitEntered = deferred();
@@ -159,8 +157,7 @@ for (const request of [false, true]) {
       async function start(rid, peer) {
         const builder = nest
           .zlinkFramework()
-          .addLocationStore(locationStore)
-          .addRelocationStore(relocationStore);
+          .addLocationStore(locationStore);
         builder.configureDispatch().messageFlow('normal');
         builder
           .configureLocations()

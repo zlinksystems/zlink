@@ -6,7 +6,7 @@ plugins {
 }
 
 group = 'systems.zlink'
-version = '1.34.3'
+version = '1.34.4'
 description = 'zlink Java bindings — high-performance async messaging library'
 
 java {
@@ -141,7 +141,7 @@ def coreSoname = describedCoreLayout == null
 ['apiElements', 'runtimeElements'].each { configurationName ->
     configurations.named(configurationName) {
         attributes {
-            attribute(Attribute.of('systems.zlink.core.version', String), '1.34.3')
+            attribute(Attribute.of('systems.zlink.core.version', String), '1.34.4')
             attribute(Attribute.of('systems.zlink.core.soname', String), coreSoname)
             attribute(Attribute.of('systems.zlink.core.provenance-sha256', String),
                 approvedCorePackages[0]?.provenanceSha256 ?: 'unverified')
@@ -241,7 +241,7 @@ tasks.register('prepareZlinkNativeResources') {
             carryCore(coreLinkDir)
         } else if (corePackagePrefixes.isEmpty() || corePackagePrefixes.any { !it.isAbsolute() }) {
             throw new GradleException(
-                'ZLINK_CORE_PACKAGE_PREFIX must name an absolute Core 1.34.3 install prefix')
+                'ZLINK_CORE_PACKAGE_PREFIX must name an absolute Core 1.34.4 install prefix')
         } else {
             def publishingPackage = gradle.taskGraph.allTasks.any {
                 it.name.startsWith('publish')
@@ -259,8 +259,8 @@ tasks.register('prepareZlinkNativeResources') {
                         "Core package is incomplete or contains the removed service surface: ${prefix}")
                 }
                 def metadata = new groovy.json.JsonSlurper().parse(manifest)
-                if (metadata.version != '1.34.3') {
-                    throw new GradleException('Core package must report version 1.34.3')
+                if (metadata.version != '1.34.4') {
+                    throw new GradleException('Core package must report version 1.34.4')
                 }
                 def approved = approvedCorePackages.find { it.prefix == prefix.path }
                 if (approved == null && (publishingPackage || !approvedCorePackages.isEmpty())) {
@@ -268,7 +268,7 @@ tasks.register('prepareZlinkNativeResources') {
                         "ZLINK_CORE_PACKAGE_SUMMARY must identify the verified Core package: ${prefix}")
                 }
                 def carried = carryCore(libraries)
-                if (approved != null && (approved.version != '1.34.3'
+                if (approved != null && (approved.version != '1.34.4'
                     || approved.provenanceSha256 != sha256(manifest)
                     || approved.runtime.sha256 != sha256(carried[0])
                     || (soname && approved.runtime.soname != soname)
@@ -379,7 +379,7 @@ publishing {
                 name = 'zlink'
                 description = project.description
                 properties = [
-                    'zlink.core.version': '1.34.3',
+                    'zlink.core.version': '1.34.4',
                     'zlink.core.soname': coreSoname,
                     'zlink.core.abi-major': '0',
                     'zlink.core.provenance-sha256':

@@ -9,8 +9,6 @@ import {
   type ZLinkStoreScanRequest,
   type ZLinkStoreWriteRequest
 } from '../../contracts/Locations/Stores';
-import { ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES } from '../../contracts/Configuration/InternalDefaults';
-import type { ZLinkBlobReference } from '../../contracts/Locations/RelocationStore';
 
 // In Unicode mode the range matches only unpaired UTF-16 surrogates.
 const unpairedSurrogate = /[\uD800-\uDFFF]/u;
@@ -44,11 +42,6 @@ export function validateStoreScanLimit(limit: number): void {
       `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
     );
   }
-}
-
-export function validateBlobReference(reference: ZLinkBlobReference): string {
-  storeTextSize(reference.value, 1, ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES);
-  return reference.value;
 }
 
 export const MAX_TIME_MS = 9_223_372_036_854n;

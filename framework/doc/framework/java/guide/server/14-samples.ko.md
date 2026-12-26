@@ -201,7 +201,8 @@ saga 오케스트레이터·조율 상태·스케줄러·outbox 같은 별도 �
 점**이 핵심이다. 웹 구성에서 바깥 인프라로 직접 만들던 "진행 지점 저장 · 다음 단계 조율 ·
 멈춘 작업 재개"가 이벤트 스트림 하나로 접힌다. 중복 클릭은 멱등 키로, 이전 owner가 남아
 있는 순간은 기대 버전으로, 멈춘 주문은 명시적 재개 명령으로 처리한다. 조회 모델은 깨지면
-이벤트를 다시 재생해 만든다.
+이벤트를 다시 재생해 만든다. 이 샘플의 outbox는 없어진 것이 아니라 **앱의 이벤트 저장소가 그 일을 함께 한다.** Framework는
+앱의 DB 기록과 message 보내기를 한 묶음으로 처리하지 않는다.
 
 - 짝이 되는 장: [Spot](21-spot.ko.md), [12-operations](12-operations.ko.md)
 - 시나리오: [ShoppingMall](../../../common/sample/event/shoppingmall.ko.md) · payload JSON

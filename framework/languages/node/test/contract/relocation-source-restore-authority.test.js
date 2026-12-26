@@ -25,7 +25,6 @@ const {
 const {
   ZLinkSpotTimerRegistry
 } = require('../../packages/framework/dist/runtime/spots/spot-timer');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 
 const spotId = 'room';
@@ -61,7 +60,6 @@ async function relocate(t, kind, afterPreserve, afterRelocation) {
   const mesh = `restore-${randomUUID()}`;
   const key = encodeAuthorityKey(kind.objectKind, spotId);
   const provider = new ZLinkInMemoryProviderLocationStore();
-  const relocationStore = new MemoryRelocationStore();
   const handled = { source: [], target: [] };
   const ticks = { source: 0, target: 0, later: 0 };
   const apps = [];
@@ -83,8 +81,7 @@ async function relocate(t, kind, afterPreserve, afterRelocation) {
   async function start(rid) {
     const builder = nest
       .zlinkFramework()
-      .addLocationStore(provider)
-      .addRelocationStore(relocationStore);
+      .addLocationStore(provider);
     builder
       .configureLocations()
       .pollingIntervalMs(20)

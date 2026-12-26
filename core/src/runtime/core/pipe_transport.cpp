@@ -235,6 +235,48 @@ void zlink::pipe_t::acknowledge_peer_termination_unlocked (
     (void) send_pipe_term_ack (get_peer ());
 }
 
+void zlink::pipe_t::begin_peer_close_drain ()
+{
+    _peer_close_draining.store (true, std::memory_order_release);
+    pipe_t *peer = NULL;
+    {
+        scoped_lock_t lock (_out_sync);
+        if (_state != active)
+            return;
+        peer = retain_peer_snapshot_unlocked ();
+    }
+    if (peer) {
+        send_pipe_drain (peer);
+        peer->release_lifetime_ref ();
+    }
+}
+
+bool zlink::pipe_t::is_peer_close_draining () const
+{
+    return _peer_close_draining.load (std::memory_order_acquire);
+}
+
+void zlink::pipe_t::mark_peer_eof_terminated ()
+{
+    _peer_eof_terminated.store (true, std::memory_order_release);
+}
+
+bool zlink::pipe_t::peer_eof_terminated () const
+{
+    return _peer_eof_terminated.load (std::memory_order_acquire);
+}
+
+bool zlink::pipe_t::try_mark_route_retired ()
+{
+    return !_route_retired.exchange (true, std::memory_order_acq_rel);
+}
+
+void zlink::pipe_t::process_pipe_drain ()
+{
+    if (_state.load (std::memory_order_acquire) == active && _sink)
+        _sink->pipe_peer_draining (this);
+}
+
 void zlink::pipe_t::process_pipe_term ()
 {
     // The socket command owner is also the inbound reader. Resolve its

@@ -134,10 +134,9 @@ const topologyStates = {
 };
 async function runScenario(lease, scenario, index) {
   const store = new ToggleLocationStore();
-  const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
   const builder = nestjs.zlinkFramework()
     .addLocationStore(store)
-    .addRelocationStore(new MemoryRelocationStore());
+    ;
   // The vector's ttlMs and fencingMarginMs cannot start a host: Location runtime §5 needs a margin
   // of more than one second. Placement does not depend on either.
   builder.configureLocations()

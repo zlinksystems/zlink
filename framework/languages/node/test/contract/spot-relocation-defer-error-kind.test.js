@@ -5,8 +5,15 @@ const {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkException,
   ZLinkSpotRelocationCoordinationMode,
+  ZLinkSpotRelocationReadyOutcome,
   ZLinkUserSpotExecutionMode
 } = require('../../packages/framework/dist/contracts');
+const {
+  ZLinkBufferMessage
+} = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const {
+  encodeChannelPublishEnvelopeParts
+} = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const {
   ZLinkRuntimeTaskErrorSink,
   ZLinkRuntimeTaskRunner
@@ -25,6 +32,9 @@ const {
 const {
   ZLinkSpotSerialTurnExecutor
 } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
+const {
+  ZLinkSpotSubscriptionDispatch
+} = require('../../packages/framework/dist/runtime/spots/spot-subscription-dispatch');
 
 function isInvalidOperation(error) {
   return (
@@ -220,4 +230,241 @@ test('ApplicationSignaled defer() rejects invalid turn contexts and duplicates w
     call.defer();
     assert.throws(() => call.defer(), isInvalidOperation);
   });
+});
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function createSubscriptionFixture(spotId, onHandle, onCompletion) {
+  const completions = [];
+  const serial = new ZLinkSpotSerialTurnExecutor(true, spotId);
+  const spot = {
+    context: undefined,
+    async onRelocationReadyCompleted(completion) {
+      completions.push(completion.outcome);
+      await onCompletion?.(completion);
+    }
+  };
+  const activation = new ZLinkSpotActivation({
+    meshName: 'mesh-a',
+    spotId,
+    domain: {
+      kind: 'user',
+      executionMode: ZLinkUserSpotExecutionMode.SpotWide,
+      relocationCoordinationMode: ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
+    },
+    spotType: class TestSpot {},
+    spot,
+    serial,
+    timers: {
+      captureRelocation: async () => [],
+      abortRelocation: () => undefined,
+      commitRelocation: async () => undefined,
+      dispose: async () => undefined
+    },
+    actorHandlers: {},
+    handlers: {}
+  });
+  spot.context = createSpotContext(
+    baseContextOptions({
+      spotId,
+      serial,
+      getSpot: () => spot,
+      relocationReady: () => activation.relocationReadyCall(),
+      ensureOperationAllowed: () => activation.ensureContextOperationAllowed()
+    })
+  );
+  class TestSubscriptionHandler {
+    handle(target, event, context) {
+      return onHandle(target, event, context);
+    }
+  }
+  const dispatch = new ZLinkSpotSubscriptionDispatch({
+    nativeSpot: {
+      setSubscription() {},
+      unsetSubscription() {},
+      subscribe() {
+        return false;
+      }
+    },
+    createTopicMessage: () => ({ close() {} }),
+    serial,
+    getTarget: () => spot,
+    waitIdle: () => serial.whenIdle()
+  });
+  dispatch.configure([
+    {
+      kind: 'subscribe',
+      channelName: 'events',
+      topic: 'room.state',
+      handlerType: TestSubscriptionHandler
+    }
+  ]);
+  const dispatchPublish = (payload) => {
+    const parts = encodeChannelPublishEnvelopeParts(
+      'events',
+      'room.state',
+      'StateChanged',
+      payload,
+      undefined,
+      false
+    ).map((part) => ZLinkBufferMessage.from(part));
+    return dispatch.dispatchRecord('room.state', parts, 'node-b');
+  };
+  return { spot, serial, activation, completions, dispatchPublish };
+}
+
+for (const timing of ['sync', 'after-await']) {
+  test(`subscription handler relocationReady().defer() (${timing}) holds relocation barrier until completion`, async () => {
+    const beforeDefer = deferred();
+    const afterDefer = deferred();
+    const handlerDeferred = deferred();
+    const completionStarted = deferred();
+    const releaseCompletion = deferred();
+    const { spot, serial, activation, completions, dispatchPublish } = createSubscriptionFixture(
+      `user-sub-defer-${timing}`,
+      async (target) => {
+        if (timing === 'after-await') await beforeDefer.promise;
+        target.context.relocationReady().defer();
+        assert.throws(() => target.context.relocationReady(), isInvalidOperation);
+        assert.throws(() => target.context.outbound, isInvalidOperation);
+        handlerDeferred.resolve();
+        await afterDefer.promise;
+      },
+      async () => {
+        completionStarted.resolve();
+        await releaseCompletion.promise;
+      }
+    );
+
+    const pending = dispatchPublish({ step: timing });
+    pending.catch(() => {});
+    const pendingFailure = pending.then(
+      () => new Promise(() => {}),
+      (error) => {
+        throw error;
+      }
+    );
+    pendingFailure.catch(() => {});
+    try {
+      if (timing === 'after-await') {
+        assert.equal(activation.executionBarrier.isSealed, false);
+        beforeDefer.resolve();
+      }
+      await Promise.race([handlerDeferred.promise, pendingFailure]);
+
+      assert.equal(activation.executionBarrier.isSealed, true);
+      await assert.rejects(() => activation.captureRelocation(), /already sealed/);
+      assert.deepEqual(completions, []);
+
+      afterDefer.resolve();
+      await pending;
+      await completionStarted.promise;
+
+      assert.equal(activation.executionBarrier.isSealed, true);
+      await assert.rejects(() => activation.captureRelocation(), /already sealed/);
+      assert.deepEqual(completions, [ZLinkSpotRelocationReadyOutcome.Continued]);
+
+      releaseCompletion.resolve();
+      await serial.whenIdle();
+      assert.equal(activation.executionBarrier.isSealed, false);
+
+      const capture = await activation.captureRelocation();
+      assert.equal(activation.abortRelocation(capture), true);
+      assert.equal(activation.executionBarrier.isSealed, false);
+      assert.ok(spot.context);
+    } finally {
+      beforeDefer.resolve();
+      afterDefer.resolve();
+      releaseCompletion.resolve();
+      await Promise.allSettled([pending, serial.whenIdle()]);
+    }
+  });
+}
+
+test('subscription handler await continuation satisfies active waitForRelocationBoundary and blocks captureRelocation until turn ends', async () => {
+  const beforeDefer = deferred();
+  const afterDefer = deferred();
+  const handlerEntered = deferred();
+  let captured = false;
+  const { serial, activation, completions, dispatchPublish } = createSubscriptionFixture(
+    'user-sub-defer-waiter',
+    async (target) => {
+      handlerEntered.resolve();
+      await beforeDefer.promise;
+      target.context.relocationReady().defer();
+      assert.throws(() => target.context.relocationReady(), isInvalidOperation);
+      await afterDefer.promise;
+    }
+  );
+
+  const boundaryAbort = new AbortController();
+  const waiting = activation.waitForRelocationBoundary(boundaryAbort.signal);
+  waiting.catch(() => {});
+  const pending = dispatchPublish({ step: 'waiter' });
+  pending.catch(() => {});
+  const pendingFailure = pending.then(
+    () => new Promise(() => {}),
+    (error) => {
+      throw error;
+    }
+  );
+  pendingFailure.catch(() => {});
+  try {
+    await Promise.race([handlerEntered.promise, pendingFailure]);
+    beforeDefer.resolve();
+    assert.equal(await Promise.race([waiting, pendingFailure]), true);
+
+    const capturing = activation.captureRelocation().then((capture) => {
+      captured = true;
+      return capture;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(captured, false);
+
+    afterDefer.resolve();
+    await pending;
+    const capture = await capturing;
+    assert.equal(captured, true);
+    assert.equal(activation.abortRelocation(capture), true);
+    await activation.completeConsumedRelocationBoundary(ZLinkSpotRelocationReadyOutcome.Continued);
+    await serial.whenIdle();
+    assert.deepEqual(completions, [ZLinkSpotRelocationReadyOutcome.Continued]);
+  } finally {
+    boundaryAbort.abort();
+    beforeDefer.resolve();
+    afterDefer.resolve();
+    await Promise.allSettled([waiting, pending, serial.whenIdle()]);
+  }
+});
+
+test('relocationReady().defer() outside subscription handler turn rejects with InvalidOperation', async () => {
+  const detachedResult = deferred();
+  const { spot, serial, activation, completions, dispatchPublish } = createSubscriptionFixture(
+    'user-sub-defer-outside',
+    async (target) => {
+      setImmediate(() => {
+        try {
+          target.context.relocationReady().defer();
+          detachedResult.resolve(undefined);
+        } catch (error) {
+          detachedResult.resolve(error);
+        }
+      });
+    }
+  );
+
+  await dispatchPublish({ step: 'outside' });
+  await serial.whenIdle();
+
+  const detachedError = await detachedResult.promise;
+  assert.equal(isInvalidOperation(detachedError), true);
+  assert.throws(() => spot.context.relocationReady().defer(), isInvalidOperation);
+  assert.equal(activation.executionBarrier.isSealed, false);
+  assert.deepEqual(completions, []);
 });

@@ -113,6 +113,26 @@ function createLocationStoreOnlyFixture(t) {
         return { node: label, state: spot.state };
       }
     }
+    class InstanceRoom {
+      constructor(context) {
+        this.context = context;
+        this.state = '';
+      }
+    }
+    class InstanceRoomState {
+      async capture(spot) {
+        return Buffer.from(spot.state, 'utf8');
+      }
+      async restore(spot, payload) {
+        spot.state = Buffer.from(payload).toString('utf8');
+      }
+    }
+    class InstanceRoomWrite {
+      handle(spot, request) {
+        if (request.state !== '') spot.state = request.state;
+        return { node: label, state: spot.state };
+      }
+    }
     class RoomActorWrite {
       handle(_spot, actor, _context, request) {
         return actor.write(request);
@@ -136,12 +156,18 @@ function createLocationStoreOnlyFixture(t) {
       Room,
       RoomState,
       RoomWrite,
+      InstanceRoom,
+      InstanceRoomState,
+      InstanceRoomWrite,
       RoomActorWrite,
       LobbyWrite,
       LobbyJoin
     ];
     for (const type of providers) Injectable()(type);
     nest.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Write' })(RoomWrite);
+    nest.zlinkSpotPacketHandler({ spot: () => InstanceRoom, packetName: 'Write' })(
+      InstanceRoomWrite
+    );
     nest.zlinkSpotActorRequestHandler({
       spot: () => Room,
       actor: () => Player,
@@ -157,7 +183,16 @@ function createLocationStoreOnlyFixture(t) {
       actor: () => Player,
       packetName: 'Join'
     })(LobbyJoin);
-    return { providers, PlayerFactory, PlayerState, Entry, Room, RoomState };
+    return {
+      providers,
+      PlayerFactory,
+      PlayerState,
+      Entry,
+      Room,
+      RoomState,
+      InstanceRoom,
+      InstanceRoomState
+    };
   }
 
   async function start(label) {
@@ -180,7 +215,10 @@ function createLocationStoreOnlyFixture(t) {
       .addActorFactory('player', types.PlayerFactory, (factory) =>
         factory.preserveStateWith(types.PlayerState)
       )
-      .addSpotFactory('room', types.Room, (factory) => factory.preserveStateWith(types.RoomState));
+      .addSpotFactory('room', types.Room, (factory) => factory.preserveStateWith(types.RoomState))
+      .addInstanceSpotFactory('instance-room', types.InstanceRoom, (factory) =>
+        factory.preserveStateWith(types.InstanceRoomState)
+      );
     class App {}
     Module({ imports: [nest.ZLinkModule.forRoot(builder.build())], providers: types.providers })(
       App
@@ -254,6 +292,15 @@ function createLocationStoreOnlyFixture(t) {
         .requestToSpot(spotId, new Write(state))
         .timeout(10_000)
         .submit(),
+    askInstanceSpot: (label, spotId, state) =>
+      running
+        .get(label)
+        .app.get(nest.ZLINK_SPOT_OUTBOUND)
+        .requestToSpot(spotId, new Write(state))
+        .instanceSpot('instance-room')
+        .inMesh(mesh)
+        .timeout(10_000)
+        .submit(),
     askActor: (label, actorId, state) =>
       running
         .get(label)
@@ -264,7 +311,7 @@ function createLocationStoreOnlyFixture(t) {
   };
 }
 
-for (const moved of ['user-spot', 'actor']) {
+for (const moved of ['user-spot', 'instance-spot', 'actor']) {
   test(
     `host relocation moves a ${moved} with its state when only a Location Store is registered`,
     { timeout },
@@ -281,6 +328,11 @@ for (const moved of ['user-spot', 'actor']) {
           node: 'source',
           state: initialState
         });
+      } else if (moved === 'instance-spot') {
+        assert.deepEqual(await fixture.askInstanceSpot('source', objectId, initialState), {
+          node: 'source',
+          state: initialState
+        });
       } else {
         await source.app
           .get(nest.ZLINK_SPOT_MANAGER)
@@ -294,7 +346,7 @@ for (const moved of ['user-spot', 'actor']) {
       }
       const before = await fixture.placement('source');
       assert.equal(before.activeActorCount, moved === 'actor' ? 1 : 0);
-      assert.equal(before.activeSpotCount, moved === 'user-spot' ? 1 : 0);
+      assert.equal(before.activeSpotCount, moved === 'actor' ? 0 : 1);
 
       await fixture.start('target');
       await fixture.awaitPeers('source', 1);
@@ -308,6 +360,8 @@ for (const moved of ['user-spot', 'actor']) {
       if (moved === 'actor') {
         assert.deepEqual(await fixture.askActor('target', objectId, ''), expected);
         assert.deepEqual(await fixture.askActor('source', objectId, ''), expected);
+      } else if (moved === 'instance-spot') {
+        assert.deepEqual(await fixture.askInstanceSpot('target', objectId, ''), expected);
       } else {
         assert.deepEqual(await fixture.askSpot('target', objectId, ''), expected);
       }

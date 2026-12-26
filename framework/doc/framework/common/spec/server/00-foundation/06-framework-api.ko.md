@@ -306,7 +306,8 @@ Framework의 `MaxMessageSize = 0`은 Framework가 transport 기본값보다 작�
 뜻이다. 양수는 같은 byte 상한으로 적용하고 음수 값은 설정 오류다. Binding option 표현과 변환은
 언어별 구현이 소유하며 application public API에 노출하지 않는다.
 
-ClientServer application listener의 `MaxMessageSize` 기본값은 `16,777,216` bytes(16 MiB)다.
+ClientServer의 server와 client는 기본값에서 받는 message의 크기를 제한하지 않는다. 설정하지 않은
+`MaxMessageSize`는 `0`과 같다.
 `MaxMessageSize`는 Core memory budget과 Application job queue capacity에서 독립된 단일 message
 상한이다. `0`은 Framework가 별도 상한을 두지 않는다는 뜻이며 다른 HWM 또는 queue 설정과 결합 검증하지 않는다.
 이 값은 그 listener가 받는 message에 적용한다. 보내는 client에 더 작은 값을 설정해도 보내는 message는 막지 않는다.

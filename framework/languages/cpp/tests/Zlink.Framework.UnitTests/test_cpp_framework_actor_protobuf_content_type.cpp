@@ -9,7 +9,10 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/spots/spot_route_internal_dispatcher.hpp"
+#include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/wrappers.pb.h>
@@ -136,6 +139,7 @@ struct evidence_service_t
 
 struct lobby_counts_t
 {
+    std::atomic<int> factory_created = 0;
     std::atomic<int> created = 0;
     std::atomic<int> joined = 0;
 };
@@ -207,18 +211,22 @@ class member_t final : public fw::actor_t
 class member_factory_t final : public fw::actor_factory_t<member_t>
 {
   public:
-    explicit member_factory_t (std::shared_ptr<evidence_t> evidence) :
-        _evidence (std::move (evidence))
+    member_factory_t (std::shared_ptr<evidence_t> evidence,
+                      std::shared_ptr<lobby_counts_t> counts) :
+        _evidence (std::move (evidence)), _counts (std::move (counts))
     {
     }
     fw::task_t<std::shared_ptr<member_t>> create (fw::actor_context_t context,
                                                   std::stop_token) override
     {
+        if (_counts)
+            _counts->factory_created.fetch_add (1, std::memory_order_acq_rel);
         co_return std::make_shared<member_t> (std::move (context), _evidence);
     }
 
   private:
     std::shared_ptr<evidence_t> _evidence;
+    std::shared_ptr<lobby_counts_t> _counts;
 };
 
 class lobby_t final : public fw::entry_spot_t<member_t>
@@ -625,6 +633,50 @@ class ActorProtobufContentType : public testing::Test
         return sent == no_error ? evidence->next () : sent;
     }
 
+    std::optional<fw::result_t<zlink::message_t>>
+    dispatch_spot_route_hop0 (const std::string &id,
+                              std::uint64_t generation,
+                              std::string_view packet_name,
+                              const std::string &serialized_body,
+                              const zlink::routing_id_t &source_node_rid,
+                              bool send_kind)
+    {
+        const auto registration =
+          fw::detail::mesh_node_runtime_t::registrations (caller.app.advanced ().zlink ()).front ();
+        auto &serializers = caller_services.get_required<fw::serializer_registry_t> ();
+        auto &gateway = caller_services.get_required<fw::detail::actor_gateway_runtime_t> ();
+        fw::detail::spot_route_internal_dispatcher_t dispatcher (
+          fw::detail::spot_node_runtime_t (registration->spot_state), gateway, fw::route_client_t{},
+          serializers);
+        fw::detail::spot_actor_packet_route_request_t request{
+          .actor_node_rid = first_rid,
+          .actor_type = std::string (member_type),
+          .actor_id = id,
+          .actor_generation = generation,
+          .packet_name_value = std::string (packet_name),
+          .content_type = protobuf_content,
+          .message_follow_hop_count = 0,
+          .payload = std::vector<std::uint8_t> (serialized_body.begin (), serialized_body.end ())};
+        if (send_kind)
+            request.metadata.emplace ("__zlink.actorRelayKind", "send");
+        fw::runtime::messaging::envelope_header_t header;
+        header.kind = fw::runtime::messaging::message_kind_t::request;
+        header.channel_name = "spot";
+        header.message_name = fw::detail::spot_actor_packet_route_request_t::packet_name;
+        auto parts =
+          fw::runtime::messaging::envelope_codec_t{}.encode_parts (header, request, serializers);
+        auto completion = std::make_shared<fw::task_completion_source_t<zlink::message_t>> ();
+        auto task = completion->task ();
+        if (!dispatcher.dispatch_request_async (
+              fw::detail::route_received_packet_t{source_node_rid, 1, std::move (parts)}, header,
+              caller_services, [completion] (fw::result_t<zlink::message_t> value) mutable {
+                  completion->complete (std::move (value));
+              })) {
+            return std::nullopt;
+        }
+        return task.result_for (wait_budget);
+    }
+
     std::shared_ptr<evidence_t> evidence = std::make_shared<evidence_t> ();
     std::shared_ptr<evidence_t> arriving_joins = std::make_shared<evidence_t> ();
     std::shared_ptr<evidence_t> caller_rejections = std::make_shared<evidence_t> ();
@@ -655,10 +707,10 @@ class ActorProtobufContentType : public testing::Test
           .set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))
           .listen ("tcp://127.0.0.1:0")
-          .add_entry_spot<lobby_t> ([evidence = evidence, lobby_counts = std::move (lobby_counts)] (
-                                      fw::entry_spot_context_t context) {
-              return std::make_shared<lobby_t> (std::move (context), evidence, lobby_counts);
-          })
+          .add_entry_spot<lobby_t> (
+            [evidence = evidence, lobby_counts] (fw::entry_spot_context_t context) {
+                return std::make_shared<lobby_t> (std::move (context), evidence, lobby_counts);
+            })
           .add_spot_factory<room_t> (
             spot_type,
             [evidence = evidence] (fw::spot_context_t context) {
@@ -666,7 +718,7 @@ class ActorProtobufContentType : public testing::Test
             },
             [] (auto &factory) { factory.disable_relocation (); })
           .add_actor_factory<member_t, member_factory_t> (
-            member_type, std::make_shared<member_factory_t> (evidence),
+            member_type, std::make_shared<member_factory_t> (evidence, lobby_counts),
             [] (auto &factory) { factory.recreate_on_relocation (); });
         return options;
     }
@@ -989,8 +1041,83 @@ TEST_F (ActorProtobufContentType, MessageFollowForUnhostedActorDoesNotCreateEntr
     EXPECT_EQ (id + ", " + std::string (note_t::descriptor ()->name ()),
                caller_rejections->next ());
     EXPECT_EQ (1, caller_rejection_count->load (std::memory_order_acquire));
+    EXPECT_EQ (0, caller_lobby->factory_created.load ());
     EXPECT_EQ (0, caller_lobby->created.load ());
     EXPECT_EQ (0, caller_lobby->joined.load ());
+}
+
+TEST_F (ActorProtobufContentType, SpotRouteHop0RequestForUnhostedActorDoesNotCreateEntryActor)
+{
+    const std::string id = "unhosted-hop0-request-member";
+    std::string body;
+    ASSERT_TRUE (wrapped<text_t> (filled).SerializeToString (&body));
+    const auto result =
+      dispatch_spot_route_hop0 (id, 1, text_t::descriptor ()->name (), body,
+                                zlink::routing_id_t::from (std::uint32_t{0}), false);
+    ASSERT_TRUE (result.has_value ());
+    ASSERT_FALSE (result.value ());
+    ASSERT_TRUE (result.value ().error ());
+    EXPECT_EQ (fw::framework_error_kind_t::not_found, result.value ().error ()->kind ());
+    EXPECT_EQ (0, caller_rejection_count->load (std::memory_order_acquire));
+    EXPECT_EQ (0, caller_lobby->factory_created.load ());
+    EXPECT_EQ (0, caller_lobby->created.load ());
+    EXPECT_EQ (0, caller_lobby->joined.load ());
+}
+
+TEST_F (ActorProtobufContentType, SpotRouteHop0SendForUnhostedActorDoesNotCreateEntryActor)
+{
+    const std::string id = "unhosted-hop0-send-member";
+    std::string body;
+    ASSERT_TRUE (wrapped<note_t> (filled).SerializeToString (&body));
+    const auto result = dispatch_spot_route_hop0 (id, 1, note_t::descriptor ()->name (), body,
+                                                  zlink::routing_id_t::from (second_rid), true);
+    ASSERT_TRUE (result.has_value ());
+    ASSERT_FALSE (result.value ());
+    ASSERT_TRUE (result.value ().error ());
+    EXPECT_EQ (fw::framework_error_kind_t::not_found, result.value ().error ()->kind ());
+    EXPECT_EQ (id + ", " + std::string (note_t::descriptor ()->name ()),
+               caller_rejections->next ());
+    EXPECT_EQ (1, caller_rejection_count->load (std::memory_order_acquire));
+    EXPECT_EQ (0, caller_lobby->factory_created.load ());
+    EXPECT_EQ (0, caller_lobby->created.load ());
+    EXPECT_EQ (0, caller_lobby->joined.load ());
+}
+
+TEST_F (ActorProtobufContentType, SpotRouteHop0ForHostedActorDispatchesNormally)
+{
+    const std::string id = "hosted-hop0-member";
+    ASSERT_TRUE (place_on (caller_services, owner_services));
+    const auto actor = create_actor (caller_services, id, wrapped<text_t> (filled));
+    ASSERT_TRUE (actor);
+    ASSERT_EQ (first_rid, actor->node_rid ().value ());
+
+    std::string request_body;
+    ASSERT_TRUE (wrapped<text_t> (filled).SerializeToString (&request_body));
+    const auto reply =
+      dispatch_spot_route_hop0 (id, actor->object_generation (), text_t::descriptor ()->name (),
+                                request_body, zlink::routing_id_t::from (second_rid), false);
+    ASSERT_TRUE (reply.has_value ());
+    ASSERT_TRUE (reply.value ());
+    EXPECT_EQ (described (filled), evidence->next ());
+    auto &serializers = caller_services.get_required<fw::serializer_registry_t> ();
+    const auto decoded =
+      serializers.get<fw::detail::spot_actor_packet_route_reply_t> ().deserialize (
+        fw::detail::encoded_payload_from_raw (reply.value ().value ()));
+    ASSERT_TRUE (decoded.has_reply);
+    text_t echoed;
+    ASSERT_TRUE (
+      echoed.ParseFromArray (decoded.payload.data (), static_cast<int> (decoded.payload.size ())));
+    EXPECT_EQ (filled, echoed.value ());
+
+    std::string send_body;
+    ASSERT_TRUE (wrapped<note_t> (filled).SerializeToString (&send_body));
+    const auto sent =
+      dispatch_spot_route_hop0 (id, actor->object_generation (), note_t::descriptor ()->name (),
+                                send_body, zlink::routing_id_t::from (second_rid), true);
+    ASSERT_TRUE (sent.has_value ());
+    ASSERT_TRUE (sent.value ());
+    EXPECT_EQ (described (filled), evidence->next ());
+    EXPECT_EQ (0, caller_rejection_count->load (std::memory_order_acquire));
 }
 } // namespace
 } // namespace zlink::framework::test::actor_maintenance_join

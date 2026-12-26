@@ -3,8 +3,11 @@
 #include "utils/precompiled.hpp"
 #include "utils/macros.hpp"
 #include "core/session_base.hpp"
+#include "core/io_thread.hpp"
 #include "core/transport_pair_policy.hpp"
+#include "engine/asio/asio_poller.hpp"
 #include "engine/i_engine.hpp"
+#include <boost/asio/post.hpp>
 #include "utils/err.hpp"
 #include "utils/env.hpp"
 #include "core/pipe.hpp"
@@ -136,7 +139,10 @@ zlink::session_base_t::session_base_t (class io_thread_t *io_thread_,
     _transport_pair_owner_progress_held (false),
     _io_thread (io_thread_),
     _has_linger_timer (false),
+    _has_completion_eof_drain_timer (false),
+    _completion_eof_drain_expired (false),
     _term_linger (0),
+    _waiting_for_app_drain (false),
     _addr (addr_)
 {
 }
@@ -434,6 +440,12 @@ zlink::session_base_t::~session_base_t ()
         cancel_timer (linger_timer_id);
         _has_linger_timer = false;
     }
+    if (_has_completion_eof_drain_timer) {
+        cancel_timer (completion_eof_drain_timer_id);
+        _has_completion_eof_drain_timer = false;
+    }
+    cancel_deferred_reconnect_wait ();
+    _application_connection.reset ();
 
     //  Close the engine.
     if (_engine)
@@ -520,10 +532,15 @@ void zlink::session_base_t::finish_termination (bool force_, bool pipe_drained_)
         cancel_timer (linger_timer_id);
         _has_linger_timer = false;
     }
+    if (_has_completion_eof_drain_timer) {
+        cancel_timer (completion_eof_drain_timer_id);
+        _has_completion_eof_drain_timer = false;
+    }
     if (_pending && _terminating_pipes.empty ()) {
         _pending = false;
         own_t::process_term (0);
-    } else if (!_pending && _terminating_pipes.empty () && !is_terminating ()) {
+    } else if (!_pending && _terminating_pipes.empty () && !is_terminating ()
+               && !_waiting_for_app_drain) {
         if (is_active_transport_pair () && options.transport_pair_state->can_reconnect ())
             start_transport_pair_reconnect (false);
         else
@@ -567,6 +584,20 @@ void zlink::session_base_t::hiccuped (pipe_t *)
     zlink_assert (false);
 }
 
+void zlink::session_base_t::pipe_peer_draining (pipe_t *pipe_)
+{
+    if (pipe_ != _pipe || _pending || is_terminating () || !_engine
+        || (_socket && _socket->close_requested ()))
+        return;
+    if (_has_completion_eof_drain_timer)
+        return;
+    if (_transport_lane != transport_lane_application
+        || options.transport_lane_count != 2u)
+        return;
+    add_timer (1000, completion_eof_drain_timer_id);
+    _has_completion_eof_drain_timer = true;
+}
+
 void zlink::session_base_t::pipe_peer_terminated (pipe_t *pipe_, bool drain_complete_)
 {
     if (drain_complete_ && pipe_ == _pipe && !_pending)
@@ -599,6 +630,7 @@ void zlink::session_base_t::process_attach (i_engine *engine_)
 
 void zlink::session_base_t::engine_ready ()
 {
+    _completion_eof_drain_expired = false;
     //  Create the pipe if it does not exist yet.
     if (!_pipe && !is_terminating ()) {
         object_t *parents[2] = {this, _socket};
@@ -786,6 +818,10 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
     release_transport_pair_owner_progress_if_held ();
     _pending_peer_initial_weight_valid = false;
     _pending_local_advertised_peer_weight_valid = false;
+    if (_has_completion_eof_drain_timer) {
+        cancel_timer (completion_eof_drain_timer_id);
+        _has_completion_eof_drain_timer = false;
+    }
     //  Engine is dead. Let's forget about it.
     _engine = NULL;
     if (!_pipe)
@@ -812,17 +848,40 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
         }
     }
 
-    zlink_assert (reason_ == i_engine::connection_error || reason_ == i_engine::timeout_error
+    zlink_assert (reason_ == i_engine::connection_error
+                  || reason_ == i_engine::peer_eof
+                  || reason_ == i_engine::timeout_error
                   || reason_ == i_engine::protocol_error);
+
+    const bool clean_completion_eof =
+      handshaked_ && reason_ == i_engine::peer_eof
+      && options.transport_lane_count == 2u
+      && _transport_lane == transport_lane_completion
+      && !_pending && !is_terminating ()
+      && _socket && !_socket->close_requested ();
+    if (clean_completion_eof) {
+        if (_pipe)
+            _pipe->mark_peer_eof_terminated ();
+        if (_socket_pipe)
+            _socket_pipe->mark_peer_eof_terminated ();
+    }
 
     // Every failed attempt of a live intent is retried, a protocol error
     // included: lanes of two attempts can meet in one set, and the peer ends
     // that set as a READY protocol error.
     if (is_active_transport_pair () && options.transport_pair_state->can_reconnect ()) {
-        start_transport_pair_reconnect (true);
+        if (clean_completion_eof)
+            defer_completion_reconnect_until_application_ends ();
+        else {
+            _application_connection.reset ();
+            start_transport_pair_reconnect (true);
+        }
     } else {
+        _application_connection.reset ();
         switch (reason_) {
         case i_engine::timeout_error:
+            [[fallthrough]];
+        case i_engine::peer_eof:
             [[fallthrough]];
         case i_engine::connection_error:
             if (_active) {
@@ -851,14 +910,20 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
 zlink::connection_close_t zlink::session_base_t::take_connection_close ()
 {
     connection_close_t how;
-    how.linger = remaining_linger ();
+    const bool skip_linger = _completion_eof_drain_expired;
+    _completion_eof_drain_expired = false;
+    how.linger = skip_linger ? 0 : remaining_linger ();
     how.completion = std::move (_completion_connection);
     //  Without the close of the socket this connection ended for a reason of
     //  its own, which the peer must learn at once.
     if (_transport_lane == transport_lane_application && _socket->close_requested ())
-        how.after_completion = std::move (_lane_set_end);
+        how.after_completion = _lane_set_end;
     _completion_connection.reset ();
-    _lane_set_end.reset ();
+    // Keep _lane_set_end on a non-closing Completion session so engine_error()
+    // can wait for the Application drain before starting a dialer reconnect.
+    if (!(_transport_lane == transport_lane_completion && !_pending
+          && !is_terminating () && _socket && !_socket->close_requested ()))
+        _lane_set_end.reset ();
     return how;
 }
 
@@ -871,6 +936,8 @@ void zlink::session_base_t::join_lane_set ()
                       : _socket->accepted_lane_set_end (_socket_pipe);
     if (_lane_set_end && _transport_lane == transport_lane_completion)
         _completion_connection = lane_set_end_t::open_completion (_lane_set_end);
+    else if (_lane_set_end && _transport_lane == transport_lane_application)
+        _application_connection = lane_set_end_t::open_application (_lane_set_end);
 }
 
 int zlink::session_base_t::remaining_linger () const
@@ -885,8 +952,12 @@ void zlink::session_base_t::process_term (int linger_)
     _term_linger = linger_;
     _linger_end = std::chrono::steady_clock::now () + std::chrono::milliseconds (linger_);
     release_transport_pair_owner_progress_if_held ();
-
-    // A missing pipe permits immediate termination only after output drains.
+    if (_has_completion_eof_drain_timer) {
+        cancel_timer (completion_eof_drain_timer_id);
+        _has_completion_eof_drain_timer = false;
+    }
+    cancel_deferred_reconnect_wait ();
+    _application_connection.reset ();
     if (!_pipe && _terminating_pipes.empty () && (!_engine || !_engine->has_pending_output ())) {
         _pending = true;
         finish_termination ();
@@ -927,6 +998,41 @@ void zlink::session_base_t::process_term (int linger_)
 
 void zlink::session_base_t::timer_event (int id_)
 {
+    if (id_ == completion_eof_drain_timer_id) {
+        _has_completion_eof_drain_timer = false;
+        if (_engine && _engine->has_pending_output ()) {
+            // Stop receiving at the 1s bound; pending outbound data continues
+            // under the socket's own linger rule.
+            if (_socket->linger () == 0) {
+                _completion_eof_drain_expired = true;
+                _engine->terminate ();
+                _engine = NULL;
+            } else {
+                _engine->stop_input ();
+            }
+            if (_pipe)
+                _pipe->terminate (false);
+            _application_connection.reset ();
+            return;
+        }
+        _completion_eof_drain_expired = true;
+        if (_engine) {
+            _engine->terminate ();
+            _engine = NULL;
+        }
+        if (!is_terminating () && !_pending) {
+            if (is_active_transport_pair ()
+                && options.transport_pair_state->can_reconnect ())
+                start_transport_pair_reconnect (false);
+            else
+                terminate ();
+        } else if (_pipe) {
+            _pipe->terminate (false);
+        }
+        _application_connection.reset ();
+        return;
+    }
+
     //  Linger period expired. We can proceed with termination even though
     //  there are still pending messages to be sent.
     zlink_assert (id_ == linger_timer_id);
@@ -988,6 +1094,60 @@ bool zlink::session_base_t::is_active_transport_pair () const
            && options.transport_pair_state.get () != NULL;
 }
 
+void zlink::session_base_t::defer_completion_reconnect_until_application_ends ()
+{
+    transport_pair_owner_progress_scope_t progress (_socket);
+    if (options.type == ZLINK_CORE_SOCKET_ROUTER)
+        *progress.held_state () =
+          _socket->acquire_transport_pair_owner_progress () == 0;
+    if (_pipe) {
+        pipe_t *const old_pipe = _pipe;
+        old_pipe->terminate (false);
+        _terminating_pipes.insert (old_pipe);
+        release_socket_pipe ();
+        _pipe = NULL;
+    }
+    if (!_lane_set_end || !_io_thread) {
+        start_transport_pair_reconnect (true);
+        return;
+    }
+    _waiting_for_app_drain = true;
+    if (!_deferred_reconnect_guard)
+        _deferred_reconnect_guard = std::make_shared<int> (0);
+    const std::weak_ptr<int> guard = _deferred_reconnect_guard;
+    boost::asio::io_context &io_context =
+      static_cast<asio_poller_t *> (_io_thread->get_poller ())->get_io_context ();
+    const bool waiting = _lane_set_end->wait_for_application (
+      [this, guard, &io_context] () {
+          boost::asio::post (io_context, [this, guard] () {
+              if (!guard.expired ())
+                  resume_deferred_reconnect ();
+          });
+      });
+    if (!waiting)
+        resume_deferred_reconnect ();
+}
+
+void zlink::session_base_t::resume_deferred_reconnect ()
+{
+    if (!_waiting_for_app_drain)
+        return;
+    _waiting_for_app_drain = false;
+    _deferred_reconnect_guard.reset ();
+    if (_pending || is_terminating () || !is_active_transport_pair ()
+        || !options.transport_pair_state->can_reconnect ())
+        return;
+    start_transport_pair_reconnect (true);
+}
+
+void zlink::session_base_t::cancel_deferred_reconnect_wait ()
+{
+    _waiting_for_app_drain = false;
+    _deferred_reconnect_guard.reset ();
+    if (_lane_set_end)
+        _lane_set_end->stop_waiting_application ();
+}
+
 void zlink::session_base_t::start_transport_pair_reconnect (bool force_)
 {
     if (!is_active_transport_pair ()
@@ -1001,6 +1161,11 @@ void zlink::session_base_t::start_transport_pair_reconnect (bool force_)
         cancel_timer (linger_timer_id);
         _has_linger_timer = false;
     }
+    if (_has_completion_eof_drain_timer) {
+        cancel_timer (completion_eof_drain_timer_id);
+        _has_completion_eof_drain_timer = false;
+    }
+    _completion_eof_drain_expired = false;
     // A new generation starts only after the whole lane set was ready, or for
     // the first retry. The backoff restarts with it.
     const uint64_t generation = options.transport_pair_state->begin_reset ();

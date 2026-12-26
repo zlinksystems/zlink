@@ -19,7 +19,7 @@ import type { AutoHwmProfileValue } from '@zlink-systems/zlink';
 import type { ZLinkMessageSerializer } from '../Codecs';
 import type { ZLinkMessageTypeSelector } from '../Codecs';
 import type { ZLinkApplicationJobQueueProfile, ZLinkDispatchOptions } from '../Dispatch';
-import type { ZLinkLocationStore, ZLinkRelocationStore } from '../Locations';
+import type { ZLinkLocationStore } from '../Locations';
 import type { ZLinkNetworkOptions } from './Builders';
 import type { ZLinkLocationOptionValues } from '../RouteMesh';
 import { ZLinkSpotRelocationCoordinationMode, ZLinkUserSpotExecutionMode } from './ObjectRoles';
@@ -94,7 +94,6 @@ export interface ZLinkApplicationJobQueueOptions {
 export interface ZLinkLocationRegistration {
   readonly useInMemoryStores: boolean;
   readonly storeInstance?: ZLinkLocationStore;
-  readonly relocationStoreInstance?: ZLinkRelocationStore;
   readonly options: Partial<ZLinkLocationOptionValues>;
 }
 
@@ -160,7 +159,6 @@ export interface ZLinkFrameworkRegistrationOptions {
   readonly locations?: {
     readonly useInMemoryStores?: boolean;
     readonly storeInstance?: ZLinkLocationStore;
-    readonly relocationStoreInstance?: ZLinkRelocationStore;
     readonly options?: Partial<ZLinkLocationOptionValues>;
   };
 }

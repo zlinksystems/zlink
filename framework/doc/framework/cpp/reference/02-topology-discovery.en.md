@@ -36,7 +36,7 @@ auto play = options.add_route_mesh("play")
 | `.set_activation_concurrency(int32_t)` | 128 (positive) | The concurrent-execution cap for activation admission |
 | `.set_default_request_timeout(milliseconds)` | This MeshNode's default request timeout | The value `request_to_node`/`request_to_channel` (messaging-execution category) uses when `.timeout(...)` is omitted |
 | `.set_instance_spot_idle_timeout(milliseconds)` | `0` (never reclaims) | The Instance Spot idle reclaim time |
-| `.configure_router_socket()` | `mesh_node_socket_config_t` default | This MeshNode's ROUTER socket HWM/buffer/timeout (`max_message_size`, `send_high_water_mark`, etc.) |
+| `.configure_router_socket()` | `mesh_node_socket_config_t` default | This MeshNode's ROUTER socket receive timeout (`receive_timeout`) |
 | `.channel(channel_name)` | — | Enters this MeshNode's RouteMesh Channel role registration. See the RouteMesh Channel registration entry |
 | `.peer_connections()` | — | See the Manual peer connections entry |
 | `.add_route_send_handler<THandler, TMessage>(packet_name = {})` | The packet name is determined from the message type | Registers a Node-direct one-way handler. The target `send_to_node` (messaging-execution category) calls |

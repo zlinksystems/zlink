@@ -14,7 +14,6 @@ const nest = require('../../packages/nestjs/dist');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -84,7 +83,6 @@ test(
     const spotId = `room-${nonce}`;
     const actorId = `actor-${nonce}`;
     const backing = new ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     const actorKey = `authority\0actor\0${actorId}`;
     const apps = [];
     const events = [];
@@ -208,8 +206,7 @@ test(
 
       const builder = nest
         .zlinkFramework()
-        .addLocationStore(provider)
-        .addRelocationStore(relocationStore);
+        .addLocationStore(provider);
       builder
         .configureLocations()
         .pollingIntervalMs(20)

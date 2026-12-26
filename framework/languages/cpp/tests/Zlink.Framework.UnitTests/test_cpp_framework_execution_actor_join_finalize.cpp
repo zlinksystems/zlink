@@ -126,6 +126,28 @@ class actor_cutover_authority_t final
     std::string last_expected_store_version;
 };
 
+// Reports each internal submission after it has run.
+class observed_executor_t final : public zlink::framework::runtime::offload_executor_t
+{
+  public:
+    explicit observed_executor_t (std::function<void ()> finished) :
+        offload_executor_t (1, "zlink-spot-deadline"), _finished (std::move (finished))
+    {
+    }
+
+    bool try_submit_internal (std::function<void ()> work) override
+    {
+        return offload_executor_t::try_submit_internal (
+          [work = std::move (work), finished = _finished] {
+              work ();
+              finished ();
+          });
+    }
+
+  private:
+    std::function<void ()> _finished;
+};
+
 bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failure,
                                                            bool completion_failure,
                                                            bool preparation_failure,
@@ -1180,26 +1202,46 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
 
     // An active OnJoined callback keeps the committed Join behind the
     // completion barrier until the application resolves it.
+    struct active_join_t
+    {
+        explicit active_join_t (int attempt) :
+            transfer_id ("transfer-c4-active-" + std::to_string (attempt)),
+            actor_id ("actor-c4-active-" + std::to_string (attempt)),
+            actor (actor_ref_access_t::make (
+              node_rid_t::from_string ("source-node"), "player", actor_id, 7))
+        {
+        }
+
+        const std::string transfer_id;
+        const std::string actor_id;
+        const actor_ref_t actor;
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool entered = false;
+        bool deadline_handled = false;
+        std::optional<result_t<actor_join_reply_t>> result;
+    };
+    constexpr auto active_join_wait_budget = std::chrono::seconds (60);
     auto active_lifecycle = std::make_shared<task_completion_source_t<void>> ();
-    std::atomic_bool active_lifecycle_entered{false};
-    std::atomic_int active_lifecycle_completion_calls{0};
-    std::mutex active_lifecycle_mutex;
-    std::condition_variable active_lifecycle_changed;
-    std::optional<result_t<actor_join_reply_t>> active_lifecycle_result;
-    bool active_lifecycle_finalize_started = false;
+    auto active_lifecycle_completion_calls = std::make_shared<std::atomic_int> (0);
+    // A timer may still hold the executor of an ended Join, so each one lives until this
+    // function returns.
+    std::vector<std::shared_ptr<runtime::offload_executor_t>> deadline_executors;
+    std::shared_ptr<active_join_t> active_join;
     // Completes the lifecycle callback, waits for the finalize callback and drains before the
     // locals above are destroyed.
     scope_exit_t drain_active_lifecycle ([&] {
         (void) active_lifecycle->complete (result_t<void>::success ());
-        if (active_lifecycle_finalize_started) {
-            std::unique_lock lock (active_lifecycle_mutex);
-            active_lifecycle_changed.wait (lock,
-                                           [&] { return active_lifecycle_result.has_value (); });
+        if (active_join) {
+            std::unique_lock lock (active_join->mutex);
+            if (!active_join->changed.wait_for (lock, active_join_wait_budget,
+                                                [&] { return active_join->result.has_value (); }))
+                std::cerr << "The active Join did not end\n";
         }
         target->serial_queue->drain ();
     });
     node->actor_factories.at ("player").on_join_completed =
-      [&active_lifecycle_completion_calls] (
+      [active_lifecycle_completion_calls] (
         void *, actor_join_completion_outcome_t outcome, std::uint64_t operation_high,
         std::uint64_t operation_low, const actor_ref_t *, const std::optional<message_t> &,
         framework_error_kind_t, bool) -> task_t<void> {
@@ -1207,76 +1249,112 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
             || operation_low != 61) {
             throw std::runtime_error ("active lifecycle deadline completion lost its OperationId");
         }
-        ++active_lifecycle_completion_calls;
+        ++*active_lifecycle_completion_calls;
         co_return;
     };
-    target->actor_admissions.at (std::type_index (typeid (int))).on_actor_joined =
-      [active_lifecycle, &active_lifecycle_entered] (void *, void *) -> task_t<void> {
-        active_lifecycle_entered.store (true, std::memory_order_release);
-        co_await active_lifecycle->task ();
-    };
-    const auto active_lifecycle_actor = actor_ref_access_t::make (
-      node_rid_t::from_string ("source-node"), "player", "actor-c4-active", 7);
-    const std::string active_lifecycle_transfer_id = "transfer-c4-active";
-    const std::string active_lifecycle_key = "player:actor-c4-active";
-    set_source_authority (active_lifecycle_actor, 67);
-    const auto active_lifecycle_admitted =
-      owner
-        .admit_remote_actor_to_spot (
-          active_lifecycle_transfer_id, active_lifecycle_actor, spot_id_t ("source-spot"),
-          target->spot_id, zlink::message_t::from (std::string ("prepare")), 59, 61, 67, 1, 29)
-        .result ();
-    const auto active_lifecycle_prepared = owner.prepare_remote_actor_to_spot (
-      active_lifecycle_transfer_id, active_lifecycle_actor, target->spot_id, zlink::message_t{},
-      gateway.actor_context (active_lifecycle_actor), true);
-    if (!active_lifecycle_admitted || !active_lifecycle_admitted.value ().accepted
-        || !active_lifecycle_prepared) {
+    // A deadline that passes before the commit ends the Join without OnJoined. That is a correct
+    // result but not the case under test, so another Join starts with a longer deadline.
+    bool active_join_entered = false;
+    for (int attempt = 0; attempt < 4 && !active_join_entered; ++attempt) {
+        const auto join = std::make_shared<active_join_t> (attempt);
+        const auto deadline_executor = std::make_shared<observed_executor_t> ([join] {
+            {
+                std::lock_guard lock (join->mutex);
+                join->deadline_handled = true;
+            }
+            join->changed.notify_all ();
+        });
+        deadline_executors.push_back (deadline_executor);
+        deadline_executors.push_back (
+          node->lane
+            .run ([&] {
+                return std::exchange (
+                  node->deadline_executor,
+                  std::shared_ptr<runtime::offload_executor_t> (deadline_executor));
+            })
+            .get ());
+        target->actor_admissions.at (std::type_index (typeid (int))).on_actor_joined =
+          [active_lifecycle, join] (void *, void *) -> task_t<void> {
+            {
+                std::lock_guard lock (join->mutex);
+                join->entered = true;
+            }
+            join->changed.notify_all ();
+            co_await active_lifecycle->task ();
+        };
+        set_source_authority (join->actor, 67);
+        const auto admitted =
+          owner
+            .admit_remote_actor_to_spot (
+              join->transfer_id, join->actor, spot_id_t ("source-spot"), target->spot_id,
+              zlink::message_t::from (std::string ("prepare")), 59, 61, 67, 1, 29)
+            .result ();
+        const auto prepared = owner.prepare_remote_actor_to_spot (
+          join->transfer_id, join->actor, target->spot_id, zlink::message_t{},
+          gateway.actor_context (join->actor), true);
+        if (!admitted || !admitted.value ().accepted || !prepared)
+            return report_check_failure ();
+        active_join = join;
+        const auto deadline =
+          std::chrono::steady_clock::now () + std::chrono::milliseconds (500 << (2 * attempt));
+        owner.finalize_remote_actor_to_spot_async (
+          join->transfer_id, join->actor, target->spot_id, provider, &gateway, deadline,
+          [join] (result_t<actor_join_reply_t> result) {
+              {
+                  std::lock_guard lock (join->mutex);
+                  join->result.emplace (std::move (result));
+              }
+              join->changed.notify_all ();
+          });
+        {
+            std::unique_lock lock (join->mutex);
+            if (!join->changed.wait_until (lock, deadline + active_join_wait_budget, [&] {
+                    return join->entered || join->result.has_value ();
+                })) {
+                std::cerr << "The Join neither entered OnJoined nor ended\n";
+                return report_check_failure ();
+            }
+            active_join_entered = join->entered;
+            if (!active_join_entered
+                && (*join->result
+                    || join->result->error_kind () != framework_error_kind_t::deadline_exceeded))
+                return report_check_failure ();
+        }
+        if (!active_join_entered)
+            target->serial_queue->drain ();
+    }
+    if (!active_join_entered) {
+        std::cerr << "Every Join reached its deadline before the commit\n";
         return report_check_failure ();
     }
-    active_lifecycle_finalize_started = true;
-    owner.finalize_remote_actor_to_spot_async (
-      active_lifecycle_transfer_id, active_lifecycle_actor, target->spot_id, provider, &gateway,
-      std::chrono::steady_clock::now () + std::chrono::milliseconds (20),
-      [&] (result_t<actor_join_reply_t> result) {
-          {
-              std::lock_guard lock (active_lifecycle_mutex);
-              active_lifecycle_result.emplace (std::move (result));
-          }
-          active_lifecycle_changed.notify_all ();
-      });
-    const auto active_lifecycle_start_deadline =
-      std::chrono::steady_clock::now () + std::chrono::seconds (1);
-    while (!active_lifecycle_entered.load (std::memory_order_acquire)
-           && std::chrono::steady_clock::now () < active_lifecycle_start_deadline) {
-        std::this_thread::yield ();
-    }
-    if (!active_lifecycle_entered.load (std::memory_order_acquire))
-        return report_check_failure ();
     {
-        std::unique_lock lock (active_lifecycle_mutex);
-        if (active_lifecycle_changed.wait_for (lock, std::chrono::milliseconds (80), [&] {
-                return active_lifecycle_result.has_value ();
-            })) {
+        // The handled deadline does not end a Join whose OnJoined is still active.
+        std::unique_lock lock (active_join->mutex);
+        if (!active_join->changed.wait_for (lock, active_join_wait_budget,
+                                            [&] { return active_join->deadline_handled; })) {
+            std::cerr << "The Join deadline was not handled\n";
             return report_check_failure ();
         }
+        if (active_join->result)
+            return report_check_failure ();
     }
-    if (active_lifecycle_completion_calls.load (std::memory_order_acquire) != 0
+    const std::string active_lifecycle_key = "player:" + active_join->actor_id;
+    if (active_lifecycle_completion_calls->load (std::memory_order_acquire) != 0
         || !node->actor_transfer_coordinator->blocks_dispatch (active_lifecycle_key))
         return report_check_failure ();
     active_lifecycle->complete (result_t<void>::success ());
     {
-        std::unique_lock lock (active_lifecycle_mutex);
-        if (!active_lifecycle_changed.wait_for (lock, std::chrono::seconds (1), [&] {
-                return active_lifecycle_result.has_value ();
-            })) {
+        std::unique_lock lock (active_join->mutex);
+        if (!active_join->changed.wait_for (lock, active_join_wait_budget,
+                                            [&] { return active_join->result.has_value (); })) {
             return report_check_failure ();
         }
     }
-    if (!*active_lifecycle_result
-        || active_lifecycle_completion_calls.load (std::memory_order_acquire) != 1
+    if (!*active_join->result
+        || active_lifecycle_completion_calls->load (std::memory_order_acquire) != 1
         || node->actor_transfer_coordinator->phase (active_lifecycle_key)
-        || !owner.completed_remote_actor_commit (active_lifecycle_transfer_id,
-                                                 active_lifecycle_actor, target->spot_id)) {
+        || !owner.completed_remote_actor_commit (active_join->transfer_id, active_join->actor,
+                                                 target->spot_id)) {
         return report_check_failure ();
     }
 

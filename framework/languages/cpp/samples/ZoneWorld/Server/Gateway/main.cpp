@@ -10,6 +10,7 @@
 #include <array>
 #include <iostream>
 #include <optional>
+#include <syncstream>
 #include <variant>
 
 namespace zlink::samples::zoneworld
@@ -232,9 +233,10 @@ class world_bootstrap_handler_t
             if (entered.error)
                 throw fw::framework_exception_t (fw::framework_error_kind_t::rejected,
                                                  *entered.error);
-            std::cout << "zoneworld-bot-spawned bot=" << route.id << " zone=" << entered.zone_id
-                      << " start=" << route.x << ',' << route.y << " dir=" << route.dx << ','
-                      << route.dy << std::endl;
+            std::osyncstream (std::cout)
+              << "zoneworld-bot-spawned bot=" << route.id << " zone=" << entered.zone_id
+              << " start=" << route.x << ',' << route.y << " dir=" << route.dx << ',' << route.dy
+              << std::endl;
         }
         co_return world_bootstrap_res_t{zone_count, bot_count};
     }
@@ -276,6 +278,6 @@ int main (int argc, char **argv)
       .listen (configuration.bootstrap_http_endpoint)
       .map_health ("/health")
       .map_post<world_bootstrap_handler_t> ("/bootstrap-world");
-    std::cout << "zoneworld-role-ready role=gateway\n";
+    std::osyncstream (std::cout) << "zoneworld-role-ready role=gateway\n";
     return app.run (argc, argv);
 }

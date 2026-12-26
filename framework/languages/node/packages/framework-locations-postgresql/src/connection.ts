@@ -174,7 +174,6 @@ export class StoreConnection {
   readonly namespace: string;
   readonly clock: string;
   readonly records: string;
-  readonly blobs: string;
   readonly versions: string;
   private readonly pool: Pool;
   private readonly timeout: number;
@@ -227,7 +226,6 @@ export class StoreConnection {
     const identifier = `"${schema.replaceAll('"', '""')}"`;
     this.clock = `${identifier}.zlink_store_clock`;
     this.records = `${identifier}.zlink_location_record`;
-    this.blobs = `${identifier}.zlink_relocation_blob`;
     this.versions = `${identifier}.zlink_location_version`;
     this.timeout = operationTimeoutMs;
     const connecting = this.connecting;

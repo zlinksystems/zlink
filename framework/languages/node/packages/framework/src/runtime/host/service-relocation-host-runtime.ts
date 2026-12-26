@@ -1,5 +1,5 @@
 import { BOUNDS, COMMANDS } from '../protocol/generated/service_wire_validator.generated';
-import { awaitWithAbort } from '../abort';
+import { awaitWithAbort, isAbortError } from '../abort';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -246,7 +246,12 @@ import type { ZLinkSpotActivation } from '../spots/spot-activation-state';
 import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import { createProviderInstance } from '../spots/spot-provider';
 import { decodeHandoffBacklog } from '../spots/spot-remote-codec';
-import { committedActorOwnerFence, type ZLinkActorTransferRuntime } from './actor-transfer-runtime';
+import {
+  committedActorOwnerFence,
+  SessionRouteAuthorityCheckError,
+  SessionRoutePreSendError,
+  type ZLinkActorTransferRuntime
+} from './actor-transfer-runtime';
 import { BoundedReplayMap } from './bounded-replay-map';
 import {
   ZLinkRelocationInFlightBudget,
@@ -310,6 +315,13 @@ export class ZLinkRelocationStateIncompatibleError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ZLinkRelocationStateIncompatibleError';
+  }
+}
+
+export class ZLinkRelocationDisabledError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ZLinkRelocationDisabledError';
   }
 }
 
@@ -588,14 +600,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     string,
     TerminalSessionRelocationControl
   >(SERVICE_CONTROL_TERMINAL_CAPACITY);
-  /**
-   * A command 44 submit has no response path. Keep a bounded record of a
-   * rejected one-way attempt without turning the committed relocation into a
-   * retry loop.
-   */
-  private readonly failedSessionRouteSubmits = new BoundedReplayMap<string, SubmitResult>(
-    SERVICE_CONTROL_TERMINAL_CAPACITY
-  );
   private readonly sourceRelocationIds = new Set<string>();
   readonly targetAssemblies = new Map<string, TargetPayloadAssembly>();
   /**
@@ -692,7 +696,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       routingIdsEqual(value.rid, input.target.targetNodeRid)
     );
     if (target === undefined) {
-      throw new Error(
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
         `Actor '${input.state.actorId}' Join target '${String(input.target.targetNodeRid)}' is not live.`
       );
     }
@@ -700,7 +705,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       input.target.targetNodeGeneration !== undefined &&
       target.lifecycleGeneration !== input.target.targetNodeGeneration
     ) {
-      throw new Error(
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
         `Actor '${input.state.actorId}' Join target generation changed after admission.`
       );
     }
@@ -811,8 +817,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     this.targetStages.clear();
     this.terminalTargets.clear();
+    const stoppedAssemblyError = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ShuttingDown,
+      'Relocation runtime stopped.'
+    );
     for (const pending of this.targetAssemblies.values()) {
-      pending.assembly.fail('Relocation runtime stopped.');
+      pending.assembly.fail(stoppedAssemblyError);
     }
     this.targetAssemblies.clear();
     this.targetReadyFailures.clear();
@@ -836,7 +846,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     this.pendingSessionRelocations.clear();
     this.terminalSessionRelocations.clear();
-    this.failedSessionRouteSubmits.clear();
     await this.drainActorJoinSources();
     await this.options.boundSessionRelocation?.clear?.();
     if (errors.length === 1) throw errors[0];
@@ -857,14 +866,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
   /** Host shutdown waits for the existing attempt terminal before releasing its lease. */
   async drainTargetAttempts(): Promise<void> {
-    this.targetPreparationStop.abort(
-      new ZLinkFrameworkException(
-        ZLinkFrameworkErrorKind.ShuttingDown,
-        'Relocation target is shutting down.'
-      )
+    const shuttingDownError = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ShuttingDown,
+      'Relocation target is shutting down.'
     );
+    this.targetPreparationStop.abort(shuttingDownError);
     for (const pending of this.targetAssemblies.values()) {
-      pending.assembly.fail('Relocation target is shutting down.');
+      pending.assembly.fail(shuttingDownError);
     }
     await Promise.allSettled(
       [...this.targetPrepareOperations.values()].map((value) => value.promise)
@@ -1592,17 +1600,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     //  Spec 20 §5.1 / config-10 ST-E1C: command 44 is a one-way control with
     //  no response or application ACK. Submit exactly once; a rejected
-    //  submit is retained only as bounded per-attempt state. The receiving
-    //  Session owns seal-timeout cleanup, after which reconnect plus explicit
-    //  bind is the only recovery path -- never a second command 44 send.
+    //  submit is warned once without turning the committed relocation into a
+    //  retry loop. The receiving Session owns seal-timeout cleanup, after
+    //  which reconnect plus explicit bind is the only recovery path -- never
+    //  a second command 44 send.
     const bytes = encodeSessionRelocationRoute(request);
     signal?.throwIfAborted();
     const submitted = await this.sendInfrastructureControl(meshName, targetNodeRid, bytes);
     if (submitted !== SubmitResult.Ok) {
-      this.failedSessionRouteSubmits.remember(
-        sessionRelocationRouteSubmitKey(request, targetNodeRid),
-        submitted
-      );
+      this.diagnostic('warn', '[zlink.runtime.relocation.session_route_submit_failed]', {
+        detail: { actorId: request.actor.actorId, submitted }
+      });
     }
   }
 
@@ -4772,6 +4780,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         replayCompletion = stage.owner.normalize(stage.staging, authority, signal);
         // Observe early rejection while activation still owns the replay start.
         void replayCompletion.catch(() => undefined);
+        await this.publishSessionRoutes(stage.staging);
         await this.finalizeActorJoinProfiles(
           meshName,
           stage,
@@ -4779,7 +4788,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           signal,
           beforeJoinCompletion ? () => (normalization ??= normalizePublication()) : undefined
         );
-        await this.publishSessionRoutes(stage.staging);
         stage.phase = 'open';
         await stage.owner.openAdmission(stage.staging, signal);
         // S2→S3: owner confirmation to application dispatch opening.
@@ -5500,11 +5508,36 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     for (const [key, hidden] of staging.hidden) {
       if (hidden.actor === undefined) continue;
       // The Session seal travels with the relocation envelope, not the Actor.
+      // Decoding and structural fence errors remain outside the best-effort boundary.
       const carried = staging.envelope.participants.find((value) => value.key === key);
-      await this.options.actorTransfer.publishRoutedActorOwnership(
-        hidden.actor,
-        carried === undefined ? undefined : decodeActorSession(carried.boundSessionState)
-      );
+      const sealedSession =
+        carried === undefined ? undefined : decodeActorSession(carried.boundSessionState);
+      try {
+        await this.options.actorTransfer.publishRoutedActorOwnership(hidden.actor, sealedSession);
+      } catch (error) {
+        if (error instanceof SessionRoutePreSendError) {
+          throw error;
+        }
+        // Post-commit authority lookup/fence mismatch or command 44 send failure
+        // does not roll back committed ownership or block callbacks and dispatch
+        // opening: if the Session owner never receives command 44, it settles on
+        // seal timeout while the target remains owner and opens dispatch.
+        if (error instanceof SessionRouteAuthorityCheckError) {
+          this.diagnostic(
+            'warn',
+            '[zlink.runtime.relocation.session_route_authority_check_failed]',
+            {
+              detail: { actorId: hidden.actor.context.actorId, key },
+              error
+            }
+          );
+          continue;
+        }
+        this.diagnostic('warn', '[zlink.runtime.relocation.session_route_submit_failed]', {
+          detail: { actorId: hidden.actor.context.actorId, key },
+          error
+        });
+      }
     }
   }
 
@@ -6514,18 +6547,56 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     };
   }
 
-  private spotKind(
-    meshName: string,
-    activation: ZLinkSpotActivation
-  ): 'user_spot' | 'instance_spot' | undefined {
+  hasDisabledRelocationObject(): boolean {
+    const spotManager = this.options.spotManager();
+    if (spotManager !== undefined) {
+      for (const meshName of this.options.registration.spotNodes.keys()) {
+        for (const activation of spotManager.relocationActivations(meshName)) {
+          if (spotManager.isSpotClosing(meshName, activation.spotId)) continue;
+          if (this.spotFactoryRegistration(meshName, activation)?.relocation.kind === 'disabled') {
+            return true;
+          }
+        }
+      }
+    }
+    const actorManager = this.options.actorManager();
+    if (actorManager !== undefined) {
+      for (const state of actorManager.snapshotStates()) {
+        if (state.actor === undefined || state.isClosingConfirmed) continue;
+        const actorType = state.actorType;
+        if (actorType === undefined) continue;
+        const meshRegistration =
+          state.meshName !== undefined
+            ? this.options.registration.spotNodes.get(state.meshName)
+            : [...this.options.registration.spotNodes.values()].find((node) =>
+                Object.hasOwn(node.actorFactoryRegistrations ?? {}, actorType)
+              );
+        if (
+          meshRegistration?.actorFactoryRegistrations?.[actorType]?.relocation.kind === 'disabled'
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private spotFactoryRegistration(meshName: string, activation: ZLinkSpotActivation) {
     const node = this.options.registration.spotNodes.get(meshName);
     const registrations =
       activation.domain.kind === 'user'
         ? node?.spotFactoryRegistrations
         : node?.instanceSpotFactoryRegistrations;
-    return Object.values(registrations ?? {}).some(
+    return Object.values(registrations ?? {}).find(
       (value) => value.implementation === activation.spotType
-    )
+    );
+  }
+
+  private spotKind(
+    meshName: string,
+    activation: ZLinkSpotActivation
+  ): 'user_spot' | 'instance_spot' | undefined {
+    return this.spotFactoryRegistration(meshName, activation) !== undefined
       ? activation.domain.kind === 'user'
         ? 'user_spot'
         : 'instance_spot'
@@ -6561,7 +6632,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     signal?: AbortSignal
   ): Promise<Uint8Array> {
     if (policy.kind === 'disabled') {
-      throw new Error(
+      throw new ZLinkRelocationDisabledError(
         `Relocation is disabled for '${(value as { constructor?: { name?: string } }).constructor?.name ?? 'object'}'.`
       );
     }
@@ -8394,7 +8465,7 @@ function wireIdText(value: { readonly high: bigint; readonly low: bigint }): str
 export class ServiceRelocationDataLostError extends Error {}
 
 /** The local source lifecycle ended a pending relocation operation. */
-class ServiceRelocationRuntimeStoppedError extends Error {
+export class ServiceRelocationRuntimeStoppedError extends Error {
   constructor() {
     super('Relocation runtime stopped.');
     this.name = 'AbortError';
@@ -8405,6 +8476,9 @@ class ServiceRelocationRuntimeStoppedError extends Error {
 export function relocationFailedFailureCode(error: unknown): number {
   if (error instanceof ServiceRelocationDataLostError) {
     return frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.DataLost);
+  }
+  if (error instanceof ServiceRelocationRuntimeStoppedError || isAbortError(error)) {
+    return frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.ShuttingDown);
   }
   if (!(error instanceof ZLinkFrameworkException)) {
     return frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.InternalFailure);
@@ -8720,13 +8794,6 @@ function controlAckKey(request: ZLinkServiceRelocationControlRequest): string {
 
 function sessionRelocationPendingKey(request: ServiceSessionRelocationSeal): string {
   return sessionRelocationIdentityKey(request);
-}
-
-function sessionRelocationRouteSubmitKey(
-  request: ServiceSessionRelocationRoute,
-  targetNodeRid: RoutingId
-): string {
-  return `${sessionRelocationIdentityKey(request)}:${encodeRoutingIdStorageHex(targetNodeRid)}`;
 }
 
 function sessionRelocationResponseKey(response: ServiceSessionRelocationSealed): string {

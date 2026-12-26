@@ -424,10 +424,13 @@ differs from the last applied one; copied plan inputs that differ from the curre
 recorded plan with no automatic direction, or an attaching direction whose role cannot be resolved;
 a manual direction or an unlimited manual HWM
 taking part; an attaching direction that the plan already counts; a queue that is not registered or
-has no endpoint reference; overflow or shortfall in the direction count, the manual reservation,
-the minimum total, the data budget or the planned aggregate; a terminating context; or a failed
+has no endpoint reference; overflow in the direction count, the manual reservation, the minimum
+total, the planned aggregate or the applied aggregate; a terminating context; or a failed
 allocation. Mixed roles among the automatic directions are not a fallback condition: the §2
-distribution is recomputed exactly from the per-role direction counts.
+distribution is recomputed exactly from the per-role direction counts. An insufficient budget is not
+a fallback condition either: under §2 every automatic direction's target is then its role minimum and
+no leftover byte remains to be assigned, so the per-role direction counts determine the attaching
+directions' targets, the planned aggregate and the insufficient-budget flag exactly.
 
 **Convergence.** A successful incremental extension arms the debounce deadline on the spot. Only
 the first caller that finds no deadline arms one and wakes the timer; later attaches in the same
@@ -514,6 +517,7 @@ This section collects the items that workers must verify. These behaviors are ob
 - A valid memory limit or manual Core budget is stored and recalculation is scheduled even when the value is less than the sum of current manual HWMs and automatic minimums. The recalculated snapshot preserves the automatic minimums and sets `ZLINK_AUTO_HWM_BUDGET_FLAG_INSUFFICIENT`.
 - Physical memory and the hard limit are detected only once when the context starts. Changing them while the context runs does not trigger detection again.
 - In a configuration where every direction is automatic, an attach succeeds when the recorded minimum reservation total, including the new pair, does not exceed the resolved memory limit. If the automatic minimum total calculated under the current profile exceeds the budget, the recalculated snapshot preserves the automatic minimums and sets `ZLINK_AUTO_HWM_BUDGET_FLAG_INSUFFICIENT`.
+- When one automatic pair attaches to a plan that a recalculation has just recorded, and the other connections and the inputs stay the same, the snapshot taken after the attach completes and the snapshot taken after a following `zlink_ctx_auto_hwm_recalculate` call report the same `effective_core_budget_bytes`, `total_planned_hwm_bytes` and `ZLINK_AUTO_HWM_BUDGET_FLAG_INSUFFICIENT`. This also holds when the budget is already insufficient and when this pair makes it insufficient. When connections go away and the sum of the manual reservations and the automatic minimums fits the budget again, the recalculated snapshot clears this flag.
 - A new pair whose minimum reservation total would exceed the resolved memory limit is not registered. A synchronous inproc attach fails with `ENOBUFS`, and a network connection attempt ends without publishing.
 - Calling `zlink_ctx_set_data`/`zlink_ctx_get_data` for an Auto HWM byte option with a size other than exactly `sizeof(uint64_t)` fails with `EINVAL` and leaves the value unchanged.
 - With the same connection configuration and inputs, the snapshot's `effective_core_budget_bytes` is always the same (deterministic).

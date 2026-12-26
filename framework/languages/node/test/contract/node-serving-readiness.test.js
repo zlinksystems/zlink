@@ -17,8 +17,7 @@ const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fix
 const { laterStore } = require('./helpers/later-store');
 const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
 const {
-  ZLinkRedisLocationStore,
-  ZLinkRedisRelocationStore
+  ZLinkRedisLocationStore
 } = require('@zlink-systems/framework-locations-redis');
 
 test('fixed RID publishes service readiness after host preparation', { timeout: 45000 }, async (t) => {
@@ -107,9 +106,7 @@ test('fixed RID publishes service readiness after host preparation', { timeout: 
   Inject(nestjs.ZLINK_FRAMEWORK_RUNTIME)(Bootstrap, undefined, 1);
   Inject(nestjs.ZLINK_ROUTE_MESH_RUNTIME)(Bootstrap, undefined, 2);
   Injectable()(Bootstrap);
-  const builder = nestjs.zlinkFramework()
-    .addLocationStore(locationStore)
-    .addRelocationStore(new ZLinkRedisRelocationStore({ url, keyPrefix: `${prefix}:blob` }));
+  const builder = nestjs.zlinkFramework().addLocationStore(locationStore);
   builder.configureDispatch().messageFlow('detailed');
   const objects = builder.addRouteMesh('mesh').listen('tcp://127.0.0.1:0')
     .routingId('fixed-node').objects();

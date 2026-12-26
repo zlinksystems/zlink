@@ -175,7 +175,9 @@ internal sealed class ZLinkStreamRuntimeManager(
                     registration.NetworkOptions
                 )
             );
-            runtime.Start();
+            // Host relocation §3 and location runtime §5: keep receive and monitor loops stopped
+            // while Preparing. ZLinkFrameworkRuntime starts them once Running and owner admission
+            // is open; Core retains monitor and packet events queued after bind.
             await state
                 .ListenerRecords.RecordAsync(
                     ZLinkListenerKind.Stream,
