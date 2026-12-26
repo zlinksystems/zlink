@@ -186,9 +186,10 @@ def preflight(args: argparse.Namespace, environment: dict) -> None:
 
 
 class OwnedProcesses:
-    def __init__(self, cell: Path, redis_container_id: str | None):
+    def __init__(self, cell: Path, store_container_id: str | None, store_provider: str = "redis"):
         self.cell = cell
-        self.redis_container_id = redis_container_id
+        self.store_container_id = store_container_id
+        self.store_provider = store_provider
         self.processes: list[tuple[str, subprocess.Popen]] = []
         self.logs = []
     def start(self, name: str, command: list[str], client: bool = False,
@@ -267,10 +268,16 @@ class OwnedProcesses:
                                "message": f"Owned process {name} PID {process.pid} {detail}.",
                                "sourceFile": "cleanup.json"})
 
-        write_json(self.cell / "cleanup.json", {"ownedProcesses": process_results,
-                    "redisContainerId": self.redis_container_id,
-                    "redisReason": "Run-owned Docker Redis; removed by this container ID when the run ends (store.json)."
-                    if self.redis_container_id else "This scenario needs no Store."})
+        write_json(self.cell / "cleanup.json", {
+            "ownedProcesses": process_results,
+            "storeProvider": self.store_provider if self.store_container_id else None,
+            "storeContainerId": self.store_container_id,
+            "storeReason": (
+                "Cell-dedicated Docker Location server; removed by this container ID when the cell ends (store.json)."
+                if self.store_provider == "etcd"
+                else "Run-owned Docker Redis; removed by this container ID when the run ends (store.json)."
+            ) if self.store_container_id else "This scenario needs no Store.",
+        })
         for log in self.logs:
             log.close()
         return issues
@@ -578,7 +585,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
     for folder in ("logs", "tmp", "role-configs"):
         (cell / folder).mkdir()
     write_json(cell / "config.json", config)
-    owned = OwnedProcesses(cell, store.container_id if scenario.store else None)
+    owned = OwnedProcesses(cell, None, getattr(store, "provider", "redis"))
     clients: list[ClientControl] = []
     client_files = [f"client-{i}.json" for i in range(config["workload"]["clientCount"])]
     owners = owner_files(scenario, client_files, cell_spec.subscriber_count)
@@ -588,9 +595,16 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
     loaded_core_hashes: dict[str, list[str]] | None = None
     interrupted = False
     try:
+        store_config = None
+        if scenario.store:
+            if store.provider == "etcd":
+                store.acquire(config_hash, cell_dir=cell)
+            store_config = store.config(config_hash)
+            owned.store_container_id = store_config["containerId"]
+            owned.store_provider = store_config["provider"]
         common = {"runId": args.run_id, "cellId": cell_id, "configHash": config_hash, "language": args.language,
                   "workload": config["workload"],
-                  "worker": config["worker"], "store": store.config(config_hash) if scenario.store else None,
+                  "worker": config["worker"], "store": store_config,
                   "diagnostics": lambda name: {"level": "Normal", "flowFile": str(cell / "logs" / ("message-flow-" + name.removeprefix("server-") + ".log"))}
                   if config["diagnostics"] == "Normal" else None,
                   "provenance": {"environmentFile": str(args.output / "env.json"), "buildMode": "Release",
@@ -796,6 +810,8 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
             except (BrokenPipeError, OSError, subprocess.TimeoutExpired) as cleanup_error:
                 issues.append({"code": "CollectionFailure", "message": "Client shutdown: " + str(cleanup_error), "sourceFile": "cleanup.json"})
         issues.extend(owned.cleanup())
+        if scenario.store:
+            issues.extend(store.release_cell(config_hash))
     if scenario.comparison and args.defer_binding_comparison:
         write_json(cell / "deferred-aggregation.json", {
             "clientFiles": client_files, "serverFiles": server_files, "issues": issues,
@@ -892,12 +908,12 @@ def main(argv: list[str]) -> int:
     if args.package_source == "published" and not env["packages"]:
         raise ValueError("No restored Zlink package in the role outputs; perf must reference published packages")
     write_json(args.output / "env.json", env)
-    store = RunStore(args.run_id, args.output)
+    store = RunStore(args.run_id, args.output, args.language)
     results = []
     try:
         for cell in expand(args, args.operation == "matrix"):
-            if cell.scenario.store:
-                store.acquire()  # a Store cell runs only against the run's own Redis; failing to start it fails the run
+            if cell.scenario.store and store.provider == "redis":
+                store.acquire()  # a Redis Store cell runs only against the run's own Redis; failing to start it fails the run
             results.append(cell_run(args, cell, env, store))
             # A failed cell remains a failed cell. Matrix progression does not resubmit its measured operations.
     finally:

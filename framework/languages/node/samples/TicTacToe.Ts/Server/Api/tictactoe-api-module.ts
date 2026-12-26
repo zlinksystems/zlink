@@ -18,8 +18,8 @@ function createTicTacToeApiModule() {
     'apiIndex',
     'playSpotEndpoints',
     'playEndpoints',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir'
   ]);
 

@@ -68,24 +68,15 @@ class PlayEntrySpot implements ZLinkEntrySpot<PlayActor> {
   async onJoinedActor(actor: PlayActor): Promise<void> {
     this.milestoneObservers.track(actor);
     if (actor.destroyAfterEntrySpotJoin) {
-      this.scheduleDestroy(actor);
+      console.log(`entry spot: actor destroy started. actor=${actor.actorId}`);
+      await this.context.destroyActor(actor);
+      console.log(`tictactoe-lifecycle actor-destroy-complete actor=${actor.actorId}`);
     }
   }
 
   async onLeaveActor(actor: PlayActor): Promise<void> {
     console.log(`entry spot: actor left. actor=${actor.actorId}`);
     this.milestoneObservers.remove(actor.actorId);
-  }
-
-  scheduleDestroy(actor: PlayActor): void {
-    void this.context
-      .runIoWorker(async () => true)
-      .submit()
-      .then(async () => {
-        console.log(`entry spot: actor destroy started. actor=${actor.actorId}`);
-        await this.context.destroyActor(actor);
-        console.log(`tictactoe-lifecycle actor-destroy-complete actor=${actor.actorId}`);
-      });
   }
   // --8<-- [end:doc-ttt-entry-destroy]
 }

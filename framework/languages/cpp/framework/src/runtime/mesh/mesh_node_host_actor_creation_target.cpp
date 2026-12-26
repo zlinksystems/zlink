@@ -364,9 +364,11 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                                      deadline_sys - std::chrono::system_clock::now ()));
     const auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
       *actor, fence.target.node_rid, zlink::message_t::from (creation_payload), timeout,
-      join_operation, [joining] (result_t<detail::actor_join_reply_t> result) {
+      join_operation,
+      [joining] (result_t<detail::actor_join_reply_t> result) {
           joining->complete (std::move (result));
-      }));
+      },
+      request.payload_descriptor.content_type));
     if (!submitted || !submitted.value ()) {
         const auto error = submitted ? submitted.value ().exception () : submitted.exception ();
         if (const auto interrupted = creation_interruption (deadline_sys, error))

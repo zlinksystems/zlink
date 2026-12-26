@@ -1,11 +1,11 @@
 # MyGame Node.js starter
 
-This setup runs one Session node that accepts STREAM connections over WebSocket, with Redis for Location Store and relocation storage. It provides hosting, diagnostics, process control, and an e2e starting point. It contains no application Spot, Actor, Entry, authentication, subscriptions, or game packets.
+This setup runs one Session node that accepts STREAM connections over WebSocket, with Location server for Location Store and relocation storage. It provides hosting, diagnostics, process control, and an e2e starting point. It contains no application Spot, Actor, Entry, authentication, subscriptions, or game packets.
 
 ```mermaid
 flowchart LR
     Client["STREAM client"] -->|WebSocket| Session["Session node"]
-    Session -->|Location / relocation store| Redis
+    Session -->|Location / lease| Location["Location server"]
 ```
 
 ## Prerequisites
@@ -46,9 +46,9 @@ Install Node.js 22 or later, npm and Docker Compose v2 for local hosting. From t
 
 The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped execution policy. The equivalent PowerShell scripts are `run-server.ps1` and `run-e2e.ps1`.
 
-`run-server` runs `npm ci`, builds the project, starts Redis and the local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes and Redis. A second server start is rejected while the first server is starting or running.
+`run-server` runs `npm ci`, builds the project, starts the Location server and the local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes and the Location server. A second server start is rejected while the first server is starting or running.
 
-`run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. The isolated `connect` scenario also checks drain and shutdown. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with Redis in Docker.
+`run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. The isolated `connect` scenario also checks drain and shutdown. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with the Location server in Docker.
 
 `.logs/run-<id>/` contains generated node settings, separate `*.out.log`, `*.err.log` and `*.flow.log` files, and failure details. Attached runs keep their client results in a new run directory and print the path. The running server continues writing node logs to its own run directory. Docker build and cleanup logs are in `.logs/docker-<project>/`.
 
@@ -56,7 +56,7 @@ The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped e
 
 ### Endpoint and connection handshake
 
-The Session `players` STREAM listener uses `streamEndpoint` in `server/config/session.json`, defaulting to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Use the address printed by `run-server` or the actual `endpoint` from Session `READY` JSON, as `e2e/runner.ts` does. Mesh and Redis addresses are internal endpoints.
+The Session `players` STREAM listener uses `streamEndpoint` in `server/config/session.json`, defaulting to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Use the address printed by `run-server` or the actual `endpoint` from Session `READY` JSON, as `e2e/runner.ts` does. Mesh and Location server addresses are internal endpoints.
 
 This starter registers no game packet handler, Actor, Spot, or authentication. `e2e/client.mts` only connects with the public connector and closes it. The connector performs the STREAM protocol handshake; there is no application login/join packet or game response to await. Add typed DTOs, server handlers, and an e2e scenario before sending game messages. A raw WebSocket JSON message is not the STREAM handshake.
 
@@ -82,7 +82,7 @@ Use the same connector release as `package.json` dependencies `@zlink-systems/fr
 
 ### Connection example
 
-Save as `e2e/connect-once.mts` in a copy, run `npm run build`, then `node dist/e2e/connect-once.mjs <actual-session-endpoint>` against a separately running Session and Redis. E2E removes its temporary deployment when finished.
+Save as `e2e/connect-once.mts` in a copy, run `npm run build`, then `node dist/e2e/connect-once.mjs <actual-session-endpoint>` against a separately running Session and the Location server. E2E removes its temporary deployment when finished.
 
 ```typescript
 import {
@@ -126,9 +126,9 @@ The isolated `connect` scenario waits for node READY, connects and disposes one 
 
 A successful run prints `✓ connect` and `Scenarios: 1/1 passed`. Cleanup failures return a nonzero exit code.
 
-For host debugging, add `--local` or `-Local`; Redis still runs in Docker. Add `--no-build` or `-NoBuild` only after a local build. The runner assigns unique Redis keys and Compose names, binds listeners to port zero, and reads published endpoints from READY. Logs and generated run settings are in `.logs/run-<id>/`; Docker build and cleanup logs are in `.logs/docker-<project>/`.
+For host debugging, add `--local` or `-Local`; The Location server still runs in Docker. Add `--no-build` or `-NoBuild` only after a local build. The runner starts a dedicated Location server under a unique Compose name, binds listeners to port zero, and reads published endpoints from READY. Logs and generated run settings are in `.logs/run-<id>/`; Docker build and cleanup logs are in `.logs/docker-<project>/`.
 
-Validate the structure without starting Redis or the node.
+Validate the structure without starting the Location server or the node.
 
 ```bash
 ./run-e2e.sh --check-structure
@@ -148,7 +148,7 @@ PowerShell uses the `-CheckStructure` switch. Changes to registrations, settings
 
 ## Deployment sequence
 
-Start Redis, set `redisEndpoint` and a deployment-specific `keyPrefix` in `server/config/session.json`, then run `node dist/server/session/main.js <path>`. The Docker `node` target runs `node dist/server/session/main.js /template/node.json`; mount your settings at that path and keep stdin open. Publish STREAM on a reachable interface when clients run outside the node's network namespace.
+Start the Location server, set `locationEndpoint` and `locationNamespace` in `server/config/session.json`, then run `node dist/server/session/main.js <path>`. The Docker `node` target runs `node dist/server/session/main.js /template/node.json`; mount your settings at that path and keep stdin open. Publish STREAM on a reachable interface when clients run outside the node's network namespace.
 
 Wait for `READY <json>` before admitting clients. It contains the node ID and actual mesh and STREAM endpoints. This starter registers a RouteMesh listener for future node composition but registers no object server or game Entry. Add gameplay from a separately downloaded sample before deploying a play node.
 

@@ -173,6 +173,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             _locationRuntime.DiscardExecutionFailed = error =>
                 ErrorSink.ReportRuntimeTaskException("location-discard", error);
             _locationRuntime.ExecutionResumed += ResumeLocationExecution;
+            _locationRuntime.ExecutionOpened += OnLocationExecutionOpened;
             _locationRuntime.SignalProbeConfirmation = SignalLocationProbeConfirmation;
         }
         _actors = components.Actors;
@@ -182,6 +183,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             meshName => IsStarted ? GetMeshNodeRuntime(meshName).Node : null,
             registration,
             () => ShutdownToken,
+            getShutdownStartedToken: () => _drainAdmission.ShutdownStartedToken,
             loggerFactory: loggerFactory,
             telemetrySubmission: TelemetrySubmission,
             flow: Flow
@@ -196,6 +198,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             _actorSessionManager,
             registration
         );
+        if (_locationRuntime is not null)
+        {
+            _locationRuntime.ExecutionOpened +=
+                _standaloneActorRelocationRuntime.SchedulePublishedTargetsReconciliation;
+            _locationRuntime.OwnerLeaseRenewed += OnLocationOwnerLeaseRenewed;
+        }
         _actorDrainCoordinator = new ZLinkActorDrainCoordinator(
             _standaloneActorRelocationRuntime,
             _actorSessionManager,
@@ -844,6 +852,40 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             }
     }
 
+    private void OnLocationExecutionOpened()
+    {
+        if (Volatile.Read(ref _lifecyclePhase) != (int)ZLinkRuntimeLifecyclePhase.Running)
+            return;
+        if (Volatile.Read(ref _state) is { } state)
+            StartStreamNodes(state, reportFailures: true);
+    }
+
+    private void StartStreamNodes(ZLinkFrameworkComponentState state, bool reportFailures = false)
+    {
+        // Serialize delayed STREAM startup with shutdown/relocated sealing on the existing
+        // drain admission owner so StopAsync does not wait on a start callback holding _gate.
+        foreach (var streamNode in state.StreamNodes.Values)
+        {
+            try
+            {
+                if (
+                    !_drainAdmission.TryRunIfNotTerminallySealed(
+                        () =>
+                            Volatile.Read(ref _lifecyclePhase)
+                                == (int)ZLinkRuntimeLifecyclePhase.Running
+                            && ReferenceEquals(state, Volatile.Read(ref _state)),
+                        streamNode.Start
+                    )
+                )
+                    return;
+            }
+            catch (Exception error) when (reportFailures)
+            {
+                ErrorSink.ReportRuntimeTaskException($"stream-start:{streamNode.NodeName}", error);
+            }
+        }
+    }
+
     private void SignalLocationProbeConfirmation()
     {
         if (_state is not { } state)
@@ -880,6 +922,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 executions.Add(spot);
         return executions;
     }
+
+    private void OnLocationOwnerLeaseRenewed(ZLinkOwnerLeaseRenewal _) =>
+        _standaloneActorRelocationRuntime.SchedulePublishedTargetsReconciliation();
 
     private void ResumeLocationExecution(object execution)
     {
@@ -1734,10 +1779,16 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 _drainAdmission.Reset();
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Running);
                 _locationLifecycle?.ResumeBackgroundWork();
+                // Location runtime §5 and host relocation §3: start STREAM loops only once Running
+                // and owner admission is open. Dekker ordering with OnLocationExecutionOpened
+                // guarantees neither side misses the other's transition.
+                if (_locationRuntime is null || _locationRuntime.IsOwnerAdmissionOpen)
+                    StartStreamNodes(_state);
             }
             catch (Exception startFailure)
             {
                 ClearStreamLinger(_state);
+                ClearMeshLinger(_state);
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
                 using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
                 await CloseBoundSessionEgressAsync(_state).ConfigureAwait(false);
@@ -1770,7 +1821,17 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             stream.Socket.LimitLinger(TimeSpan.Zero);
     }
 
+    internal static void ClearMeshLinger(ZLinkFrameworkComponentState? state)
+    {
+        if (state is null)
+            return;
+        foreach (var spotNode in state.SpotNodes.Values)
+            spotNode.Node.DisableShutdownLinger();
+    }
+
     internal void ClearStreamLinger() => ClearStreamLinger(_state);
+
+    internal void ClearMeshLinger() => ClearMeshLinger(_state);
 
     public ValueTask StopAsync(
         CancellationToken cancellationToken,
@@ -1874,6 +1935,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             try
             {
                 SealApplicationAdmissionsForDrain(cancellationToken, MonotonicNow);
+                ClearMeshLinger(stateToDispose);
                 await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 stateToDispose?.FenceOperations();
                 stateToDispose?.CancelActiveSpotOperations();

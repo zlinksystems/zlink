@@ -34,7 +34,6 @@ using mesh_node_host_service_detail::target_actor_authority_payload;
 namespace
 {
 
-constexpr std::string_view framework_creation_packet_name = "ZLinkFrameworkCreationRequest";
 constexpr std::chrono::milliseconds default_stored_terminal_renew_timeout{3000};
 
 target_reserve_result_t adapt_reserve_result (object_reserve_result_t result)
@@ -54,43 +53,6 @@ target_reserve_result_t adapt_reserve_result (object_reserve_result_t result)
 
 namespace mesh_node_host_service_detail
 {
-std::optional<std::vector<std::byte>> decode_creation_intent (const std::vector<std::byte> &stored)
-{
-    try {
-        std::vector<std::uint8_t> bytes;
-        bytes.reserve (stored.size ());
-        for (const auto value : stored)
-            bytes.push_back (std::to_integer<std::uint8_t> (value));
-        const auto application = protocol::decode_application_payload (bytes);
-        if (application.packet_name () != framework_creation_packet_name)
-            return std::nullopt;
-        const auto body = application.payload_bytes ();
-        std::vector<std::byte> result;
-        result.reserve (body.size ());
-        for (const auto value : body)
-            result.push_back (static_cast<std::byte> (value));
-        return result;
-    }
-    catch (...) {
-        return std::nullopt;
-    }
-}
-
-std::vector<std::byte> encode_creation_intent (const std::string &content_type,
-                                               std::vector<std::uint8_t> body)
-{
-    const auto encoded = protocol::encode_application_payload (protocol::application_payload_t{
-      std::string (framework_creation_packet_name),
-      content_type.empty () ? std::string (messaging::envelope_codec_t::default_content_type)
-                            : content_type,
-      std::move (body)});
-    std::vector<std::byte> result;
-    result.reserve (encoded.size ());
-    for (const auto value : encoded)
-        result.push_back (static_cast<std::byte> (value));
-    return result;
-}
-
 std::optional<std::vector<std::uint8_t>>
 extract_creation_payload_frame (const std::vector<zlink::message_t> &parts)
 {
@@ -259,10 +221,8 @@ mesh_node_host_service_t::complete_remote_actor_creation (
         .count ());
     command.target_node_routing_id = target.rid.to_bytes ();
     command.target_node_generation = target.lifecycle_generation;
-    command.payload_descriptor = {
-      std::string (protocol::kCreationRequestPacketName),
-      content_type.empty () ? std::string (messaging::envelope_codec_t::default_content_type)
-                            : std::move (content_type)};
+    command.payload_descriptor = {std::string (protocol::kCreationRequestPacketName),
+                                  std::move (content_type)};
     using remote_result_t = result_t<std::optional<actor_create_result_t>>;
     const auto now = std::chrono::steady_clock::now ();
     if (now >= deadline)
@@ -288,7 +248,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                 {terminal, std::move (reply), std::move (application_reply)}));
           });
         if (!accepted) {
-            // Request was not submitted to transport: safe to try another candidate (§7).
+            // Request was not submitted to transport: safe to try another candidate (짠7).
             co_return remote_result_t::success (std::nullopt);
         }
         const auto completed_remote = co_await remote->task ();
@@ -309,7 +269,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                    && completed_remote.reply.header.failure_code
                         == static_cast<std::uint32_t> (
                           protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE)) {
-            // Authority changed: re-read authority without excluding candidate (§7).
+            // Authority changed: re-read authority without excluding candidate (짠7).
             stale_authority_retry = true;
             co_return remote_result_t::success (std::nullopt);
         } else if (completed_remote.reply.header.terminal_result
@@ -367,7 +327,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
           framework_error_kind_t::internal_failure, error.what ());
     }
 
-    // Location Runtime §7: single stored-result read after lost answer, bounded by
+    // Location Runtime 짠7: single stored-result read after lost answer, bounded by
     // min(renew_timeout, caller_remaining) with separate caller deadline timer.
     const auto renew_timeout = _location_runtime
                                  ? _location_runtime->options ().owner_lease_renew_timeout
@@ -479,7 +439,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
             terminal_reply = protocol::application_payload_t{
               stable_type, "application/octet-stream", joined.value ().reply.to_bytes ()};
         }
-        // 01-location-runtime §7: check reply encoding AND serialized terminal result <=
+        // 01-location-runtime 짠7: check reply encoding AND serialized terminal result <=
         // 1,048,576 bytes before submitting. Either failure (approval OR rejection) is treated
         // like a callback exception: delete Creating, return capacity, record typed Failed once,
         // discard object, and finish with InternalFailure.

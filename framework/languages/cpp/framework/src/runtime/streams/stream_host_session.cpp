@@ -10,8 +10,8 @@
 #include <service_wire_validator.generated.hpp>
 #include "runtime/timers/async_delay.hpp"
 #include <boost/asio/post.hpp>
-#include <algorithm>
 #include <exception>
+#include <span>
 #include <tuple>
 
 namespace zlink::framework::runtime
@@ -26,6 +26,16 @@ constexpr auto session_replacement_close_delay = std::chrono::milliseconds (
   protocol::service_wire::CONSTANTS.actor_binding_replacement_close_delay_ms);
 
 constexpr auto session_binding_retirement_timeout = std::chrono::seconds (5);
+
+std::string_view rid_lookup_key (std::span<const std::byte> rid) noexcept
+{
+    return {reinterpret_cast<const char *> (rid.data ()), rid.size ()};
+}
+
+std::string_view rid_lookup_key (const zlink::routing_id_t &rid) noexcept
+{
+    return rid_lookup_key (std::as_bytes (std::span (rid.data (), rid.size ())));
+}
 
 } // namespace
 
@@ -98,29 +108,30 @@ void stream_host_service_t::listener_t::register_active_stream (
   const stream_t &stream,
   std::function<void (stream_close_reason_t, std::string)> request_terminate)
 {
+    // The session identity is set before registration.
+    std::string key (rid_lookup_key (stream.routing_id ().value ()));
     _active_streams_lane
-      .run ([this, stream, request_terminate = std::move (request_terminate)] () mutable {
-          _active_streams.push_back ({stream, std::move (request_terminate)});
+      .run ([this, key = std::move (key), stream,
+             request_terminate = std::move (request_terminate)] () mutable {
+          _active_streams.insert_or_assign (
+            std::move (key), active_session_t{stream, std::move (request_terminate)});
       })
       .get ();
 }
 
 void stream_host_service_t::listener_t::unregister_active_stream (const stream_t &stream)
 {
+    const auto rid = stream.routing_id ().value ();
     if (const auto queue = _ingress.queue ()) {
-        if (const auto rid = stream.routing_id ()) {
-            if (const auto identity = queue->connection (_stream.name, *rid))
-                queue->ended (*identity);
-        }
+        if (const auto identity = queue->connection (_stream.name, rid))
+            queue->ended (*identity);
     }
     _active_streams_lane
-      .run ([this, &stream] {
-          for (auto it = _active_streams.begin (); it != _active_streams.end (); ++it) {
-              if (it->stream.session_id () == stream.session_id ()) {
-                  _active_streams.erase (it);
-                  break;
-              }
-          }
+      .run ([this, &stream, &rid] {
+          const auto found = _active_streams.find (rid_lookup_key (rid));
+          if (found != _active_streams.end ()
+              && found->second.stream.session_id () == stream.session_id ())
+              _active_streams.erase (found);
       })
       .get ();
 }
@@ -141,22 +152,16 @@ void stream_host_service_t::listener_t::push_admission (
               if (delivery.session.stream != self->_stream.name)
                   continue;
               const auto target =
-                std::ranges::find_if (self->_active_streams, [&] (const auto &entry) {
-                    const auto rid = entry.stream.routing_id ();
-                    return rid
-                           && std::ranges::equal (
-                             std::as_bytes (std::span (rid->data (), rid->size ())),
-                             delivery.session.rid);
-                });
+                self->_active_streams.find (rid_lookup_key (delivery.session.rid));
               if (target == self->_active_streams.end ()
-                  || self->_runtime.session_closed (target->stream).stop_requested ())
+                  || self->_runtime.session_closed (target->second.stream).stop_requested ())
                   continue;
               const auto *name = std::holds_alternative<position_t> (delivery.value)
                                    ? client_position_packet
                                    : client_ticket_packet;
               try {
                   auto sent = self->_runtime.write_admission_packet (
-                    target->stream, name, client_payload (delivery.value));
+                    target->second.stream, name, client_payload (delivery.value));
                   detail::observe_task_completion (sent, report_failure);
               }
               catch (const std::exception &) {
@@ -191,9 +196,17 @@ void stream_host_service_t::listener_t::begin_drain_sessions ()
 void stream_host_service_t::listener_t::notify_sessions_closing (stream_close_reason_t reason,
                                                                  std::string_view diagnostic)
 {
-    auto sessions = _active_streams_lane.run ([this] { return _active_streams; }).get ();
-    for (auto &entry : sessions) {
-        _runtime.send_session_closing (entry.stream, reason, diagnostic);
+    auto streams = _active_streams_lane
+                     .run ([this] {
+                         std::vector<stream_t> active;
+                         active.reserve (_active_streams.size ());
+                         for (const auto &[_, entry] : _active_streams)
+                             active.push_back (entry.stream);
+                         return active;
+                     })
+                     .get ();
+    for (auto &stream : streams) {
+        _runtime.send_session_closing (stream, reason, diagnostic);
     }
 }
 
@@ -210,7 +223,7 @@ void stream_host_service_t::listener_t::force_close_sessions (stream_close_reaso
               _shutdown_test_hooks.before_terminate (state_lane_t::current ()
                                                      == &_active_streams_lane);
 #endif
-          for (auto &entry : _active_streams)
+          for (auto &[_, entry] : _active_streams)
               entry.request_terminate (reason, diagnostic);
       })
       .get ();

@@ -18,7 +18,14 @@
         ".\\run-e2e.cmd -Scenario matchmaking,hit,wall,input,reconnect,update"
       ]
     },
-    "scenarios": ["matchmaking", "hit", "wall", "input", "reconnect", "update"]
+    "scenarios": [
+      "matchmaking",
+      "hit",
+      "wall",
+      "input",
+      "reconnect",
+      "update"
+    ]
   },
   "nodes": [
     {
@@ -48,7 +55,7 @@
     {
       "id": "location",
       "role": "location-store",
-      "title": "Location Store",
+      "title": "Location server",
       "config": "docker-compose.yml"
     }
   ],

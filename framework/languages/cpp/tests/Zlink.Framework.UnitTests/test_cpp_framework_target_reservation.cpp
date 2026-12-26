@@ -1521,7 +1521,8 @@ TEST (TargetReservationTest, UserSpotApprovedLostWriteResponseRecoversAndServesF
     target->configure_user_spot_operations (
       store,
       [] (const runtime::stateful::object_ref_t &, const std::string &,
-          const std::vector<std::byte> &) -> task_t<runtime::host::user_spot_materialize_result_t> {
+          const std::vector<std::byte> &,
+          const std::string &) -> task_t<runtime::host::user_spot_materialize_result_t> {
           co_return runtime::host::user_spot_materialize_result_t{true, std::nullopt};
       });
     source->configure_spot_route_fence_resolver (
@@ -1731,10 +1732,10 @@ TEST (TargetReservationTest,
           {});
         target->configure_user_spot_operations (
           backing,
-          [&live, &settle_entered, lose_during_subscribe] (const runtime::stateful::object_ref_t &,
-                                                           const std::string &,
-                                                           const std::vector<std::byte> &)
-            -> task_t<runtime::host::user_spot_materialize_result_t> {
+          [&live, &settle_entered, lose_during_subscribe] (
+            const runtime::stateful::object_ref_t &, const std::string &,
+            const std::vector<std::byte> &,
+            const std::string &) -> task_t<runtime::host::user_spot_materialize_result_t> {
               settle_entered.store (true, std::memory_order_release);
               if (!lose_during_subscribe)
                   live.store (false, std::memory_order_release);

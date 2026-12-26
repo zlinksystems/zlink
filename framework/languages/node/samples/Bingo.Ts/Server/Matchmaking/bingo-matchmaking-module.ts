@@ -5,7 +5,6 @@ import {
 } from '../Configuration/sample-config';
 import { SampleNames } from '../Configuration/sample-names';
 import { bingoLocationOptions, createBingoLocationStore } from '../Configuration/location-store';
-import { createBingoRelocationStore } from '../Configuration/relocation-store';
 import { MatchmakingReadinessHandler } from '../Configuration/matchmaking-readiness-handler';
 import { BingoMatchReservationStore } from './bingo-match-reservation-store';
 import { BingoMatchmaker, BingoMatchmakerIdleTimer } from './bingo-matchmaker';
@@ -16,6 +15,8 @@ function createBingoMatchmakingModule() {
   const configuration = createBingoConfigurationModule([
     'matchmakingEndpoint',
     'nodeId',
+    'locationEndpoint',
+    'locationNamespace',
     'redisEndpoint',
     'redisKeyPrefix',
     'logDir'
@@ -30,7 +31,6 @@ function createBingoMatchmakingModule() {
           const builder = zlinkFramework();
           builder.configureDispatch().messageFlow(config.diagnosticsLevel);
           builder.addLocationStore(createBingoLocationStore(config));
-          builder.addRelocationStore(createBingoRelocationStore(config));
           bingoLocationOptions(builder.configureLocations());
           builder
             .addRouteMesh(SampleNames.matchmakingMeshName)

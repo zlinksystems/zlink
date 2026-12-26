@@ -10,7 +10,7 @@ title: "3. Core Concepts · C++"
 # 3. Core Concepts
 
 <!-- framework-adapter-nav:start -->
-[Guide Home](README.en.md) | [Previous: C++ Quickstart — from Install to a First Request](../../quickstart.en.md) | [Next: Channel Messaging](20-channel-messaging.en.md)
+[Guide Home](README.en.md) | [Previous: C++ Quickstart — from Install to a First Request](../../quickstart.en.md) | [Next: Limits and Guarantees by Feature](04-capabilities.en.md)
 <!-- framework-adapter-nav:end -->
 
 <!-- language-switch:start -->

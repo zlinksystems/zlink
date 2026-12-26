@@ -130,6 +130,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
       actor_id_t &actor_id,
       std::string &stable_type,
       std::vector<std::uint8_t> creation_payload,
+      std::string content_type,
       std::chrono::milliseconds timeout,
       const object_creation_key_t &reserve_key,
       const object_reservation_fence_t &fence,

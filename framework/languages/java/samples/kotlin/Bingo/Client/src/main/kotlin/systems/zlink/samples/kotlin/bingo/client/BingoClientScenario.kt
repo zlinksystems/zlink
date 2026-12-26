@@ -13,6 +13,7 @@ import systems.zlink.samples.kotlin.bingo.shared.contracts.AuthenticateRes
 import systems.zlink.samples.kotlin.bingo.shared.contracts.BingoGameEndedNotify
 import systems.zlink.samples.kotlin.bingo.shared.contracts.BingoGameStartedNotify
 import systems.zlink.samples.kotlin.bingo.shared.contracts.BingoNumberDrawnNotify
+import systems.zlink.samples.kotlin.bingo.shared.contracts.BingoObservationStateNotify
 import systems.zlink.samples.kotlin.bingo.shared.contracts.BingoRewardAnnouncedNotify
 import systems.zlink.samples.kotlin.bingo.shared.contracts.MatchBingoReq
 import systems.zlink.samples.kotlin.bingo.shared.contracts.MatchBingoRes
@@ -55,17 +56,25 @@ class BingoClientScenario {
 
         val observerAuth = observer.request<AuthenticateRes>(AuthenticateReq("observer")).await()
         ensure(observerAuth.actorId == "observer")
-        val observed =
+        // Register observer waits before subscribing so the join snapshot and reward push cannot
+        // race with player-2 starting the draw loop.
+        val observationState =
             observer
-                .request<ObserveBingoEventsRes>(ObserveBingoEventsReq(client1Match.roomId))
-                .await()
-        ensure(observed.subscribed)
-        // Register the observer wait before the second player can start the draw loop.
+                .waitFor<BingoObservationStateNotify>()
+                .where { message -> message.payload().state.roomId == client1Match.roomId }
+                .let { wait -> async(start = CoroutineStart.UNDISPATCHED) { wait.await() } }
         val rewardAnnounced =
             observer
                 .waitFor<BingoRewardAnnouncedNotify>()
                 .where { message -> message.payload().roomId == client1Match.roomId }
                 .let { wait -> async(start = CoroutineStart.UNDISPATCHED) { wait.await() } }
+        val observed =
+            observer
+                .request<ObserveBingoEventsRes>(ObserveBingoEventsReq(client1Match.roomId))
+                .await()
+        ensure(observed.subscribed)
+        val observedState = observationState.await().payload()
+        ensure(observedState.state.roomId == client1Match.roomId)
 
         val client1SawClient2Join =
             client1

@@ -2,7 +2,6 @@
 
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/execution/task_result.hpp"
-#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
@@ -18,16 +17,9 @@ namespace zlink::framework::detail
 task_t<std::chrono::milliseconds> mesh_node_runtime_t::await_actor_relocation_publication (
   const actor_ref_t &actor, std::chrono::steady_clock::time_point deadline)
 {
-    if (_node && _user_spot_store) {
-        const auto read = co_await runtime::observe_until (
-          _user_spot_store->read_authority (
-            runtime::actor_authority_key (actor.actor_id ().value ())),
-          deadline);
-        const auto *current = std::get_if<authority_snapshot_t> (&read.value ());
-        if (current && current->object_generation == actor.object_generation ()
-            && current->allocation.target.node_rid.value () == actor.node_rid ().value ())
-            co_await _node->await_relocation_publication (*current, deadline);
-    }
+    if (_node && _user_spot_store)
+        co_await detail::await_actor_relocation_publication (*_user_spot_store, *_node, actor,
+                                                             deadline);
     const auto remaining = deadline - std::chrono::steady_clock::now ();
     if (remaining <= std::chrono::steady_clock::duration::zero ())
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
@@ -39,6 +31,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
   actor_ref_t actor,
   mesh_node_descriptor_t target,
   zlink::message_t request,
+  std::string content_type,
   std::chrono::milliseconds timeout,
   bool completion_requested,
   std::optional<zlink::routing_id_t> bound_session_node_rid,
@@ -63,7 +56,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
                                         .node_generation = target.lifecycle_generation};
         auto state = std::make_shared<remote_actor_join_state_t> (remote_actor_join_state_t{
           actor, std::move (address), request, timeout, std::move (bound_session_node_rid),
-          std::move (bound_session_rid), "ZLinkFrameworkActorJoinRequest", "application/json"});
+          std::move (bound_session_rid), std::move (content_type)});
         state->source_spot = source;
         state->target_entry = true;
         state->completion_requested = completion_requested;
@@ -86,8 +79,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
                                                                  "Actor entry Spot join failed");
     auto reply = co_await joined->task ();
     if (completion_requested) {
-        const auto delivered =
-          co_await deliver_actor_join (actor, operation.id.high, operation.id.low, reply);
+        // An Entry Spot has no Join admission callback, so it never replies.
+        const auto delivered = co_await deliver_actor_join (actor, operation.id.high,
+                                                            operation.id.low, reply, std::nullopt);
         if (!delivered)
             co_return detail::propagate_failure<actor_join_reply_t> (
               delivered, "Entry Actor Join completion callback failed");
@@ -134,7 +128,8 @@ mesh_node_runtime_t::submit_application_actor_entry_spot_join (actor_ref_t actor
                                                                zlink::message_t request,
                                                                std::chrono::milliseconds timeout,
                                                                host::pending_operation_t &operation,
-                                                               actor_join_completion_t completion)
+                                                               actor_join_completion_t completion,
+                                                               std::string content_type)
 {
     if (!completion)
         co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
@@ -161,7 +156,8 @@ mesh_node_runtime_t::submit_application_actor_entry_spot_join (actor_ref_t actor
       });
     const std::vector<zlink::message_t> parts{request};
     const auto submitted = co_await handle.join_entry_spot (
-      zlink::routing_id_t::from (std::string (target_node.value ())), parts, operation, timeout);
+      zlink::routing_id_t::from (std::string (target_node.value ())), parts, operation, timeout,
+      std::move (content_type));
     if (submitted != zlink::submit_result_t::ok)
         co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
                                            "Actor entry Spot join was not submitted");
@@ -206,7 +202,6 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
   std::chrono::milliseconds timeout,
   std::optional<zlink::routing_id_t> bound_session_node_rid,
   std::optional<zlink::routing_id_t> bound_session_rid,
-  std::string application_packet_name,
   std::string application_content_type)
 {
     const auto deadline = std::chrono::steady_clock::now () + timeout;
@@ -220,8 +215,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
           reserved ? *reserved : spot_runtime.next_actor_transfer_id ());
         const auto failure = detail::result_access_t::failure<actor_join_reply_t> (
           spot_context_state_t::target_not_found ("target Spot location was not found"));
-        const auto delivered =
-          co_await deliver_actor_join (actor, operation.first, operation.second, failure);
+        const auto delivered = co_await deliver_actor_join (
+          actor, operation.first, operation.second, failure, std::nullopt);
         if (!delivered)
             co_return detail::propagate_failure<actor_join_reply_t> (
               delivered, "Actor Join resolution failure callback failed");
@@ -261,8 +256,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
         auto joined =
           actor_join_reply_from_completion (completed.record, completed.parts, actor, _state);
         runtime::invalidate_stale_spot_route (*resolver, target_spot, joined.error ());
-        const auto delivered =
-          co_await deliver_actor_join (actor, operation.id.high, operation.id.low, joined);
+        const auto delivered = co_await deliver_actor_join (
+          actor, operation.id.high, operation.id.low, joined,
+          completed.parts.empty () ? std::nullopt : std::make_optional (completed.parts.front ()));
         if (!delivered)
             co_return detail::propagate_failure<actor_join_reply_t> (
               delivered, "local Actor Join completion callback failed");
@@ -277,8 +273,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
     }
     auto state = std::make_shared<remote_actor_join_state_t> (remote_actor_join_state_t{
       std::move (actor), target, request, timeout, std::move (bound_session_node_rid),
-      std::move (bound_session_rid), std::move (application_packet_name),
-      std::move (application_content_type)});
+      std::move (bound_session_rid), std::move (application_content_type)});
     state->deadline = deadline;
     state->deadline_unix_ms = runtime::messaging::request_deadline_unix_ms (deadline);
     state->source_spot = completion_source_spot;
@@ -286,18 +281,17 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
     // actorJoin(28) fence-gate: wire only when this node has explicitly
     // observed the target Spot's authority fence AND the target peer is
     // admitted at exactly that observed lifecycle generation. A non-empty
-    // application request also needs its real packet name and content type;
-    // otherwise the unchanged JSON path remains the safe fallback.
+    // application request also needs its real content type; otherwise the
+    // unchanged JSON path remains the safe fallback.
     if (const auto observed =
           observed_spot_authority (target.node_rid, target.spot_id, target.object_generation);
         observed && observed->target_node_generation == target.node_generation
         && observed->authority_owner_generation == target.authority_owner_generation
         && observed->owner_lease_generation
              == static_cast<std::uint64_t> (target.owner.lease_generation)
-        // Typed metadata, not byte count, owns payload presence. The raw-byte
+        // The content type, not byte count, owns payload presence. The raw-byte
         // check only keeps an untyped non-empty request on the JSON fallback.
-        && !state->has_incomplete_typed_application_payload ()
-        && (state->has_typed_application_payload () || request.is_empty ())
+        && (!state->application_content_type.empty () || request.is_empty ())
         && has_admitted_peer (target.node_rid, observed->target_node_generation)) {
         co_return co_await join_remote_application_actor_to_spot (std::move (state), observed);
     }
@@ -308,7 +302,8 @@ task_t<result_t<void>>
 mesh_node_runtime_t::deliver_actor_join (actor_ref_t actor,
                                          std::uint64_t operation_high,
                                          std::uint64_t operation_low,
-                                         const result_t<actor_join_reply_t> &r)
+                                         const result_t<actor_join_reply_t> &r,
+                                         std::optional<zlink::message_t> reply)
 {
     spot_node_runtime_t spot (_state->spot_state);
     if (!r)
@@ -316,14 +311,14 @@ mesh_node_runtime_t::deliver_actor_join (actor_ref_t actor,
           actor, actor_join_failed_t{operation_high, operation_low,
                                      r.error () ? r.error ()->kind ()
                                                 : framework_error_kind_t::internal_failure});
-    const auto reply =
-      r.value ().reply.is_empty ()
-        ? std::optional<message_t>{}
-        : std::make_optional (message_t::from_raw (r.value ().reply, _serializers));
+    const auto application_reply =
+      reply ? std::make_optional (message_t::from_raw (std::move (*reply), _serializers))
+            : std::nullopt;
     if (r.value ().result_code == 0)
         co_return co_await spot.deliver_actor_join_completion (
-          actor, actor_join_accepted_t{operation_high, operation_low, r.value ().actor, reply});
+          actor, actor_join_accepted_t{operation_high, operation_low, r.value ().actor,
+                                       application_reply});
     co_return co_await spot.deliver_actor_join_completion (
-      actor, actor_join_rejected_t{operation_high, operation_low, reply});
+      actor, actor_join_rejected_t{operation_high, operation_low, application_reply});
 }
 } // namespace zlink::framework::detail

@@ -348,4 +348,30 @@ public final class ZLinkSpotRuntimeTestAccess {
             ZLinkSpotRuntime runtime, systems.zlink.framework.actors.ZLinkActor actor) {
         return runtime.leaveActor(actor);
     }
+
+    public static int pendingApplicationCount(ZLinkSpotRuntime runtime, String spotId) {
+        ZLinkSpot<?> spot = runtime.spotFor(spotId);
+        if (spot == null || !(spot.context() instanceof DefaultSpotContext context)) {
+            return 0;
+        }
+        return systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess
+                .pendingApplicationCount(context.serials.spotQueue);
+    }
+
+    public static boolean isCurrentSpotTurn(ZLinkSpotRuntime runtime, String spotId) {
+        ZLinkSpot<?> spot = runtime.spotFor(spotId);
+        if (spot == null || !(spot.context() instanceof DefaultSpotContext context)) {
+            return false;
+        }
+        return context.serials.spotQueue.isCurrent();
+    }
+
+    public static Object activeSpotTurn(ZLinkSpotRuntime runtime, String spotId) {
+        ZLinkSpot<?> spot = runtime.spotFor(spotId);
+        if (spot == null || !(spot.context() instanceof DefaultSpotContext context)) {
+            return null;
+        }
+        return systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.activeRecord(
+                context.serials.spotQueue);
+    }
 }

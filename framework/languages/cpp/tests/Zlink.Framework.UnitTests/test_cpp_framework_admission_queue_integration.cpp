@@ -10,13 +10,16 @@
 #include <zlink/framework.hpp>
 
 #include <cstdlib>
+#include <algorithm>
 #include <atomic>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <syncstream>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -86,7 +89,9 @@ class host_t
             fw::object_role_t role,
             std::shared_ptr<fw::location_store_t> store,
             std::shared_ptr<fw::relocation_store_t> relocations,
-            bool queue_enabled)
+            bool queue_enabled,
+            std::int32_t node_limit = 3,
+            std::int32_t global_limit = 1)
     {
         auto &options = app.add_zlink_framework ();
         options.add_location_store (std::move (store));
@@ -128,10 +133,10 @@ class host_t
           .bind (fw::tests::loopback_tcp_any_port)
           .set_heartbeat (10s, 30s)
           .set_authentication_packet_name (authentication)
-          .set_max_concurrent_authentications (3)
+          .set_max_concurrent_authentications (node_limit)
           .set_admission_queue_enabled (queue_enabled)
           .set_admission_queue_key ("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
-          .set_admission_global_limit (1)
+          .set_admission_global_limit (global_limit)
           .register_session<session_t> ();
         _thread = std::thread ([this, rid] {
             std::string command (rid);
@@ -247,6 +252,8 @@ class login_peer_t
 
     bool has_ticket () const { return !_ticket.empty (); }
 
+    void close () noexcept { _peer.close (); }
+
   private:
     void expect_response (std::uint64_t seq)
     {
@@ -285,6 +292,56 @@ class login_peer_t
     const fw::detail::stream_runtime_t &_runtime;
     std::string _ticket;
 };
+
+// A ticket is bound to its session, so an authentication succeeds only when the listener
+// handed the delivery to the session that owns it.
+void deliveries_reach_their_own_sessions ()
+{
+    constexpr std::size_t session_count = 96;
+    constexpr std::size_t permit_count = 32;
+    constexpr std::size_t closed_stride = 3;
+    host_t server ("delivery-server", fw::object_role_t::server,
+                   std::make_shared<fw::runtime::in_memory_location_store_t> (),
+                   std::make_shared<fw::runtime::in_memory_relocation_store_t> (), true,
+                   permit_count, permit_count);
+    await_serving (server, "delivery server did not reach Serving");
+    await ([&] { return fw::detail::app_test_access_t::admission_queue_epoch (server.app) != 0; },
+           "delivery server did not establish a queue epoch");
+    const auto endpoint = fw::detail::app_test_access_t::stream_endpoint (server.app, stream_name);
+    require (endpoint.has_value (), "missing STREAM listener endpoint");
+    const auto wire = fw::detail::stream_runtime_t::from (server.app.advanced ().zlink ());
+
+    const auto entries_before = session_t::entries.load ();
+    std::vector<std::unique_ptr<login_peer_t>> peers;
+    for (std::size_t i = 0; i < session_count; ++i) {
+        peers.push_back (std::make_unique<login_peer_t> (*endpoint, wire));
+        peers.back ()->enqueue ();
+    }
+    const auto ticketed = std::ranges::stable_partition (peers, [] (const auto &peer) {
+                              return peer->has_ticket ();
+                          }).begin ();
+    require (static_cast<std::size_t> (ticketed - peers.begin ()) == permit_count,
+             "enqueue replies did not issue one ticket per permit");
+
+    // Sessions that leave the queue must not disturb deliveries to the others.
+    std::size_t waiting = 0;
+    std::erase_if (peers, [&] (const auto &peer) {
+        if (peer->has_ticket () || waiting++ % closed_stride != 0)
+            return false;
+        peer->close ();
+        return true;
+    });
+    for (const auto &peer : peers) {
+        peer->authenticate ();
+        peer->expect_admitted ();
+    }
+    for (const auto &peer : peers)
+        peer->expect_no_extra_delivery ();
+    require (static_cast<std::size_t> (session_t::entries - entries_before) == peers.size (),
+             "each remaining session must authenticate exactly once");
+    std::cout << "PASS session-bound deliveries: " << peers.size () << " admitted, "
+              << peers.size () - permit_count << " by ticket push\n";
+}
 
 } // namespace
 
@@ -357,6 +414,8 @@ int main (int argc, char **argv)
                  "G=1 did not admit all three clients at a peak concurrency of one");
         std::cout
           << "PASS two node G=1: 3 authentications, peak 1, 2 session-bound ticket pushes\n";
+        if (!phase_one_only)
+            deliveries_reach_their_own_sessions ();
     }
     catch (const std::exception &error) {
         std::cerr << "FAIL " << error.what () << '\n';

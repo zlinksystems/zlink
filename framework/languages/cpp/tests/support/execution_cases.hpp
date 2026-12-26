@@ -103,6 +103,7 @@ bool verify_idle_instance_spot_eviction_closes_local_context ();
 bool verify_explicit_instance_spot_close_releases_authority_after_callback ();
 bool verify_close_terminal_for_operational_boundary ();
 bool verify_spot_close_returns_turn_while_store_step_is_pending ();
+bool verify_relocation_out_close_returns_spot_moving ();
 
 bool verify_remote_actor_prepare_is_idempotent (bool contend_node_lane = false);
 bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ();
@@ -131,6 +132,7 @@ bool verify_relocation_readiness_root_rejection ();
 bool verify_close_ends_readiness_registered_behind_it ();
 bool verify_retired_source_keeps_readiness_ended ();
 bool verify_close_follows_readiness_on_a_retired_source ();
+bool verify_relocation_ready_completion_keeps_spot_state_alive ();
 bool verify_relocation_participant_resources (bool fail_reserve, bool abort);
 bool verify_relocation_membership_pending_releases_root_turn ();
 bool verify_teardown_observes_actor_handoff_terminal ();

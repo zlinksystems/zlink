@@ -22,20 +22,11 @@ void apply_channel_send_timeout (SocketT &socket, std::optional<std::chrono::mil
 }
 
 template <typename SocketT>
-void lower_client_server_send_timeout (SocketT &socket, std::chrono::milliseconds remaining)
-{
-    const auto normalized = std::max (remaining, std::chrono::milliseconds::zero ());
-    const auto current = socket.options ().send_timeout ();
-    if (current.count () < 0 || current > normalized)
-        socket.options ().send_timeout (normalized);
-}
-
-template <typename SocketT>
 void apply_common_channel_socket_options (SocketT &socket,
                                           const channel_capability_snapshot_t &capability)
 {
     auto options = socket.options ();
-    if (capability.max_message_size) {
+    if (capability.max_message_size && capability.max_message_size->bytes () > 0) {
         options.max_message_size (*capability.max_message_size);
     }
 }

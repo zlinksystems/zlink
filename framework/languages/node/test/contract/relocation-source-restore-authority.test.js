@@ -25,7 +25,6 @@ const {
 const {
   ZLinkSpotTimerRegistry
 } = require('../../packages/framework/dist/runtime/spots/spot-timer');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 
 const spotId = 'room';
@@ -61,7 +60,6 @@ async function relocate(t, kind, afterPreserve, afterRelocation) {
   const mesh = `restore-${randomUUID()}`;
   const key = encodeAuthorityKey(kind.objectKind, spotId);
   const provider = new ZLinkInMemoryProviderLocationStore();
-  const relocationStore = new MemoryRelocationStore();
   const handled = { source: [], target: [] };
   const ticks = { source: 0, target: 0, later: 0 };
   const apps = [];
@@ -83,8 +81,7 @@ async function relocate(t, kind, afterPreserve, afterRelocation) {
   async function start(rid) {
     const builder = nest
       .zlinkFramework()
-      .addLocationStore(provider)
-      .addRelocationStore(relocationStore);
+      .addLocationStore(provider);
     builder
       .configureLocations()
       .pollingIntervalMs(20)
@@ -279,6 +276,21 @@ async function relocate(t, kind, afterPreserve, afterRelocation) {
   await afterRelocation?.(late);
   const terminal = await held;
   if (kind.timer) {
+    if (source.host.status.state !== framework.ZLinkFrameworkRuntimeState.Serving) {
+      const requestSources = target.host.spotNodeRuntime.locationAutoConnect.requestSources;
+      await until(
+        async () => {
+          const descriptors = await requestSources.refreshLiveDescriptors(mesh, t.signal);
+          const sourceDescriptor = descriptors.find((item) => String(item.rid) === 'source');
+          return (
+            sourceDescriptor === undefined ||
+            sourceDescriptor.state !== framework.ZLinkFrameworkRuntimeState.Serving
+          );
+        },
+        t.signal,
+        'target did not observe source leave Serving after relocation'
+      );
+    }
     // Every host runs in this process: when a timer that starts now has completed two periods, a
     // source timer of the same period that restarted before it has ticked too.
     await open(target, 'later', laterSpotId);

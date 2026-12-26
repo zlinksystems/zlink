@@ -3,6 +3,7 @@
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
 
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
@@ -71,9 +72,11 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::invalid_operation, "Actor creation request exceeds 1 MiB");
         request_body = raw.to_bytes ();
-        if (request->typed ())
-            request_content_type = _serializers->content_type (request->_type);
+        request_content_type = request->content_type (*_serializers);
     }
+
+    if (request_content_type.empty ())
+        request_content_type = std::string (messaging::envelope_codec_t::default_content_type);
 
     // 05-host-relocation-flow §7: check local host relocation/shutdown admission AFTER
     // call-argument validation and BEFORE reading Location Store (even for existing objects
@@ -352,8 +355,9 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                                                 "Local Actor reservation failed");
 
         const auto local_result = co_await await_result (create_local_actor (
-          target_runtime, target, actor_id, stable_type, request_body, timeout, key, winner->fence,
-          operation, operation_deadline, reserved_outcome.value ().tracked));
+          target_runtime, target, actor_id, stable_type, std::move (request_body),
+          request_content_type, timeout, key, winner->fence, operation, operation_deadline,
+          reserved_outcome.value ().tracked));
         if (!local_result) {
             bool outcome_unconfirmed = false;
             try {

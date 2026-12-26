@@ -15,7 +15,6 @@ import {
 } from '../Configuration/sample-config';
 import type { BingoSampleConfig } from '../Configuration/sample-config';
 import { bingoLocationOptions, createBingoLocationStore } from '../Configuration/location-store';
-import { createBingoRelocationStore } from '../Configuration/relocation-store';
 import { bingoMeterProvider } from '../runtime-support';
 import { RoomRouterReadinessHandler } from '../Configuration/room-router-readiness-handler';
 function createBingoPlayModule() {
@@ -25,6 +24,8 @@ function createBingoPlayModule() {
     'playSpotPubSubEndpoint',
     'nodeId',
     'peerNodeId',
+    'locationEndpoint',
+    'locationNamespace',
     'redisEndpoint',
     'redisKeyPrefix',
     'logDir'
@@ -44,7 +45,6 @@ function createBingoPlayModule() {
           builder.setApplicationVersion(1n);
           builder.configureDispatch().messageFlow(config.diagnosticsLevel);
           builder.addLocationStore(createBingoLocationStore(config));
-          builder.addRelocationStore(createBingoRelocationStore(config));
           bingoLocationOptions(builder.configureLocations());
           // --8<-- [start:doc-bingo-play-register]
           const mesh = builder

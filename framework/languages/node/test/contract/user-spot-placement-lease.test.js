@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
-const { createMeshHost } = require('./fixtures/mesh-host');
+const { createStartedMeshHost } = require('./fixtures/mesh-host');
 const {
   createSpotNodeLocationAutoConnectContext
 } = require('../../packages/framework/dist/runtime/spots/spot-node-autoconnect');
@@ -14,7 +14,7 @@ const {
 for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
   test(`User Spot placement validates a ${leaseState} descriptor owner lease`, async (t) => {
     const provider = new framework.ZLinkInMemoryProviderLocationStore();
-    const { host, meshRuntime } = createMeshHost({
+    const { host, meshRuntime } = createStartedMeshHost({
       registration: framework.createFrameworkRegistration({
         locations: { storeInstance: provider },
         spotNodes: {
@@ -103,7 +103,9 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
       );
       assert.deepEqual(reservations, []);
       assert.equal(lists.mock.callCount(), 2);
-      assert.equal(leaseReads.length, leaseState === 'replaced' ? 1 : 2);
+      // Direct exact lease reads bypass ZLinkOwnerLeaseTracker's snapshot cache, so each scan
+      // checks the Store authoritatively even when the previous read returned a replaced token.
+      assert.equal(leaseReads.length, 2);
       for (const { ownerId, signal } of leaseReads) {
         assert.equal(ownerId, 'owner');
         assert.ok(signal instanceof AbortSignal);
@@ -115,7 +117,7 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
 for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
   test(`Actor placement validates a ${leaseState} descriptor owner lease`, async (t) => {
     const provider = new framework.ZLinkInMemoryProviderLocationStore();
-    const { host, meshRuntime } = createMeshHost({
+    const { host, meshRuntime } = createStartedMeshHost({
       registration: framework.createFrameworkRegistration({
         locations: { storeInstance: provider },
         spotNodes: {
@@ -213,7 +215,9 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
       );
       assert.deepEqual(reservations, []);
       assert.equal(lists.mock.callCount(), 2);
-      assert.equal(leaseReads.length, leaseState === 'replaced' ? 1 : 2);
+      // Direct exact lease reads bypass ZLinkOwnerLeaseTracker's snapshot cache, so each scan
+      // checks the Store authoritatively even when the previous read returned a replaced token.
+      assert.equal(leaseReads.length, 2);
       for (const { ownerId, signal } of leaseReads) {
         assert.equal(ownerId, 'owner');
         assert.ok(signal instanceof AbortSignal);

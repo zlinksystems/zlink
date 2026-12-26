@@ -68,6 +68,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private readonly string _meshName;
     private readonly TimeSpan _remoteUserSpotTerminalRetention;
     private readonly TimeSpan _inboundOperationShutdownTimeout;
+    private readonly TimeSpan _relocationStateAssemblyTimeout;
     private readonly ZLinkDeadlineClock _deadlineClock;
     private readonly ILogger<ZLinkManagedMeshNode>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
@@ -256,7 +257,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private int _readyPosted;
     private bool IsDisposing => Volatile.Read(ref _disposeTask) is not null;
     private bool _inboundOperationAdmissionClosed;
+    private int _lingerDisabled;
     private ulong _activeSocketGeneration;
+    internal Action<IRouterSocket>? _beforeSocketDispose;
+
+    internal static readonly TimeSpan MaxShutdownLinger = TimeSpan.FromSeconds(1);
+
+    private static readonly TimeSpan MinShutdownLinger = TimeSpan.FromMilliseconds(1);
+
+    internal static TimeSpan ComputeShutdownLinger(TimeSpan remaining) =>
+        remaining < MinShutdownLinger ? TimeSpan.Zero
+        : remaining < MaxShutdownLinger ? remaining
+        : MaxShutdownLinger;
+
+    internal void DisableShutdownLinger()
+    {
+        Interlocked.Exchange(ref _lingerDisabled, 1);
+        lock (_socketGate)
+        {
+            if (_socket is { } socket)
+                socket.Options.Linger = TimeSpan.Zero;
+        }
+    }
 
     internal ZLinkManagedMeshNode(
         IContext context,
@@ -273,7 +295,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         IRouterSocket? directRequestSocket = null,
         ZLinkStateLane? operationLane = null,
         Dictionary<RoutingId, Peer>? peersByRid = null,
-        ZLinkTelemetrySubmission? telemetrySubmission = null
+        ZLinkTelemetrySubmission? telemetrySubmission = null,
+        TimeSpan? relocationStateAssemblyTimeout = null
     )
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
@@ -286,11 +309,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             && shutdownTimeout <= TimeSpan.Zero
         )
             throw new ArgumentOutOfRangeException(nameof(inboundOperationShutdownTimeout));
+        if (
+            relocationStateAssemblyTimeout is { } assemblyTimeout
+            && assemblyTimeout <= TimeSpan.Zero
+        )
+            throw new ArgumentOutOfRangeException(nameof(relocationStateAssemblyTimeout));
         _meshName = meshName;
         _remoteUserSpotTerminalRetention =
             remoteUserSpotTerminalRetention ?? DefaultRemoteUserSpotTerminalRetention;
         _inboundOperationShutdownTimeout =
             inboundOperationShutdownTimeout ?? DefaultInboundOperationShutdownTimeout;
+        _relocationStateAssemblyTimeout =
+            relocationStateAssemblyTimeout ?? RelocationStateAssemblyTimeout;
         _deadlineTimeProvider = deadlineTimeProvider ?? TimeProvider.System;
         _deadlineClock = new ZLinkDeadlineClock(_deadlineTimeProvider);
         _receiveClock = new ZLinkReceiveClock(_deadlineTimeProvider);
@@ -509,6 +539,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         )
                         .ConfigureAwait(false);
                     failures.Capture(() => _socketMonitor?.Dispose());
+                    failures.Capture(() => socket.Options.Linger = TimeSpan.Zero);
                     failures.Capture(socket.Dispose);
                     failures.ThrowIfAny();
                 };
@@ -4455,26 +4486,46 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     }
 
     public ValueTask DisposeAsync() =>
-        new(ZLinkRuntimeTaskRunner.RunDisposal(ref _disposeTask, DisposeWithDefaultBoundAsync));
-
-    public ValueTask ForceStopAsync(CancellationToken cancellationToken) =>
         new(
+            ZLinkRuntimeTaskRunner.RunDisposal(
+                ref _disposeTask,
+                () => DisposeWithDefaultBoundAsync(getRemainingShutdownLinger: null)
+            )
+        );
+
+    internal ValueTask DisposeAsync(Func<TimeSpan>? getRemainingShutdownLinger) =>
+        new(
+            ZLinkRuntimeTaskRunner.RunDisposal(
+                ref _disposeTask,
+                () => DisposeWithDefaultBoundAsync(getRemainingShutdownLinger)
+            )
+        );
+
+    public ValueTask ForceStopAsync(CancellationToken cancellationToken)
+    {
+        DisableShutdownLinger();
+        return new(
             ZLinkRuntimeTaskRunner.RunDisposal(
                 ref _disposeTask,
                 () =>
                     cancellationToken.CanBeCanceled
-                        ? DisposeCoreAsync(cancellationToken)
-                        : DisposeWithDefaultBoundAsync()
+                        ? DisposeCoreAsync(cancellationToken, getRemainingShutdownLinger: null)
+                        : DisposeWithDefaultBoundAsync(getRemainingShutdownLinger: null)
             )
         );
-
-    private async Task DisposeWithDefaultBoundAsync()
-    {
-        using var shutdownBound = new CancellationTokenSource(_inboundOperationShutdownTimeout);
-        await DisposeCoreAsync(shutdownBound.Token).ConfigureAwait(false);
     }
 
-    private async Task DisposeCoreAsync(CancellationToken shutdownToken)
+    private async Task DisposeWithDefaultBoundAsync(Func<TimeSpan>? getRemainingShutdownLinger)
+    {
+        using var shutdownBound = new CancellationTokenSource(_inboundOperationShutdownTimeout);
+        await DisposeCoreAsync(shutdownBound.Token, getRemainingShutdownLinger)
+            .ConfigureAwait(false);
+    }
+
+    private async Task DisposeCoreAsync(
+        CancellationToken shutdownToken,
+        Func<TimeSpan>? getRemainingShutdownLinger
+    )
     {
         var failures = new ZLinkFailureCollector();
         CloseSubmissions();
@@ -4555,7 +4606,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         });
         failures.Capture(() =>
         {
-            socket?.Dispose();
+            if (socket is not null)
+            {
+                socket.Options.Linger =
+                    Volatile.Read(ref _lingerDisabled) != 0 || getRemainingShutdownLinger is null
+                        ? TimeSpan.Zero
+                        : ComputeShutdownLinger(getRemainingShutdownLinger());
+                _beforeSocketDispose?.Invoke(socket);
+                socket.Dispose();
+            }
             lock (_socketGate)
                 _socket = null;
         });
@@ -5721,6 +5780,20 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             )
         )
         {
+            if (readyRoute is { InstanceIntent: true } && request && operation is not null)
+            {
+                var failureCode =
+                    spot is not null && spot.LifecycleGeneration < targetSpotGeneration
+                        ? Pb.FrameworkErrorCode.SpotGenerationStale
+                        : Pb.FrameworkErrorCode.SpotMoving;
+                _ = CompleteManagedOperationAsync(
+                    operation,
+                    RequestResult.Conflict,
+                    (int)failureCode,
+                    []
+                );
+                return SubmitResult.Ok;
+            }
             if (
                 !request
                 || operation is null
@@ -5754,7 +5827,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
 
         Func<IReadOnlyList<Message>, SubmitResult>? reply = null;
+        Func<RequestResult, uint, SubmitResult>? terminalReply = null;
         if (request && operation is not null)
+        {
             reply = replyParts =>
             {
                 // The replier observes no completion result; the requester
@@ -5767,6 +5842,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
                 return SubmitResult.Ok;
             };
+            terminalReply = (result, failureCode) =>
+            {
+                _ = CompleteManagedOperationAsync(operation, result, (int)failureCode, []);
+                return SubmitResult.Ok;
+            };
+        }
         SpotTargetAdmission? spotTargetAdmission = null;
         if (targetAdmission is not null)
         {
@@ -5798,6 +5879,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             0,
             spotTargetAdmission,
             reply,
+            terminalReply: terminalReply,
             targetNodeGeneration: localAuthority.TargetNodeGeneration,
             authorityOwnerGeneration: localAuthority.AuthorityOwnerGeneration,
             ownerLeaseGeneration: localAuthority.OwnerLeaseGeneration,
@@ -8742,7 +8824,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private static Pb.FrameworkErrorCode ResolveRelocationFailedWireCode(Exception exception) =>
         ZLinkRequestFailureMapper.TargetFailureCode(exception);
 
-    private async Task<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareRelocationTargetAsync(
+    internal bool TryGetInboundRelocationChunkCount(
+        ZLinkServiceWireCodec.RelocationWireId relocationId,
+        ulong targetAttemptGeneration,
+        out int chunkCount
+    )
+    {
+        if (
+            _inboundRelocationAssemblies.TryGetValue(
+                (relocationId, targetAttemptGeneration),
+                out var preparation
+            )
+        )
+        {
+            chunkCount = preparation.Assembler.AppendedChunkCount;
+            return true;
+        }
+        chunkCount = 0;
+        return false;
+    }
+
+    internal async Task<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareRelocationTargetAsync(
         ICanonicalRelocationTarget target,
         RoutingId sourceNodeRid,
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
@@ -8760,15 +8862,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             .ConfigureAwait(false);
         try
         {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
             var remaining = releasePreparation is null
-                ? RelocationStateAssemblyTimeout
+                ? _relocationStateAssemblyTimeout
                 : DateTimeOffset.FromUnixTimeMilliseconds(checked((long)prepare.DeadlineUnixMs))
-                    - DateTimeOffset.UtcNow;
-            if (remaining <= TimeSpan.Zero)
+                    - _deadlineTimeProvider.GetUtcNow();
+            using var timeout =
+                remaining <= TimeSpan.Zero
+                    ? null
+                    : new CancellationTokenSource(remaining, _deadlineTimeProvider);
+            using var deadline = timeout is null
+                ? CancellationTokenSource.CreateLinkedTokenSource(stop)
+                : CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token);
+            if (timeout is null)
                 deadline.Cancel();
-            else
-                deadline.CancelAfter(remaining);
             ZLinkRelocationEnvelope envelope;
             try
             {
@@ -8788,21 +8894,40 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     innerException: exception
                 );
             }
+            catch (OperationCanceledException exception) when (stop.IsCancellationRequested)
+            {
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ShuttingDown,
+                    "The relocation target is shutting down during payload assembly.",
+                    innerException: exception
+                );
+            }
             TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Received, "chunks_assembled");
             TraceRelocationStage(
                 prepare,
                 ZLinkMessageFlowOutcome.Dispatched,
                 "target_restore_begin"
             );
-            var ready = await target
-                .PrepareAsync(
-                    prepare,
-                    envelope,
-                    sourceNodeRid,
-                    lease,
-                    releasePreparation is null ? stop : deadline.Token
-                )
-                .ConfigureAwait(false);
+            ZLinkServiceWireCodec.RelocationReadyRecord ready;
+            try
+            {
+                ready = await target
+                    .PrepareAsync(
+                        prepare,
+                        envelope,
+                        sourceNodeRid,
+                        lease,
+                        releasePreparation is null ? stop : deadline.Token
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException exception) when (stop.IsCancellationRequested)
+            {
+                throw ZLinkRequestFailureMapper.CreateShutdownRequestException(
+                    "The relocation target is shutting down during preparation.",
+                    exception
+                );
+            }
             TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Admitted, "target_restore_end");
             return ready;
         }
@@ -9830,8 +9955,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             admittedActor!.NextSequence();
 
         Func<IReadOnlyList<Message>, SubmitResult>? reply = null;
+        Func<RequestResult, uint, SubmitResult>? terminalReply = null;
         if (request)
+        {
             reply = replyParts => Reply(RequestResult.Ok, 0, replyParts);
+            terminalReply = (result, failureCode) =>
+                Reply(result, failureCode, Array.Empty<Message>());
+        }
         var record = new MeshReceiveRecord(
             kind,
             MeshReadyDomains.Application,
@@ -9850,6 +9980,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             0,
             spotTargetAdmission,
             reply,
+            terminalReply: terminalReply,
             targetNodeGeneration: stateful.TargetNodeGeneration,
             authorityOwnerGeneration: stateful.AuthorityOwnerGeneration,
             ownerLeaseGeneration: stateful.OwnerLeaseGeneration,

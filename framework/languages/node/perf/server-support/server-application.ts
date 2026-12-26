@@ -107,17 +107,15 @@ export async function runRole(options: RoleOptions, measurement: Measurement): P
           });
           builder.configureDispatch().messageFlow(config.diagnostics ? 'normal' : 'off');
           builder.configureNetwork().bindHost = '127.0.0.1';
-          // Perf spec §20: the run-owned Docker Redis, one namespace per cell; only Store scenarios carry it.
+          // Perf spec §20: the run-owned Location server, one namespace per cell; only Store scenarios carry it.
           if (config.store) {
-            // Loaded only with a Store: @redis/client extends String, which makes V8 look up every
-            // String method the slow way in the whole process, and the binding side never loads it.
             const {
-              ZLinkRedisLocationStore
-            } = require('@zlink-systems/framework-locations-redis') as typeof import('@zlink-systems/framework-locations-redis');
+              ZLinkEtcdLocationStore
+            } = require('@zlink-systems/framework-locations-etcd') as typeof import('@zlink-systems/framework-locations-etcd');
             builder.addLocationStore(
-              new ZLinkRedisLocationStore({
-                url: `redis://${config.store.endpoint}`,
-                keyPrefix: `${config.store.namespace}:`
+              new ZLinkEtcdLocationStore({
+                endpoints: [config.store.endpoint],
+                namespace: config.store.namespace
               })
             );
           }

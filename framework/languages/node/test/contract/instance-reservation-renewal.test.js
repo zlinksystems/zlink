@@ -10,7 +10,6 @@ const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const nestjs = require('../../packages/nestjs/dist');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 
 const TIMEOUT_MS = 10_000;
@@ -69,7 +68,7 @@ test('a host deletes its late reservation when it renews the owner lease', LIMIT
   const builder = nestjs
     .zlinkFramework()
     .addLocationStore(store)
-    .addRelocationStore(new MemoryRelocationStore());
+    ;
   builder.configureLocations().ownerLeaseFencingMarginMs(1_100).ownerLeaseRenewIntervalMs(50);
   builder
     .addRouteMesh('renewal')

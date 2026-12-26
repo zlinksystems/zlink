@@ -14,8 +14,10 @@ import {
 import { COMMANDS } from '../protocol/generated/service_wire_validator.generated';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { logDiagnostic } from '../diagnostics/diagnostic-log';
+import { ZLinkFrameworkException } from '../../contracts';
 import {
   createInternalFrameworkException,
+  internalFrameworkErrorKind,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
 import type { ConnectionAttempt } from '@zlink-systems/zlink';
@@ -180,6 +182,7 @@ export interface RawServiceMeshRuntimeOptions {
   readonly bindingPort: ZLinkRawBindingPort;
   readonly applicationJobQueue?: ApplicationJobQueuePort;
   readonly peerAdmissionSealed?: () => boolean;
+  readonly preSubmitAbortSignal?: AbortSignal;
   readonly onReceiveFlowConfigFailure?: (error: unknown) => void;
   readonly onMailboxReady?: (domain: 'application' | 'infrastructure') => void;
   readonly onPeerNotRequired?: (nodeRoutingId: string, endpoint: string) => void;
@@ -271,6 +274,11 @@ export class RawServiceMeshRuntime {
   private readonly nodeMailboxOwner: string;
   private readonly peerAdmissionSealed?: () => boolean;
   private readonly applicationJobStop = new AbortController();
+  private readonly drainingStop = new AbortController();
+  private readonly hostPreSubmitAbortSignal?: AbortSignal;
+  private readonly onHostPreSubmitAbort = () => {
+    this.abortPreSubmitRequests(this.hostPreSubmitAbortSignal?.reason);
+  };
   private receiveAcquisition?: Promise<ApplicationJobPermitPort>;
   private receivePermit?: ApplicationJobPermitPort;
   private receiveRotation?: ApplicationJobReceiveRotationPort;
@@ -319,6 +327,16 @@ export class RawServiceMeshRuntime {
     }
     this.applicationJobQueue = options.applicationJobQueue;
     this.peerAdmissionSealed = options.peerAdmissionSealed;
+    this.hostPreSubmitAbortSignal = options.preSubmitAbortSignal;
+    if (this.hostPreSubmitAbortSignal !== undefined) {
+      if (this.hostPreSubmitAbortSignal.aborted) {
+        this.abortPreSubmitRequests(this.hostPreSubmitAbortSignal.reason);
+      } else {
+        this.hostPreSubmitAbortSignal.addEventListener('abort', this.onHostPreSubmitAbort, {
+          once: true
+        });
+      }
+    }
     this.onPeerNotRequired = options.onPeerNotRequired;
     this.onPeerDisconnected = options.onPeerDisconnected;
     this.onProtocolError = options.onProtocolError;
@@ -594,6 +612,22 @@ export class RawServiceMeshRuntime {
     return this.applicationJobStop.signal;
   }
 
+  get preSubmitAbortSignal(): AbortSignal {
+    return this.drainingStop.signal;
+  }
+
+  private abortPreSubmitRequests(reason?: unknown): void {
+    if (this.drainingStop.signal.aborted) return;
+    this.drainingStop.abort(
+      reason instanceof ZLinkFrameworkException && internalFrameworkErrorKind(reason) !== undefined
+        ? reason
+        : createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+            'Request peer route is not ready during host shutdown.'
+          )
+    );
+  }
+
   observePeerRouteChanged(listener: (nodeRoutingId: string) => void): () => void {
     this.peerRouteChanged.add(listener);
     return () => {
@@ -683,6 +717,9 @@ export class RawServiceMeshRuntime {
     readonly channelWeight?: number;
     readonly state?: 'serving' | 'draining';
   }): Promise<void> {
+    if (options.state === 'draining') {
+      this.abortPreSubmitRequests();
+    }
     const current = this.topology.localDescriptor();
     const channels =
       options.state === 'draining'
@@ -1626,6 +1663,7 @@ export class RawServiceMeshRuntime {
           peer.liveness?.connectionId ?? peer.connectionId
         )
       );
+      contacts.peerAdmitted?.(peer.descriptor.nodeRoutingId, peer.descriptor.lifecycleGeneration);
     }
   }
 
@@ -1929,6 +1967,10 @@ export class RawServiceMeshRuntime {
     this.progressPeerAdmission(performance.now());
   }
 
+  setLingerMs(lingerMs: number): void {
+    this.router?.setLingerMs?.(lingerMs);
+  }
+
   close(): void {
     const host = this.host;
     if (this.closed && host === undefined) return;
@@ -1936,12 +1978,14 @@ export class RawServiceMeshRuntime {
     try {
       if (!this.closed) {
         this.closed = true;
+        this.hostPreSubmitAbortSignal?.removeEventListener('abort', this.onHostPreSubmitAbort);
         this.applicationJobStop.abort(
           createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
             'Raw service runtime application job admission stopped.'
           )
         );
+        this.abortPreSubmitRequests();
         this.receivePermit?.releaseAfterInternalProcessing();
         this.receivePermit?.releaseStorage?.();
         this.receivePermit = undefined;
@@ -2246,6 +2290,7 @@ export class RawServiceMeshRuntime {
           currentConnectionId
         )
       );
+      this.storeContacts?.peerAdmitted?.(descriptor.nodeRoutingId, descriptor.lifecycleGeneration);
     }
     if (
       result === 'admitted' &&

@@ -1559,19 +1559,33 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         new(
             ZLinkRuntimeTaskRunner.RunDisposal(
                 ref _disposeTask,
-                () => DisposeCoreAsync(false, CancellationToken.None)
+                () => DisposeCoreAsync(false, CancellationToken.None, null)
             )
         );
+
+    public ValueTask DisposeAsync(Func<TimeSpan> getRemainingShutdownLinger) =>
+        new(
+            ZLinkRuntimeTaskRunner.RunDisposal(
+                ref _disposeTask,
+                () => DisposeCoreAsync(false, CancellationToken.None, getRemainingShutdownLinger)
+            )
+        );
+
+    public void DisableShutdownLinger() => _node.DisableShutdownLinger();
 
     public ValueTask ForceStopAsync(CancellationToken cancellationToken) =>
         new(
             ZLinkRuntimeTaskRunner.RunDisposal(
                 ref _disposeTask,
-                () => DisposeCoreAsync(true, cancellationToken)
+                () => DisposeCoreAsync(true, cancellationToken, null)
             )
         );
 
-    private async Task DisposeCoreAsync(bool forceStop, CancellationToken cancellationToken)
+    private async Task DisposeCoreAsync(
+        bool forceStop,
+        CancellationToken cancellationToken,
+        Func<TimeSpan>? getRemainingShutdownLinger
+    )
     {
         AwaitStateLane(
             _lane.RunAsync(() =>
@@ -1587,7 +1601,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         if (forceStop)
             await _node.ForceStopAsync(cancellationToken).ConfigureAwait(false);
         else
-            await _node.DisposeAsync().ConfigureAwait(false);
+            await _node.DisposeAsync(getRemainingShutdownLinger).ConfigureAwait(false);
     }
 
     internal sealed class ActorMessageFollowIngressAdapter(ZLinkMeshDispatchPump pump)

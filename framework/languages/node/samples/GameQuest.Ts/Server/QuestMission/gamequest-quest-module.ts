@@ -3,7 +3,6 @@ import {
   createGameQuestLocationStore,
   gameQuestLocationOptions
 } from '../Configuration/location-store';
-import { createGameQuestRelocationStore } from '../Configuration/relocation-store';
 import { GAMEQUEST_INSTANCE_ID, GAMEQUEST_LOCATION_STORE } from '../Configuration/tokens';
 import {
   GAMEQUEST_SAMPLE_CONFIG,
@@ -28,8 +27,8 @@ function createQuestMissionModule(instanceId: 'mission-a' | 'mission-b') {
   const configuration = createGameQuestConfigurationModule([
     spotRouterEndpointKey,
     instanceId === 'mission-a' ? 'missionAHttpUrl' : 'missionBHttpUrl',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir',
     'workDir'
   ]);
@@ -44,7 +43,6 @@ function createQuestMissionModule(instanceId: 'mission-a' | 'mission-b') {
           const builder = zlinkFramework();
           builder.configureDispatch().messageFlow('normal');
           builder.addLocationStore(createGameQuestLocationStore(config));
-          builder.addRelocationStore(createGameQuestRelocationStore(config));
           gameQuestLocationOptions(builder.configureLocations());
           // --8<-- [start:doc-gq-mission-register]
           const spotMesh = builder

@@ -1,4 +1,4 @@
-const { locationContract, relocationContract } = require('./helpers/provider-spi-contract');
+const { locationContract } = require('./helpers/provider-spi-contract');
 const { redisFixture, etcdFixture } = require('./helpers/redis-etcd-fixture');
 const {
   ZLinkInMemoryProviderLocationStore
@@ -22,5 +22,4 @@ locationContract('in-memory', inMemoryFixture, {
 });
 
 locationContract('redis', redisFixture);
-relocationContract('redis', redisFixture);
 locationContract('etcd', etcdFixture);

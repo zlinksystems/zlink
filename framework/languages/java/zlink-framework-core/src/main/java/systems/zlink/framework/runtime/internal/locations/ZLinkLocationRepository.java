@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder;
 
 import java.time.Duration;
 import java.util.List;
@@ -70,8 +71,25 @@ public interface ZLinkLocationRepository {
     CompletionStage<ZLinkLocationPage<ZLinkFanoutPublisherDescriptor>> listFanoutPublishers(
             String channelName, ZLinkPageRequest page);
 
+    /** Observes decoded MeshNode descriptors and owner leases read from the Store (§4.1). */
+    interface PeerOwnerReadObserver {
+        long storeEpoch();
+
+        void onMeshNodesRead(
+                ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity,
+                List<ZLinkMeshNodeDescriptor> descriptors);
+
+        void onOwnerLeaseRead(
+                String ownerId,
+                ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity,
+                ZLinkOwnerLeaseReadResult result);
+    }
+
     /** Reports each Store time and a detected rollback. Without a durable Store nothing is. */
     default void observeStore(ZLinkStoreObserver observer) {}
+
+    /** Connects the observer that updates remembered peer owner values from Store reads (§4.1). */
+    default void observePeerOwnerReads(PeerOwnerReadObserver observer) {}
 
     /** Reports the Store ID that this host accepted for the current lifecycle. */
     default void storeIdentified(ZLinkStoreId storeId) {}

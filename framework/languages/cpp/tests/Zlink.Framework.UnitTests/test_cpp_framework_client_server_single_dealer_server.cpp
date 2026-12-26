@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "client_server_single_dealer_test_support.hpp"
+#include "runtime/client_server/server_owner_registry.hpp"
+
+#include <google/protobuf/wrappers.pb.h>
 
 #include <algorithm>
+#include <limits>
 
 namespace
 {
@@ -886,7 +890,7 @@ TEST (ClientServerSingleDealer, InvalidInboundKindRepliesProtocolErrorAndRecords
 
 // P6: When a Server's reply exceeds the Client's ZLINK_OPT_MAXMSGSIZE, the Server's reply submit
 // fails with EMSGSIZE and the Server must send a Rejected error reply instead of letting the
-// Client wait until timeout.
+// Client wait until timeout. The Server records the replaced reply once.
 TEST (ClientServerSingleDealer, OversizedServerReplyReturnsRejectedErrorReplyToClient)
 {
     struct big_reply_handler_t
@@ -901,8 +905,10 @@ TEST (ClientServerSingleDealer, OversizedServerReplyReturnsRejectedErrorReplyToC
 
     for (const bool use_store : {true, false}) {
         SCOPED_TRACE (use_store ? "store-server" : "manual-server");
+        const dispatch_error_capture_t errors;
         auto srv = fw::app_t::create ();
-        srv.add_zlink_framework ([use_store] (fw::zlink_framework_options_t &options) {
+        srv.add_zlink_framework ([use_store, &errors] (fw::zlink_framework_options_t &options) {
+            errors.attach (options.configure_dispatch ());
             if (use_store)
                 options.add_location_store (
                   std::make_shared<fw::runtime::in_memory_location_store_t> ());
@@ -944,6 +950,15 @@ TEST (ClientServerSingleDealer, OversizedServerReplyReturnsRejectedErrorReplyToC
         ASSERT_TRUE (decoded);
         EXPECT_EQ (messaging::message_kind_t::error, decoded.value ().kind);
         EXPECT_EQ ("rejected", decoded.value ().error_code.value_or (""));
+
+        const auto any = [] (const fw::message_dispatch_error_event_t &) { return true; };
+        ASSERT_EQ (1u, errors.wait_for_matching (1u, any).size ());
+        const auto records = errors.wait_for_matching (2u, any, 300ms);
+        ASSERT_EQ (1u, records.size ()) << "nothing else may be recorded";
+        EXPECT_EQ (fw::dispatch_message_kind_t::response, records.front ().message_kind);
+        EXPECT_EQ (fw::dispatch_error_reason_t::reply_path_missing, records.front ().reason);
+        EXPECT_EQ (fw::dispatch_error_action_t::reply_error, records.front ().action);
+        EXPECT_TRUE (records.front ().exception) << "the error of Core has to be kept";
 
         mon.close ();
         dealer.close ();
@@ -1382,6 +1397,256 @@ TEST (ClientServerSingleDealer,
         mon.close ();
         dealer.close ();
         server.close ();
+    }
+}
+
+// Spec 00-foundation/06-framework-api.ko.md §4 + 03-client-server-channel.ko.md §9:
+// Without configured max_message_size, Server and Client do not impose a 16 MiB default cap.
+// A 17 MiB send, request, and reply must arrive byte-for-byte intact on both Store and Manual paths.
+TEST (ClientServerSingleDealer, Transfers17MiBSendRequestAndReplyWithoutConfiguredMaxMessageSize)
+{
+    constexpr std::size_t payload_size = 17u * 1024u * 1024u;
+
+    const auto make_pattern = [] (std::size_t multiplier, std::size_t shift, std::size_t offset) {
+        auto bytes = std::make_shared<std::string> ();
+        bytes->resize (payload_size);
+        for (std::size_t i = 0; i < payload_size; ++i) {
+            (*bytes)[i] = static_cast<char> ((i * multiplier + (i >> shift) + offset) & 0xFFu);
+        }
+        return bytes;
+    };
+
+    struct large_payload_state_t
+    {
+        static std::optional<std::size_t> first_mismatch (const std::string &expected,
+                                                          const std::string &actual) noexcept
+        {
+            const auto common = std::min (expected.size (), actual.size ());
+            for (std::size_t i = 0; i < common; ++i) {
+                if (expected[i] != actual[i])
+                    return i;
+            }
+            return expected.size () == actual.size () ? std::nullopt
+                                                      : std::optional<std::size_t> (common);
+        }
+
+        std::shared_ptr<const std::string> expected_send;
+        std::shared_ptr<const std::string> expected_request;
+        std::shared_ptr<const std::string> reply_payload;
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool send_received = false;
+        std::size_t send_size = 0;
+        std::optional<std::size_t> send_mismatch;
+        bool request_received = false;
+        std::size_t request_size = 0;
+        std::optional<std::size_t> request_mismatch;
+    };
+
+    struct large_send_handler_t
+    {
+        using message_type = google::protobuf::StringValue;
+        explicit large_send_handler_t (large_payload_state_t &state) : state (state) {}
+
+        void handle (const google::protobuf::StringValue &msg)
+        {
+            const auto &actual = msg.value ();
+            const auto mismatch =
+              large_payload_state_t::first_mismatch (*state.expected_send, actual);
+            {
+                std::lock_guard lock (state.mutex);
+                state.send_size = actual.size ();
+                state.send_mismatch = mismatch;
+                state.send_received = true;
+            }
+            state.changed.notify_all ();
+        }
+
+        large_payload_state_t &state;
+    };
+
+    struct large_request_handler_t
+    {
+        using request_type = google::protobuf::BytesValue;
+        using reply_type = google::protobuf::BytesValue;
+        explicit large_request_handler_t (large_payload_state_t &state) : state (state) {}
+
+        google::protobuf::BytesValue handle (const google::protobuf::BytesValue &req)
+        {
+            const auto &actual = req.value ();
+            const auto mismatch =
+              large_payload_state_t::first_mismatch (*state.expected_request, actual);
+            {
+                std::lock_guard lock (state.mutex);
+                state.request_size = actual.size ();
+                state.request_mismatch = mismatch;
+                state.request_received = true;
+            }
+            google::protobuf::BytesValue reply;
+            reply.set_value (*state.reply_payload);
+            return reply;
+        }
+
+        large_payload_state_t &state;
+    };
+
+    auto make_ascii_pattern = [&] (std::uint32_t mul, unsigned shift, std::uint32_t offset) {
+        auto out = std::make_shared<std::string> (payload_size, '\0');
+        for (std::size_t i = 0; i < payload_size; ++i) {
+            const auto mixed =
+              static_cast<std::uint32_t> (((i * mul) ^ (i >> shift) ^ offset) & 0xFFu);
+            (*out)[i] = static_cast<char> (0x21u + (mixed % 94u));
+        }
+        return out;
+    };
+
+    const auto expected_send = make_ascii_pattern (131u, 10u, 0x00u);
+    const auto expected_request = make_pattern (137u, 9u, 0x33u);
+    const auto expected_reply = make_pattern (197u, 8u, 0x5Au);
+
+    for (const bool use_store : {true, false}) {
+        SCOPED_TRACE (use_store ? "store-backed" : "manual");
+        const std::string channel_name = use_store ? "cs-17m-store" : "cs-17m-manual";
+        auto store = use_store ? std::make_shared<fw::runtime::in_memory_location_store_t> ()
+                               : std::shared_ptr<fw::runtime::in_memory_location_store_t>{};
+        auto state = std::make_shared<large_payload_state_t> ();
+        state->expected_send = expected_send;
+        state->expected_request = expected_request;
+        state->reply_payload = expected_reply;
+
+        auto srv = fw::app_t::create ();
+        srv.add_zlink_framework (
+          [store, state, &channel_name] (fw::zlink_framework_options_t &options) {
+              if (store)
+                  options.add_location_store (store);
+              options.services ().add_factory<large_payload_state_t> (
+                [state] (fw::service_provider_t &) { return state; },
+                fw::service_lifetime_t::singleton);
+              options.add_client_server_channel (channel_name)
+                .server ()
+                .listen ()
+                .add_send_handler<large_send_handler_t, google::protobuf::StringValue> ()
+                .add_request_handler<large_request_handler_t, google::protobuf::BytesValue,
+                                     google::protobuf::BytesValue> ();
+          });
+        auto prov_srv = srv.advanced ().services ().build_provider ();
+        running_app_t run_srv (srv);
+        ASSERT_TRUE (run_srv.wait_ready ());
+        const auto ep = prov_srv.get_required<fw::framework_runtime_t> ()
+                          .listener_status (fw::listener_kind_t::client_server, channel_name)
+                          .endpoint;
+
+        auto client = fw::app_t::create ();
+        client.add_zlink_framework (
+          [store, &ep, &channel_name] (fw::zlink_framework_options_t &options) {
+              if (store) {
+                  options.add_location_store (store);
+                  options.add_client_server_channel (channel_name).client ();
+              } else {
+                  options.add_client_server_channel (channel_name).client ().connect (ep);
+              }
+          });
+        auto prov_cli = client.advanced ().services ().build_provider ();
+        running_app_t run_cli (client);
+        ASSERT_TRUE (run_cli.wait_ready ());
+
+        auto &cs_runtime = prov_cli.get_required<fw::client_server_runtime_t> ();
+        ASSERT_TRUE (wait_until ([&] {
+            const auto snap = cs_runtime.snapshot (channel_name);
+            return snap.is_ready && snap.ready_target_count == 1u;
+        }));
+
+        auto &channels = prov_cli.get_required<fw::channel_client_t> ();
+
+        google::protobuf::StringValue send_msg;
+        send_msg.set_value (*expected_send);
+        const auto sent = channels.send (channel_name, send_msg).async ().result ();
+        ASSERT_TRUE (sent) << (sent.error () ? sent.error ()->what () : "17 MiB send failed");
+        {
+            std::unique_lock lock (state->mutex);
+            ASSERT_TRUE (state->changed.wait_for (lock, 15s, [&] { return state->send_received; }))
+              << "timed out waiting for 17 MiB send handler";
+            EXPECT_EQ (payload_size, state->send_size);
+            EXPECT_FALSE (state->send_mismatch.has_value ())
+              << "17 MiB send payload mismatch at byte " << state->send_mismatch.value_or (0);
+        }
+
+        google::protobuf::BytesValue req_msg;
+        req_msg.set_value (*expected_request);
+        const auto reply = channels.request (channel_name, req_msg)
+                             .timeout (15s)
+                             .async<google::protobuf::BytesValue> ()
+                             .result ();
+        ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "17 MiB request failed");
+        {
+            std::lock_guard lock (state->mutex);
+            ASSERT_TRUE (state->request_received);
+            EXPECT_EQ (payload_size, state->request_size);
+            EXPECT_FALSE (state->request_mismatch.has_value ())
+              << "17 MiB request payload mismatch at byte " << state->request_mismatch.value_or (0);
+        }
+        const auto &reply_bytes = reply.value ().value ();
+        EXPECT_EQ (payload_size, reply_bytes.size ());
+        const auto reply_mismatch =
+          large_payload_state_t::first_mismatch (*expected_reply, reply_bytes);
+        EXPECT_FALSE (reply_mismatch.has_value ())
+          << "17 MiB reply payload mismatch at byte " << reply_mismatch.value_or (0);
+    }
+}
+
+// Spec 00-foundation/06-framework-api.ko.md §4:
+// Store-backed Server applies positive max_message_size verbatim as a 64-bit byte limit
+// without uint32_t truncation, saturates the 32-bit wire descriptor field at UINT32_MAX,
+// and leaves Core at -1 (unlimited) when unset or 0.
+TEST (ClientServerSingleDealer, StoreServerApplies64BitMaxMessageSizeWithoutTruncation)
+{
+    constexpr auto u32_max_u = std::numeric_limits<std::uint32_t>::max ();
+    constexpr auto u32_max = static_cast<std::int64_t> (u32_max_u);
+
+    struct case_t
+    {
+        const char *label;
+        std::optional<std::int64_t> configured;
+        std::int64_t expected_socket_bytes;
+        std::uint32_t expected_descriptor_bytes;
+    };
+
+    const case_t cases[] = {
+      {"unset", std::nullopt, -1, 0u},
+      {"zero", 0, -1, 0u},
+      {"uint32_max", u32_max, u32_max, u32_max_u},
+      {"4GiB", u32_max + 1, u32_max + 1, u32_max_u},
+      {"4GiB_plus_1", u32_max + 2, u32_max + 2, u32_max_u},
+    };
+
+    for (const auto &tc : cases) {
+        SCOPED_TRACE (tc.label);
+        const std::string channel_name = std::string ("store-max-bytes-") + tc.label;
+        auto builder = fw::test::runtime_failure_builder ();
+        auto cap = builder.channel (channel_name).enable_server ().bind ("tcp://127.0.0.1:0");
+        if (tc.configured.has_value ())
+            cap.max_message_size (zlink::byte_size_t::bytes (*tc.configured));
+        auto channel_runtime = fw::detail::channel_runtime_t::from (builder.message_bus ());
+        channel_runtime.bind_core_context (std::make_shared<zlink::context_t> ());
+        const auto channel = channel_runtime.channel_snapshots ().front ();
+
+        zlink::poller_t poller;
+        auto registry = std::make_shared<cs::server_owner_registry_t> (
+          builder.message_bus (), true, std::map<std::string, std::string>{}, nullptr);
+        ASSERT_EQ (cs::server_owner_registry_t::path_t::store, registry->path_for (channel));
+
+        cs::raw_client_server_server_options_t transport;
+        transport.transport_poller = &poller;
+        transport.transport_poller_slot = 1;
+        transport.transport_monitor_slot = 2;
+        const auto server = registry->start (channel, std::move (transport));
+        ASSERT_NE (nullptr, server);
+
+        EXPECT_EQ (tc.expected_socket_bytes,
+                   server->router ().options ().max_message_size ().bytes ());
+        EXPECT_EQ (tc.expected_descriptor_bytes, server->descriptor ().effective_max_message_bytes);
+
+        registry->finish_stop (channel.name);
     }
 }
 

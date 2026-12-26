@@ -338,13 +338,11 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
             java.util.function.Function<Object, CompletionStage<Void>> dispatch,
             java.util.function.BooleanSupplier committed) {
         onCloseSubmittedForTest.run();
-        CompletionStage<Void> close =
-                dispatchQueue.enqueueCloseTransition(
-                        () -> runLifecycleExecution(operation),
-                        dispatch,
-                        committed,
-                        DefaultInstanceSpotContext::hasInstanceIntent);
-        return dispatchQueue.isCurrent() ? ZLinkSerialExecutionQueue.yieldCurrent(close) : close;
+        return dispatchQueue.enqueueCloseTransition(
+                () -> runLifecycleExecution(operation),
+                dispatch,
+                committed,
+                DefaultInstanceSpotContext::hasInstanceIntent);
     }
 
     CompletionStage<Void> enqueueMessage(

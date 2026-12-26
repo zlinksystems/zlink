@@ -19,9 +19,7 @@ const {
 const {
   ZLinkInstanceActivationAuthority
 } = require('../../packages/framework/dist/runtime/host/instance-activation-authority');
-const {
-  ZLinkRuntimeAdmissionGate
-} = require('../../packages/framework/dist/runtime/admission');
+const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
 const {
   ZLinkUnconfirmedReservationTracker,
   TargetOutcomeUnconfirmedError,
@@ -2666,7 +2664,11 @@ test('target admission check runs before reserve for Actor and User Spot creatio
   closedGate.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
   const closedActor = new ZLinkActorPlacementCoordinator({
     store,
-    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
     admission: closedGate,
     targetHost: () => host,
     reservationTracker: new ZLinkUnconfirmedReservationTracker(),
@@ -2675,7 +2677,11 @@ test('target admission check runs before reserve for Actor and User Spot creatio
   });
   const closedSpot = new ZLinkUserSpotCreationCoordinator({
     store,
-    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
     admission: closedGate,
     targetHost: () => host,
     reservationTracker: new ZLinkUnconfirmedReservationTracker(),
@@ -2721,7 +2727,11 @@ test('target admission check runs before reserve for Actor and User Spot creatio
   });
   const shutdownSpot = new ZLinkUserSpotCreationCoordinator({
     store,
-    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
     admission: shutdownGate,
     targetHost: () => host,
     reservationTracker: new ZLinkUnconfirmedReservationTracker(),
@@ -2789,7 +2799,11 @@ test('accepted remote Actor and User Spot creations hold membership drain until 
     if (kind === 'actor') {
       const coord = new ZLinkActorPlacementCoordinator({
         store,
-        leaseTracker: { async isOwnerTokenLive() { return true; } },
+        leaseTracker: {
+          async isOwnerTokenLive() {
+            return true;
+          }
+        },
         admission: gate,
         targetHost: () => host,
         reservationTracker: new ZLinkUnconfirmedReservationTracker(),
@@ -2828,7 +2842,11 @@ test('accepted remote Actor and User Spot creations hold membership drain until 
     } else {
       const coord = new ZLinkUserSpotCreationCoordinator({
         store,
-        leaseTracker: { async isOwnerTokenLive() { return true; } },
+        leaseTracker: {
+          async isOwnerTokenLive() {
+            return true;
+          }
+        },
         admission: gate,
         targetHost: () => host,
         reservationTracker: new ZLinkUnconfirmedReservationTracker(),
@@ -2878,4 +2896,222 @@ test('accepted remote Actor and User Spot creations hold membership drain until 
     await drain;
     assert.equal(drained, true, kind);
   }
+});
+
+test('User Spot creation falls back to another candidate without reserving when target admission rejects with RouteNotConnected', async () => {
+  const { repo, owner: ownerA } = await createRepoFixture();
+  const claimB = await repo.claimOwnerLease('owner-b', 60_000);
+  assert.equal(claimB.kind, 'claimed');
+  const ownerB = claimB.token;
+  const targetBRid = 'node-b';
+  const targetBGen = 9n;
+  await repo.updateMeshNode(
+    {
+      meshName: MESH,
+      rid: targetBRid,
+      lifecycleGeneration: targetBGen,
+      descriptorRevision: 1n,
+      endpoint: 'inproc://node-b',
+      entrySpotId: 'entry-b',
+      channelWeights: {},
+      applicationVersion: 1n,
+      objectCapabilities: [
+        {
+          objectKind: 'user_spot',
+          stableType: 'Room',
+          policy: 'recreate',
+          hasSnapshotAdapter: false,
+          limit: 0,
+          entryAccepted: false
+        }
+      ],
+      objectRole: 'server',
+      placementWeight: 100,
+      populationCapacity: {
+        actors: { active: 0, reserved: 0, limit: 10 },
+        spots: { active: 0, reserved: 0, limit: 10 },
+        spotTypes: [
+          {
+            objectKind: 'user_spot',
+            stableType: 'Room',
+            active: 0,
+            reserved: 0,
+            limit: 10
+          }
+        ]
+      },
+      activationConcurrency: { active: 0, limit: 10 },
+      state: ZLinkFrameworkRuntimeState.Serving,
+      securityIdentity: 'default',
+      ownerId: ownerB.ownerId,
+      leaseGeneration: ownerB.leaseGeneration,
+      updatedAt: new Date()
+    },
+    ZLinkLocationWriteIntent.NewClaim
+  );
+
+  const reservedByTarget = [];
+  const origReserve = repo.reserve.bind(repo);
+  const store = Object.assign(Object.create(repo), repo, {
+    async reserve(request, signal) {
+      reservedByTarget.push(String(request.target.nodeRid));
+      return origReserve(request, signal);
+    }
+  });
+
+  const closedGate = new ZLinkRuntimeAdmissionGate();
+  closedGate.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
+  const openGate = new ZLinkRuntimeAdmissionGate();
+
+  const hostA = makeTargetHost(
+    { value: ownerA },
+    { value: ZLinkFrameworkRuntimeState.Serving },
+    { value: TARGET_GEN }
+  );
+  const hostB = {
+    ...makeTargetHost(
+      { value: ownerB },
+      { value: ZLinkFrameworkRuntimeState.Serving },
+      { value: targetBGen }
+    ),
+    nodeRid: targetBRid,
+    nodeGeneration: targetBGen,
+    entrySpotId: 'entry-b'
+  };
+
+  const targetACoord = new ZLinkUserSpotCreationCoordinator({
+    store,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    admission: closedGate,
+    targetHost: () => hostA,
+    reservationTracker: new ZLinkUnconfirmedReservationTracker(),
+    target: async () => undefined
+  });
+  const targetBCoord = new ZLinkUserSpotCreationCoordinator({
+    store,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    admission: openGate,
+    targetHost: () => hostB,
+    reservationTracker: new ZLinkUnconfirmedReservationTracker(),
+    target: async () => undefined
+  });
+
+  const candidates = [
+    {
+      meshName: MESH,
+      nodeRid: TARGET_RID,
+      nodeGeneration: TARGET_GEN,
+      descriptorRevision: 1n,
+      owner: ownerA,
+      isLocal: false
+    },
+    {
+      meshName: MESH,
+      nodeRid: targetBRid,
+      nodeGeneration: targetBGen,
+      descriptorRevision: 1n,
+      owner: ownerB,
+      isLocal: false
+    }
+  ];
+  const selectedTargets = [];
+  let targetAMaterialized = 0;
+  let targetBMaterialized = 0;
+
+  const sourceCoord = new ZLinkUserSpotCreationCoordinator({
+    store,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    sourceNode: () => ({ nodeRid: SOURCE_RID, nodeGeneration: SOURCE_GEN }),
+    target: async (_req, _signal, excluded) => {
+      const next = candidates.find(
+        (candidate) =>
+          !excluded?.contains({
+            rid: candidate.nodeRid,
+            lifecycleGeneration: candidate.nodeGeneration,
+            descriptorRevision: candidate.descriptorRevision,
+            ownerId: candidate.owner.ownerId,
+            leaseGeneration: candidate.owner.leaseGeneration
+          })
+      );
+      if (next !== undefined) selectedTargets.push(String(next.nodeRid));
+      return next;
+    },
+    remoteCreate: async (meshName, targetRid, req, payload) => {
+      const record = { kind: 'userSpotCreate', meshName, correlation: 1n, ...req };
+      try {
+        const coordinated =
+          targetRid === TARGET_RID
+            ? await targetACoord.handleRemoteCreate(
+                record,
+                payload.payload,
+                async () => {
+                  targetAMaterialized++;
+                  return { state: ZLinkSpotCreateState.Created };
+                },
+                async () => {},
+                new AbortController().signal
+              )
+            : await targetBCoord.handleRemoteCreate(
+                record,
+                payload.payload,
+                async () => {
+                  targetBMaterialized++;
+                  return { state: ZLinkSpotCreateState.Created };
+                },
+                async () => {},
+                new AbortController().signal
+              );
+        return {
+          terminalResult: RequestResult.Ok,
+          failureCode: ServiceWireFrameworkErrorCode.none,
+          tail: {
+            kind: 'userSpotCreate',
+            createResult:
+              coordinated.result.state === ZLinkSpotCreateState.Created
+                ? 'created'
+                : coordinated.result.state === ZLinkSpotCreateState.Existing
+                  ? 'existing'
+                  : 'rejected',
+            spotId: String(coordinated.spot.spotId),
+            objectGeneration: coordinated.spot.objectGeneration
+          }
+        };
+      } catch (error) {
+        if (error instanceof ZLinkFrameworkException) {
+          return internalFrameworkWireReply(internalFrameworkErrorKind(error));
+        }
+        throw error;
+      }
+    }
+  });
+
+  const created = await sourceCoord.getOrCreate(
+    {
+      meshName: MESH,
+      spotId: 'spot-fallback-ok',
+      stableType: 'Room',
+      requestPayload: Buffer.from('req'),
+      timeoutMs: 5_000
+    },
+    async () => assert.fail('source must not materialize locally')
+  );
+
+  assert.deepEqual(selectedTargets, [TARGET_RID, targetBRid]);
+  assert.deepEqual(reservedByTarget, [targetBRid]);
+  assert.equal(targetAMaterialized, 0);
+  assert.equal(targetBMaterialized, 1);
+  assert.equal(created.result.state, ZLinkSpotCreateState.Created);
+  assert.equal(String(created.spot.nodeRid), targetBRid);
 });

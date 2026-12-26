@@ -62,6 +62,7 @@ internal sealed class ZLinkDrainAdmissionGate
     private TaskCompletionSource? _actorAdmissionsDrained;
     private int _draining;
     private CancellationTokenSource _shutdownRequested = new();
+    private CancellationTokenSource _shutdownStarted = new();
 
     // Owner and seal share one atomic publication; readers never combine different turns.
     private int _admissionState;
@@ -157,11 +158,15 @@ internal sealed class ZLinkDrainAdmissionGate
                 RollbackLease: current,
                 CancelShutdown: terminalOwner == ZLinkDrainOwner.Shutdown
                     ? _shutdownRequested
+                    : null,
+                ShutdownStarted: terminalOwner == ZLinkDrainOwner.Shutdown
+                    ? Volatile.Read(ref _shutdownStarted)
                     : null
             );
         });
         result.RollbackLease?.Invalidate();
         CancelShutdown(result.CancelShutdown);
+        CancelShutdown(result.ShutdownStarted);
     }
 
     private static void CancelShutdown(CancellationTokenSource? shutdown)
@@ -178,6 +183,8 @@ internal sealed class ZLinkDrainAdmissionGate
         }
     }
 
+    internal CancellationToken ShutdownStartedToken => Volatile.Read(ref _shutdownStarted).Token;
+
     public bool IsSealed => (Volatile.Read(ref _admissionState) & SealedBit) != 0;
 
     internal bool IsSealedOrShuttingDown
@@ -189,6 +196,12 @@ internal sealed class ZLinkDrainAdmissionGate
                 || (ZLinkDrainOwner)(state & ~SealedBit) == ZLinkDrainOwner.Shutdown;
         }
     }
+
+    //  Shutdown requested (draining or sealed). Unlike IsSealedOrShuttingDown,
+    //  a relocation fence alone is not a shutdown.
+    internal bool IsShuttingDown =>
+        (ZLinkDrainOwner)(Volatile.Read(ref _admissionState) & ~SealedBit)
+        == ZLinkDrainOwner.Shutdown;
 
     //  Spec 30 §14 step 1: the mesh node follows the host's *shutdown* seal
     //  (no new peer admission). A relocation fence also seals application
@@ -204,6 +217,19 @@ internal sealed class ZLinkDrainAdmissionGate
             return state == ((int)ZLinkDrainOwner.Shutdown | SealedBit)
                 || state == ((int)ZLinkDrainOwner.Relocated | SealedBit);
         }
+    }
+
+    internal bool TryRunIfNotTerminallySealed(Func<bool> canRun, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(canRun);
+        ArgumentNullException.ThrowIfNull(action);
+        return RunState(() =>
+        {
+            if (IsTerminallySealed || !canRun())
+                return false;
+            action();
+            return true;
+        });
     }
 
     public void Seal() => RunState(() => Interlocked.Or(ref _admissionState, SealedBit));
@@ -231,6 +257,7 @@ internal sealed class ZLinkDrainAdmissionGate
             _rollbackLease = null;
             if (_shutdownRequested.IsCancellationRequested)
                 _shutdownRequested = new CancellationTokenSource();
+            Volatile.Write(ref _shutdownStarted, new CancellationTokenSource());
         });
     }
 

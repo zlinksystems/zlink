@@ -3,6 +3,8 @@ import { Module, type DynamicModule } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 
 type SharedSettings = {
+  locationEndpoint: string;
+  locationNamespace: string;
   redisEndpoint: string;
   redisKeyPrefix: string;
   logDirectory: string;
@@ -96,7 +98,7 @@ function validateConfiguration(
   const root = requireRecord(value, 'ZoneWorld configuration');
   const document = requireRecord(root.sample, 'sample');
   const shared = requireRecord(document.shared, 'shared');
-  for (const key of ['redisEndpoint', 'redisKeyPrefix', 'logDirectory'])
+  for (const key of ['locationEndpoint', 'locationNamespace', 'redisEndpoint', 'redisKeyPrefix', 'logDirectory'])
     requireString(shared, key, 'shared');
 
   const roles = ['zoneNode', 'gateway', 'ops', 'client'] as const;

@@ -962,7 +962,9 @@ generation — is called a
    target records to the next state.
 3. Releases the MeshNode, ClientServer server, and fanout publisher descriptor and
    owner lease.
-4. Closes peer connections, listeners, executors, and binding transport.
+4. Closes peer connections, listeners, executors, and binding transport. The time a RouteMesh socket waits for
+   its remaining messages when it closes is defined by
+   [Transport liveness §7](../02-channel-transport/05-transport-liveness.en.md#mesh-close-linger).
 
 A language supporting standard cooperative cancellation passes a cleanup cancellation
 signal representing the remaining deadline to the Spot closing callback. An

@@ -14,8 +14,8 @@ function createSupportChatApiModule() {
   class SupportChatApiModule {}
   const configuration = createSupportChatConfigurationModule([
     'apiChannelEndpoint',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir'
   ]);
 

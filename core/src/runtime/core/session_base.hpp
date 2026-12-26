@@ -80,6 +80,7 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     void read_activated (zlink::pipe_t *pipe_) ZLINK_FINAL;
     void write_activated (zlink::pipe_t *pipe_) ZLINK_FINAL;
     void hiccuped (zlink::pipe_t *pipe_) ZLINK_FINAL;
+    void pipe_peer_draining (zlink::pipe_t *pipe_) ZLINK_FINAL;
     void pipe_peer_terminated (zlink::pipe_t *pipe_, bool drain_complete_) ZLINK_FINAL;
     void pipe_terminated (zlink::pipe_t *pipe_) ZLINK_FINAL;
 
@@ -135,6 +136,7 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
       std::unique_lock<std::mutex> *commit_guard_out_);
     void set_peer_max_message_bytes (uint64_t max_message_bytes_);
     void set_peer_initial_weight (uint32_t weight_);
+    void set_local_advertised_peer_weight (uint32_t weight_);
 
   protected:
     session_base_t (zlink::io_thread_t *io_thread_,
@@ -159,6 +161,9 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     void release_transport_pair_owner_progress_if_held ();
     bool is_active_transport_pair () const;
     void start_transport_pair_reconnect (bool force_);
+    void defer_completion_reconnect_until_application_ends ();
+    void resume_deferred_reconnect ();
+    void cancel_deferred_reconnect_wait ();
 
     //  Handlers for incoming commands.
     void process_plug () ZLINK_FINAL;
@@ -216,6 +221,8 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     uint64_t _peer_max_message_bytes;
     uint32_t _pending_peer_initial_weight;
     bool _pending_peer_initial_weight_valid;
+    uint32_t _pending_local_advertised_peer_weight;
+    bool _pending_local_advertised_peer_weight_valid;
     transport_lane_t _transport_lane;
     uint64_t _transport_pair_id;
     uint64_t _transport_pair_generation;
@@ -244,11 +251,14 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     //  ID of the linger timer
     enum
     {
-        linger_timer_id = 0x20
+        linger_timer_id = 0x20,
+        completion_eof_drain_timer_id = 0x21
     };
 
     //  True is linger timer is running.
     bool _has_linger_timer;
+    bool _has_completion_eof_drain_timer;
+    bool _completion_eof_drain_expired;
 
     //  The linger that this session was asked to terminate with and, when it
     //  is positive, its end. Valid while _pending.
@@ -264,6 +274,9 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     //  one only for the Completion connection.
     std::shared_ptr<lane_set_end_t> _lane_set_end;
     std::shared_ptr<void> _completion_connection;
+    std::shared_ptr<void> _application_connection;
+    std::shared_ptr<int> _deferred_reconnect_guard;
+    bool _waiting_for_app_drain;
     void join_lane_set ();
 
     //  Protocol and address to use when connecting.

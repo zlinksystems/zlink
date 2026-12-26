@@ -3,7 +3,6 @@ import {
   createShoppingMallLocationStore,
   shoppingMallLocationOptions
 } from '../Configuration/location-store';
-import { createShoppingMallRelocationStore } from '../Configuration/relocation-store';
 import {
   SHOPPINGMALL_SAMPLE_CONFIG,
   createShoppingMallConfigurationModule
@@ -21,8 +20,8 @@ function createShoppingMallWorkflowModule(role: string): Function {
     role === SampleNames.workflowA ? 'workflowAHttpUrl' : 'workflowBHttpUrl',
     role === SampleNames.workflowA ? 'workflowASpotEndpoint' : 'workflowBSpotEndpoint',
     role === SampleNames.workflowA ? 'workflowASpotPubEndpoint' : 'workflowBSpotPubEndpoint',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir',
     'workDir'
   ]);
@@ -37,7 +36,6 @@ function createShoppingMallWorkflowModule(role: string): Function {
           const builder = zlinkFramework();
           builder.configureDispatch().messageFlow('normal');
           builder.addLocationStore(createShoppingMallLocationStore(config));
-          builder.addRelocationStore(createShoppingMallRelocationStore(config));
           shoppingMallLocationOptions(builder.configureLocations());
           // --8<-- [start:doc-sm-workflow-register]
           const mesh = builder

@@ -173,10 +173,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                         .map(entry -> Map.entry(entry.getKey(), entry.getValue()))
                                         .toList());
         for (var entry : accepted) {
-            discardTarget(
-                    entry.getKey(),
-                    entry.getValue(),
-                    new IllegalStateException("relocation target admission is sealed"));
+            discardTarget(entry.getKey(), entry.getValue(), targetShuttingDown());
         }
         return CompletableFuture.allOf(
                 accepted.stream()
@@ -1220,10 +1217,7 @@ final class ZLinkCanonicalRelocationStateMachine
                     prepareMismatchReply(terminal.prepare(), prepare));
         }
         if (current == created) {
-            ZLinkFrameworkException rejected =
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                            "canonical relocation target is shutting down");
+            ZLinkFrameworkException rejected = targetShuttingDown();
             created.ready().completeExceptionally(rejected);
             created.request().completeExceptionally(rejected);
             created.prepared().completeExceptionally(rejected);
@@ -1387,7 +1381,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                                 attempt.prepared().complete(prepared);
                                                 if (stopDeadlineReached()) {
                                                     throw new CompletionException(
-                                                            new CancellationException());
+                                                            targetShuttingDown());
                                                 }
                                             });
                         });
@@ -1539,16 +1533,19 @@ final class ZLinkCanonicalRelocationStateMachine
                         wireFailureCode(unwrap(failure))));
     }
 
+    private static ZLinkFrameworkException targetShuttingDown() {
+        return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                "canonical relocation target is shutting down");
+    }
+
     /** Uses the same failure-code mapping as other Framework replies. */
     static int wireFailureCode(Throwable cause) {
-        ZLinkFrameworkErrorKind kind =
-                cause instanceof ZLinkAggregateRelocationCoordinator.RelocationDataLostException
-                        ? ZLinkFrameworkErrorKind.DATA_LOST
-                        : cause instanceof ZLinkFrameworkException framework
-                                ? framework.kind()
-                                : ZLinkFrameworkErrorKind.INTERNAL_FAILURE;
-        return ZLinkRequestFailureMapping.outgoingCode(
-                kind, ZLinkRequestFailureMapping.causeCode(cause));
+        return cause instanceof ZLinkAggregateRelocationCoordinator.RelocationDataLostException
+                ? ZLinkRequestFailureMapping.outgoingCode(
+                        ZLinkFrameworkErrorKind.DATA_LOST,
+                        ZLinkRequestFailureMapping.causeCode(cause))
+                : ZLinkRequestFailureMapping.outgoingCode(cause);
     }
 
     static ZLinkFrameworkErrorKind wireFailureKind(int failureCode) {
@@ -2449,6 +2446,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                             .sourceAuthorityOwnerGeneration()))
                                             .toList(),
                                     primary.authorityKey(),
+                                    snapshot,
                                     aggregateFence,
                                     payload.applicationVersion(),
                                     OPEN)

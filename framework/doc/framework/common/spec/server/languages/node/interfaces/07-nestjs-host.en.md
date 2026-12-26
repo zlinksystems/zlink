@@ -434,9 +434,7 @@ export declare class ZLinkHttpClientModule {
 `configureInboundDispatch(): ZLinkInboundDispatchOptions` exposes the base Framework
 [inbound configuration projection](01-foundation-configuration.en.md#3-handler-decorator-and-dispatch-option).
 [Application Job Queue And Backpressure §2](../../../01-execution/04-application-job-queue-and-backpressure.en.md#2-configuration-and-profile-boundary) owns the HWM and application job queue semantics, defaults, and ranges.
-The application
-listener's default `maxMessageSize` is
-`16_777_216` bytes.
+An unset `maxMessageSize` on the application listener is the same as `0` and sets no limit.
 
 The NestJS builder also only registers the Entry Spot implementation
 type and the Actor stable type that Entry Spot accepts (`actorType`), with the same meaning as in the

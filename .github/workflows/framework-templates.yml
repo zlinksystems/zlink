@@ -173,6 +173,7 @@ jobs:
         shell: bash
         env:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # Gradle resolves the binding only from the local package repository.
@@ -182,6 +183,8 @@ jobs:
           cp scripts/ci/gradle/ci-mirror.gradle "${HOME}/.gradle/init.d/ci-mirror.gradle"
           cd framework/languages/java
           mkdir -p "${PACKAGES_DIR}/maven"
+          # The template builds read this repository before Maven Central, so it has the binding too.
+          cp -r "${ZLINK_LOCAL_PACKAGE_ROOT}/maven/." "${PACKAGES_DIR}/maven/"
           # Without MAVEN_REPOSITORY_URL the release repository is GitHub Packages
           # (GITHUB_REPOSITORY is set); a file URL keeps every module in one local repository.
           MAVEN_REPOSITORY_URL="file://${PACKAGES_DIR}/maven" \
@@ -251,7 +254,7 @@ jobs:
             framework \
             framework-codec-protobuf \
             framework-codec-msgpack \
-            framework-locations-redis \
+            framework-locations-etcd \
             http-client \
             nestjs; do
             npm pack "./packages/${package_dir}" --pack-destination "${PACKAGES_DIR}/npm"

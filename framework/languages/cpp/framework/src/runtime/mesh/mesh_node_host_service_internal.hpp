@@ -62,11 +62,6 @@ location_write_intent_t mesh_new_claim_intent (
   const std::vector<std::shared_ptr<detail::mesh_node_builder_state_t>> &registrations,
   const mesh_node_descriptor_t &descriptor);
 
-std::vector<std::byte> encode_creation_intent (const std::string &content_type,
-                                               std::vector<std::uint8_t> body);
-
-std::optional<std::vector<std::byte>> decode_creation_intent (const std::vector<std::byte> &stored);
-
 task_t<std::optional<pending_object_creation_t>>
 read_actor_creation_reservation (location_repository_t &store,
                                  const protocol::actor_create_header_t &request);

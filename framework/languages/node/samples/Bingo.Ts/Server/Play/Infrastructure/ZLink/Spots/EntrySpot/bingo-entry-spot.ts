@@ -1,25 +1,17 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { ZLINK_ACTOR_CLIENT, zlinkEntrySpotActorSendHandler } from '@zlink-systems/nestjs';
+import { Injectable } from '@nestjs/common';
 import { PlayerActor } from '../../Actors/player-actor';
-import {
-  DestroyBingoActorMsg,
-  PlayerActorCreateReq
-} from '../../../../../../Shared/Contracts/bingo-messages.generated';
+import { PlayerActorCreateReq } from '../../../../../../Shared/Contracts/bingo-messages.generated';
 import type {
-  ZLinkActorClient,
   ZLinkActorCreateResponse,
   ZLinkEntrySpot,
   ZLinkEntrySpotContext,
   ZLinkMessage,
-  ZLinkSpotActorJoinResult,
-  ZLinkMessageContext
+  ZLinkSpotActorJoinResult
 } from '@zlink-systems/framework';
 
 @Injectable()
 class BingoEntrySpot implements ZLinkEntrySpot<PlayerActor> {
   readonly context!: ZLinkEntrySpotContext<PlayerActor>;
-
-  constructor(@Inject(ZLINK_ACTOR_CLIENT) private readonly actors: ZLinkActorClient) {}
 
   // --8<-- [start:doc-bingo-entry-destroy]
   async onJoinedActor(actor: PlayerActor): Promise<void> {
@@ -27,7 +19,9 @@ class BingoEntrySpot implements ZLinkEntrySpot<PlayerActor> {
       console.error(`bingo-lifecycle entry-joined actor=${actor.actorId} destroy=false`);
       return;
     }
-    await this.actors.sendToActor(actor.actorId, new DestroyBingoActorMsg({})).submit();
+    console.error(`bingo-lifecycle entry-destroy-start actor=${actor.actorId}`);
+    await this.context.destroyActor(actor);
+    console.error(`bingo-lifecycle entry-destroy-complete actor=${actor.actorId}`);
   }
   // --8<-- [end:doc-bingo-entry-destroy]
 
@@ -49,35 +43,6 @@ class BingoEntrySpot implements ZLinkEntrySpot<PlayerActor> {
   }
 
   async onDisconnectActor(_actor: PlayerActor): Promise<void> {}
-
-  scheduleDestroy(actor: PlayerActor): void {
-    void this.context
-      .runIoWorker(async () => true)
-      .submit()
-      .then(async () => {
-        console.error(`bingo-lifecycle entry-destroy-start actor=${actor.actorId}`);
-        await this.context.destroyActor(actor);
-        console.error(`bingo-lifecycle entry-destroy-complete actor=${actor.actorId}`);
-      });
-  }
 }
 
-@zlinkEntrySpotActorSendHandler({
-  actor: () => PlayerActor,
-  entrySpot: () => BingoEntrySpot,
-  packetName: 'DestroyBingoActorMsg'
-})
-class DestroyBingoActorMsgHandler {
-  static readonly messageType = () => DestroyBingoActorMsg;
-
-  async handle(
-    spot: BingoEntrySpot,
-    actor: PlayerActor,
-    _context: ZLinkMessageContext,
-    _message: DestroyBingoActorMsg
-  ): Promise<void> {
-    spot.scheduleDestroy(actor);
-  }
-}
-
-export { BingoEntrySpot, DestroyBingoActorMsgHandler };
+export { BingoEntrySpot };

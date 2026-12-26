@@ -18,7 +18,7 @@ bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 
 
 - **Node.js 22 이상.** `@zlink-systems/zlink`가 `"engines": { "node": ">=22" }`를 선언한다.
   `node --version`으로 확인한다.
-- **Docker Desktop(또는 Docker Engine)이 실행 중이어야 한다.** Redis container를 실행한다(아래
+- **Docker Desktop(또는 Docker Engine)이 실행 중이어야 한다.** Location server 컨테이너를 실행한다(아래
   「실행」). 추가 설치 항목은 없다.
 - **framework 0.18.1부터 Windows에서도 네이티브 빌드 없이 설치된다.** `@zlink-systems/zlink`
   1.2.1은 `prebuilds/linux-x64/`와 `prebuilds/win32-x64/`를 함께 싣는다(#656).
@@ -48,7 +48,7 @@ npm install
 | 패키지 | 버전 기준 | 용도 |
 |---|---|---|
 | `@zlink-systems/framework` | `package.json` | Framework runtime |
-| `@zlink-systems/framework-locations-redis` | `package.json` | Spot 단계의 Location Store와 Relocation Store |
+| `@zlink-systems/framework-locations-etcd` | `package.json` | Spot 단계의 Location Store |
 | `@zlink-systems/nestjs` | `package.json` | NestJS 통합 |
 | `@nestjs/common`·`@nestjs/core` | `package.json` | NestJS 의존성 주입 |
 | `reflect-metadata` | `package.json` | decorator metadata |
@@ -92,15 +92,16 @@ npm run build:http-client
 
 ## 실행
 
-[빌드](#빌드) 절을 먼저 마친다. Redis가 필요하다(Spot 단계가 사용한다). runner가 없으므로 이 tutorial에서는 Redis container를 직접
-실행하고 종료 시 정리한다. 별도 terminal에서 실행할 때는 Server를 먼저
+[빌드](#빌드) 절을 먼저 마친다. Location server가 필요하다(Spot 단계가 사용한다). runner가 없으므로 이 tutorial에서는 Location server 컨테이너를 직접
+실행하고 종료 시 정리한다. image 이름과 version은 `../location-server-image.txt`에 있다. 별도 terminal에서 실행할 때는 Server를 먼저
 `npm run server`, Client를 `npm run client`로 실행할 수 있다. 아래 블록은 같은
 절차를 백그라운드 process로 실행하고 PID를 파일에 기록한다.
 
 **Linux · macOS · WSL — bash**
 
 ```bash title="linux"
-docker run -d --rm --name zlink-tutorial-node-redis -p 127.0.0.1:6379:6379 redis:7.2-alpine && until docker exec zlink-tutorial-node-redis redis-cli ping 2>/dev/null | grep -q PONG; do sleep 0.2; done
+docker run -d --rm --name zlink-tutorial-node-location -p 127.0.0.1:2379:2379 "$(cat ../location-server-image.txt)"
+for i in $(seq 1 60); do docker logs zlink-tutorial-node-location 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$' && break; sleep 0.2; done
 npm run server > server.log 2>&1 &
 echo $! > server.pid
 npm run client > client.log 2>&1 &
@@ -111,7 +112,8 @@ for i in $(seq 1 60); do curl -sf http://127.0.0.1:5480/players/p1/profile > /de
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-docker run -d --rm --name zlink-tutorial-node-redis -p 127.0.0.1:6379:6379 redis:7.2-alpine | Out-Null; if ($LASTEXITCODE -eq 0) { while (-not ((docker exec zlink-tutorial-node-redis redis-cli ping 2>$null) -match 'PONG')) { Start-Sleep -Milliseconds 200 } }
+$locationImage = (Get-Content -Raw ../location-server-image.txt).Trim()
+docker run -d --rm --name zlink-tutorial-node-location -p 127.0.0.1:2379:2379 $locationImage | Out-Null; if ($LASTEXITCODE -eq 0) { foreach ($i in 1..60) { if ((docker logs zlink-tutorial-node-location 2>&1 | Out-String) -match '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') { break }; Start-Sleep -Milliseconds 200 } }
 $serverProc = Start-Process -PassThru -NoNewWindow npm.cmd -ArgumentList 'run','server' -RedirectStandardOutput server.log -RedirectStandardError server.err.log
 Set-Content -Path server.pid -Value $serverProc.Id
 $clientProc = Start-Process -PassThru -NoNewWindow npm.cmd -ArgumentList 'run','client' -RedirectStandardOutput client.log -RedirectStandardError client.err.log
@@ -166,7 +168,7 @@ Write-Output 'tutorial-http=ok'
 
 ## 종료
 
-실행 절에서 시작한 process와 Redis 컨테이너를 종료한다.
+실행 절에서 시작한 process와 Location server 컨테이너를 종료한다.
 
 **Linux · macOS · WSL — bash**
 
@@ -175,7 +177,7 @@ for pid in "$(cat client.pid)" "$(cat server.pid)"; do
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
 done
-docker rm -f zlink-tutorial-node-redis 2>/dev/null || true
+docker rm -f zlink-tutorial-node-location 2>/dev/null || true
 ```
 
 **Windows — PowerShell 7**
@@ -186,7 +188,7 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Linux 블록의 `|| true`와 같다. 지울 컨테이너가 없어도 종료는 성공이다.
-docker rm -f zlink-tutorial-node-redis *>$null || $null
+docker rm -f zlink-tutorial-node-location *>$null || $null
 ```
 
 ## IDE에서 실행
@@ -201,7 +203,7 @@ WebStorm에서 `tutorial/` project를 연다. npm tool window 또는 각 script�
 | 증상 | 원인과 조치 |
 |---|---|
 | `docker: Cannot connect to the Docker daemon` | Docker Desktop(또는 dockerd)이 실행 중이 아니다. 시작한 뒤 다시 실행한다 |
-| `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:6379 failed` | 6379를 다른 Redis가 쓰고 있다. 아래와 같이 이 tutorial의 키를 삭제한 뒤 사용하거나, 6379에서 새 Redis를 실행한다 |
+| `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:2379 failed` | 2379를 다른 Location server가 쓰고 있다. 그 프로세스를 종료하거나 컨테이너를 새로 실행한 뒤 다시 시작한다 |
 | `curl`이 `Connection refused`를 반환한다 | Server(`npm run server`)가 아직 시작하지 않았거나 종료됐다. 해당 터미널의 로그를 확인한다 |
 | 같은 고정 routing id로 재시작한 Server가 `Preparing`에 머문다 | 정상 종료 뒤에도 이전 MeshNode descriptor가 없으면 Location Store가 `Missing`을 처음 관찰한 시점부터 기본 15초(lease fencing margin 5초의 3배)를 기다린 뒤 claim한다. 이 동안 Server를 계속 실행하면 renew 주기마다 다시 시도해 `Ready`가 된다 |
 | 강제 종료 뒤 같은 routing id Server의 시작에 실패한다 | 이전 owner lease는 최대 30초 동안 유효할 수 있다([owner lease TTL 기본값](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L670-L674)). lease가 무효가 된 뒤 Fixed RID claim은 최초 관찰부터 기본 15초를 더 기다린다. Store 키를 지워도 이 대기는 건너뛸 수 없다 |
@@ -211,18 +213,8 @@ WebStorm에서 `tutorial/` project를 연다. npm tool window 또는 각 script�
 | `EBADENGINE`(Node 버전 경고) | Node.js 22 미만이다. 위 「전제 조건」대로 22 이상으로 올린다 |
 | `server listening`이 표시되기까지 20~45초가 걸린다 | 프로젝트가 `/mnt/d` 같은 WSL의 9p mount 위에 있으면 module load에 이 시간이 걸린다. Linux 파일 시스템(`~/` 등)으로 옮기면 줄어든다 |
 
-기존 Redis의 tutorial 데이터를 비우려면 이전에 실행한 이 tutorial의 process를 먼저 종료하고
-Location Store와 Relocation Store의 기록을 삭제한다. 사용하는 셸에서 다음 명령을 실행한 뒤 [실행](#실행) 블록에서
-`docker run` 행만 생략한다. 이 명령은 이 tutorial의 `zlink-tutorial-node:` 접두사에 속한 키만
-삭제하며, 6379의 Redis에 연결된 `redis-cli`가 필요하다. Fixed RID 재시작 대기는 이 키 삭제로 짧아지지 않는다.
-
-```bash title="linux"
-redis-cli --scan --pattern 'zlink-tutorial-node:*' | while IFS= read -r key; do redis-cli DEL "$key" >/dev/null; done
-```
-
-```powershell title="windows"
-redis-cli --scan --pattern 'zlink-tutorial-node:*' | ForEach-Object { redis-cli DEL $_ | Out-Null }
-```
+tutorial 데이터를 초기화하려면 Server, Client와 Location server 컨테이너(`--rm`이므로 상태가 함께 버려진다)를
+종료한 뒤 [실행](#실행) 절의 컨테이너를 새로 띄운다. Store를 초기화해도 Fixed RID 재시작 대기는 짧아지지 않는다.
 
 ## 포트
 
@@ -424,8 +416,7 @@ id는 Framework가 만든다. 첫 호출은 응답을 기다리지 않는 단방
 
 Node 쪽에서 알아 둘 것은 다음과 같다.
 
-- **Spot을 등록하면 Location Store와 Relocation Store가 모두 필요하다.** 등록
-  자체가 조건이라 relocation을 꺼도 Relocation Store를 요구한다.
+- **Spot을 등록하면 Location Store가 필요하다.**
 - **호출하는 쪽의 client가 channel과 다르다.** channel은 `ZLINK_ROUTE_CLIENT`, Spot 호출은
   `ZLINK_SPOT_OUTBOUND`, 방을 만드는 것은 `ZLINK_SPOT_MANAGER`다. .NET의
   `IZLinkSpotClient`·`IZLinkSpotManager`에 각각 대응한다.
@@ -766,7 +757,7 @@ weight가 0인 동안 `profile` request는 `errno 0`으로, one-way send는 `One
 | `fanout-call` | `Client/main.ts` |
 | `spot-contracts` | `Shared/contracts.ts` |
 | `spot-class` · `spot-handlers` | `Server/Spots/game-room.ts` |
-| `location-store` · `relocation-store` | `Server/main.ts` |
+| `location-store` | `Server/main.ts` |
 | `object-server` · `spot-register` | `Server/main.ts` |
 | `location-store-client` · `spot-client-register` | `Client/main.ts` |
 | `spot-create-call` · `spot-message-call` | `Client/main.ts` |
@@ -829,7 +820,7 @@ weight가 0인 동안 `profile` request는 `errno 0`으로, one-way send는 `One
 |---|---|---|
 | Fanout 구독자가 publisher를 찾는 방법 | Location Store가 준다. 수동 `Connect`를 함께 쓰면 거부된다 | `enableSubscriber('tcp://127.0.0.1:7712')`로 endpoint를 직접 준다. Store 없이 도는 것은 이 덕분이다. 인자 없는 `enableSubscriber()`가 Store를 쓰는 쪽이고, 둘을 한 channel에 섞으면 startup이 막힌다 |
 | `PeerConnections.Connect(RoutingId, endpoint)` | 이것이 없으면 node 직접 호출이 대상을 모른다며 거부된다 | **거부되지 않는다.** 이 tutorial의 compiled 출력에서 routing id를 뺀 `connect('tcp://127.0.0.1:7701')`로 바꿔 실행해 확인했다. channel 호출도 node 직접 호출도 그대로 200을 받았다. Node에서 routing id를 주는 것은 "그 endpoint에 이 node가 있다"를 기록하는 쪽에 가깝다 |
-| Location Store / Relocation Store 등록 | Server·Client 양쪽에 있다(Spot·Actor 때문) | 같다. Spot 단계가 들어오면서 Server에 둘 다, Client에 Location Store를 등록한다 |
+| Location Store 등록 | Server·Client 양쪽에 있다(Spot·Actor 때문) | 같다. Spot 단계가 들어오면서 Server와 Client에 Location Store를 등록한다 |
 | `Objects().Server()` / `Objects().Client()` | Server·Client 양쪽에 있다 | 같다. 부르지 않는 것이 "role 없음"이므로, Spot 이전 단계에서는 이 호출이 없었다 |
 | Fanout publisher의 identity | 적지 않아도 된다 | **Location Store를 등록하면 적어야 한다.** Store가 publisher마다 행을 하나 두므로 `setRoutingIdPrefix(...)`나 `routingId(...)` 중 하나가 필요하다. 없으면 startup이 `channel 'broadcast' publisher must select a fixed routing id or an automatic routing id prefix.`로 막힌다. Store가 없던 단계에서는 이 줄도 없었다 |
 | Server의 HTTP | 5081에 `weight-runtime` 한 자리를 연다 | 5481에 같은 한 자리를 연다. 포트만 다르다. Client가 5480을 쓰기 때문이다 |

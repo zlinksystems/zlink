@@ -99,8 +99,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
               framework_error_kind_t::invalid_operation,
               "User Spot creation request exceeds 1 MiB");
         request_body = raw.to_bytes ();
-        if (request->typed ())
-            content_type = _serializers->content_type (request->_type);
+        content_type = request->content_type (*_serializers);
     }
     if (content_type.empty ())
         content_type = std::string (messaging::envelope_codec_t::default_content_type);

@@ -489,7 +489,9 @@ export class DefaultZLinkSpotManager {
             `Spot '${String(activation.spotId)}' execution authority was discarded during creation.`
           );
         }
-        this.options.admission?.requireRequest('Spot Ready confirmation', activation.meshName);
+        if (this.options.admission?.isInMembershipOperation !== true) {
+          this.options.admission?.requireRequest('Spot Ready confirmation', activation.meshName);
+        }
         const lifecycle = this.options.locationLifecycle;
         const executionAllowed = {
           executionFailure: () => this.options.admission!.executionFailure(),
@@ -1172,7 +1174,7 @@ export class DefaultZLinkSpotManager {
   ): Promise<ZLinkLocalSpotCreateResult> {
     requireMeshName(meshName);
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
-    this.options.admission?.requireRequest('SPOT create', meshName);
+    this.options.admission?.requireSpotCreate('SPOT create', meshName);
     const spotId = this.activations.allocateSpotId(meshName);
     return await this.createActivation(
       meshName,
@@ -1232,7 +1234,11 @@ export class DefaultZLinkSpotManager {
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
     try {
       throwIfAborted(args.signal);
-      this.options.admission?.requireRequest('SPOT create', meshName);
+      if (authority === undefined) {
+        this.options.admission?.requireSpotCreate('SPOT create', meshName);
+      } else {
+        this.options.admission?.requireRequest('SPOT create', meshName);
+      }
     } catch (error) {
       if (authority === undefined) throw error;
       throw creationPreparationError(error);
@@ -1397,7 +1403,8 @@ export class DefaultZLinkSpotManager {
     return undefined;
   }
 
-  private closeFromContext(
+  /** @internal */
+  closeFromContext(
     activation: ZLinkSpotActivation,
     objectGeneration: bigint,
     signal?: AbortSignal
@@ -1729,7 +1736,9 @@ export class DefaultZLinkSpotManager {
   }
 
   async publishUserSpot(meshName: string, spotId: RoutingId): Promise<void> {
-    this.options.admission?.requireRequest('Spot Ready confirmation', meshName);
+    if (this.options.admission?.isInMembershipOperation !== true) {
+      this.options.admission?.requireRequest('Spot Ready confirmation', meshName);
+    }
     const published = this.activations.publish(meshName, spotId);
     if (published !== undefined)
       this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);

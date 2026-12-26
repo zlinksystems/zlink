@@ -46,11 +46,13 @@ export interface ZLinkBoundActorRelaySenderOptions {
     payload: Message,
     binding?: ServiceStreamSessionBinding
   ) => Promise<boolean>;
+  readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly notifyDisconnected?: (
     actor: ZLinkSessionActor,
     signal?: AbortSignal,
     binding?: ServiceStreamSessionBinding,
-    authorityFence?: ZLinkActorSessionAuthorityFence
+    authorityFence?: ZLinkActorSessionAuthorityFence,
+    shutdownSignal?: AbortSignal
   ) => Promise<void>;
 }
 
@@ -298,6 +300,7 @@ export class ZLinkBoundActorRelaySender {
       await this.routes.unbind(actor.actorId, route.context, actor.bindingToken);
       return { route, binding };
     });
+    const shutdownSignal = this.options.shutdownSignal?.();
     if (
       unbindNative &&
       detached.route.bindingToken === actor.bindingToken &&
@@ -306,14 +309,16 @@ export class ZLinkBoundActorRelaySender {
       await detached.route.context.stream.unbindActor(
         actor.actorId,
         this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS,
-        signal
+        signal,
+        shutdownSignal
       );
     }
     await this.options.notifyDisconnected?.(
       actor,
       signal,
       detached.binding,
-      detached.route.authorityFence
+      detached.route.authorityFence,
+      shutdownSignal
     );
   }
 
@@ -423,7 +428,8 @@ export class ZLinkBoundActorRelaySender {
                   actor,
                   controller.signal,
                   detached.binding,
-                  detached.authorityFence
+                  detached.authorityFence,
+                  this.options.shutdownSignal?.()
                 ) ?? Promise.resolve(),
                 new Promise<never>((_, reject) => {
                   controller.signal.addEventListener(

@@ -125,6 +125,8 @@ capability_builder_t &capability_builder_t::set_routing_id (zlink::routing_id_t 
 
 capability_builder_t &capability_builder_t::max_message_size (zlink::byte_size_t value)
 {
+    if (value.bytes () < 0)
+        throw std::invalid_argument ("max message size must be zero or positive");
     auto &snapshot = capability_snapshot (*_state);
     snapshot.enabled = true;
     snapshot.max_message_size = value;

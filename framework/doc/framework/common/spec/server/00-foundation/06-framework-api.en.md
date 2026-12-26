@@ -352,8 +352,8 @@ the transport default. A positive value applies as the same byte cap, and a nega
 is a configuration error. Binding-option representation and conversion are owned by each
 language's implementation and aren't exposed in the application public API.
 
-The ClientServer application listener's `MaxMessageSize` default is `16,777,216` bytes
-(16 MiB). `MaxMessageSize` is a single-message cap independent of the Core memory budget and
+By default, neither a ClientServer server nor a client limits the size of the messages it
+receives. An unset `MaxMessageSize` is the same as `0`. `MaxMessageSize` is a single-message cap independent of the Core memory budget and
 Application job queue capacity. `0` means Framework adds no separate cap, and it isn't
 cross-validated with another HWM or queue setting.
 The value applies to messages that listener receives. Setting a smaller value on the sending client

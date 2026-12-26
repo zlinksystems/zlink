@@ -182,7 +182,7 @@ const FAILURE_MAPPINGS: readonly FailureMapping[] = [
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.MeshSelectionRequired,
-    publicKind: ZLinkFrameworkErrorKind.NotConfigured
+    publicKind: ZLinkFrameworkErrorKind.InvalidOperation
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.MeshNotFound,

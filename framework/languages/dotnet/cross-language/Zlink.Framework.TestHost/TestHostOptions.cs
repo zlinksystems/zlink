@@ -1,4 +1,5 @@
 using System.Globalization;
+using Zlink.Framework.LocationProvider;
 
 internal sealed record TestHostOptions(
     string Mode,
@@ -36,9 +37,53 @@ internal sealed record TestHostOptions(
     string? ActorDestroyControlPrefix = null,
     string? AdvertiseHost = null,
     string? PeerStreamEndpoint = null,
-    EntrySpotJoinOptions? EntrySpotJoin = null
+    EntrySpotJoinOptions? EntrySpotJoin = null,
+    string? EtcdEndpoints = null,
+    string? EtcdNamespace = null
 )
 {
+    internal IZLinkLocationStore CreateLocationStore(
+        string? defaultRedisKeyPrefix = null,
+        string? missingError = null
+    )
+    {
+        if (EtcdEndpoints is not null)
+        {
+            var endpoints = EtcdEndpoints.Split(
+                ',',
+                StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries
+            );
+            if (endpoints.Length == 0)
+                throw new InvalidOperationException(
+                    "--etcd-endpoints must contain at least one endpoint."
+                );
+            if (string.IsNullOrWhiteSpace(EtcdNamespace))
+                throw new InvalidOperationException(
+                    "--etcd-namespace is required when --etcd-endpoints is set."
+                );
+            return new ZLinkEtcdLocationStore(etcd =>
+            {
+                foreach (var endpoint in endpoints)
+                    etcd.Endpoints.Add(endpoint);
+                etcd.Namespace = EtcdNamespace;
+            });
+        }
+
+        if (string.IsNullOrWhiteSpace(RedisEndpoint))
+            throw new InvalidOperationException(
+                missingError ?? "Requires --etcd-endpoints or --redis-endpoint."
+            );
+        var prefix = !string.IsNullOrWhiteSpace(RedisKeyPrefix)
+            ? RedisKeyPrefix
+            : defaultRedisKeyPrefix
+                ?? throw new InvalidOperationException("Requires --redis-key-prefix.");
+        return new ZLinkRedisLocationStore(redis =>
+        {
+            redis.ConnectionString = RedisEndpoint;
+            redis.KeyPrefix = $"{prefix}:location";
+        });
+    }
+
     public static TestHostOptions Parse(string[] args)
     {
         var parsed = new ParsedTestHostOptions();
@@ -101,6 +146,8 @@ internal sealed record TestHostOptions(
         public string? NodeRid { get; set; }
         public string? BindEndpoint { get; set; }
         public string? PeerEndpoint { get; set; }
+        public string? EtcdEndpoints { get; set; }
+        public string? EtcdNamespace { get; set; }
         public string? RedisEndpoint { get; set; }
         public string? RedisKeyPrefix { get; set; }
         public string? ActorId { get; set; }
@@ -199,6 +246,12 @@ internal sealed record TestHostOptions(
                 case "--peer-endpoint":
                     PeerEndpoint = readValue();
                     break;
+                case "--etcd-endpoints":
+                    EtcdEndpoints = readValue();
+                    break;
+                case "--etcd-namespace":
+                    EtcdNamespace = readValue();
+                    break;
                 case "--redis-endpoint":
                     RedisEndpoint = readValue();
                     break;
@@ -261,7 +314,9 @@ internal sealed record TestHostOptions(
                 ActorDestroyControlPrefix,
                 AdvertiseHost,
                 PeerStreamEndpoint,
-                EntryJoinValue == "1" ? new EntrySpotJoinOptions(RestartFilePath) : null
+                EntryJoinValue == "1" ? new EntrySpotJoinOptions(RestartFilePath) : null,
+                EtcdEndpoints,
+                EtcdNamespace
             );
         }
     }

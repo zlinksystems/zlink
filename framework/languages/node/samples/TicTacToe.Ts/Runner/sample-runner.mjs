@@ -11,7 +11,6 @@ export async function runSample(ctx) {
     playStream: [`ws://127.0.0.1:${await ctx.port()}`, `ws://127.0.0.1:${await ctx.port()}`],
     playSpot: [`tcp://127.0.0.1:${await ctx.port()}`, `tcp://127.0.0.1:${await ctx.port()}`]
   };
-  const redisKeyPrefix = `tictactoe:node:${process.pid}:`;
   const config = (instanceName, apiIndex, playIndex, peerPlayIndex) => ({
     instanceName,
     apiIndex,
@@ -24,8 +23,8 @@ export async function runSample(ctx) {
     playSpotEndpoint: endpoints.playSpot[playIndex],
     playSpotEndpoints: endpoints.playSpot,
     playStreamEndpoint: endpoints.playStream[playIndex],
-    redisEndpoint: ctx.redisEndpoint,
-    redisKeyPrefix,
+    locationEndpoint: ctx.locationEndpoint,
+    locationNamespace: ctx.locationNamespace,
     logDir: path.join(ctx.logDir, 'flow'),
     peerPlaySpotEndpoint: endpoints.playSpot[peerPlayIndex]
   });
@@ -41,8 +40,8 @@ export async function runSample(ctx) {
     'playSpotEndpoint',
     'playStreamEndpoint',
     'playEndpoints',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'peerPlaySpotEndpoint',
     'instanceName',
     'logDir'
@@ -54,8 +53,8 @@ export async function runSample(ctx) {
     'apiIndex',
     'playSpotEndpoints',
     'playEndpoints',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir',
     'instanceName'
   ];

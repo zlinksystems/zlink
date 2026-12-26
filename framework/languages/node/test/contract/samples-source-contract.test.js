@@ -1063,23 +1063,19 @@ test('Bingo TypeScript sample uses channel peers and location store registration
   const sessionModule = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Server', 'Session', 'bingo-session-module.ts'));
   const locationStore = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Server', 'Configuration', 'location-store.ts'));
   const required = [
-    [locationStore, 'ZLinkRedisLocationStore'],
-    [locationStore, 'redisEndpoint'],
-    [locationStore, 'redisKeyPrefix'],
+    [locationStore, 'ZLinkEtcdLocationStore'],
+    [locationStore, 'locationEndpoint'],
+    [locationStore, 'locationNamespace'],
     [apiModule, '.addLocationStore(createBingoLocationStore(config))'],
     [apiModule, 'bingoLocationOptions(builder.configureLocations())'],
     [apiModule, '.addRouteMesh(SampleNames.playMeshName'],
     [apiModule, '.addRouteMesh(SampleNames.matchmakingMeshName'],
     [apiModule, '.listen(config.apiEndpoint)'],
     [playModule, '.addLocationStore(createBingoLocationStore(config))'],
-    [playModule, "createBingoRelocationStore(config)"],
-    [playModule, '.addRelocationStore(createBingoRelocationStore(config))'],
     [playModule, 'bingoLocationOptions(builder.configureLocations())'],
     [playModule, '.addRouteMesh(SampleNames.roomSpotNode'],
     [playModule, '.listen(config.playSpotEndpoint)'],
     [sessionModule, '.addLocationStore(createBingoLocationStore(endpoints))'],
-    [sessionModule, 'createBingoRelocationStore(endpoints)'],
-    [sessionModule, '.addRelocationStore(createBingoRelocationStore(endpoints))'],
     [sessionModule, 'bingoLocationOptions(builder.configureLocations())']
   ];
   const missing = required
@@ -2126,7 +2122,8 @@ test('node TypeScript samples schedule actor destroy in Entry Spot with sample-o
 test('node sample wrappers delegate shared mechanics and sample-specific orchestration', () => {
   const sharedRunner = readSourceText(path.join(samplesRoot, 'run-sample.mjs'));
   assert.match(sharedRunner, /await import\(pathToFileURL/);
-  assert.match(sharedRunner, /await startRedis\(\)/);
+  assert.match(sharedRunner, /await startLocation\(\)/);
+  assert.match(sharedRunner, /usesRedis \? await startRedis\(\) : undefined/);
   assert.match(sharedRunner, /scripts\/browser-e2e\/run-sample\.mjs/);
   assert.doesNotMatch(sharedRunner, /sampleDefinitions|Bingo\.Ts|TicTacToe\.Ts|DeliveryDispatch\.Ts/);
 
@@ -2154,20 +2151,28 @@ test('node shared sample runner isolates Redis and application ports without Doc
 
   assert.match(runner, /from '\.\/port-lease\.mjs'/);
   assert.match(portLease, /export const redisPortRange = \{ min: 28000, max: 28099 \}/);
+  assert.match(portLease, /export const locationPortRange = redisPortRange/);
   assert.match(portLease, /export const applicationPortRange = \{ min: 28100, max: 29999 \}/);
   assert.match(runner, /const dockerCommandTimeoutMs = 10_000/);
+  assert.match(runner, /'create', '--name', name, '-p', `127\.0\.0\.1:\$\{port\}:2379`/);
   assert.match(runner, /'create', '--name', name, '--tmpfs', '\/data', '-p', `127\.0\.0\.1:\$\{port\}:6379`/);
+  assert.match(runner, /\.NetworkSettings\.Ports \"2379\/tcp\"/);
   assert.match(runner, /\.NetworkSettings\.Ports \"6379\/tcp\"/);
   assert.match(runner, /'inspect', '-f', '\{\{\.State\.Running\}\}'/);
   assert.match(runner, /running !== 'true'/);
   assert.match(runner, /publishedPort !== String\(port\)/);
+  assert.match(runner, /locationContainer = created/);
+  assert.match(runner, /mismatchedContainer = locationContainer/);
   assert.match(runner, /mismatchedContainer = redisContainer/);
+  assert.match(runner, /function removeContainerAttempt\(containerId, name\)/);
   assert.match(runner, /function removeRedisAttempt\(containerId, name\)/);
   assert.match(runner, /'inspect', '--type', 'container', '-f', '\{\{\.Id\}\}', name/);
   assert.match(runner, /\^\[0-9a-f\]\{12,64\}\$/);
   assert.match(runner, /timeout: executable === 'docker' \? dockerCommandTimeoutMs : undefined/);
-  assert.match(runner, /stdio: 'ignore', timeout: dockerCommandTimeoutMs/);
+  assert.match(runner, /encoding: 'utf8', timeout: dockerCommandTimeoutMs/);
+  assert.match(runner, /removed\.status === 0 \|\| isMissingContainerError\(removed\.stderr\)/);
   assert.match(runner, /removeRedisAttempt\(redisContainer, ''\)/);
+  assert.match(runner, /removeContainerAttempt\(locationContainer, ''\)/);
   assert.match(runner, /reserveBrowserSafePort/);
   assert.match(runner, /reserveLeasedPort\(applicationPortRange, 'application'\)/);
   assert.match(portLease, /path\.join\(os\.tmpdir\(\), 'zlink-sample-port-leases'\)/);

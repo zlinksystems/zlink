@@ -21,6 +21,12 @@
 #include "utils/ip.hpp"
 #include "transports/tcp/tcp.hpp"
 #include "utils/likely.hpp"
+#if defined ZLINK_HAVE_ASIO_SSL
+#include <boost/asio/ssl/error.hpp>
+#endif
+#if defined ZLINK_HAVE_ASIO_WS
+#include <boost/beast/websocket/error.hpp>
+#endif
 
 #ifndef ZLINK_HAVE_WINDOWS
 #include <unistd.h>
@@ -578,8 +584,11 @@ bool zlink::asio_engine_t::speculative_read ()
             error (protocol_error);
             return true;
         }
-        //  Treat EOF or other errors as connection error.
-        error (connection_error);
+        const bool is_peer_eof =
+          errno == 0
+          || (_transport_adapter.transport
+              && _transport_adapter.transport->last_read_eof ());
+        error (is_peer_eof ? peer_eof : connection_error);
         return true;
     }
 
@@ -891,7 +900,8 @@ void zlink::asio_engine_t::on_read_complete (const boost::system::error_code &ec
                 _input_stop_reason != input_running);
 
     //  A terminal error waits for the current output before closing input.
-    if (_connection_facade.terminating || _deferred_terminal_error)
+    if (_connection_facade.terminating || _deferred_terminal_error
+        || _input_stop_reason == input_ended)
         return;
 
     if (!_connection_facade.plugged)
@@ -904,7 +914,16 @@ void zlink::asio_engine_t::on_read_complete (const boost::system::error_code &ec
             error (protocol_error);
             return;
         }
-        error (connection_error);
+        const bool is_peer_eof =
+          ec == boost::asio::error::eof
+#if defined ZLINK_HAVE_ASIO_SSL
+          || ec == boost::asio::ssl::error::stream_truncated
+#endif
+#if defined ZLINK_HAVE_ASIO_WS
+          || ec == boost::beast::websocket::error::closed
+#endif
+          ;
+        error (is_peer_eof ? peer_eof : connection_error);
         return;
     }
 
@@ -928,7 +947,7 @@ void zlink::asio_engine_t::on_read_complete (const boost::system::error_code &ec
             error (protocol_error);
             return;
         }
-        error (connection_error);
+        error (peer_eof);
         return;
     }
 
@@ -1575,6 +1594,14 @@ bool zlink::asio_engine_t::restart_input ()
     return restart_input_internal ();
 }
 
+void zlink::asio_engine_t::stop_input ()
+{
+    _input_stop_reason = input_ended;
+    _inpos = NULL;
+    _insize = 0;
+    _input_in_decoder_buffer = false;
+}
+
 //  Decoder validation and session/pipe rejection share this input stop rule.
 zlink::asio_engine_t::drain_result_t zlink::asio_engine_t::classify_input_result (int rc_)
 {
@@ -1785,7 +1812,8 @@ void zlink::asio_engine_t::error (error_reason_t reason_,
         disconnect_reason = ZLINK_DISCONNECT_CTX_TERM;
     } else if (_connection_facade.handshaking || reason_ == protocol_error) {
         disconnect_reason = ZLINK_DISCONNECT_HANDSHAKE_FAILED;
-    } else if (reason_ == timeout_error || reason_ == connection_error) {
+    } else if (reason_ == timeout_error || reason_ == connection_error
+               || reason_ == peer_eof) {
         disconnect_reason = ZLINK_DISCONNECT_TRANSPORT_ERROR;
     }
 

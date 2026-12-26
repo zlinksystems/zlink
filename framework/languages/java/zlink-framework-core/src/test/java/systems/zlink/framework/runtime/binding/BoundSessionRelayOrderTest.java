@@ -35,6 +35,7 @@ import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,7 +43,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 
 final class BoundSessionRelayOrderTest {
@@ -149,22 +150,25 @@ final class BoundSessionRelayOrderTest {
 
     private static void assertArrivalOrder(boolean cachedBefore, BiConsumer<Fixture, Long> send)
             throws Exception {
-        var clock = new AtomicLong(1);
+        var confirmedStoreTime = new AtomicReference<>(ZLinkDescriptorLeaseTestFixture.STORE_NOW);
         var store = new SourceOwnerStore();
         try (var fixture = new Fixture(false)) {
             fixture.node.setPeerAuthorityResolver(
                     ZLinkLocationRuntimeTestAccess.peerAuthorityResolver(
-                            store, SourceOwnerStore.POLLING_INTERVAL, clock::get));
+                            store, expiresAt -> !confirmedStoreTime.get().isBefore(expiresAt)));
             if (cachedBefore) {
                 send.accept(fixture, 3L);
                 fixture.drain(false);
                 assertEquals(List.of("3"), fixture.delivered);
                 fixture.delivered.clear();
-                clock.addAndGet(SourceOwnerStore.POLLING_INTERVAL.toNanos());
+                confirmedStoreTime.set(ZLinkDescriptorLeaseTestFixture.STORE_NOW.plusSeconds(31));
+                store.expiresAt = ZLinkDescriptorLeaseTestFixture.STORE_NOW.plusSeconds(60);
             }
-            var firstRead = store.holdNextRead();
+            var firstRead = cachedBefore ? store.holdNextLeaseRead() : store.holdNextRead();
             send.accept(fixture, 1L);
-            assertNull(store.nextRead, "the first message must read its source owner");
+            assertNull(
+                    cachedBefore ? store.nextLeaseRead : store.nextRead,
+                    "the first message must read its source owner");
             send.accept(fixture, 2L);
             fixture.drain(false);
             firstRead.complete(null);
@@ -499,9 +503,15 @@ final class BoundSessionRelayOrderTest {
     private static final class SourceOwnerStore extends ZLinkLocationStoreTestAdapter {
         static final Duration POLLING_INTERVAL = Duration.ofSeconds(1);
         private CompletableFuture<Void> nextRead;
+        private CompletableFuture<Void> nextLeaseRead;
+        private Instant expiresAt = ZLinkDescriptorLeaseTestFixture.STORE_NOW.plusSeconds(30);
 
         CompletableFuture<Void> holdNextRead() {
             return nextRead = new CompletableFuture<>();
+        }
+
+        CompletableFuture<Void> holdNextLeaseRead() {
+            return nextLeaseRead = new CompletableFuture<>();
         }
 
         @Override
@@ -524,11 +534,16 @@ final class BoundSessionRelayOrderTest {
 
         @Override
         public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String ownerId) {
-            return CompletableFuture.completedFuture(
+            var found =
                     new ZLinkOwnerLeaseFound(
                             new ZLinkLocationOwnerToken(ownerId, 1),
-                            ZLinkDescriptorLeaseTestFixture.STORE_NOW.plusSeconds(30),
-                            ZLinkDescriptorLeaseTestFixture.STORE_NOW));
+                            expiresAt,
+                            ZLinkDescriptorLeaseTestFixture.STORE_NOW);
+            var held = nextLeaseRead;
+            nextLeaseRead = null;
+            return held == null
+                    ? CompletableFuture.completedFuture(found)
+                    : held.thenApply(ignored -> found);
         }
     }
 

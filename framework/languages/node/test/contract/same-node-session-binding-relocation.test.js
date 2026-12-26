@@ -107,7 +107,6 @@ test('a same-node Session binding is installed once and carried by the relocatio
         };
       }
     }),
-    relocationStore: () => undefined,
     liveDescriptors: async () => [
       { rid: localNode, lifecycleGeneration: 2n, ownerId: 'play-a-owner', leaseGeneration: 5n }
     ],

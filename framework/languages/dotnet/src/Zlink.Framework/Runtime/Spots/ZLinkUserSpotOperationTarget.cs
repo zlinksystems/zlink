@@ -178,7 +178,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 operation.SpotId,
                 owner.OwnerId,
                 checked((ulong)owner.LeaseGeneration),
-                registration.SpotNodeName,
+                registration.SpotMeshChannelName ?? registration.SpotNodeName,
                 node.RoutingId,
                 operation.TargetNodeGeneration
             )
@@ -188,7 +188,10 @@ internal sealed class ZLinkUserSpotOperationTarget(
             key,
             operation.StableType,
             ReadOnlyMemory<byte>.Empty,
-            new ZLinkMeshNodeDescriptorKey(registration.SpotNodeName, node.RoutingId),
+            new ZLinkMeshNodeDescriptorKey(
+                registration.SpotMeshChannelName ?? registration.SpotNodeName,
+                node.RoutingId
+            ),
             operation.TargetNodeGeneration,
             owner,
             creatingPayload,
@@ -438,7 +441,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
                     operation.SpotId,
                     owner.OwnerId,
                     checked((ulong)owner.LeaseGeneration),
-                    registration.SpotNodeName,
+                    registration.SpotMeshChannelName ?? registration.SpotNodeName,
                     node.RoutingId,
                     operation.TargetNodeGeneration
                 )

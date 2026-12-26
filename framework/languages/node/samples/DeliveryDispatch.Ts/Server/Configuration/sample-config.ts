@@ -14,8 +14,8 @@ type DeliveryDispatchServerConfig = {
   trackingSpotEndpoint: string;
   sessionStreamEndpoint: string;
   sessionSpotRouterEndpoint: string;
-  redisEndpoint: string;
-  redisKeyPrefix: string;
+  locationEndpoint: string;
+  locationNamespace: string;
   logDir: string;
   workDir: string;
 };

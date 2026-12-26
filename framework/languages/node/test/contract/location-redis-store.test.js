@@ -40,11 +40,8 @@ function authorityPreimage(authorityKey) {
   return `authority\0${segment}\0${decoded.globalId}`;
 }
 
-test('redis provider exports only the two opaque Store implementations', () => {
-  assert.deepEqual(
-    Object.keys(redisLocations).sort(),
-    ['ZLinkRedisLocationStore', 'ZLinkRedisRelocationStore']
-  );
+test('redis provider exports only the opaque Location Store implementation', () => {
+  assert.deepEqual(Object.keys(redisLocations).sort(), ['ZLinkRedisLocationStore']);
   const locationMethods = Object.getOwnPropertyNames(
     redisLocations.ZLinkRedisLocationStore.prototype
   ).sort();
@@ -53,15 +50,6 @@ test('redis provider exports only the two opaque Store implementations', () => {
   }
   for (const removed of ['claimOwnerLease', 'resolveSpot', 'reserve', 'prepareAggregate']) {
     assert.equal(locationMethods.includes(removed), false);
-  }
-  const relocationMethods = Object.getOwnPropertyNames(
-    redisLocations.ZLinkRedisRelocationStore.prototype
-  ).sort();
-  for (const method of ['delete', 'dispose', 'put', 'read', 'renew']) {
-    assert.equal(relocationMethods.includes(method), true);
-  }
-  for (const removed of ['putRelocation', 'getRelocation', 'renewRelocation']) {
-    assert.equal(relocationMethods.includes(removed), false);
   }
 });
 
@@ -1147,44 +1135,6 @@ test('in-memory aggregate prepare, commit, and abort converge across repository 
   const retained = await recovery.readAuthority(foreignRequest.participants[0].authorityKey);
   assert.equal(retained.kind, 'snapshot');
   assert.equal(retained.ownerId, sourceOwner.token.ownerId);
-});
-
-test('redis opaque Relocation Store uses Framework-issued immutable references', async (t) => {
-  const fixture = await redisFixture(t);
-  if (fixture === undefined) return;
-  const prefix = testPrefix('relocation');
-  const store = new redisLocations.ZLinkRedisRelocationStore({
-    url: fixture.url,
-    keyPrefix: prefix
-  });
-  const blob = reference('framework-issued-reference');
-  const payload = Uint8Array.from([0, 1, 2, 255]);
-
-  try {
-    const stored = await store.put(blob, payload, 60_000);
-    assert.equal(stored.kind, 'stored');
-    assert.equal(stored.expiresAt > stored.storeNow, true);
-    const duplicate = await store.put(blob, payload, 60_000);
-    assert.equal(duplicate.kind, 'alreadyStored');
-    const conflict = await store.put(blob, Buffer.from('different'), 60_000);
-    assert.equal(conflict.kind, 'conflict');
-
-    const found = await store.read(blob);
-    assert.equal(found.kind, 'found');
-    assert.deepEqual([...found.bytes], [...payload]);
-    const renewed = await store.renew(blob, 120_000);
-    assert.equal(renewed.kind, 'renewed');
-    assert.equal(renewed.expiresAt > renewed.storeNow, true);
-
-    await store.delete(blob);
-    await store.delete(blob);
-    assert.equal((await store.read(blob)).kind, 'missing');
-    assert.equal((await store.renew(blob, 10_000)).kind, 'missing');
-  } finally {
-    await store.dispose();
-    await cleanup(fixture.client, prefix);
-    await fixture.client.quit();
-  }
 });
 
 test('redis Store validates exact public bounds', async () => {

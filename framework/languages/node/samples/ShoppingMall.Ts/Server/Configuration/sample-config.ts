@@ -13,8 +13,8 @@ interface ShoppingMallServerConfig {
   readonly workflowBSpotEndpoint: string;
   readonly workflowASpotPubEndpoint: string;
   readonly workflowBSpotPubEndpoint: string;
-  readonly redisEndpoint: string;
-  readonly redisKeyPrefix: string;
+  readonly locationEndpoint: string;
+  readonly locationNamespace: string;
   readonly logDir: string;
   readonly workDir: string;
 }

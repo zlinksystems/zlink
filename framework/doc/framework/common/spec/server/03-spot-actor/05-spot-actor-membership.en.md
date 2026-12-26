@@ -606,9 +606,12 @@ the following order after the handler ends normally.
    queue, but doesn't run application work yet.
 5. Source ingress hold and pre-boundary relay follow the order in [common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover). Target uses the temporary queue registered during Join approval.
 6. After cutover verification, the target's owner, membership, capacity, and generation CAS follows [common relocation §4.4–§4.5](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover). This CAS includes the Join membership change.
-7. Queue merge and regular-route transition after CAS follow [common relocation §4.6](../05-location-relocation/04-relocation-flow.en.md#46-target-opens-the-queue-progressively-starting-with-existing-work). Target calls the target Spot's `OnJoinedActor`, sends the source Spot `OnLeaveActor` one-way, finishes the Actor's Join completion callback, then opens dispatch. The target normalizes the authority's relocation record to steady after the completion conditions of [Location runtime §9.3](../05-location-relocation/01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed) hold. With no accepted request, it normalizes before the Join completion callback. With accepted requests, it normalizes when it opens dispatch, and reply rows deliver the remaining completion results for them ([Location runtime §9.3](../05-location-relocation/01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed)). Normalization doesn't wait for row states. With accepted requests, the Join completion callback and the dispatch opening don't wait for that normalization. The source runs the source Spot's `OnLeaveActor` once after it confirms the target commit. If the target deleted the authority after its commit and the source reads `Missing`, this `actorLeft` (29) is the commit evidence ([Location runtime §10](../05-location-relocation/01-location-runtime.en.md#10-when-a-store-response-isnt-received)).
-8. For a bound Actor, after CAS and queue opening the target runtime submits a
-   command 44 `sessionRelocationRoute` commit to the Session owner one-way.
+7. Queue merge and regular-route transition after CAS follow [common relocation §4.6](../05-location-relocation/04-relocation-flow.en.md#46-target-opens-the-queue-progressively-starting-with-existing-work). For a bound Actor, the target then submits the command 44 of step 8. After that, it calls the target Spot's `OnJoinedActor`, sends the source Spot `OnLeaveActor` one-way, finishes the Actor's Join completion callback, then opens dispatch. The target normalizes the authority's relocation record to steady after the completion conditions of [Location runtime §9.3](../05-location-relocation/01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed) hold. With no accepted request, it normalizes before the Join completion callback. With accepted requests, it normalizes when it opens dispatch, and reply rows deliver the remaining completion results for them ([Location runtime §9.3](../05-location-relocation/01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed)). Normalization doesn't wait for row states. With accepted requests, the Join completion callback and the dispatch opening don't wait for that normalization. The source runs the source Spot's `OnLeaveActor` once after it confirms the target commit. If the target deleted the authority after its commit and the source reads `Missing`, this `actorLeft` (29) is the commit evidence ([Location runtime §10](../05-location-relocation/01-location-runtime.en.md#10-when-a-store-response-isnt-received)).
+8. For a bound Actor, the target runtime submits a command 44 `sessionRelocationRoute` commit to
+   the Session owner one-way as soon as CAS, the queue merge, and the regular-route switch are done
+   and it's ready to receive the messages of that Session. It doesn't wait for `OnJoinedActor`, the
+   Join completion callback, the dispatch opening, or the normalization of step 7. A message that
+   arrives on the new route stands behind the work already merged and doesn't run until dispatch opens.
    [Session–Actor binding §8](../04-session/02-session-actor-binding.en.md#8-the-sessions-responsibility-during-actor-relocation)
    defines the command's composition and the Session owner's validation, route
    application, held messages, seal, and timeout handling.
@@ -700,15 +703,15 @@ sequenceDiagram
         LocationStore-->>TargetRuntime: [reply] target membership/owner CAS succeeds
         TargetRuntime->>TargetQueue: [local] merge saved work, pre-boundary relay, remaining temporary work
         TargetRuntime->>TargetTemp: [local] remove temporary queue, switch regular route · dispatch closed
+        opt if a bound session exists
+            TargetRuntime-)SessionOwner: [send] command 44 sessionRelocationRoute
+            Note over TargetRuntime,SessionOwner: Session owner handling follows Session–Actor binding §8
+        end
         TargetRuntime->>TargetSpot: [local] call OnJoinedActor
         SourceRuntime-)SourceSpot: [send] OnLeaveActor
         TargetRuntime->>TargetActor: [local] deliver Accepted via the Join completion callback
         TargetRuntime->>TargetQueue: [local] open application dispatch
         TargetQueue->>TargetActor: [local] process messages in queue order
-        opt if a bound session exists
-            TargetRuntime-)SessionOwner: [send] command 44 sessionRelocationRoute
-            Note over TargetRuntime,SessionOwner: Session owner handling follows Session–Actor binding §8
-        end
     else Rejected
         TargetSpot-->>SourceRuntime: [reply] Actor admission Rejected with optional application reply
         SourceRuntime->>SourceActor: [local] keep existing source membership

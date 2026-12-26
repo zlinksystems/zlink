@@ -504,7 +504,8 @@ void SpotSubscribe::verify_pre_ready (bool reject, bool fail_initialize)
         value.handlers ().add_subscribe<&subscriber_t::receive> (channel, topic);
         return created;
     };
-    lifecycle.on_create = [&] (void *, const zlink::message_t &, fw::serializer_registry_t &) {
+    lifecycle.on_create = [&] (void *, const zlink::message_t &, fw::serializer_registry_t &,
+                               std::string_view) {
         if (!fail_initialize) {
             entered.complete (fw::result_t<void>::success ());
             return release_create.task ();

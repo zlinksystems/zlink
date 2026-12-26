@@ -52,5 +52,52 @@
       "storeDescriptorReads": 0,
       "result": "unavailable"
     }
+  ],
+  "rememberedOwnerCases": [
+    {
+      "name": "localClockAdvanced",
+      "localClockAdvanced": true,
+      "storeTimeReachedExpiry": false,
+      "descriptorTokenChanged": false,
+      "storeCommunicationFailure": false,
+      "leaseMissing": false,
+      "retained": true
+    },
+    {
+      "name": "confirmedStoreTimeReached",
+      "localClockAdvanced": false,
+      "storeTimeReachedExpiry": true,
+      "descriptorTokenChanged": false,
+      "storeCommunicationFailure": false,
+      "leaseMissing": false,
+      "retained": false
+    },
+    {
+      "name": "newTokenDescriptor",
+      "localClockAdvanced": false,
+      "storeTimeReachedExpiry": false,
+      "descriptorTokenChanged": true,
+      "storeCommunicationFailure": false,
+      "leaseMissing": false,
+      "retained": false
+    },
+    {
+      "name": "storeCommunicationFailure",
+      "localClockAdvanced": false,
+      "storeTimeReachedExpiry": false,
+      "descriptorTokenChanged": false,
+      "storeCommunicationFailure": true,
+      "leaseMissing": false,
+      "retained": true
+    },
+    {
+      "name": "leaseMissing",
+      "localClockAdvanced": false,
+      "storeTimeReachedExpiry": false,
+      "descriptorTokenChanged": false,
+      "storeCommunicationFailure": false,
+      "leaseMissing": true,
+      "retained": false
+    }
   ]
 }

@@ -114,10 +114,6 @@ internal sealed partial class ZLinkProviderLocationRepository
         );
         AddCondition(
             conditions,
-            new ZLinkStoreCondition.Missing(IsolationKey(AuthorityMetaKey(key)))
-        );
-        AddCondition(
-            conditions,
             new ZLinkStoreCondition.Value(OwnerKey(token.OwnerId), owner.Value)
         );
         return null;
@@ -672,10 +668,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 var reclaim = await TryReclaimStaleAuthorityAsync(
                         current,
                         cancellationToken,
-                        new ZLinkCreationAuthorityRecovery(
-                            request.TargetDescriptor,
-                            request.TargetNodeLifecycleGeneration
-                        ),
+                        forCreation: true,
                         noteTakeover
                     )
                     .ConfigureAwait(false);
@@ -858,7 +851,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     private async ValueTask<StaleAuthorityReclaimResult> TryReclaimStaleAuthorityAsync(
         StoredAuthority current,
         CancellationToken cancellationToken,
-        ZLinkCreationAuthorityRecovery? creationTarget = null,
+        bool forCreation = false,
         Action? noteTakeover = null,
         ZLinkLocationOwnerToken? requiredOwner = null,
         bool discarded = false
@@ -866,7 +859,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     {
         var active = current.Snapshot.Allocation.State == ZLinkPlacementAllocationState.Active;
         var actorClosing = ZLinkActorAuthorityPayloadCodec.IsClosing(current.Snapshot);
-        if (active && creationTarget is null && !discarded && !actorClosing)
+        if (active && !forCreation && !discarded && !actorClosing)
             return StaleAuthorityReclaimResult.NotReclaimable;
 
         // Relocation authority retains its own recovery protocol.
@@ -913,35 +906,6 @@ internal sealed partial class ZLinkProviderLocationRepository
         var sourceDescriptor = descriptorRead is ZLinkStoreReadResult.Found descriptorFound
             ? DecodeDescriptor<ZLinkMeshNodeDescriptor>(descriptorFound.Value.Bytes).Descriptor
             : null;
-        ZLinkStoreCondition.Version? targetDescriptorCondition = null;
-        if (active && !discarded && !actorClosing && creationTarget is { } target)
-        {
-            var targetKey = MeshKey(target.TargetDescriptor.MeshName, target.TargetDescriptor.Rid);
-            var targetDescriptor = sourceDescriptor;
-            if (targetKey != descriptorKey)
-            {
-                var targetRead = await _provider
-                    .ReadAsync(targetKey, cancellationToken)
-                    .ConfigureAwait(false);
-                targetDescriptor = null;
-                if (targetRead is ZLinkStoreReadResult.Found policyRow)
-                {
-                    targetDescriptor = DecodeDescriptor<ZLinkMeshNodeDescriptor>(
-                        policyRow.Value.Bytes
-                    ).Descriptor;
-                    targetDescriptorCondition = new ZLinkStoreCondition.Version(
-                        targetKey,
-                        policyRow.Value.Version
-                    );
-                }
-            }
-            ZLinkAuthorityCleanup.RequireDisabledCreationPolicy(
-                current.Key,
-                current.Snapshot.Allocation,
-                target.TargetNodeLifecycleGeneration,
-                targetDescriptor
-            );
-        }
         IReadOnlyList<StoredAuthority> members = [];
         var endedUserSpotId = active
             ? ZLinkAuthorityCleanup.RequireReclaimableAuthority(current.Snapshot)
@@ -974,8 +938,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             new ZLinkStoreCondition.Version(AuthorityMetaKey(current.Key), current.Version),
             descriptorCondition,
         };
-        if (targetDescriptorCondition is not null)
-            conditions.Add(targetDescriptorCondition);
         var mutations = new List<ZLinkStoreMutation>
         {
             new ZLinkStoreMutation.Delete(AuthorityMetaKey(current.Key)),
@@ -1162,13 +1124,13 @@ internal sealed partial class ZLinkProviderLocationRepository
     public ValueTask<bool> ReleaseEndedReservationAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,
-        ZLinkCreationAuthorityRecovery? creationTarget = null,
+        bool forCreation = false,
         CancellationToken cancellationToken = default
     ) =>
         ReleaseEndedReservationAsync(
             key,
             expectedStoreVersion,
-            creationTarget,
+            forCreation,
             cancellationToken,
             null
         );
@@ -1176,7 +1138,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     private async ValueTask<bool> ReleaseEndedReservationAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,
-        ZLinkCreationAuthorityRecovery? creationTarget,
+        bool forCreation,
         CancellationToken cancellationToken,
         ZLinkLocationOwnerToken? requiredOwner
     )
@@ -1191,7 +1153,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             var result = await TryReclaimStaleAuthorityAsync(
                     current,
                     cancellationToken,
-                    creationTarget,
+                    forCreation,
                     requiredOwner: requiredOwner
                 )
                 .ConfigureAwait(false);

@@ -65,7 +65,6 @@ export interface ZLinkHostSpotAddressTransportOptions {
   readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly routed: ZLinkSpotRoutedTransport;
   readonly meshNames: () => readonly string[];
-  readonly isMeshConfigured?: (meshName: string) => boolean;
   readonly meshNode: (meshName: string) => ZLinkBackendMeshNode | undefined;
   readonly completions: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly codecs?: ZLinkChannelEnvelopeCodecRegistry;
@@ -73,9 +72,9 @@ export interface ZLinkHostSpotAddressTransportOptions {
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
 }
 
-export function hasObjectClientCapability(role: 'none' | 'client' | 'server' | undefined): boolean {
-  return role === 'client' || role === 'server';
-}
+import { hasObjectClientCapability, selectObjectMesh } from './object-mesh-selection';
+
+export { hasObjectClientCapability };
 
 type MissingTarget = {
   readonly meshName: string;
@@ -319,6 +318,12 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           if (resolution !== undefined && 'kind' in resolution)
             call = this.reactivationCall(resolution, call);
           deadline.requireRemaining();
+          if (existing === undefined && !call.instanceSpot) {
+            throw createInternalFrameworkException(
+              ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
+              `Spot '${String(spotId)}' has no Ready authority.`
+            );
+          }
           try {
             if (existing === undefined) {
               return await this.requestToMissingInstance(
@@ -436,12 +441,6 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     deadline: ZLinkSpotAddressDeadline,
     current?: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute
   ): Promise<TReply> {
-    if (!call.instanceSpot) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
-        `Spot '${String(spotId)}' has no Ready authority.`
-      );
-    }
     const selected = await waitRequestReply(
       this.selectMissingTarget(spotId, call, current, deadline.signal),
       'Instance Spot placement',
@@ -629,7 +628,10 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   ): Promise<ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined> {
     const resolver = this.options.resolver();
     if (resolver === undefined) {
-      throw new Error('Global Spot address resolution requires a Location Store.');
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
+        'Global Spot address resolution requires a Location Store.'
+      );
     }
     try {
       return await awaitWithAbort(
@@ -663,36 +665,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     current: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined,
     signal?: AbortSignal
   ): Promise<MissingTargetSelection> {
-    const configuredMeshes = this.options.meshNames();
-    if (
-      call.initialMeshName !== undefined &&
-      this.options.isMeshConfigured?.(call.initialMeshName) === false
-    ) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.MeshNotFound,
-        `RouteMesh '${call.initialMeshName}' is not configured.`
-      );
-    }
-    if (call.initialMeshName !== undefined && !configuredMeshes.includes(call.initialMeshName)) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
-        `RouteMesh '${call.initialMeshName}' has no object-client role.`
-      );
-    }
-    if (call.initialMeshName === undefined && configuredMeshes.length === 0) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
-        'No object-client RouteMesh is configured.'
-      );
-    }
-    if (call.initialMeshName === undefined && configuredMeshes.length > 1) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.MeshSelectionRequired,
-        'Multiple object-client RouteMeshes are configured; call inMesh(...).'
-      );
-    }
-    const meshNames =
-      call.initialMeshName === undefined ? configuredMeshes : [call.initialMeshName];
+    const meshNames = [selectObjectMesh(call.initialMeshName, this.options.meshNames())];
     const requestSources = this.options.requestSources?.();
     if (requestSources !== undefined) {
       const meshName = meshNames[0]!;

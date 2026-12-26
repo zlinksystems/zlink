@@ -44,7 +44,12 @@ export function checkStructure(path = 'zlink.structure.json'): void {
     return node;
   }
   for (const node of nodes) {
-    assert(isNodeRole(node.role) || node.role === 'external' || node.role === 'location-store');
+    assert(
+      isNodeRole(node.role) ||
+        node.role === 'external' ||
+        node.role === 'location-store' ||
+        node.role === 'player-db'
+    );
     if (isNodeRole(node.role)) realpathSync(resolve(root, NodeEntrypoints[node.role]));
     text(node.title);
     if (node.config === null) {
@@ -62,7 +67,7 @@ export function checkStructure(path = 'zlink.structure.json'): void {
       rel && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel),
       'Config escapes project root'
     );
-    if (node.role !== 'location-store') {
+    if (node.role !== 'location-store' && node.role !== 'player-db') {
       const cfg = object(JSON.parse(readFileSync(file, 'utf8')));
       assert.equal(cfg.id, node.id, 'Config ID mismatch');
       if (node.role === 'api') {
@@ -152,7 +157,7 @@ export function checkStructure(path = 'zlink.structure.json'): void {
       to: apiNodes[0].id,
       label: 'LoadPlayer / CommitRound'
     })),
-    { from: apiNodes[0].id, to: 'location', label: 'Player records' }
+    { from: apiNodes[0].id, to: 'redis', label: 'Player records' }
   ];
   const edges = array(s.edges).map(object);
   for (const required of requiredEdges)

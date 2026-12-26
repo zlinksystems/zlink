@@ -71,7 +71,11 @@ void zlink::router_t::publish_route_change (
         const std::map<blob_t, pipe_t *>::iterator ended =
           _ended_routes.find (routing_id_);
         if (ended != _ended_routes.end ()) {
-            discard_route_records (ended->second, discarded_);
+            pipe_t *const ended_pipe = ended->second;
+            discard_route_records (ended_pipe, discarded_);
+            if (ended_pipe->is_peer_close_draining ()
+                && ended_pipe->retain_lifetime_ref ())
+                discarded_->terminate_draining_pipes.push_back (ended_pipe);
             _ended_routes.erase (ended);
         }
         discard_staged_record (routing_id_, discarded_);
@@ -230,6 +234,13 @@ void zlink::router_t::finish_route_discard (route_discard_batch_t *batch_)
             _fq.activated (it->pipe);
     }
     batch_->followups.clear ();
+    for (std::vector<pipe_t *>::iterator it =
+           batch_->terminate_draining_pipes.begin ();
+         it != batch_->terminate_draining_pipes.end (); ++it) {
+        (*it)->terminate (false);
+        (*it)->release_lifetime_ref ();
+    }
+    batch_->terminate_draining_pipes.clear ();
     batch_->close_messages ();
     if (batch_->staged_hold_socket) {
         batch_->staged_hold_socket->end_public_part_receive_delivery_hold ();

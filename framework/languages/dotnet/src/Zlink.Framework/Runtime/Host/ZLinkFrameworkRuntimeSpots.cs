@@ -6,6 +6,13 @@ namespace Zlink.Framework.Runtime.Host;
 
 internal sealed partial class ZLinkFrameworkRuntime
 {
+    internal IZLinkLocationRepository RequireObjectLocationStore() =>
+        Registration.Locations.ResolveStore()
+        ?? throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.NotConfigured,
+            "Location Store is not configured."
+        );
+
     internal ZLinkSpotNodeRuntime ResolveActorCreationSource(string? meshName)
     {
         var source = FindActorCreationSource(meshName, out var candidateCount);
@@ -93,7 +100,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         using var operation = (await AdmitOperationAsync().ConfigureAwait(false)).Enter();
         return await _spots
             .CreateByStableTypeAsync(
-                GetOrStartState(),
                 stableType,
                 spotId,
                 meshName,
@@ -198,16 +204,10 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ValueTask<bool> CloseCurrentSpotAsync(
         ZLinkSpotActivation activation,
-        CancellationToken cancellationToken,
-        ZLinkSerialTurn? callerTurn = null
+        CancellationToken cancellationToken
     )
     {
-        return _spots.CloseFromContextAsync(
-            GetOrStartState(),
-            activation,
-            cancellationToken,
-            callerTurn
-        );
+        return _spots.CloseFromContextAsync(GetOrStartState(), activation, cancellationToken);
     }
 
     private static string RequireSpotType(string value)

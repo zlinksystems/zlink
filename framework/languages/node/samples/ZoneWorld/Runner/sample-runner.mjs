@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { hostEnvironment } from '../scripts/host-environment.mjs';
 
 export const sampleName = 'ZoneWorld';
+export const usesRedis = true;
 
 const requiredScenarioIds = [
   'ZW-A1', 'ZW-A2', 'ZW-A3', 'ZW-A4', 'ZW-A5',
@@ -20,6 +21,8 @@ const logicalZoneIds = ['zone-nw', 'zone-ne', 'zone-sw', 'zone-se'];
 export async function runSample(ctx) {
   const redisKeyPrefix = `zoneworld:node:${process.pid}:`;
   const shared = {
+    locationEndpoint: ctx.locationEndpoint,
+    locationNamespace: ctx.locationNamespace,
     redisEndpoint: ctx.redisEndpoint,
     redisKeyPrefix,
     logDirectory: ctx.logDir

@@ -4,7 +4,7 @@ import type { ZLinkSession, ZLinkSessionFactory, ZLinkStreamCompressionCodec } f
 import type { ZLinkEndpointConnections } from './Connections';
 import type { ZLinkCodecRegistryBuilder } from '../Codecs';
 import type { ZLinkDispatchOptionsBuilder, ZLinkInboundDispatchOptions } from '../Dispatch';
-import type { ZLinkLocationOptions, ZLinkLocationStore, ZLinkRelocationStore } from '../Locations';
+import type { ZLinkLocationOptions, ZLinkLocationStore } from '../Locations';
 import type { RoutingId, Type } from '../Common';
 import type { ZLinkConnectTokenVerificationOptions, ZLinkWorkerOptions } from './RegistrationTypes';
 import type {
@@ -30,7 +30,6 @@ export interface ZLinkFrameworkOptions {
   configureDispatch(): ZLinkDispatchOptionsBuilder;
   configureInboundDispatch(): ZLinkInboundDispatchOptions;
   addLocationStore(store: ZLinkLocationStore): this;
-  addRelocationStore(store: ZLinkRelocationStore): this;
   setApplicationVersion(version: bigint): this;
   setMaintenanceWave(waveId: string): this;
   setActorTransferTimeout(timeoutMs: number): this;

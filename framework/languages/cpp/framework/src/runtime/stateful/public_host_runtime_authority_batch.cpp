@@ -87,10 +87,11 @@ record_user_spot_creation_terminal (location_repository_t &store,
 task_t<user_spot_materialize_result_t> materialize_user_spot (user_spot_materializer_t materializer,
                                                               stateful::object_ref_t object,
                                                               std::string stable_type,
-                                                              std::vector<std::byte> payload)
+                                                              std::vector<std::byte> payload,
+                                                              std::string content_type)
 {
     // The callback can settle after its caller has timed out. Keep its inputs alive.
-    co_return co_await materializer (object, stable_type, payload);
+    co_return co_await materializer (object, stable_type, payload, content_type);
 }
 
 bool user_spot_operation_replay_expired (std::uint64_t deadline_unix_ms,
@@ -1515,7 +1516,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     }
                     auto materialization = co_await observe_until (
                       materialize_user_spot (materializer, exact_ref, request.stable_type,
-                                             creation_payload_bytes),
+                                             creation_payload_bytes,
+                                             request.payload_descriptor.content_type),
                       deadline_steady, {}, std::chrono::steady_clock::now,
                       [] (const user_spot_materialize_result_t &late) {
                           (void) activation_terminal_t{.preparation = late.preparation_terminal};

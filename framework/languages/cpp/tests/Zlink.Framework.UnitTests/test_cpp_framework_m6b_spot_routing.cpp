@@ -185,7 +185,8 @@ void verify_public_host_route_fence_reads_store_without_second_cache (bool relea
           std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
     source->configure_user_spot_operations (
       store,
-      [] (const stateful::object_ref_t &, const std::string &, const std::vector<std::byte> &)
+      [] (const stateful::object_ref_t &, const std::string &, const std::vector<std::byte> &,
+          const std::string &)
         -> zlink::framework::task_t<
           zlink::framework::runtime::host::user_spot_materialize_result_t> {
           co_return host::user_spot_materialize_result_t{true, std::nullopt};

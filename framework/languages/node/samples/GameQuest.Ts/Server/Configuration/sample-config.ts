@@ -17,8 +17,8 @@ type GameQuestServerConfig = {
   missionBSpotRouterEndpoint: string;
   missionAHttpUrl: string;
   missionBHttpUrl: string;
-  redisEndpoint: string;
-  redisKeyPrefix: string;
+  locationEndpoint: string;
+  locationNamespace: string;
   logDir: string;
   workDir: string;
 };

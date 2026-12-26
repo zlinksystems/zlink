@@ -1,21 +1,11 @@
-import {
-  ZLinkRedisLocationStore,
-  ZLinkRedisRelocationStore
-} from '@zlink-systems/framework-locations-redis';
+import { ZLinkEtcdLocationStore } from '@zlink-systems/framework-locations-etcd';
 import type { ZLinkLocationOptions } from '@zlink-systems/framework';
 import type { SharedSettings } from './configuration';
 
-function createZoneWorldLocationStore(shared: SharedSettings): ZLinkRedisLocationStore {
-  return new ZLinkRedisLocationStore({
-    url: `redis://${shared.redisEndpoint}`,
-    keyPrefix: `${shared.redisKeyPrefix}location`
-  });
-}
-
-function createZoneWorldRelocationStore(shared: SharedSettings): ZLinkRedisRelocationStore {
-  return new ZLinkRedisRelocationStore({
-    url: `redis://${shared.redisEndpoint}`,
-    keyPrefix: `${shared.redisKeyPrefix}relocation`
+function createZoneWorldLocationStore(shared: SharedSettings): ZLinkEtcdLocationStore {
+  return new ZLinkEtcdLocationStore({
+    endpoints: [shared.locationEndpoint],
+    namespace: shared.locationNamespace
   });
 }
 
@@ -25,4 +15,4 @@ function zoneWorldLocationOptions(options: ZLinkLocationOptions): void {
   options.pollingIntervalMs(100);
 }
 
-export { createZoneWorldLocationStore, createZoneWorldRelocationStore, zoneWorldLocationOptions };
+export { createZoneWorldLocationStore, zoneWorldLocationOptions };

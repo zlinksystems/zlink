@@ -427,11 +427,11 @@ builder로 같은 handler 집합을 명시 등록한다. 이 차이는 등록 �
 4. Agent가 ConversationAssignedNotify를 받고 JoinConversationReq(conversationId)를 보내
    scheduled=true를 확인하고, JoinConversationRes.actorId로 그 방의 Actor handle을 찾는다.
 5. 양쪽에서 Active ParticipantJoinedNotify와 동일한 Subject를 확인한다.
-6. Agent greeting의 SendChatMessageRes(MessageSeq=1)와 Customer ChatMessageNotify를 확인한다.
-7. Customer reply의 MessageSeq=2와 Agent notify를 확인한다.
-8. 같은 Agent가 두 번째 customer conversation에 join하고, 방마다 그 방의 Actor handle로 보내며,
+6. 같은 Agent가 두 번째 customer conversation에 join하고, 방마다 그 방의 Actor handle로 보내며,
    받은 push의 Actor ID로 방을 구분해 두 방의 ConversationId, MessageSeq와 상태가 서로 섞이지 않는지
    확인한다.
+7. Agent greeting의 SendChatMessageRes(MessageSeq=1)와 Customer ChatMessageNotify를 확인한다.
+8. Customer reply의 MessageSeq=2와 Agent notify를 확인한다.
 9. SetTypingMsg가 상대방 TypingChangedNotify를 만들고 요청자 response가 없음을 확인한다.
 10. reconnect 뒤 customer는 JoinConversationRes(scheduled=false)와 기존 state를 확인하고,
     agent는 availability 재등록과 각 방 재join을 확인한다.
@@ -441,6 +441,11 @@ builder로 같은 handler 집합을 명시 등록한다. 이 차이는 등록 �
     typed `Rejected` 오류 response를 반환하고, SetTypingMsg는 무시되는지 확인한다.
 13. Agent가 없는 상태의 OpenConversationReq가 오류가 아니라 WaitingForAgent로 남는지 확인한다.
 14. response와 push에 owner NodeRid, ActorRef와 session route가 포함되지 않는지 확인한다.
+
+6번의 두 번째 conversation은 첫 conversation의 idle deadline이 시작되기 전에 open, join과 chat까지
+끝낸다. 첫 conversation을 조용히 둔 채 두 번째를 확인하면, 느린 환경에서는 그사이 첫 conversation이
+idle로 닫힌다. deadline이 시작된 뒤의 확인이 오래 걸릴 수 있으면 §7.3대로 `SendChatMessageReq`로
+갱신한다.
 
 Push 대기는 stream connector public wait interface와 bounded timeout을 사용한다. sleep과 특정
 log line을 성공 기준으로 사용하지 않는다.

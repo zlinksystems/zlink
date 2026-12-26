@@ -17,7 +17,7 @@ if (packageSource !== 'published' && packageSource !== 'local') {
 const manifest = readJson(path.join(perfRoot, 'package.json'));
 const frameworkPackages = [
   '@zlink-systems/framework',
-  '@zlink-systems/framework-locations-redis',
+  '@zlink-systems/framework-locations-etcd',
   '@zlink-systems/nestjs',
   '@zlink-systems/stream-connector'
 ];

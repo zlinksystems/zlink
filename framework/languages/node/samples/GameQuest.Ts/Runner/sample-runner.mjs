@@ -21,8 +21,8 @@ export async function runSample(ctx) {
     missionBSpotRouterEndpoint: `tcp://127.0.0.1:${await ctx.port()}`,
     missionAHttpUrl: `http://127.0.0.1:${await ctx.port()}`,
     missionBHttpUrl: `http://127.0.0.1:${await ctx.port()}`,
-    redisEndpoint: ctx.redisEndpoint,
-    redisKeyPrefix: `gamequest:node:${process.pid}:`,
+    locationEndpoint: ctx.locationEndpoint,
+    locationNamespace: ctx.locationNamespace,
     logDir: ctx.logDir,
     workDir: ctx.workDir
   };
@@ -30,13 +30,13 @@ export async function runSample(ctx) {
     Object.fromEntries(keys.map((key) => [key, sample[key]])));
   for (const [role, entry, configPath] of [
     ['mission-a', 'dist/Server/MissionA/main.js',
-      roleConfig('mission-a', ['missionAEndpoint', 'missionASpotEndpoint', 'missionASpotRouterEndpoint', 'missionAHttpUrl', 'redisEndpoint', 'redisKeyPrefix', 'logDir', 'workDir'])],
+      roleConfig('mission-a', ['missionAEndpoint', 'missionASpotEndpoint', 'missionASpotRouterEndpoint', 'missionAHttpUrl', 'locationEndpoint', 'locationNamespace', 'logDir', 'workDir'])],
     ['mission-b', 'dist/Server/MissionB/main.js',
-      roleConfig('mission-b', ['missionBEndpoint', 'missionBSpotEndpoint', 'missionBSpotRouterEndpoint', 'missionBHttpUrl', 'redisEndpoint', 'redisKeyPrefix', 'logDir', 'workDir'])],
+      roleConfig('mission-b', ['missionBEndpoint', 'missionBSpotEndpoint', 'missionBSpotRouterEndpoint', 'missionBHttpUrl', 'locationEndpoint', 'locationNamespace', 'logDir', 'workDir'])],
     ['api-a', 'dist/Server/ApiA/main.js',
-      roleConfig('api-a', ['apiAHttpUrl', 'apiAStreamEndpoint', 'apiAActorSpotEndpoint', 'redisEndpoint', 'redisKeyPrefix', 'logDir', 'workDir'])],
+      roleConfig('api-a', ['apiAHttpUrl', 'apiAStreamEndpoint', 'apiAActorSpotEndpoint', 'locationEndpoint', 'locationNamespace', 'logDir', 'workDir'])],
     ['api-b', 'dist/Server/ApiB/main.js',
-      roleConfig('api-b', ['apiBHttpUrl', 'apiBStreamEndpoint', 'apiBActorSpotEndpoint', 'redisEndpoint', 'redisKeyPrefix', 'logDir', 'workDir'])]
+      roleConfig('api-b', ['apiBHttpUrl', 'apiBStreamEndpoint', 'apiBActorSpotEndpoint', 'locationEndpoint', 'locationNamespace', 'logDir', 'workDir'])]
   ]) {
     await ctx.start(role, entry, ['--config', configPath]);
   }

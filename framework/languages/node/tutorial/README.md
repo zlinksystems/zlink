@@ -18,7 +18,7 @@ Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows Power
 
 - **Node.js 22 or newer.** `@zlink-systems/zlink` declares `"engines": { "node": ">=22" }`.
   Check with `node --version`.
-- **Docker Desktop (or Docker Engine) running.** It hosts a single Redis (see "Run" below).
+- **Docker Desktop (or Docker Engine) running.** It hosts a single Location server (see "Run" below).
   Nothing else needs to be installed.
 - **Windows installs without a native build starting from framework 0.18.1.**
   `@zlink-systems/zlink` 1.2.1 ships `prebuilds/linux-x64/` and `prebuilds/win32-x64/` together
@@ -48,7 +48,7 @@ npm install
 | Package | Version source | Why |
 |---|---|---|
 | `@zlink-systems/framework` | `package.json` | Framework runtime |
-| `@zlink-systems/framework-locations-redis` | `package.json` | Location Store and Relocation Store for the Spot stage |
+| `@zlink-systems/framework-locations-etcd` | `package.json` | Location Store for the Spot stage |
 | `@zlink-systems/nestjs` | `package.json` | NestJS integration |
 | `@nestjs/common`/`@nestjs/core` | `package.json` | NestJS dependency injection |
 | `reflect-metadata` | `package.json` | Decorator metadata |
@@ -94,15 +94,16 @@ npm run build:http-client
 
 ## Run
 
-Complete the [Build](#build) section first. Redis is required (the Spot stage uses it). There is no runner here, so this tutorial starts one
-itself — and you clean it up yourself when done. Following along in two terminals, you can just
+Complete the [Build](#build) section first. A Location server is required (the Spot stage uses it). There is no runner here, so this tutorial starts one
+itself — and you clean it up yourself when done. The image name and version are in `../location-server-image.txt`. Following along in two terminals, you can just
 run `npm run server` then `npm run client` directly. The block below does the same thing
 unattended, backgrounding both and leaving their PID in a file.
 
 **Linux · macOS · WSL — bash**
 
 ```bash title="linux"
-docker run -d --rm --name zlink-tutorial-node-redis -p 127.0.0.1:6379:6379 redis:7.2-alpine && until docker exec zlink-tutorial-node-redis redis-cli ping 2>/dev/null | grep -q PONG; do sleep 0.2; done
+docker run -d --rm --name zlink-tutorial-node-location -p 127.0.0.1:2379:2379 "$(cat ../location-server-image.txt)"
+for i in $(seq 1 60); do docker logs zlink-tutorial-node-location 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$' && break; sleep 0.2; done
 npm run server > server.log 2>&1 &
 echo $! > server.pid
 npm run client > client.log 2>&1 &
@@ -113,7 +114,8 @@ for i in $(seq 1 60); do curl -sf http://127.0.0.1:5480/players/p1/profile > /de
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-docker run -d --rm --name zlink-tutorial-node-redis -p 127.0.0.1:6379:6379 redis:7.2-alpine | Out-Null; if ($LASTEXITCODE -eq 0) { while (-not ((docker exec zlink-tutorial-node-redis redis-cli ping 2>$null) -match 'PONG')) { Start-Sleep -Milliseconds 200 } }
+$locationImage = (Get-Content -Raw ../location-server-image.txt).Trim()
+docker run -d --rm --name zlink-tutorial-node-location -p 127.0.0.1:2379:2379 $locationImage | Out-Null; if ($LASTEXITCODE -eq 0) { foreach ($i in 1..60) { if ((docker logs zlink-tutorial-node-location 2>&1 | Out-String) -match '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') { break }; Start-Sleep -Milliseconds 200 } }
 $serverProc = Start-Process -PassThru -NoNewWindow npm.cmd -ArgumentList 'run','server' -RedirectStandardOutput server.log -RedirectStandardError server.err.log
 Set-Content -Path server.pid -Value $serverProc.Id
 $clientProc = Start-Process -PassThru -NoNewWindow npm.cmd -ArgumentList 'run','client' -RedirectStandardOutput client.log -RedirectStandardError client.err.log
@@ -168,7 +170,7 @@ responses for each step are under "Steps" and "Actual output" below.
 
 ## Stop
 
-Stop the processes and Redis container started by the Run section.
+Stop the processes and Location server container started by the Run section.
 
 **Linux · macOS · WSL — bash**
 
@@ -177,7 +179,7 @@ for pid in "$(cat client.pid)" "$(cat server.pid)"; do
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
 done
-docker rm -f zlink-tutorial-node-redis 2>/dev/null || true
+docker rm -f zlink-tutorial-node-location 2>/dev/null || true
 ```
 
 **Windows — PowerShell 7**
@@ -188,7 +190,7 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Same as `|| true` in the Linux block: a failed removal does not fail shutdown.
-docker rm -f zlink-tutorial-node-redis *>$null || $null
+docker rm -f zlink-tutorial-node-location *>$null || $null
 ```
 
 ## Running from an IDE
@@ -203,7 +205,7 @@ to npm `build`. Stop with the ■ Stop button.
 | Symptom | Cause and fix |
 |---|---|
 | `docker: Cannot connect to the Docker daemon` | Docker Desktop (or `dockerd`) is not running. Start it and try again |
-| `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:6379 failed` | Another Redis owns 6379. Clear this tutorial's keys as shown below before reusing it, or start with a fresh Redis on 6379 |
+| `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:2379 failed` | Another Location server owns 2379. Stop it or restart the container cleanly before starting this tutorial |
 | `curl` returns `Connection refused` | The server (`npm run server`) is not up yet or has died. Check that terminal's log first |
 | A Server started with the same fixed routing id stays `Preparing` after a restart | If the previous MeshNode descriptor is absent after a normal stop, the Location Store waits 15 seconds by default (three times the 5-second lease fencing margin) from its first `Missing` observation before claiming. Keep the Server running; it retries on the owner lease renewal cycle and becomes `Ready` after the claim |
 | The Server fails to start with the same routing id after a forced stop | The previous owner lease can remain valid for up to 30 seconds ([default owner lease TTL](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L670-L674)). Once the lease is invalid, a Fixed RID claim waits another 15 seconds by default from its first observation. Clearing Store keys does not skip this delay |
@@ -213,19 +215,9 @@ to npm `build`. Stop with the ■ Stop button.
 | `EBADENGINE` (Node version warning) | Node.js is older than 22. Upgrade per "Prerequisites" above |
 | `server listening` takes 20-45 seconds to appear | The project sits on a WSL 9p mount such as `/mnt/d`; module loading alone takes this long there. Moving it to a Linux filesystem (e.g. `~/`) cuts this down |
 
-To clear tutorial data from Redis, stop any earlier instance of this tutorial before clearing its
-Location and Relocation Store records. Run the command for your shell before the [Run](#run) block, then omit
-only its `docker run` line. These commands delete only keys under this tutorial's
-`zlink-tutorial-node:` prefix; they require `redis-cli` connected to the Redis on 6379. Clearing
-these keys does not shorten the Fixed RID restart delay.
-
-```bash title="linux"
-redis-cli --scan --pattern 'zlink-tutorial-node:*' | while IFS= read -r key; do redis-cli DEL "$key" >/dev/null; done
-```
-
-```powershell title="windows"
-redis-cli --scan --pattern 'zlink-tutorial-node:*' | ForEach-Object { redis-cli DEL $_ | Out-Null }
-```
+To reset tutorial data, stop the server, client, and Location server container (`--rm` discards its
+state) and start a fresh Location server container from the [Run](#run) block. Resetting the store
+does not shorten the Fixed RID restart delay.
 
 ## Ports
 
@@ -431,9 +423,7 @@ the second gets back the room's own answer. The room held state between the two 
 
 Things worth knowing on the Node side:
 
-- **The moment you register one Spot, you need both a Location Store and a Relocation Store.**
-  Registration itself is the condition, so even with relocation turned off, a Relocation Store is
-  required.
+- **The moment you register one Spot, you need a Location Store.**
 - **The calling client differs from channels.** Channel calls use `ZLINK_ROUTE_CLIENT`, Spot
   calls use `ZLINK_SPOT_OUTBOUND`, and creating a room uses `ZLINK_SPOT_MANAGER` — matching
   .NET's `IZLinkSpotClient`/`IZLinkSpotManager` respectively.
@@ -777,7 +767,7 @@ marked by `--8<--` markers in the source. Marker names match the .NET tutorial.
 | `fanout-call` | `Client/main.ts` |
 | `spot-contracts` | `Shared/contracts.ts` |
 | `spot-class` / `spot-handlers` | `Server/Spots/game-room.ts` |
-| `location-store` / `relocation-store` | `Server/main.ts` |
+| `location-store` | `Server/main.ts` |
 | `object-server` / `spot-register` | `Server/main.ts` |
 | `location-store-client` / `spot-client-register` | `Client/main.ts` |
 | `spot-create-call` / `spot-message-call` | `Client/main.ts` |
@@ -840,7 +830,7 @@ Same idea, different names and locations.
 |---|---|---|
 | How a Fanout subscriber finds the publisher | The Location Store provides it. Using a manual `Connect` alongside it is rejected | Given the endpoint directly with `enableSubscriber('tcp://127.0.0.1:7712')`. This is why it runs without a Store at all. Calling `enableSubscriber()` with no argument is the Store-backed form, and mixing the two on one channel blocks startup |
 | `PeerConnections.Connect(RoutingId, endpoint)` | Without it, a direct-node call is rejected as not knowing its target | **Not rejected.** Confirmed by swapping this tutorial's compiled output to `connect('tcp://127.0.0.1:7701')` without a routing id and running it — both the channel call and the direct-node call still got 200. On Node, giving a routing id is closer to recording "this node lives at this endpoint" |
-| Location Store / Relocation Store registration | Present on both Server and Client (because of Spot/Actor) | Same. Once the Spot stage arrives, the Server registers both and the Client registers the Location Store |
+| Location Store registration | Present on both Server and Client (because of Spot/Actor) | Same. Once the Spot stage arrives, both Server and Client register the Location Store |
 | `Objects().Server()` / `Objects().Client()` | Present on both Server and Client | Same. Not calling it means "no role", so this call was absent before the Spot stage |
 | Fanout publisher identity | Optional | **Required once a Location Store is registered.** The Store keeps one row per publisher, so either `setRoutingIdPrefix(...)` or `routingId(...)` is needed. Without one, startup is blocked by `channel 'broadcast' publisher must select a fixed routing id or an automatic routing id prefix.` This line was absent at the stage before the Store existed |
 | Server's HTTP | Opens the one `weight-runtime` endpoint on 5081 | Opens the same one endpoint on 5481. Only the port differs, because the client uses 5480 |

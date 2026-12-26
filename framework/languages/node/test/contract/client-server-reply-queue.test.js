@@ -24,7 +24,8 @@ const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/
 const { ownCompletions } = require('./helpers/completion-poller');
 
 const ACCEPT = undefined;
-const refuse = (result, nativeErrno = 0) => Object.assign(new Error('refused'), { result, nativeErrno });
+const refuse = (result, nativeErrno = 0) =>
+  Object.assign(new Error('refused'), { result, nativeErrno });
 const FULL = refuse(SubmitResult.Backpressured);
 
 /** A queue over a ROUTER whose `answer(rid, token)` gives an error to refuse the reply with. */
@@ -81,13 +82,20 @@ function fakeQueue(t, answer) {
     sent,
     closed,
     disconnected,
-    reports: () => reports.map(({ correlationId, reason, action }) => [correlationId, reason, action]),
+    reports: () =>
+      reports.map(({ correlationId, reason, action }) => [correlationId, reason, action]),
     causes: () => reports.map(({ error }) => error),
     tokens: () => sent.map(({ replyToken }) => replyToken),
     errorKind(token) {
       const { part } = sent.find(({ replyToken }) => replyToken === token);
       try {
-        decodeChannelReply([{ data: () => part, close() {} }], undefined, undefined, undefined, true);
+        decodeChannelReply(
+          [{ data: () => part, close() {} }],
+          undefined,
+          undefined,
+          undefined,
+          true
+        );
       } catch (error) {
         return error.kind;
       }
@@ -102,7 +110,11 @@ function fakeQueue(t, answer) {
     /** Lets the retry timer run at least once. */
     async rounds() {
       const before = attempts.length;
-      while (attempts.length === before && queue.connections.size > 0)
+      let empty = false;
+      void queue.whenEmpty().then(() => {
+        empty = true;
+      });
+      while (attempts.length === before && !empty)
         await new Promise((resolve) => setTimeout(resolve, 1));
     },
     submit(replyToken, { routingId = 'a', routeGeneration = 1n, deadline = null } = {}) {

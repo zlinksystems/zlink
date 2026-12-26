@@ -241,7 +241,9 @@ export class ZLinkActorCreationCoordinator {
           `Actor '${actorId}' execution authority was discarded during creation.`
         );
       }
-      this.options.admission?.requireActorCreate(actorId, state.meshName);
+      if (this.options.admission?.isInMembershipOperation !== true) {
+        this.options.admission?.requireActorCreate(actorId, state.meshName);
+      }
       state.bindActor(actor, context);
       if (nativeActorNode !== undefined) {
         const actorRef = state.nativeActorRef!;

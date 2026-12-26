@@ -28,6 +28,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
   actor_id_t &actor_id,
   std::string &stable_type,
   std::vector<std::uint8_t> creation_payload,
+  std::string content_type,
   std::chrono::milliseconds timeout,
   const object_creation_key_t &reserve_key,
   const object_reservation_fence_t &fence,
@@ -55,7 +56,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
     }
 
     const auto node = *target_runtime;
-    // MeshNode §5.1: hold admission until the reservation is settled.
+    // MeshNode 짠5.1: hold admission until the reservation is settled.
     std::shared_ptr<void> activation_admission;
     std::optional<framework_exception_t> admission_error;
     try {
@@ -110,7 +111,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
       zlink::message_t::from (creation_payload), std::min (timeout, remaining), join_operation,
       [joining] (result_t<zlink::framework::detail::actor_join_reply_t> reply) {
           joining->complete (std::move (reply));
-      }));
+      },
+      std::move (content_type)));
     if (!submitted || !submitted.value ()) {
         const auto failure = submitted ? submitted.value ().exception () : submitted.exception ();
         const auto interrupted =

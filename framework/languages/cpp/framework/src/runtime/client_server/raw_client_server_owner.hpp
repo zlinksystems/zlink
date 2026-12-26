@@ -6,6 +6,7 @@
 #include "runtime/host/runtime_failure_collector.hpp"
 #include "runtime/backend/raw_dealer_port.hpp"
 #include "runtime/backend/raw_route_port.hpp"
+#include "runtime/client_server/client_server_reply_queue.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 
@@ -102,6 +103,16 @@ struct raw_client_server_server_options_t
     std::shared_ptr<runtime_failure_collector_t> runtime_failures;
     std::function<void (const protocol::client_server_server_admission_t &)> publish_descriptor;
     std::optional<logger_t<>> diagnostics_logger;
+    // Counts the memory of waiting replies. Without it application_jobs does, which also registers
+    // the receive flow.
+    std::shared_ptr<application_job_queue_t> reply_jobs;
+    // Records dropped and replaced replies. It outlives the Server.
+    const dispatch_options_t *dispatch_options = nullptr;
+    // Wakes the thread that polls transport_poller; by default the timer of the port does.
+    std::function<void ()> wake_receiver;
+    // Exact local inbound cap for the Server ROUTER socket; unset or 0 leaves Core unlimited.
+    // Kept separate from the 32-bit wire descriptor field so values above UINT32_MAX do not wrap.
+    std::optional<std::int64_t> max_message_bytes;
 };
 
 class raw_client_server_server_t
@@ -161,6 +172,20 @@ class raw_client_server_server_t
                         std::string content_type);
     task_t<bool> reply (const mesh::service_mailbox_record_t &request,
                         const framework_exception_t &error);
+    // Every reply of this Server goes out here, in the order of the calls for one connection. It
+    // never waits for room. False when the reply was dropped; the drop is already recorded.
+    bool issue_reply (const reply_connection_t &connection,
+                      const zlink::reply_token_t &token,
+                      zlink::message_t message,
+                      const request_header_t &request,
+                      const request_receipt_t &receipt);
+    // Sends waiting replies again and gives the time of the next call. Nothing when no reply
+    // waits. The receiving thread calls it before it polls.
+    std::optional<std::chrono::steady_clock::time_point> send_waiting_replies () noexcept;
+    // True when every reply went out before the deadline. Drops the rest.
+    bool wait_for_replies_until (std::chrono::steady_clock::time_point deadline);
+    // Drops the waiting replies and every later one.
+    void finish_replies ();
 
   private:
     struct validated_inbound_t
@@ -177,6 +202,15 @@ class raw_client_server_server_t
                              std::optional<std::uint32_t> weight);
     void apply_effective_router_weight_owned ();
     std::size_t drain_monitor_events_owned ();
+    client_server_reply_queue_t::hooks_t reply_hooks ();
+    reply_submit_t submit_reply (const reply_connection_t &connection,
+                                 const zlink::reply_token_t &token,
+                                 zlink::message_t &message,
+                                 std::exception_ptr &error);
+    bool disconnect_stalled_client (const reply_connection_t &connection) noexcept;
+    void report_reply (const messaging::envelope_header_t &request,
+                       reply_event_t event,
+                       const std::exception_ptr &error) const noexcept;
     std::string
     lookup_peer_remote_addr (const std::optional<zlink::routing_id_t> &sender_rid) const;
     void log_wrong_channel_message (std::string_view message_channel,
@@ -221,6 +255,9 @@ class raw_client_server_server_t
     // keeps it: the port decides whether it is closed. A reply reads it off the
     // lane because its record passed through the mailbox mutex after start().
     std::shared_ptr<detail::backend::raw_route_port_t> _port;
+    client_server_reply_queue_t _replies;
+    // Belongs to the receiving thread. The port arms POLLOUT at construction.
+    bool _watching_pollout = true;
     mesh::service_mailbox_t _mailbox;
     struct peer_addr_entry_t
     {

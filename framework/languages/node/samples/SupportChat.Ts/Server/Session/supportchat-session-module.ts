@@ -19,8 +19,8 @@ function createSupportChatSessionModule() {
   const configuration = createSupportChatConfigurationModule([
     'sessionSpotEndpoint',
     'sessionStreamEndpoint',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir'
   ]);
 

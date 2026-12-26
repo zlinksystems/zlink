@@ -855,6 +855,8 @@ jobs:
       # commit, because main can use binding API that no published binding has yet.
       - name: Materialize the published Java binding
         if: needs.resolve.outputs.publish_registry == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
 
       - name: Build the Java binding of this commit

@@ -385,7 +385,7 @@ std::size_t ipc_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
     }
 
     if (rc == 0) {
-        errno = EPIPE;
+        errno = 0;
         if (ipc_stats_on)
             ++ipc_read_some_errors;
         return 0;

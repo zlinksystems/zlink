@@ -464,7 +464,7 @@ struct spot_actor_admission_callbacks_t
       join;
     std::function<task_t<void> (void *, void *)> on_actor_joined;
     std::function<task_t<actor_create_response_t> (
-      void *, void *, const zlink::message_t &, serializer_registry_t &)>
+      void *, void *, const zlink::message_t &, serializer_registry_t &, std::string_view)>
       on_create_actor;
     std::function<task_t<void> (void *, void *)> on_leave_actor;
     std::function<task_t<void> (void *, void *)> on_disconnect_actor;
@@ -1099,8 +1099,7 @@ class spot_context_t
     template <typename TActor> task_t<void> leave_actor (TActor &actor)
     {
         (void) co_await leave_actor_erased (
-          _state, actor.context ().actor_ref (), actor.context (),
-          std::type_index (typeid (TActor)), &actor,
+          _state, actor.context ().actor_ref (), std::type_index (typeid (TActor)), &actor,
           [] (void *actor_instance, const actor_ref_t &committed) {
               auto &typed_actor = *static_cast<TActor *> (actor_instance);
               if constexpr (requires { typed_actor.set_actor_ref (committed); }) {
@@ -1244,7 +1243,6 @@ class spot_context_t
     static task_t<actor_ref_t>
     leave_actor_erased (std::shared_ptr<detail::spot_context_state_t> state,
                         actor_ref_t actor_ref,
-                        actor_context_t &actor_context,
                         std::type_index actor_type,
                         void *actor,
                         std::function<void (void *, const actor_ref_t &)> update_actor_ref);
@@ -1645,11 +1643,12 @@ class spot_handler_registry_t
             return static_cast<TSpot *> (spot)->on_actor_joined (*static_cast<TActor *> (actor));
         };
         callbacks.on_create_actor = [] (void *spot, void *actor, const zlink::message_t &request,
-                                        serializer_registry_t &serializers) {
+                                        serializer_registry_t &serializers,
+                                        std::string_view content_type) {
             if constexpr (detail::entry_spot_type<TSpot>) {
                 return detail::invoke_spot_create_actor (
                   static_cast<TSpot *> (spot), static_cast<TActor *> (actor),
-                  message_t::from_raw (request, &serializers));
+                  message_t::from_raw (request, &serializers, content_type));
             } else {
                 return task_t<actor_create_response_t> (
                   result_t<actor_create_response_t>::success (actor_create_response_t::accept ()));
@@ -1904,7 +1903,7 @@ struct spot_lifecycle_callbacks_t
     std::function<std::shared_ptr<void> (instance_spot_context_t, service_provider_t &)>
       create_instance_context_instance;
     std::function<task_t<spot_create_response_t> (
-      void *, const zlink::message_t &, serializer_registry_t &)>
+      void *, const zlink::message_t &, serializer_registry_t &, std::string_view)>
       on_create;
     std::function<task_t<void> (void *)> on_initialize;
     std::function<task_t<void> (void *, const spot_closing_context_t &, std::stop_token)>
@@ -2224,9 +2223,11 @@ class spot_node_builder_t
         }
         if constexpr (detail::user_spot_type<TSpot>) {
             callbacks.on_create = [] (void *spot, const zlink::message_t &request,
-                                      serializer_registry_t &serializers) {
-                return detail::invoke_spot_create (static_cast<TSpot *> (spot),
-                                                   message_t::from_raw (request, &serializers));
+                                      serializer_registry_t &serializers,
+                                      std::string_view content_type) {
+                return detail::invoke_spot_create (
+                  static_cast<TSpot *> (spot),
+                  message_t::from_raw (request, &serializers, content_type));
             };
         }
         callbacks.on_initialize = [] (void *spot) {

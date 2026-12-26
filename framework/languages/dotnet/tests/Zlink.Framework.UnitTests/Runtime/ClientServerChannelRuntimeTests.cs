@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -3674,6 +3675,239 @@ public sealed partial class ClientServerChannelRuntimeTests(
                     : $"{identity.Name}:{request.Value}"
                 )
             );
+        }
+    }
+
+    [Fact]
+    public async Task DefaultClientServerAllows17MiBSendRequestAndReply()
+    {
+        const int payloadBytes = 17 * 1024 * 1024;
+        const int sampleBytes = 16;
+        var timeout = TimeSpan.FromSeconds(30);
+        var expected = CreateDeterministicPayload(payloadBytes);
+        var expectedHash = SHA256.HashData(expected);
+        var expectedHead = expected.AsSpan(0, sampleBytes).ToArray();
+        var expectedMiddle = expected.AsSpan(payloadBytes / 2, sampleBytes).ToArray();
+        var expectedTail = expected.AsSpan(payloadBytes - sampleBytes, sampleBytes).ToArray();
+
+        static void AssertPayloadMatches(
+            byte[] actual,
+            byte[] expectedHead,
+            byte[] expectedMiddle,
+            byte[] expectedTail,
+            byte[] expectedHash
+        )
+        {
+            Assert.Equal(payloadBytes, actual.Length);
+            Assert.Equal(expectedHead, actual.AsSpan(0, sampleBytes).ToArray());
+            Assert.Equal(expectedMiddle, actual.AsSpan(payloadBytes / 2, sampleBytes).ToArray());
+            Assert.Equal(
+                expectedTail,
+                actual.AsSpan(payloadBytes - sampleBytes, sampleBytes).ToArray()
+            );
+            Assert.Equal(expectedHash, SHA256.HashData(actual));
+        }
+
+        var probe = new LargePayloadProbe();
+        var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(probe);
+        serverServices.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost(AdmissionTestServerHost)
+                .AddSendHandler<LargePayloadSendHandler, LargePayloadSend>()
+                .AddRequestHandler<
+                    LargePayloadRequestHandler,
+                    LargePayloadRequest,
+                    LargePayloadDigest
+                >()
+                .AddRequestHandler<
+                    LargePayloadReplyRequestHandler,
+                    LargePayloadReplyRequest,
+                    LargePayloadReply
+                >();
+        });
+        await using var server = serverServices.BuildServiceProvider();
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+        var serverState = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
+        var endpoint = (
+            await GetServerBundle(serverState, "work").ClientServerServer!.ReadAsync()
+        ).AdvertisedEndpoint;
+
+        var clientServices = new ServiceCollection();
+        clientServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(endpoint)
+        );
+        await using var client = clientServices.BuildServiceProvider();
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(transport, () => transport.ReadyCount == 1, timeout);
+            var route = client.GetRequiredService<IZLinkRouteClient>();
+
+            // 1) One-way 17 MiB send
+            await route
+                .SendToChannel("work", new LargePayloadSend(expected))
+                .Async()
+                .AsTask()
+                .WaitAsync(timeout);
+            var sendReceived = await probe.SendReceived.Task.WaitAsync(timeout);
+            AssertPayloadMatches(
+                sendReceived,
+                expectedHead,
+                expectedMiddle,
+                expectedTail,
+                expectedHash
+            );
+
+            // 2) 17 MiB request -> digest reply
+            var requestDigest = await route
+                .RequestToChannel("work", new LargePayloadRequest(expected))
+                .Timeout(timeout)
+                .Async<LargePayloadDigest>()
+                .AsTask()
+                .WaitAsync(timeout);
+            Assert.Equal(payloadBytes, requestDigest.Length);
+            Assert.Equal(expectedHead, requestDigest.Head);
+            Assert.Equal(expectedMiddle, requestDigest.Middle);
+            Assert.Equal(expectedTail, requestDigest.Tail);
+            Assert.Equal(expectedHash, requestDigest.Sha256);
+
+            // 3) Small request -> 17 MiB reply
+            var largeReply = await route
+                .RequestToChannel("work", new LargePayloadReplyRequest(payloadBytes))
+                .Timeout(timeout)
+                .Async<LargePayloadReply>()
+                .AsTask()
+                .WaitAsync(timeout);
+            AssertPayloadMatches(
+                largeReply.Payload,
+                expectedHead,
+                expectedMiddle,
+                expectedTail,
+                expectedHash
+            );
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public void DefaultClientServerSocketConfigIsUnlimitedAndBoundariesUnchanged()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var builder = new ZLinkFrameworkOptionsBuilder(registration);
+        var work = builder.AddClientServerChannel("work");
+        work.Server().Listen(0);
+        work.Client().Connect("tcp://127.0.0.1:0");
+        builder.AddStreamNode("stream").Bind(0);
+
+        Assert.Equal(0L, registration.Channels["work"].Server!.SocketConfig.MaxMessageSize);
+        Assert.Equal(0L, registration.Channels["work"].Client!.SocketConfig.MaxMessageSize);
+        Assert.Equal(64L * 1024L, registration.StreamNodes["stream"].SocketConfig.MaxMessageSize);
+        Assert.Equal(16L * 1024L * 1024L, ZLinkSocketConfig.DefaultMaxMessageSize);
+
+        var clientServerOnly = new ZLinkFrameworkRegistration();
+        var clientServerOnlyBuilder = new ZLinkFrameworkOptionsBuilder(clientServerOnly);
+        var csWork = clientServerOnlyBuilder.AddClientServerChannel("work");
+        csWork.Server().Listen(0);
+        csWork.Client().Connect("tcp://127.0.0.1:0");
+        Assert.Equal(
+            16UL * 1024UL * 1024UL,
+            clientServerOnly.ResolveMaximumApplicationMessageBytes()
+        );
+    }
+
+    private static byte[] CreateDeterministicPayload(int length)
+    {
+        var data = new byte[length];
+        for (var i = 0; i < data.Length; i++)
+            data[i] = (byte)(((i * 31) + 17) & 0xFF);
+        return data;
+    }
+
+    private sealed class LargePayloadProbe
+    {
+        public TaskCompletionSource<byte[]> SendReceived { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed record LargePayloadSend(byte[] Payload);
+
+    private sealed record LargePayloadRequest(byte[] Payload);
+
+    private sealed record LargePayloadDigest(
+        int Length,
+        byte[] Head,
+        byte[] Middle,
+        byte[] Tail,
+        byte[] Sha256
+    );
+
+    private sealed record LargePayloadReplyRequest(int Length);
+
+    private sealed record LargePayloadReply(byte[] Payload);
+
+    private sealed class LargePayloadSendHandler(LargePayloadProbe probe)
+        : IZLinkSendHandler<LargePayloadSend>
+    {
+        public ValueTask HandleAsync(
+            LargePayloadSend message,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            probe.SendReceived.TrySetResult(message.Payload);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class LargePayloadRequestHandler
+        : IZLinkRequestHandler<LargePayloadRequest, LargePayloadDigest>
+    {
+        public ValueTask<LargePayloadDigest> HandleAsync(
+            LargePayloadRequest request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            const int sampleBytes = 16;
+            var payload = request.Payload;
+            var digest = new LargePayloadDigest(
+                payload.Length,
+                payload.AsSpan(0, sampleBytes).ToArray(),
+                payload.AsSpan(payload.Length / 2, sampleBytes).ToArray(),
+                payload.AsSpan(payload.Length - sampleBytes, sampleBytes).ToArray(),
+                SHA256.HashData(payload)
+            );
+            return ValueTask.FromResult(digest);
+        }
+    }
+
+    private sealed class LargePayloadReplyRequestHandler
+        : IZLinkRequestHandler<LargePayloadReplyRequest, LargePayloadReply>
+    {
+        public ValueTask<LargePayloadReply> HandleAsync(
+            LargePayloadReplyRequest request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var data = CreateDeterministicPayload(request.Length);
+            return ValueTask.FromResult(new LargePayloadReply(data));
         }
     }
 

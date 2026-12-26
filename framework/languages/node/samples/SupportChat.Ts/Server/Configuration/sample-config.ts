@@ -7,8 +7,8 @@ type SupportChatServerConfig = {
   supportSpotEndpoint: string;
   sessionSpotEndpoint: string;
   sessionStreamEndpoint: string;
-  redisEndpoint: string;
-  redisKeyPrefix: string;
+  locationEndpoint: string;
+  locationNamespace: string;
   logDir: string;
 };
 

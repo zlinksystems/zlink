@@ -111,7 +111,6 @@ internal sealed class ZLinkSpotRuntimeManager(
     }
 
     internal async ValueTask<ZLinkSpotCreateResult> CreateByStableTypeAsync(
-        ZLinkFrameworkComponentState state,
         string stableType,
         string requestedSpotId,
         string? meshName,
@@ -121,35 +120,10 @@ internal sealed class ZLinkSpotRuntimeManager(
         CancellationToken cancellationToken
     )
     {
-        var candidates = state
-            .SpotNodes.Values.Where(node =>
-                node.Registration.ObjectRoleSelected
-                && (
-                    meshName is null
-                    || string.Equals(
-                        node.Registration.SpotNodeName,
-                        meshName,
-                        StringComparison.Ordinal
-                    )
-                )
-            )
-            .ToArray();
-        if (candidates.Length == 0)
-            throw new ZLinkFrameworkException(
-                meshName is null
-                    ? ZLinkFrameworkErrorKind.NotConfigured
-                    : ZLinkFrameworkErrorKind.NotFound,
-                meshName is null
-                    ? "No object client MeshNode is registered."
-                    : $"Object MeshNode '{meshName}' is not registered."
-            );
-        if (meshName is null && candidates.Length > 1)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                "More than one object client MeshNode is registered."
-            );
+        _ = runtime.RequireObjectLocationStore();
+        var source = runtime.ResolveActorCreationSource(meshName);
         return await TryRemoteCreateAsync(
-                candidates[0],
+                source,
                 stableType,
                 requestedSpotId,
                 request,
@@ -170,11 +144,7 @@ internal sealed class ZLinkSpotRuntimeManager(
         CancellationToken cancellationToken
     )
     {
-        var locationStore =
-            _locationStore
-            ?? throw new InvalidOperationException(
-                "Remote User Spot creation requires a Location Store."
-            );
+        var locationStore = _locationStore ?? runtime.RequireObjectLocationStore();
         var locationRuntime = services.GetService<ZLinkLocationRuntime>();
         var ownerLeaseRenewTimeout =
             locationRuntime?.OwnerLeaseRenewTimeout
@@ -189,7 +159,8 @@ internal sealed class ZLinkSpotRuntimeManager(
         deadlineToken.CancelAfter(timeout);
         try
         {
-            var meshName = source.Registration.SpotNodeName;
+            var meshName =
+                source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName;
             var encoded = request.EncodeOutbound(
                 runtime.Flow,
                 new ZLinkOutboundMessage(
@@ -210,19 +181,6 @@ internal sealed class ZLinkSpotRuntimeManager(
             var excluded = new ZLinkPlacementExclusions();
             while (true)
             {
-                ZLinkMeshNodeDescriptor? placementTarget = null;
-                async ValueTask<ZLinkMeshNodeDescriptor?> SelectTargetAsync() =>
-                    placementTarget ??= await resolver
-                        .SelectPlacementAsync(
-                            meshName,
-                            ZLinkPlacementObjectKind.UserSpot,
-                            stableType,
-                            source.Node,
-                            excluded,
-                            deadlineToken.Token
-                        )
-                        .ConfigureAwait(false);
-
                 var authority = await locationStore
                     .ReadAuthorityAsync(key, deadlineToken.Token)
                     .ConfigureAwait(false);
@@ -237,7 +195,6 @@ internal sealed class ZLinkSpotRuntimeManager(
                             requestedSpotId,
                             stableType,
                             observed.Snapshot,
-                            SelectTargetAsync,
                             deadlineAt,
                             deadlineToken.Token
                         )
@@ -245,7 +202,16 @@ internal sealed class ZLinkSpotRuntimeManager(
                     if (joined.HasValue)
                         return joined.Value;
                 }
-                var target = await SelectTargetAsync().ConfigureAwait(false);
+                var target = await resolver
+                    .SelectPlacementAsync(
+                        meshName,
+                        ZLinkPlacementObjectKind.UserSpot,
+                        stableType,
+                        source.Node,
+                        excluded,
+                        deadlineToken.Token
+                    )
+                    .ConfigureAwait(false);
                 if (target is null)
                 {
                     if (
@@ -579,7 +545,6 @@ internal sealed class ZLinkSpotRuntimeManager(
         string spotId,
         string stableType,
         ZLinkAuthoritySnapshot current,
-        Func<ValueTask<ZLinkMeshNodeDescriptor?>> selectTarget,
         TimeSpan deadline,
         CancellationToken cancellationToken
     )
@@ -614,7 +579,6 @@ internal sealed class ZLinkSpotRuntimeManager(
                         _locationStore!,
                         key,
                         current,
-                        selectTarget,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -851,7 +815,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                         );
                     var source = state.SpotNodes.Values.FirstOrDefault(node =>
                         string.Equals(
-                            node.Registration.SpotNodeName,
+                            node.Registration.SpotMeshChannelName ?? node.Registration.SpotNodeName,
                             address.MeshName,
                             StringComparison.Ordinal
                         )
@@ -917,13 +881,12 @@ internal sealed class ZLinkSpotRuntimeManager(
     internal async ValueTask<bool> CloseFromContextAsync(
         ZLinkFrameworkComponentState state,
         ZLinkSpotActivation activation,
-        CancellationToken cancellationToken,
-        ZLinkSerialTurn? callerTurn
+        CancellationToken cancellationToken
     )
     {
         return state.SpotNodes.TryGetValue(activation.SpotNodeName, out var node)
             && await node
-                .Catalog.CloseFromContextAsync(activation, cancellationToken, callerTurn)
+                .Catalog.CloseFromContextAsync(activation, cancellationToken)
                 .ConfigureAwait(false);
     }
 

@@ -90,7 +90,8 @@ export interface ZLinkInMemoryAuthorityValidation {
     descriptor: ZLinkMeshNodeDescriptorKey,
     lifecycleGeneration: bigint,
     owner: ZLinkLocationOwnerToken,
-    generationTransition?: 'preserve'
+    generationTransition?: 'preserve',
+    allowDraining?: boolean
   ): boolean;
 }
 
@@ -545,7 +546,9 @@ export class ZLinkInMemoryAuthorityStore {
           {
             ownerId: current.snapshot.ownerId,
             leaseGeneration: current.snapshot.ownerLeaseGeneration
-          }
+          },
+          undefined,
+          true
         )
       )
         return false;
@@ -754,7 +757,9 @@ export class ZLinkInMemoryAuthorityStore {
       !this.validation.isTargetLive(
         row.creation.target.descriptor,
         row.creation.target.lifecycleGeneration,
-        row.creation.target.owner
+        row.creation.target.owner,
+        undefined,
+        true
       )
     ) {
       return { kind: 'stale' };
@@ -821,7 +826,9 @@ export class ZLinkInMemoryAuthorityStore {
       !this.validation.isTargetLive(
         row.creation.target.descriptor,
         row.creation.target.lifecycleGeneration,
-        row.creation.target.owner
+        row.creation.target.owner,
+        undefined,
+        true
       )
     ) {
       return { kind: 'stale' };
