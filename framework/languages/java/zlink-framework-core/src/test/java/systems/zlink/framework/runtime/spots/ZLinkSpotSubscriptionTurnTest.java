@@ -422,6 +422,9 @@ final class ZLinkSpotSubscriptionTurnTest {
                     direct2Started.isDone(),
                     "subsequent work must not start while a subscription waits asynchronously");
 
+            if (polled) {
+                await(fixture.firstPollDrained);
+            }
             CompletionStage<Void> polled2 =
                     polled
                             ? fixture.dispatchPolledTopic(2)
@@ -552,6 +555,7 @@ final class ZLinkSpotSubscriptionTurnTest {
         private final DefaultSpotContext context;
         private final ConcurrentLinkedQueue<ZLinkBackendTopicMessage> polledTopics =
                 new ConcurrentLinkedQueue<>();
+        private final CompletableFuture<Void> firstPollDrained = new CompletableFuture<>();
         private final SpotActivation polledActivation;
 
         private Fixture(
@@ -590,7 +594,11 @@ final class ZLinkSpotSubscriptionTurnTest {
                                         new Class<?>[] {ZLinkBackendSpot.class},
                                         (proxy, method, args) -> {
                                             if ("subscribe".equals(method.getName())) {
-                                                return polledTopics.poll();
+                                                ZLinkBackendTopicMessage next = polledTopics.poll();
+                                                if (next == null) {
+                                                    firstPollDrained.complete(null);
+                                                }
+                                                return next;
                                             }
                                             return method.invoke(activation.backendSpot, args);
                                         });
