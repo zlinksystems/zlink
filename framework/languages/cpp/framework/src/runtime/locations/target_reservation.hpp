@@ -250,6 +250,16 @@ struct target_settle_result_t
     settle_outcome_t outcome = settle_outcome_t::reservation_ended;
     std::optional<creation_terminal_record_t> terminal;
     std::optional<authority_read_result_t> authority;
+
+    std::optional<authority_snapshot_t> ready_snapshot () const
+    {
+        if (authority) {
+            const auto *snapshot = std::get_if<authority_snapshot_t> (&*authority);
+            if (snapshot && snapshot->allocation.state == placement_allocation_state_t::active)
+                return *snapshot;
+        }
+        return std::nullopt;
+    }
 };
 
 struct target_settle_context_t
@@ -264,11 +274,12 @@ struct target_settle_context_t
     std::function<task_t<bool> (const authority_snapshot_t &)> submit;
 };
 
-// Returns true when an authority read result represents the active Ready authority
-// owned by the exact reservation fence (matching kind, generations, owner, and target).
-bool matches_own_ready_authority (const std::optional<authority_read_result_t> &authority,
-                                  placement_object_kind_t kind,
-                                  const object_reservation_fence_t &fence) noexcept;
+// Validates the stored result against the submitted Created publication and reservation.
+bool matches_own_created_terminal (const target_settle_result_t &settled,
+                                   const creation_operation_identity_t &operation,
+                                   const std::vector<std::byte> &created_envelope,
+                                   placement_object_kind_t kind,
+                                   const object_reservation_fence_t &fence) noexcept;
 
 // Settles a target-owned creation result or cancellation batch with NO operation deadline (§7).
 // Races every write, recovery read, and retry delay against on_owner_lease_ended so lease loss

@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include <gtest/gtest.h>
+#include "../support/host_lifecycle_remote_create_spot.hpp"
+#include "../support/host_lifecycle_wait.hpp"
+#include <limits>
 
 #include <zlink/framework.hpp>
 #include "runtime/actors/actor_ref_access.hpp"
@@ -19,6 +22,7 @@
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
+#include "runtime/stateful/public_host_runtime_authority_shared.hpp"
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -312,39 +316,60 @@ TEST (TargetReservationTest, AmbiguousReserveMissingRetriesWithBoundedBackoff)
 
 TEST (TargetReservationTest, SettlementRetriesAcrossCapacityConflictWithoutDeadline)
 {
-    int submit_calls = 0;
-    std::vector<std::string> versions_seen;
+    in_memory_location_store_t store;
+    const store_key_t capacity{"capacity"};
+    const store_key_t authority{"authority"};
+    const auto put = [&] (store_key_t key) {
+        return store_put_t{key, {std::byte{1}}, std::nullopt};
+    };
+    const auto version = [&] (store_key_t key) {
+        return std::get<store_found_t> (store.read (key).result ().value ()).value.version;
+    };
+    const auto update = [&] (store_key_t key) {
+        EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (
+          store.write ({{}, {put (key)}}).result ().value ()));
+    };
+    update (authority);
+    update (capacity);
+    const auto original = version (authority);
+    auto creating = make_creating_snapshot ("actor-1", "res-settle", original.value);
+    std::vector<std::string> versions;
     std::vector<std::chrono::milliseconds> delays;
     target_reservation_ops_t ops;
-    ops.owns_live = [] { return true; };
-    ops.delay = [&delays] (std::chrono::milliseconds d, std::stop_token) -> task_t<void> {
+    ops.delay = [&] (std::chrono::milliseconds d, std::stop_token) {
         delays.push_back (d);
         return completed_void ();
     };
-    ops.read_authority =
-      [&submit_calls] (const authority_key_t &) -> task_t<authority_read_result_t> {
-        co_return authority_read_result_t{make_creating_snapshot (
-          "actor-1", "res-settle", "v" + std::to_string (submit_calls + 1))};
+    ops.read_authority = [&] (const authority_key_t &) -> task_t<authority_read_result_t> {
+        EXPECT_EQ (version (authority).value, original.value);
+        co_return authority_read_result_t{creating};
     };
     ops.read_creation_terminal = [] (const creation_operation_identity_t &)
       -> task_t<std::optional<creation_terminal_record_t>> { co_return std::nullopt; };
-
     const auto settled =
       settle_target_creation (
-        {ops, actor_authority_key ("actor-1"),
-         make_creating_snapshot ("actor-1", "res-settle", "v1"), "res-settle", make_operation (),
-         [&submit_calls, &versions_seen] (const authority_snapshot_t &refreshed) -> task_t<bool> {
-             ++submit_calls;
-             versions_seen.push_back (refreshed.store_version);
-             co_return submit_calls == 3;
+        {ops, actor_authority_key ("actor-1"), creating, "res-settle", make_operation (),
+         [&] (const authority_snapshot_t &current) -> task_t<bool> {
+             EXPECT_EQ (current.store_version, original.value);
+             const auto observed = version (capacity);
+             versions.push_back (observed.value);
+             if (versions.size () < 3)
+                 update (capacity);
+             store_write_request_t write{
+               {store_version_condition_t{authority, {current.store_version}},
+                store_version_condition_t{capacity, observed}},
+               {put (authority), put (capacity)}};
+             const auto outcome = co_await store.write (std::move (write));
+             if (versions.size () < 3)
+                 EXPECT_TRUE (std::holds_alternative<store_write_conflict_t> (outcome));
+             co_return std::holds_alternative<store_write_applied_t> (outcome);
          }})
         .result ()
         .value ();
     EXPECT_EQ (settled.outcome, settle_outcome_t::applied);
-    ASSERT_EQ (versions_seen.size (), 3u);
-    EXPECT_EQ (versions_seen[0], "v1");
-    EXPECT_EQ (versions_seen[1], "v2");
-    EXPECT_EQ (versions_seen[2], "v3");
+    ASSERT_EQ (versions.size (), 3u);
+    EXPECT_NE (versions[0], versions[1]);
+    EXPECT_NE (versions[1], versions[2]);
     EXPECT_EQ (delays.size (), 2u);
 }
 
@@ -375,6 +400,49 @@ TEST (TargetReservationTest, HungWriteSettlementExitsImmediatelyOnOwnerLeaseLoss
 
     const auto settled = settling.result ().value ();
     EXPECT_EQ (settled.outcome, settle_outcome_t::lease_ended);
+}
+
+TEST (TargetReservationTest, AuthorityReadRetainsItsInputsThroughLeaseEnd)
+{
+    auto pending = std::make_shared<task_completion_source_t<authority_read_result_t>> ();
+    auto lifetime = std::make_shared<int> (0);
+    std::weak_ptr<int> reading = lifetime;
+    std::atomic_bool live{true};
+    std::atomic_bool first_read_started{false};
+    owner_lease_ended_listener_t end_lease;
+    target_reservation_ops_t ops;
+    ops.owns_live = [&] { return live.load (); };
+    ops.on_owner_lease_ended = [&] (owner_lease_ended_listener_t callback) {
+        end_lease = std::move (callback);
+        return [] {};
+    };
+    ops.read_authority = [pending, &first_read_started] (const authority_key_t &) {
+        first_read_started = true;
+        return pending->task ();
+    };
+    ops.read_creation_terminal = [lifetime] (const creation_operation_identity_t &)
+      -> task_t<std::optional<creation_terminal_record_t>> {
+        ++*lifetime;
+        co_return std::nullopt;
+    };
+    lifetime.reset ();
+    {
+        auto settling = settle_target_creation (
+          {std::move (ops), actor_authority_key ("actor-1"),
+           make_creating_snapshot ("actor-1", "lease"), "lease", make_operation (),
+           [] (const authority_snapshot_t &) -> task_t<bool> { co_return false; }});
+        ASSERT_TRUE (
+          test::host_lifecycle::wait_until ([&] { return first_read_started.load (); }, 2s));
+        ASSERT_FALSE (settling.await_ready ());
+        live = false;
+        end_lease ();
+        ASSERT_TRUE (
+          test::host_lifecycle::wait_until ([&] { return settling.await_ready (); }, 2s));
+        EXPECT_EQ (settling.result ().value ().outcome, settle_outcome_t::lease_ended);
+    }
+    ASSERT_FALSE (reading.expired ());
+    pending->complete (result_t<authority_read_result_t>::success (authority_missing_t{}));
+    EXPECT_TRUE (test::host_lifecycle::wait_until ([&] { return reading.expired (); }, 2s));
 }
 
 TEST (TargetReservationTest, ReadCompletingAfterLeaseLossReturnsLeaseEnded)
@@ -577,318 +645,445 @@ TEST (CreationTerminalSizeTest, ExactOneMiBSucceedsAndOneByteOverFailsForApprova
     }
 }
 
-TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllowsFreshCreate)
+using test::host_lifecycle::configuration_actor_factory_t;
+using test::host_lifecycle::configuration_actor_t;
+using test::host_lifecycle::degraded_object_message_t;
+using test::host_lifecycle::wait_until;
+
+class creation_store_t final : public location_store_t
 {
-    for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
-        for (const auto result_kind : {protocol::actor_create_result_t::created,
-                                       protocol::actor_create_result_t::rejected}) {
+  public:
+    in_memory_location_store_t inner;
+    std::atomic_int creation_reads{0};
+    std::atomic_int terminal_writes{0};
+    std::atomic_bool pause_write{false};
+    std::atomic_bool writing{false};
+    task_completion_source_t<void> release;
+    std::mutex mutex;
+    store_key_t last_terminal;
+    std::atomic_bool defer_commit{false};
+    std::optional<store_write_request_t> deferred;
+    std::atomic_bool committed_between_reads{false};
+
+    task_t<store_read_result_t> read (store_key_t key) override
+    {
+        const bool authority = key.value.starts_with (std::string ("authority") + '\0');
+        if (authority || key.value.starts_with (std::string ("creation-terminal") + '\0'))
+            ++creation_reads;
+        auto read = co_await inner.read (std::move (key));
+        if (authority) {
+            std::optional<store_write_request_t> pending;
+            {
+                std::lock_guard lock (mutex);
+                pending = std::exchange (deferred, std::nullopt);
+            }
+            if (pending) {
+                EXPECT_TRUE (std::holds_alternative<store_found_t> (read));
+                const auto applied = co_await write (std::move (*pending));
+                committed_between_reads = std::holds_alternative<store_write_applied_t> (applied);
+            }
+        }
+        co_return read;
+    }
+
+    task_t<store_write_result_t> write (store_write_request_t request) override
+    {
+        std::optional<store_key_t> terminal;
+        for (const auto &mutation : request.mutations)
+            if (const auto *put = std::get_if<store_put_t> (&mutation);
+                put && put->key.value.starts_with (std::string ("creation-terminal") + '\0'))
+                terminal = put->key;
+        if (terminal && defer_commit.exchange (false)) {
+            std::lock_guard lock (mutex);
+            deferred = std::move (request);
+            throw framework_exception_t (framework_error_kind_t::unavailable, "Write pending");
+        }
+        if (terminal && pause_write.exchange (false)) {
+            writing = true;
+            co_await release.task ();
+        }
+        auto result = co_await inner.write (std::move (request));
+        if (terminal && std::holds_alternative<store_write_applied_t> (result)) {
+            std::lock_guard lock (mutex);
+            last_terminal = *terminal;
+            ++terminal_writes;
+        }
+        co_return result;
+    }
+    task_t<store_scan_result_t> scan (store_scan_request_t request) override
+    {
+        return inner.scan (std::move (request));
+    }
+};
+
+enum class reply_case_t
+{
+    normal,
+    approve,
+    reject,
+    large_accept,
+    large_reject,
+    encode_accept,
+    encode_reject
+};
+
+template <class Response> Response creation_reply (reply_case_t scenario)
+{
+    switch (scenario) {
+        case reply_case_t::large_accept:
+            return Response::accept (std::string (1024 * 1024, 'x'));
+        case reply_case_t::large_reject:
+            return Response::reject (std::string (1024 * 1024, 'x'));
+        case reply_case_t::encode_accept:
+            return Response::accept (std::numeric_limits<double>::infinity ());
+        case reply_case_t::encode_reject:
+            return Response::reject (std::numeric_limits<double>::infinity ());
+        case reply_case_t::approve:
+            return Response::accept (std::string ("approved"));
+        case reply_case_t::reject:
+            return Response::reject (std::string ("declined"));
+        case reply_case_t::normal:
+            return Response::accept ();
+    }
+    throw std::logic_error ("Unknown creation reply");
+}
+
+class creation_entry_t final : public entry_spot_t<configuration_actor_t>
+{
+  public:
+    creation_entry_t (entry_spot_context_t context, std::atomic<reply_case_t> &scenario) :
+        _context (std::move (context)), _scenario (scenario)
+    {
+    }
+    entry_spot_context_t &context () noexcept override { return _context; }
+    const entry_spot_context_t &context () const noexcept override { return _context; }
+    void configure () override
+    {
+        _context.handlers ().add_actor_request<&creation_entry_t::echo> ();
+    }
+    degraded_object_message_t
+    echo (configuration_actor_t &, message_context_t &, const degraded_object_message_t &message)
+    {
+        return {message.value + 1};
+    }
+    task_t<actor_create_response_t> on_create_actor (configuration_actor_t &,
+                                                     const message_t &) override
+    {
+        co_return creation_reply<actor_create_response_t> (
+          _scenario.exchange (reply_case_t::normal));
+    }
+    task_t<void> on_actor_joined (configuration_actor_t &) override { co_return; }
+    task_t<void> on_leave_actor (configuration_actor_t &) override { co_return; }
+
+  private:
+    entry_spot_context_t _context;
+    std::atomic<reply_case_t> &_scenario;
+};
+
+class creation_room_t final : public spot_t<configuration_actor_t>
+{
+  public:
+    creation_room_t (spot_context_t context, std::atomic<reply_case_t> &scenario) :
+        _context (std::move (context)), _scenario (scenario)
+    {
+    }
+    spot_context_t &context () noexcept override { return _context; }
+    const spot_context_t &context () const noexcept override { return _context; }
+    void configure () override {}
+    task_t<spot_create_response_t> on_create (const message_t &) override
+    {
+        co_return creation_reply<spot_create_response_t> (
+          _scenario.exchange (reply_case_t::normal));
+    }
+    task_t<void> on_initialize () override { co_return; }
+    task_t<spot_actor_join_result_t> on_actor_join (std::string_view, const message_t &) override
+    {
+        co_return spot_actor_join_result_t::reject ();
+    }
+    task_t<void> on_actor_joined (configuration_actor_t &) override { co_return; }
+    task_t<void> on_leave_actor (configuration_actor_t &) override { co_return; }
+
+  private:
+    spot_context_t _context;
+    std::atomic<reply_case_t> &_scenario;
+};
+
+struct creation_host_t
+{
+    std::atomic<reply_case_t> scenario{reply_case_t::normal};
+    app_t app = app_t::create ();
+    std::thread runner;
+
+    creation_host_t (std::shared_ptr<creation_store_t> store,
+                     std::shared_ptr<in_memory_relocation_store_t> relocations,
+                     std::string rid)
+    {
+        app.add_zlink_framework (
+          [this, store, relocations, rid] (zlink_framework_options_t &options) {
+              options.add_location_store (store);
+              options.add_relocation_store (relocations);
+              options.configure_locations ().owner_lease_renew_interval = 10ms;
+              options.configure_locations ().owner_lease_fencing_margin = 1ms;
+              options.configure_locations ().polling_interval = 10ms;
+              auto mesh = options.add_route_mesh ("creation");
+              mesh.set_object_role (object_role_t::server)
+                .set_routing_id (zlink::routing_id_t::from (rid))
+                .listen ("tcp://127.0.0.1:0")
+                .add_entry_spot<creation_entry_t> ([this] (entry_spot_context_t context) {
+                    return std::make_shared<creation_entry_t> (std::move (context), scenario);
+                })
+                .add_actor_factory<configuration_actor_t, configuration_actor_factory_t> (
+                  "player", std::make_shared<configuration_actor_factory_t> (),
+                  [] (auto &factory) { factory.recreate_on_relocation (); });
+              mesh.add_spot_factory<creation_room_t> (
+                "room",
+                [this] (spot_context_t context) {
+                    return std::make_shared<creation_room_t> (std::move (context), scenario);
+                },
+                [] (auto &factory) { factory.recreate_on_relocation (); });
+          });
+        runner = std::thread ([this] {
+            char name[] = "creation";
+            char *args[] = {name, nullptr};
+            app.run (1, args);
+        });
+    }
+    bool ready ()
+    {
+        return wait_until ([this] { return app.is_ready (); }, 5s);
+    }
+    ~creation_host_t ()
+    {
+        (void) app.shutdown (5s).result ();
+        runner.join ();
+    }
+};
+
+void check_creation_replies (reply_case_t accept, reply_case_t reject)
+{
+    auto store = std::make_shared<creation_store_t> ();
+    creation_host_t host (store, std::make_shared<in_memory_relocation_store_t> (), "creator");
+    ASSERT_TRUE (host.ready ());
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<actor_manager_t> ();
+    auto &spots = services.get_required<spot_manager_t> ();
+    provider_location_repository_t repo (store->inner);
+    for (const bool actor : {true, false}) {
+        for (const auto scenario : {accept, reject}) {
             const std::string id =
-              kind == placement_object_kind_t::actor ? "actor-oversized" : "spot-oversized";
-            const auto auth_key = kind == placement_object_kind_t::actor ? actor_authority_key (id)
-                                                                         : spot_authority_key (id);
-            const auto owner = make_owner ();
-            const auto op1 = make_operation (10);
-            const auto op2 = make_operation (11);
-
-            bool authority_exists = false;
-            bool authority_active = false;
-            std::uint64_t next_gen = 1;
-            std::uint64_t current_gen = 0;
-            int pending_capacity = 0;
-            int used_capacity = 0;
-            int failed_terminal_writes = 0;
-            std::optional<creation_terminal_record_t> stored_op1_terminal;
-
-            auto make_snap = [&] (const std::string &res_id, const std::string &ver,
-                                  placement_allocation_state_t state) {
-                auto snap = make_creating_snapshot (id, res_id, ver, current_gen, 1, owner);
-                snap.allocation.object_kind = kind;
-                snap.allocation.state = state;
-                if (state == placement_allocation_state_t::active)
-                    snap.pending_creation.reset ();
-                return snap;
-            };
-
-            target_reservation_ops_t ops;
-            ops.owns_live = [] { return true; };
-            ops.new_reservation_id = [&next_gen] { return "res-" + std::to_string (next_gen); };
-            ops.reserve = [&] (const object_reserve_request_t &,
-                               const std::string &res_id) -> task_t<target_reserve_result_t> {
-                if (authority_exists)
-                    co_return target_reserve_result_t{
-                      object_reserve_conflict_t{authority_missing_t{}}};
-                authority_exists = true;
-                authority_active = false;
-                current_gen = next_gen++;
-                ++pending_capacity;
-                auto snap = make_snap (res_id, "v1", placement_allocation_state_t::reserved);
-                object_reservation_fence_t fence{res_id,
-                                                 "v1",
-                                                 current_gen,
-                                                 1,
-                                                 snap.allocation.target,
-                                                 snap.allocation.capacity_bundle};
-                co_return target_reserve_result_t{object_reserved_t{fence, snap}};
-            };
-            ops.read_authority = [&] (const authority_key_t &) -> task_t<authority_read_result_t> {
-                if (!authority_exists)
-                    co_return authority_read_result_t{authority_missing_t{}};
-                co_return authority_read_result_t{
-                  make_snap ("res", "v1",
-                             authority_active ? placement_allocation_state_t::active
-                                              : placement_allocation_state_t::reserved)};
-            };
-            ops.read_creation_terminal = [&] (const creation_operation_identity_t &op)
-              -> task_t<std::optional<creation_terminal_record_t>> {
-                if (op.operation_id.low == op1.operation_id.low)
-                    co_return stored_op1_terminal;
-                co_return std::nullopt;
-            };
-
-            // Attempt 1: oversized approval or rejection reply.
-            object_reserve_request_t req1 = make_reserve_request (id, owner);
-            req1.key = {kind, id};
-            const auto reserved1 =
-              reserve_target_creation ({ops,
-                                        unconfirmed_reservation_tracker_t::create (),
-                                        req1,
-                                        op1,
-                                        std::chrono::steady_clock::now () + 5s,
-                                        {}})
-                .result ()
-                .value ();
-            const auto *win1 = std::get_if<object_reserved_t> (&reserved1.result);
-            ASSERT_NE (win1, nullptr);
-            EXPECT_EQ (pending_capacity, 1);
-
-            const auto ref1 = zlink::framework::detail::actor_ref_access_t::make (
-              node_rid_t::from_string ("node-1"), "type-a", id, win1->fence.object_generation);
-            protocol::application_payload_t huge_reply{
-              "reply", "application/octet-stream",
-              std::vector<std::uint8_t> (
-                mesh_node_host_service_detail::kMaxCreationTerminalResultBytes, 0x55)};
-            auto prepared = mesh_node_host_service_detail::prepare_creation_terminal_envelope (
-              kind, service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt, result_kind, ref1,
-              huge_reply);
-            ASSERT_TRUE (prepared.oversized);
-
-            const auto settled1 =
-              settle_target_creation (
-                {ops, auth_key, win1->creating, win1->fence.reservation_id, op1,
-                 [&] (const authority_snapshot_t &) -> task_t<bool> {
-                     ++failed_terminal_writes;
-                     authority_exists = false;
-                     authority_active = false;
-                     --pending_capacity;
-                     stored_op1_terminal = creation_terminal_record_t{
-                       op1, prepared.envelope, std::chrono::system_clock::now () + 5min};
-                     co_return true;
-                 }})
-                .result ()
-                .value ();
-            EXPECT_EQ (settled1.outcome, settle_outcome_t::applied);
-            EXPECT_EQ (failed_terminal_writes, 1);
-            EXPECT_FALSE (authority_exists);
-            EXPECT_EQ (pending_capacity, 0);
-            EXPECT_EQ (used_capacity, 0);
-            ASSERT_TRUE (stored_op1_terminal.has_value ());
-
-            // Attempt 2: fresh GetOrCreate for the same ID succeeds with a new generation.
-            const auto reserved2 =
-              reserve_target_creation ({ops,
-                                        unconfirmed_reservation_tracker_t::create (),
-                                        req1,
-                                        op2,
-                                        std::chrono::steady_clock::now () + 5s,
-                                        {}})
-                .result ()
-                .value ();
-            const auto *win2 = std::get_if<object_reserved_t> (&reserved2.result);
-            ASSERT_NE (win2, nullptr);
-            EXPECT_EQ (win2->fence.object_generation, win1->fence.object_generation + 1);
-            const auto ref2 = zlink::framework::detail::actor_ref_access_t::make (
-              node_rid_t::from_string ("node-1"), "type-a", id, win2->fence.object_generation);
-            auto small_prepared =
-              mesh_node_host_service_detail::prepare_creation_terminal_envelope (
-                kind, service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
-                protocol::actor_create_result_t::created, ref2, std::nullopt);
-            ASSERT_FALSE (small_prepared.oversized);
-            const auto settled2 = settle_target_creation (
-                                    {ops, auth_key, win2->creating, win2->fence.reservation_id, op2,
-                                     [&] (const authority_snapshot_t &) -> task_t<bool> {
-                                         authority_active = true;
-                                         --pending_capacity;
-                                         ++used_capacity;
-                                         co_return true;
-                                     }})
-                                    .result ()
-                                    .value ();
-            EXPECT_EQ (settled2.outcome, settle_outcome_t::applied);
-            EXPECT_TRUE (authority_exists && authority_active);
-            EXPECT_EQ (pending_capacity, 0);
-            EXPECT_EQ (used_capacity, 1);
+              std::string (actor ? "actor-" : "room-") + (scenario == accept ? "a" : "r");
+            SCOPED_TRACE (id);
+            const auto before = store->terminal_writes.load ();
+            const auto prior = repo.list_mesh_nodes ("creation").result ().value ();
+            ASSERT_EQ (prior.items.size (), 1u);
+            host.scenario = scenario;
+            if (actor) {
+                auto result =
+                  actors.get_or_create (actor_id_t (id), "player").timeout (5s).async ().result ();
+                EXPECT_FALSE (result);
+                if (!result)
+                    EXPECT_EQ (result.error_kind (), framework_error_kind_t::internal_failure);
+            } else {
+                auto result =
+                  spots.get_or_create (spot_id_t (id), "room").timeout (5s).async ().result ();
+                EXPECT_FALSE (result);
+                if (!result)
+                    EXPECT_EQ (result.error_kind (), framework_error_kind_t::internal_failure);
+            }
+            EXPECT_EQ (host.scenario.load (), reply_case_t::normal);
+            EXPECT_EQ (store->terminal_writes.load (), before + 1);
+            store_key_t terminal_key;
+            {
+                std::lock_guard lock (store->mutex);
+                terminal_key = store->last_terminal;
+            }
+            if (store->terminal_writes.load () > before) {
+                const auto read = store->inner.read (terminal_key).result ().value ();
+                ASSERT_TRUE (std::holds_alternative<store_found_t> (read));
+                const auto &bytes = std::get<store_found_t> (read).value.bytes;
+                service::v1::CreationOperationTerminalV2 decoded;
+                ASSERT_TRUE (
+                  decoded.ParseFromArray (bytes.data (), static_cast<int> (bytes.size ())));
+                EXPECT_EQ (decoded.terminal_result (),
+                           service::v1::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+                EXPECT_FALSE (decoded.has_creation ());
+                EXPECT_EQ (decoded.failure_code (),
+                           actor ? service::v1::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED
+                                 : service::v1::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED);
+            }
+            const auto key = actor ? actor_authority_key (id) : spot_authority_key (id);
+            EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
+              repo.read_authority (key).result ().value ()));
+            const auto nodes = repo.list_mesh_nodes ("creation").result ().value ();
+            ASSERT_EQ (nodes.items.size (), 1u);
+            const auto &capacity = nodes.items.front ().capacity;
+            EXPECT_EQ (capacity.actors.active, prior.items.front ().capacity.actors.active);
+            EXPECT_EQ (capacity.spots.active, prior.items.front ().capacity.spots.active);
+            EXPECT_EQ (capacity.actors.reserved, 0u);
+            EXPECT_EQ (capacity.spots.reserved, 0u);
+            for (const auto &type : capacity.spot_types)
+                EXPECT_EQ (type.usage.reserved, 0u);
+            if (actor) {
+                auto retry =
+                  actors.get_or_create (actor_id_t (id), "player").timeout (5s).async ().result ();
+                EXPECT_TRUE (retry
+                             && std::holds_alternative<actor_create_created_t> (retry.value ()));
+            } else {
+                auto retry =
+                  spots.get_or_create (spot_id_t (id), "room").timeout (5s).async ().result ();
+                EXPECT_TRUE (retry && retry.value ().state == spot_create_state_t::created);
+            }
+            EXPECT_EQ (store->terminal_writes.load (), before + 2);
+            const auto ready = repo.read_authority (key).result ().value ();
+            ASSERT_TRUE (std::holds_alternative<authority_snapshot_t> (ready));
+            EXPECT_EQ (std::get<authority_snapshot_t> (ready).allocation.state,
+                       placement_allocation_state_t::active);
         }
     }
 }
 
+TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllowsFreshCreate)
+{
+    check_creation_replies (reply_case_t::large_accept, reply_case_t::large_reject);
+}
+
 TEST (CreationTerminalSizeTest, UnencodableAcceptAndRejectBecomeTypedFailedOnceAndAllowRetry)
 {
-    for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
-        for (const auto result_kind : {protocol::actor_create_result_t::created,
-                                       protocol::actor_create_result_t::rejected}) {
-            const std::string id =
-              kind == placement_object_kind_t::actor ? "actor-unencodable" : "spot-unencodable";
-            const auto auth_key = kind == placement_object_kind_t::actor ? actor_authority_key (id)
-                                                                         : spot_authority_key (id);
-            const auto owner = make_owner ();
-            const auto op1 = make_operation (20);
-            const auto op2 = make_operation (21);
+    check_creation_replies (reply_case_t::encode_accept, reply_case_t::encode_reject);
+}
 
-            bool authority_exists = false;
-            bool authority_active = false;
-            std::uint64_t next_gen = 1;
-            std::uint64_t current_gen = 0;
-            int pending_capacity = 0;
-            int used_capacity = 0;
-            int failed_terminal_writes = 0;
-            std::optional<creation_terminal_record_t> stored_op1_terminal;
+TEST (CreationTerminalSizeTest, EntrySpotReturnsApprovalAndRejectionPayloads)
+{
+    auto store = std::make_shared<creation_store_t> ();
+    creation_host_t host (store, std::make_shared<in_memory_relocation_store_t> (), "creator");
+    ASSERT_TRUE (host.ready ());
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<actor_manager_t> ();
+    const actor_id_t id ("applicant");
+    host.scenario = reply_case_t::reject;
+    const auto rejected =
+      actors.get_or_create (id, "player").timeout (5s).async ().result ().value ();
+    const auto *declined = std::get_if<actor_create_rejected_t> (&rejected);
+    ASSERT_TRUE (declined && declined->reply);
+    EXPECT_EQ (declined->reply->decode<std::string> (), "declined");
+    store->defer_commit = true;
+    host.scenario = reply_case_t::approve;
+    const auto accepted =
+      actors.get_or_create (id, "player").timeout (5s).async ().result ().value ();
+    const auto *created = std::get_if<actor_create_created_t> (&accepted);
+    ASSERT_TRUE (created && created->reply);
+    EXPECT_EQ (created->reply->decode<std::string> (), "approved");
+    EXPECT_TRUE (store->committed_between_reads.load ());
+    EXPECT_EQ (store->terminal_writes.load (), 2);
+    auto &client = services.get_required<actor_client_t> ();
+    auto reply = client.request (id, degraded_object_message_t{41})
+                   .timeout (5s)
+                   .async<degraded_object_message_t> ()
+                   .result ();
+    ASSERT_TRUE (reply);
+    EXPECT_EQ (reply.value ().value, 42);
+}
 
-            auto make_snap = [&] (const std::string &res_id, const std::string &ver,
-                                  placement_allocation_state_t state) {
-                auto snap = make_creating_snapshot (id, res_id, ver, current_gen, 1, owner);
-                snap.allocation.object_kind = kind;
-                snap.allocation.state = state;
-                if (state == placement_allocation_state_t::active)
-                    snap.pending_creation.reset ();
-                return snap;
-            };
-
-            target_reservation_ops_t ops;
-            ops.owns_live = [] { return true; };
-            ops.new_reservation_id = [&next_gen] { return "res-enc-" + std::to_string (next_gen); };
-            ops.reserve = [&] (const object_reserve_request_t &,
-                               const std::string &res_id) -> task_t<target_reserve_result_t> {
-                if (authority_exists)
-                    co_return target_reserve_result_t{
-                      object_reserve_conflict_t{authority_missing_t{}}};
-                authority_exists = true;
-                authority_active = false;
-                current_gen = next_gen++;
-                ++pending_capacity;
-                auto snap = make_snap (res_id, "v1", placement_allocation_state_t::reserved);
-                object_reservation_fence_t fence{res_id,
-                                                 "v1",
-                                                 current_gen,
-                                                 1,
-                                                 snap.allocation.target,
-                                                 snap.allocation.capacity_bundle};
-                co_return target_reserve_result_t{object_reserved_t{fence, snap}};
-            };
-            ops.read_authority = [&] (const authority_key_t &) -> task_t<authority_read_result_t> {
-                if (!authority_exists)
-                    co_return authority_read_result_t{authority_missing_t{}};
-                co_return authority_read_result_t{
-                  make_snap ("res", "v1",
-                             authority_active ? placement_allocation_state_t::active
-                                              : placement_allocation_state_t::reserved)};
-            };
-            ops.read_creation_terminal = [&] (const creation_operation_identity_t &op)
-              -> task_t<std::optional<creation_terminal_record_t>> {
-                if (op.operation_id.low == op1.operation_id.low)
-                    co_return stored_op1_terminal;
-                co_return std::nullopt;
-            };
-
-            object_reserve_request_t req = make_reserve_request (id, owner);
-            req.key = {kind, id};
-            const auto reserved1 =
-              reserve_target_creation ({ops,
-                                        unconfirmed_reservation_tracker_t::create (),
-                                        req,
-                                        op1,
-                                        std::chrono::steady_clock::now () + 5s,
-                                        {}})
-                .result ()
-                .value ();
-            const auto *win1 = std::get_if<object_reserved_t> (&reserved1.result);
-            ASSERT_NE (win1, nullptr);
-
-            const auto ref1 = zlink::framework::detail::actor_ref_access_t::make (
-              node_rid_t::from_string ("node-1"), "type-a", id, win1->fence.object_generation);
-            // Invalid empty packet_name/content_type triggers terminal validation/encoding failure.
-            protocol::application_payload_t unencodable_reply{"", "", {0x01}};
-            auto prepared = mesh_node_host_service_detail::prepare_creation_terminal_envelope (
-              kind, service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt, result_kind, ref1,
-              unencodable_reply);
-            ASSERT_TRUE (prepared.failed ());
-            EXPECT_TRUE (prepared.encode_failed);
-            EXPECT_FALSE (prepared.oversized);
-
-            service::v1::CreationOperationTerminalV2 decoded;
-            ASSERT_TRUE (decoded.ParseFromArray (prepared.envelope.data (),
-                                                 static_cast<int> (prepared.envelope.size ())));
-            EXPECT_EQ (decoded.terminal_result (),
-                       service::v1::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
-            EXPECT_FALSE (decoded.has_creation ());
-            const auto expected_code = kind == placement_object_kind_t::user_spot
-                                         ? service::v1::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED
-                                         : service::v1::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED;
-            EXPECT_EQ (decoded.failure_code (), expected_code);
-            EXPECT_EQ (user_spot_terminal::map_user_spot_wire_failure (
-                         {0, static_cast<std::uint32_t> (decoded.terminal_result ()),
-                          static_cast<std::uint32_t> (decoded.failure_code ())},
-                         true),
-                       framework_error_kind_t::internal_failure);
-
-            const auto settled1 =
-              settle_target_creation (
-                {ops, auth_key, win1->creating, win1->fence.reservation_id, op1,
-                 [&] (const authority_snapshot_t &) -> task_t<bool> {
-                     ++failed_terminal_writes;
-                     authority_exists = false;
-                     authority_active = false;
-                     --pending_capacity;
-                     stored_op1_terminal = creation_terminal_record_t{
-                       op1, prepared.envelope, std::chrono::system_clock::now () + 5min};
-                     co_return true;
-                 }})
-                .result ()
-                .value ();
-            EXPECT_EQ (settled1.outcome, settle_outcome_t::applied);
-            EXPECT_EQ (failed_terminal_writes, 1);
-            EXPECT_FALSE (authority_exists);
-            EXPECT_EQ (pending_capacity, 0);
-            EXPECT_EQ (used_capacity, 0);
-
-            // Subsequent GetOrCreate creates a fresh object with a new generation.
-            const auto reserved2 =
-              reserve_target_creation ({ops,
-                                        unconfirmed_reservation_tracker_t::create (),
-                                        req,
-                                        op2,
-                                        std::chrono::steady_clock::now () + 5s,
-                                        {}})
-                .result ()
-                .value ();
-            const auto *win2 = std::get_if<object_reserved_t> (&reserved2.result);
-            ASSERT_NE (win2, nullptr);
-            EXPECT_EQ (win2->fence.object_generation, win1->fence.object_generation + 1);
-            const auto settled2 = settle_target_creation (
-                                    {ops, auth_key, win2->creating, win2->fence.reservation_id, op2,
-                                     [&] (const authority_snapshot_t &) -> task_t<bool> {
-                                         authority_active = true;
-                                         --pending_capacity;
-                                         ++used_capacity;
-                                         co_return true;
-                                     }})
-                                    .result ()
-                                    .value ();
-            EXPECT_EQ (settled2.outcome, settle_outcome_t::applied);
-            EXPECT_TRUE (authority_exists && authority_active);
-            EXPECT_EQ (pending_capacity, 0);
-            EXPECT_EQ (used_capacity, 1);
-        }
+TEST (LocalCreationAdmissionTest, EvaluatesAfterArgValidationAndBeforeStoreRead)
+{
+    auto store = std::make_shared<creation_store_t> ();
+    creation_host_t host (store, std::make_shared<in_memory_relocation_store_t> (), "local");
+    ASSERT_TRUE (host.ready ());
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<actor_manager_t> ();
+    auto &spots = services.get_required<spot_manager_t> ();
+    auto node = detail::spot_node_runtime_t::from (host.app.advanced ().zlink (), "creation");
+    ASSERT_TRUE (node);
+    const auto original = node->weak_state ().lock ()->host_lifecycle;
+    const std::string oversized (1024 * 1024 + 1, 'x');
+    for (auto phase : {framework_runtime_state_t::relocating, framework_runtime_state_t::relocated,
+                       framework_runtime_state_t::draining}) {
+        node->bind_host_lifecycle ([phase] {
+            detail::host_lifecycle_snapshot_t state;
+            state.phase = phase;
+            return state;
+        });
+        const auto expected = phase == framework_runtime_state_t::draining
+                                ? framework_error_kind_t::shutting_down
+                                : framework_error_kind_t::unavailable;
+        const auto before = store->creation_reads.load ();
+        EXPECT_EQ (actors.get_or_create (actor_id_t ("player"), "player")
+                     .creation_request (oversized)
+                     .async ()
+                     .result ()
+                     .error_kind (),
+                   framework_error_kind_t::invalid_operation);
+        EXPECT_EQ (spots.get_or_create (spot_id_t ("room"), "room")
+                     .creation_request (oversized)
+                     .async ()
+                     .result ()
+                     .error_kind (),
+                   framework_error_kind_t::invalid_operation);
+        EXPECT_EQ (
+          actors.get_or_create (actor_id_t ("player"), "player").async ().result ().error_kind (),
+          expected);
+        EXPECT_EQ (
+          spots.get_or_create (spot_id_t ("room"), "room").async ().result ().error_kind (),
+          expected);
+        EXPECT_EQ (store->creation_reads.load (), before);
     }
+    node->bind_host_lifecycle (original);
+    const auto before = store->creation_reads.load ();
+    EXPECT_TRUE (actors.get_or_create (actor_id_t ("player"), "player").async ().result ());
+    EXPECT_GT (store->creation_reads.load (), before);
+}
+
+TEST (ActorRelocationContractTest, RelocatedActorAcceptsMessagesWithoutPreReadyRejection)
+{
+    auto store = std::make_shared<creation_store_t> ();
+    auto relocations = std::make_shared<in_memory_relocation_store_t> ();
+    creation_host_t source (store, relocations, "before");
+    ASSERT_TRUE (source.ready ());
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<actor_manager_t> ();
+    const actor_id_t id ("relocated");
+    ASSERT_TRUE (actors.get_or_create (id, "player").timeout (5s).async ().result ());
+    creation_host_t target (store, relocations, "after");
+    ASSERT_TRUE (target.ready ());
+    auto moved = source.app.relocate ({.mode = relocation_mode_t::planned_maintenance}).result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, relocation_outcome_t::relocated);
+    provider_location_repository_t repo (store->inner);
+    auto read = repo.read_authority (actor_authority_key (id.value ())).result ().value ();
+    ASSERT_EQ (std::get<authority_snapshot_t> (read).allocation.target.node_rid.value (), "after");
+    auto &client = services.get_required<actor_client_t> ();
+    auto reply = client.request (id, degraded_object_message_t{41})
+                   .timeout (5s)
+                   .async<degraded_object_message_t> ()
+                   .result ();
+    ASSERT_TRUE (reply);
+    EXPECT_EQ (reply.value ().value, 42);
+}
+
+TEST (TargetReservationTest, LocalActorDeadlineBoundsOnlyTheCaller)
+{
+    auto store = std::make_shared<creation_store_t> ();
+    creation_host_t host (store, std::make_shared<in_memory_relocation_store_t> (), "creator");
+    ASSERT_TRUE (host.ready ());
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<actor_manager_t> ();
+    const actor_id_t id ("delayed");
+    store->pause_write = true;
+    auto creating = actors.create (id, "player").timeout (500ms).async ();
+    EXPECT_TRUE (wait_until ([&] { return store->writing.load (); }, 2s));
+    EXPECT_TRUE (wait_until ([&] { return creating.await_ready (); }, 2s));
+    store->release.complete (result_t<void>::success ());
+    auto result = creating.result ();
+    ASSERT_FALSE (result);
+    EXPECT_EQ (result.error_kind (), framework_error_kind_t::deadline_exceeded);
+    EXPECT_TRUE (wait_until ([&] { return store->terminal_writes.load () == 1; }, 2s));
+    auto &client = services.get_required<actor_client_t> ();
+    auto reply = client.request (id, degraded_object_message_t{41})
+                   .timeout (5s)
+                   .async<degraded_object_message_t> ()
+                   .result ();
+    ASSERT_TRUE (reply);
+    EXPECT_EQ (reply.value ().value, 42);
 }
 
 TEST (LocalCreationAdmissionTest, MapsRelocatingRelocatedAndDrainingPerSpec)
@@ -928,67 +1123,6 @@ TEST (LocalCreationAdmissionTest, MapsRelocatingRelocatedAndDrainingPerSpec)
     drain->store (false, std::memory_order_release);
     state.stopping.store (true, std::memory_order_release);
     EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::shutting_down);
-}
-
-TEST (LocalCreationAdmissionTest, EvaluatesAfterArgValidationAndBeforeStoreRead)
-{
-    zlink::framework::detail::spot_node_builder_state_t state ("test-node");
-    framework_runtime_state_t phase = framework_runtime_state_t::relocating;
-    state.host_lifecycle = [&phase] {
-        zlink::framework::detail::host_lifecycle_snapshot_t snap;
-        snap.phase = phase;
-        return snap;
-    };
-    int store_reads = 0;
-    auto check_create = [&] (bool valid_args,
-                             bool is_instance_spot) -> std::optional<framework_error_kind_t> {
-        if (!valid_args)
-            return framework_error_kind_t::invalid_operation;
-        if (!is_instance_spot) {
-            if (const auto denied = state.local_creation_admission_error ())
-                return denied;
-        }
-        ++store_reads;
-        return std::nullopt;
-    };
-
-    // Invalid arguments win over relocation admission check and read 0 Store entries.
-    EXPECT_EQ (check_create (false, false), framework_error_kind_t::invalid_operation);
-    EXPECT_EQ (store_reads, 0);
-
-    // Relocating blocks Actor/User Spot before any Store read.
-    EXPECT_EQ (check_create (true, false), framework_error_kind_t::unavailable);
-    EXPECT_EQ (store_reads, 0);
-
-    // Relocated blocks Actor/User Spot before any Store read.
-    phase = framework_runtime_state_t::relocated;
-    EXPECT_EQ (check_create (true, false), framework_error_kind_t::unavailable);
-    EXPECT_EQ (store_reads, 0);
-
-    // Draining returns ShuttingDown before any Store read.
-    phase = framework_runtime_state_t::draining;
-    EXPECT_EQ (check_create (true, false), framework_error_kind_t::shutting_down);
-    EXPECT_EQ (store_reads, 0);
-
-    // Instance Spot message activation is not gated by this rule.
-    EXPECT_FALSE (check_create (true, true).has_value ());
-    EXPECT_EQ (store_reads, 1);
-
-    // Already-admitted/reserved creation (object_generation != 0) is never re-rejected
-    // if relocation or drain starts while creation is in flight.
-    auto check_context_create =
-      [&] (std::uint64_t object_generation) -> std::optional<framework_error_kind_t> {
-        const bool already_admitted = object_generation != 0;
-        if (!already_admitted)
-            return state.local_creation_admission_error ();
-        return std::nullopt;
-    };
-    phase = framework_runtime_state_t::relocating;
-    EXPECT_EQ (check_context_create (0), framework_error_kind_t::unavailable);
-    EXPECT_FALSE (check_context_create (1).has_value ());
-    phase = framework_runtime_state_t::draining;
-    EXPECT_EQ (check_context_create (0), framework_error_kind_t::shutting_down);
-    EXPECT_FALSE (check_context_create (1).has_value ());
 }
 
 namespace
@@ -1332,25 +1466,12 @@ TEST (UserSpotCreationContractTest, OnClosingNeverCalledOnFailedCreation)
         co_return;
     };
 
-    // Aborting preparation (rejection, callback exception, oversized/unencodable reply,
-    // or cancellation before Ready) must NEVER invoke onClosing (Spot model §3.4).
+    const auto preparation = context->spot_serial_executor->begin_preparation ();
+    ASSERT_TRUE (preparation);
     context->complete_preparation (false).result ().value ();
     executor->drain ();
+    EXPECT_FALSE (context->spot_instance);
     EXPECT_EQ (on_closing_count.load (), 0);
-}
-
-TEST (ActorRelocationContractTest, RelocatedActorAcceptsMessagesWithoutPreReadyRejection)
-{
-    zlink::framework::test::manual_internal_scheduler_t scheduler;
-    auto gate = std::make_shared<serial_execution_queue_t> (scheduler);
-    const auto now = std::chrono::steady_clock::now ();
-    gate->confirm_execution_ready (now);
-    EXPECT_TRUE (gate->execution_allowed ());
-
-    int delivered = 0;
-    EXPECT_TRUE (gate->try_post ("post-relocation-message", [&delivered] { ++delivered; }));
-    scheduler.run_all ();
-    EXPECT_EQ (delivered, 1);
 }
 
 namespace
@@ -1363,6 +1484,37 @@ class commit_then_lose_response_repository_t final : public in_memory_location_r
 
     std::atomic_bool lose_next_completed_write{false};
     std::atomic_int complete_creation_calls{0};
+    bool commit_on_terminal_read = false;
+    std::optional<object_complete_creation_request_t> pending;
+    bool observed_creating = false;
+
+    task_t<authority_read_result_t>
+    read_authority_core (authority_key_t key, location_store_cancellation_t c = {}) override
+    {
+        auto current =
+          co_await in_memory_location_repository_t::read_authority_core (std::move (key), c);
+        if (pending) {
+            const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
+            observed_creating =
+              snapshot && snapshot->pending_creation
+              && snapshot->pending_creation->reservation_id == pending->fence.reservation_id;
+        }
+        co_return current;
+    }
+
+    task_t<std::optional<creation_terminal_record_t>>
+    read_creation_terminal (creation_operation_identity_t op, std::stop_token c = {}) override
+    {
+        if (pending) {
+            auto request = std::exchange (pending, std::nullopt);
+            const auto committed =
+              co_await in_memory_location_repository_t::complete_creation_core (
+                std::move (*request), c);
+            EXPECT_TRUE (std::holds_alternative<object_creation_completed_result_t> (committed));
+        }
+        co_return co_await in_memory_location_repository_t::read_creation_terminal (std::move (op),
+                                                                                    c);
+    }
 
     task_t<object_complete_creation_result_t>
     complete_creation_core (object_complete_creation_request_t req, std::stop_token c = {}) override
@@ -1371,6 +1523,10 @@ class commit_then_lose_response_repository_t final : public in_memory_location_r
           std::holds_alternative<object_creation_completed_t> (req.completion)
           && lose_next_completed_write.exchange (false, std::memory_order_acq_rel);
         complete_creation_calls.fetch_add (1, std::memory_order_relaxed);
+        if (should_lose && commit_on_terminal_read) {
+            pending = std::move (req);
+            throw framework_exception_t (framework_error_kind_t::unavailable, "Write pending");
+        }
         auto committed =
           co_await in_memory_location_repository_t::complete_creation_core (std::move (req), c);
         if (should_lose)
@@ -1447,201 +1603,320 @@ mesh_node_descriptor_t make_reg_node_descriptor (const location_owner_token_t &o
 
 } // namespace
 
-TEST (TargetReservationTest, MatchesOwnReadyAuthorityValidatesExactReservationFence)
+TEST (TargetReservationTest, CreatedTerminalRequiresExactOperationAndReservation)
 {
-    const auto owner = make_owner ("owner-match", 5);
-    auto snap = make_creating_snapshot ("spot-match", "res-match", "v2", 11, 2, owner);
+    auto snap = make_creating_snapshot ("spot-match", "res-match", "v1", 11, 2);
     snap.allocation.object_kind = placement_object_kind_t::user_spot;
-    snap.allocation.state = placement_allocation_state_t::active;
-    snap.pending_creation.reset ();
+    const auto fence = *reservation_fence (snap);
+    const auto operation = make_operation ();
+    const auto terminal = make_terminal (operation);
+    target_settle_result_t result{settle_outcome_t::terminal_found, terminal, snap};
+    auto matches = [&] {
+        return matches_own_created_terminal (result, operation, terminal.terminal_envelope,
+                                             placement_object_kind_t::user_spot, fence);
+    };
+    EXPECT_TRUE (matches ());
+    auto &observed = std::get<authority_snapshot_t> (*result.authority);
+    observed.pending_creation->reservation_id = "other";
+    EXPECT_FALSE (matches ());
+    observed.allocation.state = placement_allocation_state_t::active;
+    observed.pending_creation.reset ();
+    EXPECT_TRUE (matches ());
+    result.terminal->operation = make_operation (43);
+    EXPECT_FALSE (matches ());
+    result.terminal = terminal;
+    result.terminal->terminal_envelope.clear ();
+    EXPECT_FALSE (matches ());
+    result.terminal = terminal;
+    for (auto mismatch :
+         {+[] (authority_snapshot_t &s) { ++s.object_generation; },
+          +[] (authority_snapshot_t &s) { ++s.authority_owner_generation; },
+          +[] (authority_snapshot_t &s) { s.owner.owner_id = "other"; },
+          +[] (authority_snapshot_t &s) { ++s.owner.lease_generation; },
+          +[] (authority_snapshot_t &s) { ++s.allocation.target.node_lifecycle_generation; },
+          +[] (authority_snapshot_t &s) {
+              s.allocation.target.node_rid = node_rid_t::from_string ("other");
+          },
+          +[] (authority_snapshot_t &s) {
+              s.allocation.object_kind = placement_object_kind_t::actor;
+          }}) {
+        auto copy = observed;
+        mismatch (observed);
+        EXPECT_FALSE (matches ());
+        observed = copy;
+    }
+    result.authority.reset ();
+    EXPECT_FALSE (matches ());
+}
 
-    const object_reservation_fence_t fence{
-      "res-match", "v1", 11, 2, snap.allocation.target, snap.allocation.capacity_bundle};
-    EXPECT_TRUE (matches_own_ready_authority (authority_read_result_t{snap},
-                                              placement_object_kind_t::user_spot, fence));
-    EXPECT_FALSE (
-      matches_own_ready_authority (std::nullopt, placement_object_kind_t::user_spot, fence));
-    EXPECT_FALSE (matches_own_ready_authority (authority_read_result_t{authority_missing_t{}},
-                                               placement_object_kind_t::user_spot, fence));
-    EXPECT_FALSE (matches_own_ready_authority (authority_read_result_t{snap},
-                                               placement_object_kind_t::actor, fence));
+class initial_read_repository_t final : public in_memory_location_repository_t
+{
+  public:
+    task_completion_source_t<std::optional<creation_terminal_record_t>> read;
+    std::atomic_int started{0};
+    task_t<std::optional<creation_terminal_record_t>>
+    read_creation_terminal (creation_operation_identity_t, std::stop_token = {}) override
+    {
+        ++started;
+        return read.task ();
+    }
+};
 
-    auto reserved = snap;
-    reserved.allocation.state = placement_allocation_state_t::reserved;
-    EXPECT_FALSE (matches_own_ready_authority (authority_read_result_t{reserved},
-                                               placement_object_kind_t::user_spot, fence));
-    auto wrong_obj_gen = snap;
-    wrong_obj_gen.object_generation = 12;
-    EXPECT_FALSE (matches_own_ready_authority (authority_read_result_t{wrong_obj_gen},
-                                               placement_object_kind_t::user_spot, fence));
-    auto wrong_owner_gen = snap;
-    wrong_owner_gen.authority_owner_generation = 3;
-    EXPECT_FALSE (matches_own_ready_authority (authority_read_result_t{wrong_owner_gen},
-                                               placement_object_kind_t::user_spot, fence));
-    auto wrong_owner_id = snap;
-    wrong_owner_id.owner.owner_id = "other-owner";
-    EXPECT_FALSE (matches_own_ready_authority (authority_read_result_t{wrong_owner_id},
-                                               placement_object_kind_t::user_spot, fence));
-    auto wrong_lease_gen = snap;
-    wrong_lease_gen.owner.lease_generation = 6;
-    EXPECT_FALSE (matches_own_ready_authority (authority_read_result_t{wrong_lease_gen},
-                                               placement_object_kind_t::user_spot, fence));
-    auto wrong_node_gen = snap;
-    wrong_node_gen.allocation.target.node_lifecycle_generation = 8;
-    EXPECT_FALSE (matches_own_ready_authority (authority_read_result_t{wrong_node_gen},
-                                               placement_object_kind_t::user_spot, fence));
+TEST (TargetReservationTest, UserSpotInitialReadCompletesJoinedRequestsOnceWhileLive)
+{
+    for (const bool live_after_read : {true, false}) {
+        SCOPED_TRACE (live_after_read);
+        auto store = std::make_shared<initial_read_repository_t> ();
+        auto source = make_test_host ("reg-source");
+        auto target = make_test_host ("reg-target");
+        std::atomic_bool live{true};
+        target->configure_session_route_owner ([] { return make_owner (); });
+        target->configure_target_reservation_hooks (unconfirmed_reservation_tracker_t::create (),
+                                                    [&] { return live.load (); }, {}, {});
+        target->configure_user_spot_operations (
+          store,
+          [] (const runtime::stateful::object_ref_t &, const std::string &,
+              const std::vector<std::byte> &,
+              const std::string &) -> task_t<runtime::host::user_spot_materialize_result_t> {
+              co_return runtime::host::user_spot_materialize_result_t{true, std::nullopt};
+          });
+        source->start ();
+        target->start ();
+        connect_test_hosts (source, target);
+
+        const auto deadline_ms =
+          static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                        std::chrono::system_clock::now ().time_since_epoch () + 5s)
+                                        .count ());
+        protocol::user_spot_create_header_t request{
+          1,
+          {701, 1},
+          source->status ().routing_id ().to_bytes (),
+          source->status ().lifecycle_generation (),
+          "lost-response-room",
+          "room",
+          deadline_ms,
+          target->status ().routing_id ().to_bytes (),
+          target->status ().lifecycle_generation (),
+          {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
+        const auto key = runtime::host::wire_operation_key (
+          request.source_node_routing_id, request.source_node_generation, request.operation);
+        std::atomic_int replies[2]{};
+        for (int i = 0; i < 2; ++i) {
+            request.correlation = i + 1;
+            ASSERT_TRUE (source
+                           ->create_user_spot_remote (
+                             target->status ().routing_id (), request, {0x41}, 5s,
+                             [&, i] (foundation::operation_terminal_t outcome,
+                                     result_t<protocol::user_spot_create_reply_t> reply,
+                                     std::optional<protocol::application_payload_t>) {
+                                 if (outcome == foundation::operation_terminal_t::completed) {
+                                     EXPECT_TRUE (!reply
+                                                  || reply.value ().header.terminal_result
+                                                       != protocol::pb::REQUEST_TERMINAL_RESULT_OK);
+                                     ++replies[i];
+                                 }
+                             })
+                           .result ()
+                           .value ());
+        }
+        auto pump = [&] {
+            auto noop = [] (const runtime::host::ready_record_t &,
+                            const runtime::host::receive_record_t &, std::vector<zlink::message_t>,
+                            auto) {};
+            (void) target->dispatch_ready (noop);
+            (void) source->dispatch_ready (noop);
+        };
+        auto waiters = [&] {
+            return runtime::host::public_host_runtime_test_access_t::user_spot_create_waiter_count (
+              *target, key);
+        };
+        ASSERT_TRUE (wait_until (
+          [&] {
+              pump ();
+              return store->started == 1 && waiters () == 1u;
+          },
+          2s));
+        live = live_after_read;
+        using read_result_t = result_t<std::optional<creation_terminal_record_t>>;
+        if (live_after_read)
+            store->read.complete (read_result_t::failure (framework_error_kind_t::unavailable,
+                                                          "Location Store unavailable"));
+        else
+            store->read.complete (read_result_t::success (make_terminal (make_operation ())));
+        ASSERT_TRUE (wait_until (
+          [&] {
+              pump ();
+              return !waiters () && (!live_after_read || (replies[0] && replies[1]));
+          },
+          2s));
+        EXPECT_EQ (store->started.load (), 1);
+        source->close ();
+        target->close ();
+        EXPECT_EQ (replies[0].load (), live_after_read ? 1 : 0);
+        EXPECT_EQ (replies[1].load (), live_after_read ? 1 : 0);
+    }
 }
 
 TEST (TargetReservationTest, UserSpotApprovedLostWriteResponseRecoversAndServesFirstRequest)
 {
-    auto store = std::make_shared<commit_then_lose_response_repository_t> ();
-    const auto claimed = store->claim_owner_lease ("reg-owner-1", 30s).result ().value ();
-    const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
-    ASSERT_EQ (
-      store->update_mesh_node (make_reg_node_descriptor (owner), location_write_intent_t::new_claim)
-        .result ()
-        .value ()
-        .status,
-      location_write_status_t::stored);
+    for (bool between_reads : {false, true}) {
+        SCOPED_TRACE (between_reads);
+        auto store = std::make_shared<commit_then_lose_response_repository_t> ();
+        store->commit_on_terminal_read = between_reads;
+        const auto claimed = store->claim_owner_lease ("reg-owner-1", 30s).result ().value ();
+        const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
+        ASSERT_EQ (store
+                     ->update_mesh_node (make_reg_node_descriptor (owner),
+                                         location_write_intent_t::new_claim)
+                     .result ()
+                     .value ()
+                     .status,
+                   location_write_status_t::stored);
 
-    store->lose_next_completed_write.store (true, std::memory_order_release);
+        store->lose_next_completed_write.store (true, std::memory_order_release);
 
-    auto source = make_test_host ("reg-source");
-    auto target = make_test_host ("reg-target");
-    target->configure_session_route_owner ([owner] { return owner; });
-    std::atomic_int ready_confirm_calls{0};
-    target->configure_location_execution (
-      [] { return std::chrono::steady_clock::now (); },
-      [&ready_confirm_calls] (const runtime::stateful::object_ref_t &)
-        -> task_t<serial_execution_queue_t::ready_confirmation_t> {
-          co_return [&ready_confirm_calls] (std::chrono::steady_clock::time_point) {
-              ready_confirm_calls.fetch_add (1, std::memory_order_relaxed);
-          };
-      });
-    target->configure_user_spot_operations (
-      store,
-      [] (const runtime::stateful::object_ref_t &, const std::string &,
-          const std::vector<std::byte> &,
-          const std::string &) -> task_t<runtime::host::user_spot_materialize_result_t> {
-          co_return runtime::host::user_spot_materialize_result_t{true, std::nullopt};
-      });
-    source->configure_spot_route_fence_resolver (
-      [owner, store] (const zlink::routing_id_t &, const std::string &spot_id,
-                      std::uint64_t) -> task_t<std::optional<runtime::host::route_fence_t>> {
-          const auto read = co_await store->read_authority (spot_authority_key (spot_id));
-          const auto *snap = std::get_if<authority_snapshot_t> (&read);
-          if (!snap)
-              co_return std::nullopt;
-          co_return runtime::host::route_fence_t{
-            snap->authority_owner_generation, static_cast<std::uint64_t> (owner.lease_generation),
-            snap->allocation.target.node_lifecycle_generation};
-      });
-    source->start ();
-    target->start ();
-    connect_test_hosts (source, target);
+        auto source = make_test_host ("reg-source");
+        auto target = make_test_host ("reg-target");
+        target->configure_session_route_owner ([owner] { return owner; });
+        std::atomic_int ready_confirm_calls{0};
+        target->configure_location_execution (
+          [] { return std::chrono::steady_clock::now (); },
+          [&ready_confirm_calls] (const runtime::stateful::object_ref_t &)
+            -> task_t<serial_execution_queue_t::ready_confirmation_t> {
+              co_return [&ready_confirm_calls] (std::chrono::steady_clock::time_point) {
+                  ready_confirm_calls.fetch_add (1, std::memory_order_relaxed);
+              };
+          });
+        target->configure_user_spot_operations (
+          store,
+          [] (const runtime::stateful::object_ref_t &, const std::string &,
+              const std::vector<std::byte> &,
+              const std::string &) -> task_t<runtime::host::user_spot_materialize_result_t> {
+              co_return runtime::host::user_spot_materialize_result_t{true, std::nullopt};
+          });
+        source->configure_spot_route_fence_resolver (
+          [owner, store] (const zlink::routing_id_t &, const std::string &spot_id,
+                          std::uint64_t) -> task_t<std::optional<runtime::host::route_fence_t>> {
+              const auto read = co_await store->read_authority (spot_authority_key (spot_id));
+              const auto *snap = std::get_if<authority_snapshot_t> (&read);
+              if (!snap)
+                  co_return std::nullopt;
+              co_return runtime::host::route_fence_t{
+                snap->authority_owner_generation,
+                static_cast<std::uint64_t> (owner.lease_generation),
+                snap->allocation.target.node_lifecycle_generation};
+          });
+        source->start ();
+        target->start ();
+        connect_test_hosts (source, target);
 
-    const auto deadline_ms =
-      static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                    std::chrono::system_clock::now ().time_since_epoch () + 5s)
-                                    .count ());
-    protocol::user_spot_create_header_t request{
-      1,
-      {701, 1},
-      source->status ().routing_id ().to_bytes (),
-      source->status ().lifecycle_generation (),
-      "lost-response-room",
-      "room",
-      deadline_ms,
-      target->status ().routing_id ().to_bytes (),
-      target->status ().lifecycle_generation (),
-      {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
+        const auto deadline_ms =
+          static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                        std::chrono::system_clock::now ().time_since_epoch () + 5s)
+                                        .count ());
+        protocol::user_spot_create_header_t request{
+          1,
+          {701, 1},
+          source->status ().routing_id ().to_bytes (),
+          source->status ().lifecycle_generation (),
+          "lost-response-room",
+          "room",
+          deadline_ms,
+          target->status ().routing_id ().to_bytes (),
+          target->status ().lifecycle_generation (),
+          {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
 
-    std::atomic_int reply_count{0};
-    std::optional<protocol::user_spot_create_reply_t> create_reply;
-    ASSERT_TRUE (source
-                   ->create_user_spot_remote (
-                     target->status ().routing_id (), request, {0x41, 0x42}, 5s,
-                     [&] (foundation::operation_terminal_t terminal,
-                          result_t<protocol::user_spot_create_reply_t> reply,
-                          std::optional<protocol::application_payload_t>) {
-                         ASSERT_EQ (terminal, foundation::operation_terminal_t::completed);
-                         reply_count.fetch_add (1, std::memory_order_relaxed);
-                         create_reply = std::move (reply.value ());
-                     })
-                   .result ()
-                   .value ());
+        std::atomic_int reply_count{0};
+        std::optional<protocol::user_spot_create_reply_t> create_reply;
+        ASSERT_TRUE (source
+                       ->create_user_spot_remote (
+                         target->status ().routing_id (), request, {0x41, 0x42}, 5s,
+                         [&] (foundation::operation_terminal_t terminal,
+                              result_t<protocol::user_spot_create_reply_t> reply,
+                              std::optional<protocol::application_payload_t>) {
+                             ASSERT_EQ (terminal, foundation::operation_terminal_t::completed);
+                             reply_count.fetch_add (1, std::memory_order_relaxed);
+                             create_reply = std::move (reply.value ());
+                         })
+                       .result ()
+                       .value ());
 
-    auto noop = [] (const runtime::host::ready_record_t &, const runtime::host::receive_record_t &,
-                    std::vector<zlink::message_t>, auto) {};
-    const auto wait_deadline = std::chrono::steady_clock::now () + 5s;
-    while (!create_reply && std::chrono::steady_clock::now () < wait_deadline) {
-        (void) target->dispatch_ready (noop);
-        (void) source->dispatch_ready (noop);
-        std::this_thread::sleep_for (1ms);
-    }
-    ASSERT_TRUE (create_reply.has_value ());
-    EXPECT_EQ (reply_count.load (), 1);
-    EXPECT_EQ (store->complete_creation_calls.load (), 1);
-    EXPECT_EQ (create_reply->header.terminal_result,
-               static_cast<std::uint32_t> (service::v1::REQUEST_TERMINAL_RESULT_OK));
-    EXPECT_EQ (create_reply->result, protocol::pb::USER_SPOT_CREATE_RESULT_CREATED);
-    EXPECT_EQ (create_reply->spot_id, "lost-response-room");
-    EXPECT_GT (create_reply->object_generation, 0u);
-    EXPECT_EQ (ready_confirm_calls.load (), 1);
-
-    // Local object must remain committed (NOT aborted) with the exact returned generation.
-    const auto found =
-      target->objects ()
-        .find_async (runtime::stateful::object_kind_t::user_spot, create_reply->spot_id)
-        .result ()
-        .value ();
-    ASSERT_TRUE (found.has_value ());
-    EXPECT_EQ (found->object_generation, create_reply->object_generation);
-
-    // First application request using the returned Spot ref must succeed.
-    std::atomic_bool app_handler_called{false};
-    std::optional<std::string> app_reply_text;
-    runtime::host::pending_operation_t app_op;
-    const std::vector<zlink::message_t> req_parts{zlink::message_t::from (std::string ("ping"))};
-    const auto submit =
-      source
-        ->request_to_spot_from (
-          "reg-source-spot", target->status ().routing_id (), create_reply->spot_id,
-          create_reply->object_generation, req_parts, app_op, zlink::send_flags_t::none, 5s, {},
-          [&app_reply_text] (foundation::operation_terminal_t terminal,
-                             result_t<std::vector<zlink::message_t>> parts) {
-              ASSERT_EQ (terminal, foundation::operation_terminal_t::completed);
-              ASSERT_TRUE (parts);
-              ASSERT_FALSE (parts.value ().empty ());
-              app_reply_text = parts.value ().front ().to_string ();
-          })
-        .result ()
-        .value ();
-    ASSERT_EQ (submit, zlink::submit_result_t::ok);
-
-    auto app_dispatch = [&app_handler_called] (const runtime::host::ready_record_t &,
-                                               const runtime::host::receive_record_t &record,
-                                               std::vector<zlink::message_t>, auto) {
-        if (record.kind == runtime::host::record_kind_t::spot_request) {
-            app_handler_called.store (true, std::memory_order_release);
-            EXPECT_EQ (runtime::host::reply (record.reply_token,
-                                             {zlink::message_t::from (std::string ("pong"))}),
-                       zlink::submit_result_t::ok);
+        auto noop = [] (const runtime::host::ready_record_t &,
+                        const runtime::host::receive_record_t &, std::vector<zlink::message_t>,
+                        auto) {};
+        const auto wait_deadline = std::chrono::steady_clock::now () + 5s;
+        while (!create_reply && std::chrono::steady_clock::now () < wait_deadline) {
+            (void) target->dispatch_ready (noop);
+            (void) source->dispatch_ready (noop);
+            std::this_thread::sleep_for (1ms);
         }
-    };
-    const auto app_deadline = std::chrono::steady_clock::now () + 5s;
-    while (!app_reply_text && std::chrono::steady_clock::now () < app_deadline) {
-        (void) target->dispatch_ready (app_dispatch);
-        (void) source->dispatch_ready (noop);
-        std::this_thread::sleep_for (1ms);
-    }
-    EXPECT_TRUE (app_handler_called.load ());
-    ASSERT_TRUE (app_reply_text.has_value ());
-    EXPECT_EQ (*app_reply_text, "pong");
-    EXPECT_EQ (reply_count.load (), 1);
+        ASSERT_TRUE (create_reply.has_value ());
+        EXPECT_EQ (reply_count.load (), 1);
+        EXPECT_EQ (store->complete_creation_calls.load (), 1);
+        EXPECT_EQ (create_reply->header.terminal_result,
+                   static_cast<std::uint32_t> (service::v1::REQUEST_TERMINAL_RESULT_OK));
+        EXPECT_EQ (create_reply->result, protocol::pb::USER_SPOT_CREATE_RESULT_CREATED);
+        EXPECT_EQ (create_reply->spot_id, "lost-response-room");
+        EXPECT_GT (create_reply->object_generation, 0u);
+        EXPECT_EQ (ready_confirm_calls.load (), 1);
 
-    source->close ();
-    target->close ();
+        // Local object must remain committed (NOT aborted) with the exact returned generation.
+        const auto found =
+          target->objects ()
+            .find_async (runtime::stateful::object_kind_t::user_spot, create_reply->spot_id)
+            .result ()
+            .value ();
+        ASSERT_TRUE (found.has_value ());
+        EXPECT_EQ (found->object_generation, create_reply->object_generation);
+
+        // First application request using the returned Spot ref must succeed.
+        std::atomic_bool app_handler_called{false};
+        std::optional<std::string> app_reply_text;
+        runtime::host::pending_operation_t app_op;
+        const std::vector<zlink::message_t> req_parts{
+          zlink::message_t::from (std::string ("ping"))};
+        const auto submit =
+          source
+            ->request_to_spot_from (
+              "reg-source-spot", target->status ().routing_id (), create_reply->spot_id,
+              create_reply->object_generation, req_parts, app_op, zlink::send_flags_t::none, 5s, {},
+              [&app_reply_text] (foundation::operation_terminal_t terminal,
+                                 result_t<std::vector<zlink::message_t>> parts) {
+                  ASSERT_EQ (terminal, foundation::operation_terminal_t::completed);
+                  ASSERT_TRUE (parts);
+                  ASSERT_FALSE (parts.value ().empty ());
+                  app_reply_text = parts.value ().front ().to_string ();
+              })
+            .result ()
+            .value ();
+        ASSERT_EQ (submit, zlink::submit_result_t::ok);
+
+        auto app_dispatch = [&app_handler_called] (const runtime::host::ready_record_t &,
+                                                   const runtime::host::receive_record_t &record,
+                                                   std::vector<zlink::message_t>, auto) {
+            if (record.kind == runtime::host::record_kind_t::spot_request) {
+                app_handler_called.store (true, std::memory_order_release);
+                EXPECT_EQ (runtime::host::reply (record.reply_token,
+                                                 {zlink::message_t::from (std::string ("pong"))}),
+                           zlink::submit_result_t::ok);
+            }
+        };
+        const auto app_deadline = std::chrono::steady_clock::now () + 5s;
+        while (!app_reply_text && std::chrono::steady_clock::now () < app_deadline) {
+            (void) target->dispatch_ready (app_dispatch);
+            (void) source->dispatch_ready (noop);
+            std::this_thread::sleep_for (1ms);
+        }
+        EXPECT_TRUE (app_handler_called.load ());
+        ASSERT_TRUE (app_reply_text.has_value ());
+        EXPECT_EQ (*app_reply_text, "pong");
+        EXPECT_EQ (reply_count.load (), 1);
+
+        source->close ();
+        target->close ();
+        EXPECT_EQ (store->observed_creating, between_reads);
+    }
 }
 
 TEST (TargetReservationTest, SettleTargetCreationReturnsLeaseEndedBeforeEntryAndAfterSubscribe)

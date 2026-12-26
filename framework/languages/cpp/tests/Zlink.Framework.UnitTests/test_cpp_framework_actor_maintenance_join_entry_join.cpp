@@ -81,6 +81,9 @@ TEST_P (ActorCreationHandoff, TerminalReleasesMoveWithoutJoinLifecycle)
                              .result ();
         ASSERT_TRUE (first);
         EXPECT_EQ (first.value ().value, 17);
+    } else if (GetParam () == creation_case_t::rejected) {
+        ASSERT_TRUE (created);
+        EXPECT_TRUE (std::holds_alternative<fw::actor_create_rejected_t> (created.value ()));
     } else {
         EXPECT_FALSE (created);
     }

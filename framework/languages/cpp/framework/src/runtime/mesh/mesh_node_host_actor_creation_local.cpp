@@ -144,29 +144,15 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
     creating_snapshot.allocation.capacity_bundle = fence.capacity_bundle;
     creating_snapshot.pending_creation = pending_object_creation_t{fence.reservation_id};
 
+    const auto deadline =
+      std::chrono::steady_clock::now () + (operation_deadline - std::chrono::system_clock::now ());
     auto creation = complete_local_actor_creation (
-      joining->task (), target, created.value (), std::move (actor_id), std::move (stable_type),
+      joining->task (), ops, _location_store, node, std::move (activation_admission), _serializers,
+      deadline, target, created.value (), std::move (actor_id), std::move (stable_type),
       reserve_key, fence, std::move (creating_snapshot), operation, operation_deadline,
       std::move (tracked));
-    auto published = std::make_shared<task_completion_source_t<actor_create_result_t>> ();
-    auto terminal = published->task ();
-    detail::observe_task_completion (
-      creation, [node, actor = created.value (), published,
-                 activation_admission = std::move (activation_admission)] (
-                  const result_t<actor_create_result_t> &result) mutable {
-          activation_admission.reset ();
-          const auto *created_result =
-            result ? std::get_if<actor_create_created_t> (&result.value ()) : nullptr;
-          const bool ready =
-            created_result
-            && created_result->actor.object_generation () == actor.object_generation ();
-          if (!ready)
-              node->settle_application_actor_creation (actor, false);
-          published->complete (result);
-          if (ready)
-              node->settle_application_actor_creation (actor, true);
-      });
-    co_return co_await terminal;
+    // The caller's deadline does not cancel the target's Store settlement.
+    co_return co_await observe_until (std::move (creation), deadline);
 }
 
 } // namespace zlink::framework::runtime
