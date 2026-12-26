@@ -305,3 +305,47 @@ test('a later non-counter condition starts a new transaction', async (t) => {
   ]);
   assert.equal(calls, 2);
 });
+
+test('a put completes while the shared add is waiting for its apply reply', async (t) => {
+  const started = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  let calls = 0;
+  const store = fixture(t, () => {
+    if (++calls === 1) {
+      started.resolve();
+      return reply.promise;
+    }
+    return applied;
+  });
+  const counter = store.write(add(1n));
+  try {
+    await started.promise;
+    const result = await store.write({
+      conditions: [],
+      mutations: [{ kind: 'put', key: { value: 'owner' }, bytes: Buffer.from('lease') }]
+    });
+    assert.equal(result.kind, 'applied');
+  } finally {
+    reply.resolve(applied);
+    await counter;
+  }
+});
+
+test('missing after a put splits two counter writes', async (t) => {
+  const x = { value: 'x' };
+  let calls = 0;
+  const store = fixture(t, () => {
+    calls++;
+    return applied;
+  });
+  const first = add(1n);
+  first.mutations.push({ kind: 'put', key: x, bytes: Buffer.from('x') });
+  const second = add(1n);
+  second.conditions.push({ kind: 'missing', key: x });
+  const results = await Promise.all([store.write(first), store.write(second)]);
+  assert.deepEqual(
+    results.map((r) => r.kind),
+    ['applied', 'applied']
+  );
+  assert.equal(calls, 2);
+});

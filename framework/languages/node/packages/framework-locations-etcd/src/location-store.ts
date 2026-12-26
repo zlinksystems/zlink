@@ -180,12 +180,14 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
             keys: new Set(request.mutations.map((m) => m.key.value))
           };
           for (const k of entry.subjects.keys()) entry.keys.add(k);
+          if (!request.mutations.some((m) => m.kind === 'add')) {
+            this.track(this.applyGroup([entry]));
+            return;
+          }
           this.queue.push(entry);
           if (!this.running) {
             this.running = true;
-            const drain = Promise.resolve().then(() => this.drain());
-            this.pending.add(drain);
-            void drain.finally(() => this.pending.delete(drain));
+            this.track(Promise.resolve().then(() => this.drain()));
           }
         })
     );
@@ -227,16 +229,24 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
     return this.queue.splice(0, group.length);
   }
 
+  private track(task: Promise<void>) {
+    this.pending.add(task);
+    void task.finally(() => this.pending.delete(task));
+  }
+
   private async drain() {
     while (this.queue.length) {
-      const group = this.takeGroup();
-      try {
-        await this.runGroup(group);
-      } catch (error) {
-        for (const entry of group) entry.reject(error);
-      }
+      await this.applyGroup(this.takeGroup());
     }
     this.running = false;
+  }
+
+  private async applyGroup(group: Entry[]) {
+    try {
+      await this.runGroup(group);
+    } catch (error) {
+      for (const entry of group) entry.reject(error);
+    }
   }
 
   private async runGroup(group: Entry[]) {
