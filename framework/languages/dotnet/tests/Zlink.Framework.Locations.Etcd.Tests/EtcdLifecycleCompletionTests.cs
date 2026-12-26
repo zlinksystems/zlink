@@ -131,12 +131,11 @@ public sealed class EtcdLifecycleCompletionTests(EtcdRuntimeTestFixture etcd)
             var responseEntered = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
-            var blocked = 0;
             etcd.Server.BeforeCall = async (method, _, _) =>
             {
-                if (method == "Txn" && Interlocked.CompareExchange(ref blocked, 1, 0) == 0)
+                if (method == "Txn")
                 {
-                    responseEntered.SetResult();
+                    responseEntered.TrySetResult();
                     await releaseResponse.Task;
                 }
             };
@@ -202,8 +201,8 @@ public sealed class EtcdLifecycleCompletionTests(EtcdRuntimeTestFixture etcd)
             }
 
             await responseEntered.Task.WaitAsync(Guard);
-            etcd.Server.BeforeCall = null;
             releaseResponse.SetResult();
+            etcd.Server.BeforeCall = null;
 
             var completion = await probe.Entered.Task.WaitAsync(Guard);
             Assert.IsType<ZLinkStoreReadResult.Missing>(
