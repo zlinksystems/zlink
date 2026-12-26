@@ -145,10 +145,10 @@ function createWhileAuthorityHeld(t, actors, store, id) {
 }
 
 test(
-  'Exclusive Create waits for Closing and creates a newer generation',
+  'Exclusive Create reports AlreadyExists during Closing and recreates after destroy',
   { timeout: 15000 },
   async (t) => {
-    const { actors, ref, callerStore, store } = await startActors(t);
+    const { actors, ref, store } = await startActors(t);
     await assert.rejects(actors.create(actorId, 'player').inMesh(mesh).submit(), {
       kind: ZLinkFrameworkErrorKind.AlreadyExists
     });
@@ -167,7 +167,6 @@ test(
       return write(request, signal);
     });
     const destroy = actors.destroy(ref, AbortSignal.timeout(5000));
-    let exclusive;
     try {
       await deletion.promise;
       const authority = await store.read(authorityKey);
@@ -178,13 +177,12 @@ test(
         decodeActorAuthorityPayload(Buffer.from(record.payload, 'base64')).state,
         'closing'
       );
-      exclusive = createWhileAuthorityHeld(t, actors, callerStore, actorId);
-      const observed = await exclusive.pending;
-      assert.equal(observed.objectGeneration, ref.objectGeneration);
-      assert.equal(decodeActorAuthorityPayload(observed.payload).state, 'closing');
+      await assert.rejects(actors.create(actorId, 'player').inMesh(mesh).submit(), {
+        kind: ZLinkFrameworkErrorKind.AlreadyExists
+      });
       release.resolve();
       assert.equal(await destroy, true);
-      const replacement = await exclusive.result;
+      const replacement = await actors.create(actorId, 'player').inMesh(mesh).submit();
       assert.equal(replacement.status, 'created');
       assert.ok(replacement.actor.objectGeneration > ref.objectGeneration);
       assert.equal(
@@ -193,7 +191,7 @@ test(
       );
     } finally {
       release.resolve();
-      await Promise.allSettled([destroy, exclusive?.result]);
+      await Promise.allSettled([destroy]);
     }
   }
 );
