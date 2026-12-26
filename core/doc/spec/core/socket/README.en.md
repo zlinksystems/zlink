@@ -725,6 +725,8 @@ whose required transport or protocol handshake is not complete is closed at once
 The waits of several connections run at the same time and do not add up. The
 `zlink_close` call itself does not wait for this.
 
+A connection between two `ROUTER` sockets uses two physical connections. A peer that sees the end of the Completion connection first still receives the messages left on the Application connection. [ZMP §4.1](../protocol/01-zmp.en.md#41-request-reply-lane) defines the full rule.
+
 Public handles follow a tiered contract: hot-path
 send operations can be called concurrently from multiple threads,
 low-frequency control paths serialize for correctness, and close/destroy uses

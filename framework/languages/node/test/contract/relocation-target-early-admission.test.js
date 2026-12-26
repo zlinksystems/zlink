@@ -17,7 +17,6 @@ const {
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const telemetry = require('./helpers/telemetry-log-capture');
 const { ServiceWireFrameworkErrorCode: code } =
   require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
@@ -30,10 +29,12 @@ const otherSpotId = 'other-spot';
 
 function deferred() {
   let resolve;
-  const promise = new Promise((done) => {
+  let reject;
+  const promise = new Promise((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 async function until(predicate) {
@@ -57,7 +58,6 @@ for (const kind of ['actor', 'user_spot']) {
       const targetRid = `target-${nonce}`;
       const observerRid = `observer-${nonce}`;
       const locationStore = new ZLinkInMemoryProviderLocationStore();
-      const relocationStore = new MemoryRelocationStore();
       const join = deferred();
       const committed = deferred();
       const open = deferred();
@@ -160,8 +160,7 @@ for (const kind of ['actor', 'user_spot']) {
       async function start(rid, peerRid, endpoint) {
         const builder = nest
           .zlinkFramework()
-          .addLocationStore(locationStore)
-          .addRelocationStore(relocationStore);
+          .addLocationStore(locationStore);
         builder.configureDispatch().messageFlow('normal');
         builder.configureInboundDispatch().maxQueuedApplicationJobs(1n);
         builder
@@ -295,35 +294,45 @@ for (const kind of ['actor', 'user_spot']) {
       baselineReads = requestedReads;
       function spotRequest(sender, id, to, marker, offset = 0n) {
         const parts = encodeChannelEnvelopeParts(1, mesh, 'Work', new Work(marker), timeout);
-        return new Promise((resolve) => {
-          sender.node.requestFromSpot(
-            { ref: { spotId: String(sender.descriptor.rid) } },
-            {
-              spot: {
-                spotId: id,
-                generation: to.objectGeneration
+        const admitted = deferred();
+        admitted.promise.catch(() => {});
+        const request = new Promise((resolve, reject) => {
+          try {
+            sender.node.requestFromSpot(
+              { ref: { spotId: String(sender.descriptor.rid) } },
+              {
+                spot: {
+                  spotId: id,
+                  generation: to.objectGeneration
+                },
+                targetNodeRid: String(to.allocation.descriptor.rid),
+                targetNodeGeneration: to.allocation.descriptorLifecycleGeneration,
+                ownerLeaseGeneration: to.ownerLeaseGeneration,
+                authorityOwnerGeneration: to.authorityOwnerGeneration + offset,
+                storeVersion: to.storeVersion.value
               },
-              targetNodeRid: String(to.allocation.descriptor.rid),
-              targetNodeGeneration: to.allocation.descriptorLifecycleGeneration,
-              ownerLeaseGeneration: to.ownerLeaseGeneration,
-              authorityOwnerGeneration: to.authorityOwnerGeneration + offset,
-              storeVersion: to.storeVersion.value
-            },
-            parts,
-            timeout,
-            undefined,
-            undefined,
-            (result, materialize) =>
-              resolve(
-                offset === 0n
-                  ? result.terminalResult
-                  : {
-                      terminal: result.terminalResult,
-                      code: materialize().failureCode
-                    }
-              )
-          );
+              parts,
+              timeout,
+              () => admitted.resolve(),
+              undefined,
+              (result, materialize) => {
+                admitted.resolve();
+                resolve(
+                  offset === 0n
+                    ? result.terminalResult
+                    : {
+                        terminal: result.terminalResult,
+                        code: materialize().failureCode
+                      }
+                );
+              }
+            );
+          } catch (error) {
+            admitted.reject(error);
+            reject(error);
+          }
         });
+        return Object.assign(request, { admitted: admitted.promise });
       }
       const ask = (sender, marker) =>
         kind === 'actor'
@@ -340,7 +349,7 @@ for (const kind of ['actor', 'user_spot']) {
         const second = ask(target, 'second');
         const remoteFirst = ask(observer, 'remote-first');
         for (const result of [second, remoteFirst]) void result.catch(() => {});
-        if (kind === 'actor') await remoteFirst.admitted;
+        await remoteFirst.admitted;
         const remoteSecond = ask(observer, 'remote-second');
         void remoteSecond.catch(() => {});
         if (kind === 'actor') {

@@ -137,7 +137,12 @@ std::size_t ssl_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
             errno = EAGAIN;
             return 0;
         }
-        if (ec == boost::asio::error::eof || ec == boost::asio::error::connection_reset
+        if (ec == boost::asio::error::eof
+            || ec == boost::asio::ssl::error::stream_truncated) {
+            errno = 0;
+            return 0;
+        }
+        if (ec == boost::asio::error::connection_reset
             || ec == boost::asio::error::broken_pipe) {
             errno = EPIPE;
             return 0;

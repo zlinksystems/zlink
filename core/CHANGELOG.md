@@ -12,6 +12,15 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.34.4]
+
+### Fixed
+
+- Corrected how a connection announces its peer weight (#1311).
+- Updated `ROUTER`–`ROUTER` count `2` connection close receive ordering so a receiver that observes a clean EOF on the Completion connection first keeps receiving on the Application connection until its own EOF or the one-second network drain limit, and updated the ZMP §4.1 and `zlink_close` specifications accordingly (#1346, #1301).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
 ## [1.34.3]
 
 ### Changed

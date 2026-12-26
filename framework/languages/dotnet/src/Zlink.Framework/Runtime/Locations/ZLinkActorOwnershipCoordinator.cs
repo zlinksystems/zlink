@@ -11,7 +11,8 @@ internal readonly record struct ZLinkCommittedActorAuthority(
     ulong AuthorityOwnerGeneration,
     ZLinkMeshName MeshName,
     ulong NodeGeneration,
-    ulong OwnerLeaseGeneration
+    ulong OwnerLeaseGeneration,
+    ZLinkAuthoritySnapshot Snapshot
 );
 
 internal enum ZLinkActorClaimStatus
@@ -229,10 +230,77 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         CancellationToken cancellationToken = default
     )
     {
-        var read = await runtime
-            .Store.ReadAuthorityAsync(
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value),
-                cancellationToken
+        var stopToken = await _lane
+            .RunAsync(() =>
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _reconciliationStop.Token;
+            })
+            .ConfigureAwait(false);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            stopToken
+        );
+        var readToken = linked.Token;
+        var owner = runtime.OwnerToken;
+        var delay =
+            runtime.PollingInterval > TimeSpan.Zero
+                ? runtime.PollingInterval
+                : TimeSpan.FromMilliseconds(50);
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value);
+        ZLinkAuthorityReadResult read;
+        while (true)
+        {
+            await _lane
+                .RunAsync(() =>
+                    ThrowIfAdoptionStoppedOrLeaseLostOnLane(actorId, owner, cancellationToken)
+                )
+                .ConfigureAwait(false);
+            try
+            {
+                read = await runtime.Store.ReadAuthorityAsync(key, readToken).ConfigureAwait(false);
+                break;
+            }
+            catch (Exception error)
+                when (ZLinkLocationStoreFailure.IsTransientReadFailure(error, readToken))
+            {
+                if (!runtime.IsOwnerLeaseValid(owner))
+                    throw;
+                try
+                {
+                    await Task.Delay(delay, runtime.TimeProvider, readToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (!cancellationToken.IsCancellationRequested
+                        && stopToken.IsCancellationRequested
+                    )
+                {
+                    throw AdoptionShuttingDown(actorId);
+                }
+            }
+            catch (Exception error)
+                when ((
+                        error is OperationCanceledException
+                        || ZLinkLocationStoreFailure.IsTransientReadFailure(
+                            error,
+                            CancellationToken.None
+                        )
+                    )
+                    && !cancellationToken.IsCancellationRequested
+                    && stopToken.IsCancellationRequested
+                )
+            {
+                throw AdoptionShuttingDown(actorId);
+            }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw;
+            }
+        }
+        await _lane
+            .RunAsync(() =>
+                ThrowIfAdoptionStoppedOrLeaseLostOnLane(actorId, owner, cancellationToken)
             )
             .ConfigureAwait(false);
         if (read is not ZLinkAuthorityReadResult.Found found)
@@ -247,7 +315,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 actorType,
                 actorRef,
                 found.Snapshot,
-                deactivate
+                deactivate,
+                cancellationToken
             )
             .ConfigureAwait(false);
     }
@@ -272,10 +341,15 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         string actorType,
         ActorRef actorRef,
         ZLinkAuthoritySnapshot snapshot,
-        Func<CancellationToken, ValueTask>? deactivate
+        Func<CancellationToken, ValueTask>? deactivate,
+        CancellationToken cancellationToken = default
     )
     {
-        if (await IsAdoptedAsync(actorId, actorType, actorRef, snapshot).ConfigureAwait(false))
+        var owner = runtime.OwnerToken;
+        if (
+            await IsAdoptedAsync(actorId, actorType, actorRef, snapshot, owner, cancellationToken)
+                .ConfigureAwait(false)
+        )
             return;
 
         if (
@@ -290,18 +364,10 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             || !string.Equals(authority.StableType, actorType, StringComparison.Ordinal)
             || !string.Equals(authority.MeshName, actorRef.MeshName, StringComparison.Ordinal)
             || authority.NodeRid != actorRef.NodeRid
-            || !string.Equals(
-                snapshot.OwnerId,
-                runtime.OwnerToken.OwnerId,
-                StringComparison.Ordinal
-            )
-            || snapshot.OwnerLeaseGeneration != runtime.OwnerToken.LeaseGeneration
-            || !string.Equals(
-                authority.OwnerId,
-                runtime.OwnerToken.OwnerId,
-                StringComparison.Ordinal
-            )
-            || authority.OwnerLeaseGeneration != checked((ulong)runtime.OwnerToken.LeaseGeneration)
+            || !string.Equals(snapshot.OwnerId, owner.OwnerId, StringComparison.Ordinal)
+            || snapshot.OwnerLeaseGeneration != owner.LeaseGeneration
+            || !string.Equals(authority.OwnerId, owner.OwnerId, StringComparison.Ordinal)
+            || authority.OwnerLeaseGeneration != checked((ulong)owner.LeaseGeneration)
         )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
@@ -309,7 +375,14 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
 
-        await TrackCommittedActorAuthorityAsync(actorId, snapshot, authority, deactivate)
+        await TrackAdoptedActorAuthorityAsync(
+                actorId,
+                owner,
+                snapshot,
+                authority,
+                deactivate,
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -318,24 +391,84 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         string actorType,
         ActorRef actorRef,
         ZLinkAuthoritySnapshot snapshot,
-        Func<CancellationToken, ValueTask>? deactivate
+        Func<CancellationToken, ValueTask>? deactivate,
+        CancellationToken cancellationToken = default
     ) =>
         AdoptCommittedActorAuthorityAsync(
             ZLinkActorId.FromBoundary(actorId, nameof(actorId)),
             actorType,
             actorRef,
             snapshot,
-            deactivate
+            deactivate,
+            cancellationToken
         );
+
+    private void ThrowIfAdoptionStoppedOrLeaseLostOnLane(
+        ZLinkActorId actorId,
+        ZLinkLocationOwnerToken owner,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_backgroundStopping || _reconciliationStop.IsCancellationRequested)
+            throw AdoptionShuttingDown(actorId);
+        if (!runtime.IsOwnerLeaseValid(owner))
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"Actor '{actorId}' owner lease is no longer valid during committed authority adoption.",
+                ZLinkRetryAdvice.DoNotRetry
+            );
+    }
+
+    private static ZLinkFrameworkException AdoptionShuttingDown(ZLinkActorId actorId) =>
+        new(
+            ZLinkFrameworkErrorKind.ShuttingDown,
+            $"Actor '{actorId}' authority adoption stopped because the runtime is shutting down.",
+            ZLinkRetryAdvice.DoNotRetry
+        );
+
+    private void TrackOrRefreshOnLane(
+        ZLinkActorId actorId,
+        ZLinkAuthoritySnapshot snapshot,
+        ZLinkActorAuthorityPayload payload,
+        Func<CancellationToken, ValueTask>? deactivate
+    )
+    {
+        if (
+            TrackOnLane(actorId, snapshot, payload, deactivate) is not { } tracked
+            || !tracked.Snapshot.HasSameOwnership(snapshot)
+        )
+            return;
+        tracked.Snapshot = snapshot;
+        tracked.Payload = payload;
+    }
+
+    private ValueTask TrackAdoptedActorAuthorityAsync(
+        ZLinkActorId actorId,
+        ZLinkLocationOwnerToken owner,
+        ZLinkAuthoritySnapshot snapshot,
+        ZLinkActorAuthorityPayload payload,
+        Func<CancellationToken, ValueTask>? deactivate,
+        CancellationToken cancellationToken
+    ) =>
+        _lane.RunAsync(() =>
+        {
+            ThrowIfAdoptionStoppedOrLeaseLostOnLane(actorId, owner, cancellationToken);
+            TrackOrRefreshOnLane(actorId, snapshot, payload, deactivate);
+        });
 
     private ValueTask<bool> IsAdoptedAsync(
         ZLinkActorId actorId,
         string actorType,
         ActorRef actorRef,
-        ZLinkAuthoritySnapshot snapshot
+        ZLinkAuthoritySnapshot snapshot,
+        ZLinkLocationOwnerToken owner,
+        CancellationToken cancellationToken
     ) =>
         _lane.RunAsync(() =>
         {
+            ThrowIfAdoptionStoppedOrLeaseLostOnLane(actorId, owner, cancellationToken);
             if (
                 TrackedIncarnationOnLane(
                     actorId,
@@ -556,7 +689,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 snapshot.AuthorityOwnerGeneration,
                 ZLinkMeshName.FromBoundary(authority.MeshName, nameof(authority.MeshName)),
                 authority.NodeGeneration,
-                authority.OwnerLeaseGeneration
+                authority.OwnerLeaseGeneration,
+                snapshot
             );
         }
 
@@ -684,7 +818,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                     stored.Snapshot.AuthorityOwnerGeneration,
                     meshName,
                     target.LifecycleGeneration,
-                    checked((ulong)targetOwner.LeaseGeneration)
+                    checked((ulong)targetOwner.LeaseGeneration),
+                    stored.Snapshot
                 );
 
             case ZLinkAuthorityCompareExchangeResult.Conflict { MembershipFailure: { } failure }:
@@ -726,7 +861,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                             nameof(currentAuthority.MeshName)
                         ),
                         currentAuthority.NodeGeneration,
-                        currentAuthority.OwnerLeaseGeneration
+                        currentAuthority.OwnerLeaseGeneration,
+                        currentSnapshot
                     );
                 }
                 //  The message says the authority changed but not how, so
@@ -884,17 +1020,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         ZLinkAuthoritySnapshot snapshot,
         ZLinkActorAuthorityPayload payload,
         Func<CancellationToken, ValueTask>? deactivate
-    ) =>
-        _lane.RunAsync(() =>
-        {
-            if (
-                TrackOnLane(actorId, snapshot, payload, deactivate) is not { } tracked
-                || !tracked.Snapshot.HasSameOwnership(snapshot)
-            )
-                return;
-            tracked.Snapshot = snapshot;
-            tracked.Payload = payload;
-        });
+    ) => _lane.RunAsync(() => TrackOrRefreshOnLane(actorId, snapshot, payload, deactivate));
 
     internal async ValueTask NotifyActorMovedToEntrySpotAsync(
         ZLinkActorId actorId,

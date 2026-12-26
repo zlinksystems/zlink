@@ -5,7 +5,7 @@ This setup runs one Session node that accepts STREAM connections over WebSocket,
 ```mermaid
 flowchart LR
     Client["STREAM client"] -->|WebSocket| Session["Session node"]
-    Session -->|Location / relocation store| Redis
+    Session -->|Location store| Redis
 ```
 
 ## Prerequisites

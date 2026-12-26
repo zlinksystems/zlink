@@ -10,7 +10,7 @@ title: "Channel 메시징 · C#/.NET"
 # Channel 메시징
 
 <!-- framework-adapter-nav:start -->
-[가이드 홈](README.ko.md) | [이전: 3. 핵심 개념](03-concepts.ko.md) | [다음: Spot](21-spot.ko.md)
+[가이드 홈](README.ko.md) | [이전: 기능별 상한과 보장 범위](04-capabilities.ko.md) | [다음: Spot](21-spot.ko.md)
 <!-- framework-adapter-nav:end -->
 
 <!-- language-switch:start -->

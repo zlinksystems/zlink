@@ -10,7 +10,6 @@ const nest = require('../../../packages/nestjs/dist');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const { MemoryRelocationStore } = require('./instance-relocation-memory-store');
 
 const channel = 'events';
 // 'configured' is subscribed in configure(), 'decorated' by the handler decorator. No User Spot
@@ -56,7 +55,6 @@ async function until(read, label, timeoutMs = 10_000) {
 function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource = false } = {}) {
   const mesh = `relocated-spot-${randomUUID()}`;
   const locationStore = new ZLinkInMemoryProviderLocationStore();
-  const relocationStore = new MemoryRelocationStore();
   const running = new Map();
   const handled = [];
   const beats = [];
@@ -226,8 +224,7 @@ function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource 
   async function start(label, { server = true } = {}) {
     const builder = nest
       .zlinkFramework()
-      .addLocationStore(locationStore)
-      .addRelocationStore(relocationStore);
+      .addLocationStore(locationStore);
     builder.configureDispatch().messageFlow('normal');
     builder
       .configureLocations()

@@ -25,8 +25,6 @@ export const REDIS_STORE_TOKEN = Object.freeze({
   Expired: 'expired',
   Capacity: 'capacity',
   Page: 'page',
-  AlreadyStored: 'alreadyStored',
-  Stored: 'stored',
   Missing: 'missing',
   Value: 'value',
   Version: 'version',
@@ -427,44 +425,3 @@ if redis.call('EXISTS', KEYS[3]) == 0 then
 end
 ` +
   SCAN_PAGE_READ;
-
-// Relocation Store: raw-bytes STRING payloads at
-// {prefix}:zlink-relocation-v1:blob:{reference}, retention via PSETEX/PX
-// (23-relocation-store-redis.md#8). KEYS[1] is the blob key -- the reference
-// itself is already the key's last segment, so identity on retry is decided
-// by comparing the stored bytes against ARGV[1].
-export const BLOB_PUT_SCRIPT =
-  PROLOGUE +
-  `
-local existing = redis.call('GET', KEYS[1])
-if existing then
-    if existing ~= ARGV[1] then
-        return {'${REDIS_STORE_TOKEN.Conflict}', nowMs}
-    end
-    local ttl = redis.call('PTTL', KEYS[1])
-    local expiresAtMs = nowMs + math.max(ttl, 0)
-    return {'${REDIS_STORE_TOKEN.AlreadyStored}', nowMs, tostring(expiresAtMs)}
-end
-local retentionMs = tonumber(ARGV[2])
-redis.call('SET', KEYS[1], ARGV[1], 'PX', retentionMs)
-return {'${REDIS_STORE_TOKEN.Stored}', nowMs, tostring(nowMs + retentionMs)}
-`;
-
-export const BLOB_READ_SCRIPT =
-  PROLOGUE +
-  `
-local bytes = redis.call('GET', KEYS[1])
-if not bytes then return {0, nowMs} end
-local ttl = redis.call('PTTL', KEYS[1])
-local expiresAtMs = nowMs + math.max(ttl, 0)
-return {1, nowMs, bytes, tostring(expiresAtMs)}
-`;
-
-export const BLOB_RENEW_SCRIPT =
-  PROLOGUE +
-  `
-if redis.call('EXISTS', KEYS[1]) == 0 then return {0, nowMs} end
-local retentionMs = tonumber(ARGV[1])
-redis.call('PEXPIRE', KEYS[1], retentionMs)
-return {1, nowMs, tostring(nowMs + retentionMs)}
-`;

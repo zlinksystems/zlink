@@ -1022,7 +1022,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
               admission_token, record.application_record,
               application_completed ? spot_handler_registry_t::actor_queue_dispatch_t::current_turn
                                     : spot_handler_registry_t::actor_queue_dispatch_t::acquire,
-              std::move (accepted_handoff));
+              std::move (accepted_handoff), false);
         }();
         if (!*terminal_owner && record.kind != runtime::host::record_kind_t::actor_request) {
             parts = std::move (encoded).take_items ();

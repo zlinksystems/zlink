@@ -3150,6 +3150,16 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long bindingGeneration,
             ZLinkJavaStreamSocket stream,
             Duration timeout) {
+        return unbindStreamSession(sessionRid, actor, bindingGeneration, stream, timeout, null);
+    }
+
+    CompletionStage<Void> unbindStreamSession(
+            RoutingId sessionRid,
+            ZLinkBackendActorRef actor,
+            long bindingGeneration,
+            ZLinkJavaStreamSocket stream,
+            Duration timeout,
+            CompletableFuture<Void> requestAdmission) {
         StreamBinding current = streamBindings.get(actor.actorId());
         if (current == null
                 || !current.sessionRid().equals(sessionRid)
@@ -3162,20 +3172,48 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         if (isCurrentActor(actor)) {
             // Ending order: stop new slotted submissions first, then retire the Actor's record
             // (02-session-actor-binding.ko.md:225-227).
-            return removeStreamBinding(sessionRid, actor, bindingGeneration, stream)
-                    .thenCompose(
-                            ignored -> retireLocalSession(sessionRid, actor, bindingGeneration))
-                    .thenApply(ignored -> null);
+            CompletionStage<Void> local =
+                    removeStreamBinding(sessionRid, actor, bindingGeneration, stream)
+                            .thenCompose(
+                                    ignored ->
+                                            retireLocalSession(
+                                                    sessionRid, actor, bindingGeneration))
+                            .thenApply(ignored -> null);
+            if (requestAdmission != null) {
+                local.whenComplete(
+                        (ignored, failure) -> {
+                            if (failure == null) {
+                                requestAdmission.complete(null);
+                            } else {
+                                requestAdmission.completeExceptionally(failure);
+                            }
+                        });
+            }
+            return local;
         }
-        return owner.bindRemoteStreamSession(
-                        sessionRid,
-                        actor,
-                        current.targetNodeGeneration(),
-                        current.authorityOwnerGeneration(),
-                        bindingGeneration,
-                        false,
-                        timeout)
-                .handle(
+        CompletableFuture<ZLinkServiceM6BWireCodec.BoundSessionBindReply> remote =
+                owner.bindRemoteStreamSession(
+                                sessionRid,
+                                actor,
+                                current.targetNodeGeneration(),
+                                current.authorityOwnerGeneration(),
+                                bindingGeneration,
+                                false,
+                                timeout,
+                                requestAdmission)
+                        .toCompletableFuture();
+        CompletableFuture<Void> result =
+                new CompletableFuture<>() {
+                    @Override
+                    public boolean cancel(boolean mayInterruptIfRunning) {
+                        boolean cancelled = super.cancel(mayInterruptIfRunning);
+                        if (cancelled) {
+                            remote.cancel(false);
+                        }
+                        return cancelled;
+                    }
+                };
+        remote.handle(
                         (ignored, failure) ->
                                 removeStreamBinding(sessionRid, actor, bindingGeneration, stream)
                                         .thenCompose(
@@ -3186,7 +3224,16 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                                 : CompletableFuture
                                                                         .<Void>failedFuture(
                                                                                 failure)))
-                .thenCompose(stage -> stage);
+                .thenCompose(stage -> stage)
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure == null) {
+                                result.complete(null);
+                            } else {
+                                result.completeExceptionally(failure);
+                            }
+                        });
+        return result;
     }
 
     /**

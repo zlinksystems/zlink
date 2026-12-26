@@ -7,7 +7,6 @@ const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nestjs = require('../../packages/nestjs/dist');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 
 const MESH = 'ready-materialization';
 
@@ -33,7 +32,7 @@ async function startHost(t) {
   const builder = nestjs
     .zlinkFramework()
     .options({ locations: { useInMemoryStores: true } })
-    .addRelocationStore(new MemoryRelocationStore());
+    ;
   builder
     .addRouteMesh(MESH)
     .listen('tcp://127.0.0.1:0')

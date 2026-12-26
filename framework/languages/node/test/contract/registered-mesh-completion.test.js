@@ -60,6 +60,7 @@ function harness(table, checkSlot = true, stateful) {
   };
   const raw = {
     mailbox: new ServiceMailbox(),
+    setLingerMs() {},
     close() {
       this.mailbox.close();
     },

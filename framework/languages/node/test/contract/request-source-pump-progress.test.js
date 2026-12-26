@@ -36,13 +36,18 @@ for (const complete of [false, true]) {
       let reads = 0;
       let signal;
       const resolver = new ZLinkRequestSourceResolver({
-        listLiveMeshNodes: (_mesh, stop) => {
+        listMeshNodes: (_mesh, stop) => {
           reads++;
           signal = stop;
           entered.resolve();
           return storeRead.promise;
         },
-        remainingOwnerTokenLeaseMs: async () => 1000
+        readOwnerLease: async (ownerId) => ({
+          kind: 'found',
+          token: { ownerId, leaseGeneration: 1n },
+          leaseExpiresAt: new Date(31_000),
+          storeNow: new Date(1_000)
+        })
       });
       f.backend.setRequestSourceAcceptance((rid, generation, storageKey, stop) =>
         resolver.accept('close-mesh', rid, generation, storageKey, stop)

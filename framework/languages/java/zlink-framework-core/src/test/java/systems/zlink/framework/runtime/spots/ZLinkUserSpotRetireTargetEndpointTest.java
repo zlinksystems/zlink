@@ -32,6 +32,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvi
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
@@ -59,6 +60,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
@@ -2020,5 +2022,631 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         assertEquals(0, admission.snapshot().active());
         assertEquals(List.of(actorId), discardedActors);
         ((RestartActorBackend) actorBackend).rawSession.close();
+    }
+
+    @Test
+    void aggregateRelocationSendsCommand44BeforeOpenAdmissionAndNormalization() throws Exception {
+        RoutingId sourceRid = RoutingId.from("source-node");
+        RoutingId targetRid = RoutingId.from("target-node");
+        RoutingId sessionOwnerRid = RoutingId.from("session-owner-node");
+        RoutingId sessionRid = RoutingId.from("session-agg");
+        long targetNodeGeneration = 17;
+        String spotId = "room-order";
+        String actorId = "actor-order";
+        String authorityKey = ZLinkAuthorityKeyCodec.spot(spotId);
+        String actorKey = ZLinkAuthorityKeyCodec.actor(actorId);
+        AuthorityState authority = new AuthorityState();
+        ZLinkLocationRepository authorityStore =
+                authority.proxy((key, value) -> CompletableFuture.completedFuture(value));
+        var coordinator = new ZLinkAggregateRelocationCoordinator(authorityStore, ignored -> true);
+        var envelope =
+                new ZLinkUserSpotAggregateStagingOwner.Request(
+                        TestSpot.class,
+                        "room",
+                        spotId,
+                        3,
+                        new byte[] {1},
+                        true,
+                        new byte[0],
+                        List.of(
+                                new ZLinkUserSpotAggregateStagingOwner.ActorParticipant(
+                                        actorId,
+                                        "player",
+                                        new byte[0],
+                                        false,
+                                        new ZLinkBackendActorRef(targetRid, actorId, 4))),
+                        Map.of());
+        UUID aggregateId = UUID.randomUUID();
+        var participants =
+                List.of(
+                        new ZLinkSpotRetireControl.ParticipantFence(
+                                actorKey, 1, actorId, "player", false, 4, 7),
+                        new ZLinkSpotRetireControl.ParticipantFence(
+                                authorityKey, 2, spotId, "room", true, 3, 5));
+        byte[] root =
+                ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                        envelope, aggregateId, 5, 1, participants);
+        var storeRequest =
+                new ZLinkAggregateRelocationCoordinator.Request(
+                        aggregateId,
+                        1,
+                        1,
+                        List.of(
+                                new ZLinkAggregateRelocationCoordinator.Participant(
+                                        actorKey,
+                                        ZLinkPlacementObjectKind.ACTOR,
+                                        4,
+                                        7,
+                                        "actor-version-1",
+                                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                                        sourceAuthority(actorId, sourceRid),
+                                        new byte[] {'[', ']'}),
+                                new ZLinkAggregateRelocationCoordinator.Participant(
+                                        authorityKey,
+                                        ZLinkPlacementObjectKind.USER_SPOT,
+                                        3,
+                                        5,
+                                        "version-1",
+                                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                                        sourceAuthority(spotId, sourceRid),
+                                        new byte[] {'[', ']'})),
+                        ZLinkRelocationStreamFixture.receive(root),
+                        new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
+                        targetNodeGeneration,
+                        new ZLinkPlacementCapacityBundle(
+                                1,
+                                1,
+                                Optional.of(
+                                        new ZLinkSpotTypeCapacityDelta(
+                                                ZLinkPlacementObjectKind.USER_SPOT, "room", 1))),
+                        new ZLinkLocationOwnerToken("target-owner", 23),
+                        "version-1");
+        authority.seed(storeRequest);
+        var prepared = coordinator.prepare(storeRequest, OPEN).toCompletableFuture().join();
+
+        var events = new CopyOnWriteArrayList<String>();
+        var route44Sent = new CompletableFuture<Void>();
+        var openGate = new CompletableFuture<Void>();
+        var backend =
+                new FakeStagingBackend() {
+                    @Override
+                    public CompletionStage<Void> resumeIngress(
+                            ZLinkUserSpotAggregateStagingOwner.PreparedSpot preparedSpot,
+                            Supplier<CompletionStage<Void>> ingressHold) {
+                        events.add("resumeIngress");
+                        return openGate;
+                    }
+
+                    @Override
+                    public void publishActor(
+                            ZLinkUserSpotAggregateStagingOwner.PreparedSpot preparedSpot,
+                            Object value,
+                            String targetSpotId,
+                            Long targetOwnerGeneration) {
+                        events.add("publishActor");
+                        super.publishActor(
+                                preparedSpot, value, targetSpotId, targetOwnerGeneration);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> publishSpot(
+                            ZLinkUserSpotAggregateStagingOwner.PreparedSpot preparedSpot) {
+                        events.add("publishSpot");
+                        return super.publishSpot(preparedSpot);
+                    }
+
+                    @Override
+                    public void completeActor(Object value) {
+                        events.add("completeActor");
+                        super.completeActor(value);
+                    }
+                };
+        var routeNode =
+                (ZLinkInternalMeshNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalMeshNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalMeshNode.class},
+                                (proxy, method, arguments) -> {
+                                    if (method.getName().equals("sendSessionRelocationRoute")) {
+                                        events.add("command44");
+                                        route44Sent.complete(null);
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    if (method.getDeclaringClass() == Object.class) {
+                                        return method.invoke(proxy, arguments);
+                                    }
+                                    throw new UnsupportedOperationException(method.getName());
+                                });
+        var installNode =
+                (ZLinkInternalSpotNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalSpotNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalSpotNode.class},
+                                (proxy, method, arguments) -> {
+                                    if (method.getName()
+                                            .equals("installRelocatingActorBoundSession")) {
+                                        events.add("sessions.install");
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    if (method.getDeclaringClass() == Object.class) {
+                                        return method.invoke(proxy, arguments);
+                                    }
+                                    throw new UnsupportedOperationException(method.getName());
+                                });
+        var endpoint =
+                new ZLinkUserSpotRetireTargetEndpoint(
+                        targetRid,
+                        targetNodeGeneration,
+                        coordinator,
+                        new ZLinkUserSpotAggregateStagingOwner(backend),
+                        (kind, stableType) -> TestSpot.class,
+                        (lane, record) -> CompletableFuture.completedFuture(null),
+                        new ZLinkSessionRelocationPeerClient(routeNode),
+                        Duration.ofSeconds(1),
+                        (ignored, cancellation) -> {
+                            events.add("normalize");
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        null,
+                        null,
+                        authorityStore,
+                        null,
+                        null,
+                        request -> new ZLinkMovingSessions(installNode, request));
+        var sessionRoute =
+                new ZLinkSpotRetireControl.SessionRouteFence(
+                        actorId,
+                        4,
+                        7,
+                        "store-version-1",
+                        sessionOwnerRid,
+                        21,
+                        "session-owner",
+                        22,
+                        sessionRid,
+                        31);
+        var request =
+                new ZLinkSpotRetireControl.StageRequest(
+                        new ZLinkSpotRetireControl.Fence(aggregateId, 1),
+                        sourceRid,
+                        11,
+                        "source-owner",
+                        12,
+                        targetRid,
+                        targetNodeGeneration,
+                        "target-owner",
+                        23,
+                        "mesh",
+                        spotId,
+                        "room",
+                        false,
+                        true,
+                        ZLinkRelocationStreamFixture.receive(root),
+                        participants,
+                        List.of(sessionRoute));
+
+        endpoint.stage(
+                        request,
+                        new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                () -> prepared, () -> null))
+                .toCompletableFuture()
+                .join();
+        coordinator.commit(prepared, List.of(), OPEN).toCompletableFuture().join();
+        var publishing =
+                endpoint.publish(
+                                request,
+                                endpoint.prepareCompletions(request, List.of(), Runnable::run))
+                        .toCompletableFuture();
+        // Command 44 must be sent before openAdmission completes.
+        route44Sent.get(5, TimeUnit.SECONDS);
+        assertFalse(publishing.isDone(), "openAdmission must wait on resumeIngress");
+
+        // An early arrival after command 44 must bypass the closed staging queue.
+        var actorMessage =
+                new ZLinkServiceM6BWireCodec.ActorMessage(
+                        false,
+                        1L,
+                        0,
+                        1,
+                        0,
+                        null,
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                new ZLinkBackendActorRef(targetRid, actorId, 4),
+                                targetNodeGeneration,
+                                8,
+                                23),
+                        null);
+        assertFalse(
+                endpoint.handleActor(
+                        new ZLinkInternalMeshNode.PeerAuthorityFence(
+                                sessionOwnerRid, 21, "session-owner", 22),
+                        actorMessage,
+                        () ->
+                                ZLinkAcceptedJournalTestRecords.actor(
+                                        actorId, 1, "early", Map.of(), new byte[0]),
+                        List.of(),
+                        null,
+                        ignored -> {},
+                        ignored -> {}));
+
+        openGate.complete(null);
+        publishing.get(5, TimeUnit.SECONDS);
+
+        assertTrue(events.indexOf("publishActor") >= 0, events.toString());
+        assertTrue(events.indexOf("publishSpot") >= 0, events.toString());
+        assertTrue(
+                events.indexOf("publishActor") < events.indexOf("sessions.install"),
+                events.toString());
+        assertTrue(
+                events.indexOf("publishSpot") < events.indexOf("sessions.install"),
+                events.toString());
+        assertTrue(
+                events.indexOf("sessions.install") < events.indexOf("command44"),
+                events.toString());
+        assertTrue(
+                events.indexOf("command44") < events.indexOf("resumeIngress"), events.toString());
+        assertTrue(
+                events.indexOf("resumeIngress") < events.indexOf("completeActor"),
+                events.toString());
+        assertTrue(
+                events.indexOf("completeActor") < events.indexOf("normalize"), events.toString());
+    }
+
+    @Test
+    void standaloneActorRelocationSendsCommand44BeforeOpenAdmissionAndNormalization()
+            throws Exception {
+        RoutingId sourceRid = RoutingId.from("source-node");
+        RoutingId targetRid = RoutingId.from("target-node");
+        RoutingId sessionOwnerRid = RoutingId.from("session-owner-node");
+        RoutingId sessionRid = RoutingId.from("session-standalone");
+        long targetNodeGeneration = 17;
+        String actorId = "actor-order-standalone";
+        String actorAuthorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
+        UUID relocationId = UUID.randomUUID();
+        var participants =
+                List.of(
+                        new ZLinkSpotRetireControl.ParticipantFence(
+                                actorAuthorityKey,
+                                ZLinkPlacementObjectKind.ACTOR.value(),
+                                actorId,
+                                "player",
+                                true,
+                                4,
+                                7));
+        var root =
+                ZLinkCanonicalActorRelocationEnvelope.encode(
+                        relocationId, actorId, 4, 7, true, new byte[] {1}, List.of());
+        AuthorityState authority = new AuthorityState();
+        ZLinkLocationRepository authorityStore =
+                authority.proxy((key, value) -> CompletableFuture.completedFuture(value));
+        var coordinator = new ZLinkAggregateRelocationCoordinator(authorityStore, ignored -> true);
+        var storeRequest =
+                new ZLinkAggregateRelocationCoordinator.Request(
+                        relocationId,
+                        1,
+                        1,
+                        List.of(
+                                new ZLinkAggregateRelocationCoordinator.Participant(
+                                        actorAuthorityKey,
+                                        ZLinkPlacementObjectKind.ACTOR,
+                                        4,
+                                        7,
+                                        "actor-version-1",
+                                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                                        new ZLinkActorAuthorityPayloadCodec()
+                                                .encode(
+                                                        ZLinkActorAuthorityPayloadCodec.State.READY,
+                                                        "player",
+                                                        actorId,
+                                                        "room-a",
+                                                        1,
+                                                        1,
+                                                        "source-owner",
+                                                        12,
+                                                        "mesh",
+                                                        sourceRid,
+                                                        11),
+                                        new byte[] {'[', ']'})),
+                        ZLinkRelocationStreamFixture.receive(root),
+                        new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
+                        targetNodeGeneration,
+                        new ZLinkPlacementCapacityBundle(1, 0, Optional.empty()),
+                        new ZLinkLocationOwnerToken("target-owner", 23),
+                        "actor-version-1");
+        authority.seed(storeRequest);
+        var prepared = coordinator.prepare(storeRequest, OPEN).toCompletableFuture().join();
+
+        var events = new CopyOnWriteArrayList<String>();
+        var actorBackend = new RestartActorBackend(events);
+        var routeNode =
+                (ZLinkInternalMeshNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalMeshNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalMeshNode.class},
+                                (proxy, method, arguments) -> {
+                                    if (method.getName().equals("sendSessionRelocationRoute")) {
+                                        events.add("command44");
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    if (method.getDeclaringClass() == Object.class) {
+                                        return method.invoke(proxy, arguments);
+                                    }
+                                    throw new UnsupportedOperationException(method.getName());
+                                });
+        var installNode =
+                (ZLinkInternalSpotNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalSpotNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalSpotNode.class},
+                                (proxy, method, arguments) -> {
+                                    if (method.getName()
+                                            .equals("installRelocatingActorBoundSession")) {
+                                        events.add("sessions.install");
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    if (method.getDeclaringClass() == Object.class) {
+                                        return method.invoke(proxy, arguments);
+                                    }
+                                    throw new UnsupportedOperationException(method.getName());
+                                });
+        var endpoint =
+                new ZLinkUserSpotRetireTargetEndpoint(
+                        targetRid,
+                        targetNodeGeneration,
+                        coordinator,
+                        new ZLinkUserSpotAggregateStagingOwner(new FakeStagingBackend()),
+                        (kind, stableType) -> TestSpot.class,
+                        (lane, queued) -> CompletableFuture.completedFuture(null),
+                        new ZLinkSessionRelocationPeerClient(routeNode),
+                        Duration.ofSeconds(1),
+                        (ignored, cancellation) -> {
+                            events.add("normalize");
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        null,
+                        null,
+                        authorityStore,
+                        new ZLinkStandaloneActorRelocationStagingOwner(actorBackend),
+                        null,
+                        req -> new ZLinkMovingSessions(installNode, req));
+        var sessionRoute =
+                new ZLinkSpotRetireControl.SessionRouteFence(
+                        actorId,
+                        4,
+                        7,
+                        "store-version-1",
+                        sessionOwnerRid,
+                        21,
+                        "session-owner",
+                        22,
+                        sessionRid,
+                        31);
+        var request =
+                new ZLinkSpotRetireControl.StageRequest(
+                        new ZLinkSpotRetireControl.Fence(relocationId, 1),
+                        sourceRid,
+                        11,
+                        "source-owner",
+                        12,
+                        targetRid,
+                        targetNodeGeneration,
+                        "target-owner",
+                        23,
+                        "mesh",
+                        "room-a",
+                        "player",
+                        false,
+                        true,
+                        ZLinkRelocationStreamFixture.receive(root),
+                        participants,
+                        List.of(sessionRoute));
+
+        try {
+            endpoint.stage(
+                            request,
+                            new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                    () -> prepared, () -> null))
+                    .toCompletableFuture()
+                    .join();
+            coordinator.commit(prepared, List.of(), OPEN).toCompletableFuture().join();
+            var publishing =
+                    endpoint.publish(
+                                    request,
+                                    endpoint.prepareCompletions(request, List.of(), Runnable::run))
+                            .toCompletableFuture();
+            actorBackend.tasks.drain();
+            publishing.get(5, TimeUnit.SECONDS);
+
+            assertTrue(events.indexOf("publish-actor") >= 0, events.toString());
+            assertTrue(
+                    events.indexOf("publish-actor") < events.indexOf("sessions.install"),
+                    events.toString());
+            assertTrue(
+                    events.indexOf("sessions.install") < events.indexOf("command44"),
+                    events.toString());
+            assertTrue(events.indexOf("command44") < events.indexOf("open"), events.toString());
+            assertTrue(events.indexOf("open") < events.indexOf("normalize"), events.toString());
+        } finally {
+            actorBackend.rawSession.close();
+        }
+    }
+
+    @Test
+    void standaloneActorRelocationOpensAdmissionAndNormalizesWhenCommand44Fails() throws Exception {
+        RoutingId sourceRid = RoutingId.from("route-fail-source");
+        RoutingId targetRid = RoutingId.from("route-fail-target");
+        RoutingId sessionOwnerRid = RoutingId.from("route-fail-session-owner");
+        RoutingId sessionRid = RoutingId.from("route-fail-session");
+        long targetNodeGeneration = 33;
+        String actorId = "actor-route-fail";
+        String actorAuthorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
+        UUID relocationId = UUID.randomUUID();
+        var participants =
+                List.of(
+                        new ZLinkSpotRetireControl.ParticipantFence(
+                                actorAuthorityKey,
+                                ZLinkPlacementObjectKind.ACTOR.value(),
+                                actorId,
+                                "player",
+                                true,
+                                4,
+                                7));
+        var root =
+                ZLinkCanonicalActorRelocationEnvelope.encode(
+                        relocationId, actorId, 4, 7, true, new byte[] {1}, List.of());
+        AuthorityState authority = new AuthorityState();
+        ZLinkLocationRepository authorityStore =
+                authority.proxy((key, value) -> CompletableFuture.completedFuture(value));
+        var coordinator = new ZLinkAggregateRelocationCoordinator(authorityStore, ignored -> true);
+        var storeRequest =
+                new ZLinkAggregateRelocationCoordinator.Request(
+                        relocationId,
+                        1,
+                        1,
+                        List.of(
+                                new ZLinkAggregateRelocationCoordinator.Participant(
+                                        actorAuthorityKey,
+                                        ZLinkPlacementObjectKind.ACTOR,
+                                        4,
+                                        7,
+                                        "actor-version-1",
+                                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                                        new ZLinkActorAuthorityPayloadCodec()
+                                                .encode(
+                                                        ZLinkActorAuthorityPayloadCodec.State.READY,
+                                                        "player",
+                                                        actorId,
+                                                        "room-a",
+                                                        1,
+                                                        1,
+                                                        "source-owner",
+                                                        12,
+                                                        "mesh",
+                                                        sourceRid,
+                                                        11),
+                                        new byte[] {'[', ']'})),
+                        ZLinkRelocationStreamFixture.receive(root),
+                        new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
+                        targetNodeGeneration,
+                        new ZLinkPlacementCapacityBundle(1, 0, Optional.empty()),
+                        new ZLinkLocationOwnerToken("target-owner", 23),
+                        "actor-version-1");
+        authority.seed(storeRequest);
+        var prepared = coordinator.prepare(storeRequest, OPEN).toCompletableFuture().join();
+
+        var events = new CopyOnWriteArrayList<String>();
+        var actorBackend = new RestartActorBackend(events);
+        var routeNode =
+                (ZLinkInternalMeshNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalMeshNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalMeshNode.class},
+                                (proxy, method, arguments) -> {
+                                    if (method.getName().equals("sendSessionRelocationRoute")) {
+                                        events.add("command44-fail");
+                                        return CompletableFuture.failedFuture(
+                                                systems.zlink.framework.runtime.messaging
+                                                        .ZLinkFrameworkErrorOrigin.framework(
+                                                        systems.zlink.framework.errors
+                                                                .ZLinkFrameworkErrorKind
+                                                                .UNAVAILABLE,
+                                                        "session host unreachable"));
+                                    }
+                                    if (method.getDeclaringClass() == Object.class) {
+                                        return method.invoke(proxy, arguments);
+                                    }
+                                    throw new UnsupportedOperationException(method.getName());
+                                });
+        var installNode =
+                (ZLinkInternalSpotNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalSpotNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalSpotNode.class},
+                                (proxy, method, arguments) -> {
+                                    if (method.getName()
+                                            .equals("installRelocatingActorBoundSession")) {
+                                        events.add("sessions.install");
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    if (method.getDeclaringClass() == Object.class) {
+                                        return method.invoke(proxy, arguments);
+                                    }
+                                    throw new UnsupportedOperationException(method.getName());
+                                });
+        var endpoint =
+                new ZLinkUserSpotRetireTargetEndpoint(
+                        targetRid,
+                        targetNodeGeneration,
+                        coordinator,
+                        new ZLinkUserSpotAggregateStagingOwner(new FakeStagingBackend()),
+                        (kind, stableType) -> TestSpot.class,
+                        (lane, queued) -> CompletableFuture.completedFuture(null),
+                        new ZLinkSessionRelocationPeerClient(routeNode),
+                        Duration.ofSeconds(1),
+                        (ignored, cancellation) -> {
+                            events.add("normalize");
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        null,
+                        null,
+                        authorityStore,
+                        new ZLinkStandaloneActorRelocationStagingOwner(actorBackend),
+                        null,
+                        req -> new ZLinkMovingSessions(installNode, req));
+        var sessionRoute =
+                new ZLinkSpotRetireControl.SessionRouteFence(
+                        actorId,
+                        4,
+                        7,
+                        "store-version-1",
+                        sessionOwnerRid,
+                        21,
+                        "session-owner",
+                        22,
+                        sessionRid,
+                        31);
+        var request =
+                new ZLinkSpotRetireControl.StageRequest(
+                        new ZLinkSpotRetireControl.Fence(relocationId, 1),
+                        sourceRid,
+                        11,
+                        "source-owner",
+                        12,
+                        targetRid,
+                        targetNodeGeneration,
+                        "target-owner",
+                        23,
+                        "mesh",
+                        "room-a",
+                        "player",
+                        false,
+                        true,
+                        ZLinkRelocationStreamFixture.receive(root),
+                        participants,
+                        List.of(sessionRoute));
+
+        try {
+            endpoint.stage(
+                            request,
+                            new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                    () -> prepared, () -> null))
+                    .toCompletableFuture()
+                    .join();
+            coordinator.commit(prepared, List.of(), OPEN).toCompletableFuture().join();
+            var publishing =
+                    endpoint.publish(
+                                    request,
+                                    endpoint.prepareCompletions(request, List.of(), Runnable::run))
+                            .toCompletableFuture();
+            actorBackend.tasks.drain();
+            publishing.get(5, TimeUnit.SECONDS);
+
+            assertTrue(events.indexOf("command44-fail") >= 0, events.toString());
+            assertTrue(
+                    events.indexOf("command44-fail") < events.indexOf("open"), events.toString());
+            assertTrue(events.indexOf("open") < events.indexOf("normalize"), events.toString());
+        } finally {
+            actorBackend.rawSession.close();
+        }
     }
 }

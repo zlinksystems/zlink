@@ -39,8 +39,6 @@ message PlayerActorTransferState {
 // framework's default typed codec can carry them across RouteMesh peers.
 message LeaveFinishedBingoRoomMsg {}
 
-message DestroyBingoActorMsg {}
-
 message MatchBingoReq {
   string mode = 1;
 }

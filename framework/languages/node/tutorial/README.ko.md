@@ -48,7 +48,7 @@ npm install
 | 패키지 | 버전 기준 | 용도 |
 |---|---|---|
 | `@zlink-systems/framework` | `package.json` | Framework runtime |
-| `@zlink-systems/framework-locations-redis` | `package.json` | Spot 단계의 Location Store와 Relocation Store |
+| `@zlink-systems/framework-locations-redis` | `package.json` | Spot 단계의 Location Store |
 | `@zlink-systems/nestjs` | `package.json` | NestJS 통합 |
 | `@nestjs/common`·`@nestjs/core` | `package.json` | NestJS 의존성 주입 |
 | `reflect-metadata` | `package.json` | decorator metadata |
@@ -212,7 +212,7 @@ WebStorm에서 `tutorial/` project를 연다. npm tool window 또는 각 script�
 | `server listening`이 표시되기까지 20~45초가 걸린다 | 프로젝트가 `/mnt/d` 같은 WSL의 9p mount 위에 있으면 module load에 이 시간이 걸린다. Linux 파일 시스템(`~/` 등)으로 옮기면 줄어든다 |
 
 기존 Redis의 tutorial 데이터를 비우려면 이전에 실행한 이 tutorial의 process를 먼저 종료하고
-Location Store와 Relocation Store의 기록을 삭제한다. 사용하는 셸에서 다음 명령을 실행한 뒤 [실행](#실행) 블록에서
+Location Store의 기록을 삭제한다. 사용하는 셸에서 다음 명령을 실행한 뒤 [실행](#실행) 블록에서
 `docker run` 행만 생략한다. 이 명령은 이 tutorial의 `zlink-tutorial-node:` 접두사에 속한 키만
 삭제하며, 6379의 Redis에 연결된 `redis-cli`가 필요하다. Fixed RID 재시작 대기는 이 키 삭제로 짧아지지 않는다.
 
@@ -424,8 +424,7 @@ id는 Framework가 만든다. 첫 호출은 응답을 기다리지 않는 단방
 
 Node 쪽에서 알아 둘 것은 다음과 같다.
 
-- **Spot을 등록하면 Location Store와 Relocation Store가 모두 필요하다.** 등록
-  자체가 조건이라 relocation을 꺼도 Relocation Store를 요구한다.
+- **Spot을 등록하면 Location Store가 필요하다.**
 - **호출하는 쪽의 client가 channel과 다르다.** channel은 `ZLINK_ROUTE_CLIENT`, Spot 호출은
   `ZLINK_SPOT_OUTBOUND`, 방을 만드는 것은 `ZLINK_SPOT_MANAGER`다. .NET의
   `IZLinkSpotClient`·`IZLinkSpotManager`에 각각 대응한다.
@@ -766,7 +765,7 @@ weight가 0인 동안 `profile` request는 `errno 0`으로, one-way send는 `One
 | `fanout-call` | `Client/main.ts` |
 | `spot-contracts` | `Shared/contracts.ts` |
 | `spot-class` · `spot-handlers` | `Server/Spots/game-room.ts` |
-| `location-store` · `relocation-store` | `Server/main.ts` |
+| `location-store` | `Server/main.ts` |
 | `object-server` · `spot-register` | `Server/main.ts` |
 | `location-store-client` · `spot-client-register` | `Client/main.ts` |
 | `spot-create-call` · `spot-message-call` | `Client/main.ts` |
@@ -829,7 +828,7 @@ weight가 0인 동안 `profile` request는 `errno 0`으로, one-way send는 `One
 |---|---|---|
 | Fanout 구독자가 publisher를 찾는 방법 | Location Store가 준다. 수동 `Connect`를 함께 쓰면 거부된다 | `enableSubscriber('tcp://127.0.0.1:7712')`로 endpoint를 직접 준다. Store 없이 도는 것은 이 덕분이다. 인자 없는 `enableSubscriber()`가 Store를 쓰는 쪽이고, 둘을 한 channel에 섞으면 startup이 막힌다 |
 | `PeerConnections.Connect(RoutingId, endpoint)` | 이것이 없으면 node 직접 호출이 대상을 모른다며 거부된다 | **거부되지 않는다.** 이 tutorial의 compiled 출력에서 routing id를 뺀 `connect('tcp://127.0.0.1:7701')`로 바꿔 실행해 확인했다. channel 호출도 node 직접 호출도 그대로 200을 받았다. Node에서 routing id를 주는 것은 "그 endpoint에 이 node가 있다"를 기록하는 쪽에 가깝다 |
-| Location Store / Relocation Store 등록 | Server·Client 양쪽에 있다(Spot·Actor 때문) | 같다. Spot 단계가 들어오면서 Server에 둘 다, Client에 Location Store를 등록한다 |
+| Location Store 등록 | Server·Client 양쪽에 있다(Spot·Actor 때문) | 같다. Spot 단계가 들어오면서 Server와 Client에 Location Store를 등록한다 |
 | `Objects().Server()` / `Objects().Client()` | Server·Client 양쪽에 있다 | 같다. 부르지 않는 것이 "role 없음"이므로, Spot 이전 단계에서는 이 호출이 없었다 |
 | Fanout publisher의 identity | 적지 않아도 된다 | **Location Store를 등록하면 적어야 한다.** Store가 publisher마다 행을 하나 두므로 `setRoutingIdPrefix(...)`나 `routingId(...)` 중 하나가 필요하다. 없으면 startup이 `channel 'broadcast' publisher must select a fixed routing id or an automatic routing id prefix.`로 막힌다. Store가 없던 단계에서는 이 줄도 없었다 |
 | Server의 HTTP | 5081에 `weight-runtime` 한 자리를 연다 | 5481에 같은 한 자리를 연다. 포트만 다르다. Client가 5480을 쓰기 때문이다 |

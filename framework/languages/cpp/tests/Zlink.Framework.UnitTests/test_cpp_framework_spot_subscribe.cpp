@@ -5,6 +5,7 @@
 #include "../support/owner_lease_options.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -18,8 +19,10 @@
 #include <algorithm>
 #include <atomic>
 #include <concepts>
+#include <condition_variable>
 #include <future>
 #include <latch>
+#include <mutex>
 #include <semaphore>
 #include <thread>
 #include <utility>
@@ -758,5 +761,590 @@ TEST (SpotSubscriptionMembership, NativeRegistrationRejectsUnjoinedChannel)
     EXPECT_EQ (descriptors_before, context.handlers ().descriptors ().size ());
     native->close ();
     EXPECT_EQ (fw::framework_error_kind_t::invalid_operation, rejected);
+}
+
+struct sub_turn_signal_t
+{
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool set = false;
+
+    void signal ()
+    {
+        {
+            std::lock_guard lock (mutex);
+            set = true;
+        }
+        cv.notify_all ();
+    }
+
+    bool is_set ()
+    {
+        std::lock_guard lock (mutex);
+        return set;
+    }
+
+    void reset ()
+    {
+        std::lock_guard lock (mutex);
+        set = false;
+    }
+
+    bool wait_for (std::chrono::milliseconds limit = std::chrono::seconds (5))
+    {
+        std::unique_lock lock (mutex);
+        return cv.wait_for (lock, limit, [this] { return set; });
+    }
+};
+
+struct sub_turn_probe_state_t
+{
+    std::weak_ptr<detail::spot_context_state_t> context_state;
+    std::mutex events_mutex;
+    std::vector<std::string> events;
+
+    std::atomic<int> active_turns{0};
+    std::atomic<int> max_concurrent_turns{0};
+    std::atomic<bool> sub_owns_turn{false};
+    std::atomic<bool> packet_owns_turn{false};
+    std::atomic<bool> sub_finished{false};
+    std::atomic<bool> packet_finished{false};
+    std::atomic<bool> packet_saw_sub_finished{false};
+    std::atomic<bool> timer_saw_sub_finished{false};
+    std::atomic<bool> sub_saw_packet_finished{false};
+    std::atomic<bool> hold_sub{false};
+    std::atomic<bool> hold_packet{false};
+    std::atomic<bool> sub_release_timed_out{false};
+    std::atomic<bool> packet_release_timed_out{false};
+    std::atomic<bool> call_defer_in_sub{false};
+    std::atomic<bool> defer_threw{false};
+    std::atomic<fw::framework_error_kind_t> defer_error{
+      fw::framework_error_kind_t::internal_failure};
+    std::atomic<int> ready_callback_count{0};
+
+    sub_turn_signal_t sub_entered;
+    sub_turn_signal_t sub_release;
+    sub_turn_signal_t sub_done;
+    sub_turn_signal_t packet_entered;
+    sub_turn_signal_t packet_release;
+    sub_turn_signal_t packet_done;
+    sub_turn_signal_t timer_entered;
+    sub_turn_signal_t timer_done;
+    sub_turn_signal_t ready_completed;
+
+    void release_all ()
+    {
+        sub_release.signal ();
+        packet_release.signal ();
+    }
+
+    void record_event (std::string value)
+    {
+        std::lock_guard lock (events_mutex);
+        events.push_back (std::move (value));
+    }
+
+    std::vector<std::string> snapshot_events ()
+    {
+        std::lock_guard lock (events_mutex);
+        return events;
+    }
+
+    void enter_turn ()
+    {
+        const int now = active_turns.fetch_add (1, std::memory_order_acq_rel) + 1;
+        int prev = max_concurrent_turns.load (std::memory_order_acquire);
+        while (
+          now > prev
+          && !max_concurrent_turns.compare_exchange_weak (prev, now, std::memory_order_acq_rel)) {
+        }
+    }
+
+    void leave_turn () { active_turns.fetch_sub (1, std::memory_order_acq_rel); }
+};
+
+struct sub_turn_fixture_guard_t
+{
+    std::shared_ptr<sub_turn_probe_state_t> probe;
+    std::shared_ptr<detail::spot_node_builder_state_t> node;
+    std::shared_ptr<detail::spot_context_state_t> case_state;
+    std::shared_ptr<fw::runtime::offload_executor_t> exec;
+    std::string registered_spot_id;
+
+    ~sub_turn_fixture_guard_t ()
+    {
+        if (probe)
+            probe->release_all ();
+        if (case_state) {
+            case_state->cancel_timers ();
+            case_state->end_relocation_ready ();
+            if (case_state->serial_queue)
+                case_state->serial_queue->drain ();
+        }
+        if (node && !registered_spot_id.empty ()) {
+            try {
+                node->lane.run ([this] { node->spot_contexts_by_id.erase (registered_spot_id); })
+                  .get ();
+            }
+            catch (...) {
+            }
+        }
+        if (case_state) {
+            case_state->lifecycle.on_relocation_ready_completed = {};
+            case_state->spot_instance.reset ();
+        }
+        if (exec)
+            exec->drain ();
+    }
+};
+
+struct sub_turn_scope_t
+{
+    sub_turn_probe_state_t &probe;
+    std::atomic<bool> &finished;
+    sub_turn_signal_t &done;
+
+    sub_turn_scope_t (sub_turn_probe_state_t &p, std::atomic<bool> &f, sub_turn_signal_t &d) :
+        probe (p), finished (f), done (d)
+    {
+        probe.enter_turn ();
+    }
+
+    ~sub_turn_scope_t ()
+    {
+        probe.leave_turn ();
+        finished.store (true, std::memory_order_release);
+        done.signal ();
+    }
+};
+
+struct turn_probe_spot_t
+{
+    std::shared_ptr<sub_turn_probe_state_t> probe;
+    std::atomic<bool> ignored_finished{false};
+
+    void on_sub (const event_t &)
+    {
+        sub_turn_scope_t scope (*probe, probe->sub_finished, probe->sub_done);
+        const auto state = probe->context_state.lock ();
+        probe->sub_owns_turn.store (state && state->owns_current_serial_turn (),
+                                    std::memory_order_release);
+        probe->sub_saw_packet_finished.store (
+          probe->packet_finished.load (std::memory_order_acquire), std::memory_order_release);
+        probe->record_event ("sub:entered");
+        if (probe->call_defer_in_sub.load (std::memory_order_acquire) && state) {
+            try {
+                auto ctx = detail::spot_context_access_t::create (state);
+                ctx.relocation_ready ().defer ();
+            }
+            catch (const fw::framework_exception_t &error) {
+                probe->defer_threw.store (true, std::memory_order_release);
+                probe->defer_error.store (error.kind (), std::memory_order_release);
+            }
+        }
+        probe->sub_entered.signal ();
+        if (probe->hold_sub.load (std::memory_order_acquire) && !probe->sub_release.wait_for ())
+            probe->sub_release_timed_out.store (true, std::memory_order_release);
+    }
+
+    void on_packet (const event_t &)
+    {
+        sub_turn_scope_t scope (*probe, probe->packet_finished, probe->packet_done);
+        const auto state = probe->context_state.lock ();
+        probe->packet_owns_turn.store (state && state->owns_current_serial_turn (),
+                                       std::memory_order_release);
+        probe->packet_saw_sub_finished.store (probe->sub_finished.load (std::memory_order_acquire),
+                                              std::memory_order_release);
+        probe->packet_entered.signal ();
+        if (probe->hold_packet.load (std::memory_order_acquire)
+            && !probe->packet_release.wait_for ())
+            probe->packet_release_timed_out.store (true, std::memory_order_release);
+    }
+
+    void on_timer ()
+    {
+        sub_turn_scope_t scope (*probe, ignored_finished, probe->timer_done);
+        if (!probe->timer_entered.is_set ()) {
+            probe->timer_saw_sub_finished.store (
+              probe->sub_finished.load (std::memory_order_acquire), std::memory_order_release);
+            probe->timer_entered.signal ();
+        }
+    }
+};
+
+struct turn_probe_timer_t
+{
+    fw::task_t<void> handle (turn_probe_spot_t &spot, const fw::timer_tick_t &)
+    {
+        spot.on_timer ();
+        co_return;
+    }
+};
+
+fw::task_t<void> signal_barrier_reached (std::shared_ptr<sub_turn_signal_t> reached)
+{
+    reached->signal ();
+    co_return;
+}
+
+std::vector<zlink::message_t> make_sub_event_parts (const std::string &target_channel,
+                                                    const std::string &topic)
+{
+    messaging::envelope_header_t header;
+    header.kind = messaging::message_kind_t::publish;
+    header.channel_name = target_channel;
+    header.topic = topic;
+    header.message_name = event_t::packet_name;
+    header.content_type = messaging::envelope_codec_t::default_content_type;
+    return messaging::envelope_codec_t{}
+      .encode_raw_body_parts (header, zlink::message_t::from (std::string ("{\"value\":1}")))
+      .take_items ();
+}
+
+struct dispatch_packet_result_t
+{
+    bool dispatched = false;
+    bool terminal_deferred = false;
+    std::shared_ptr<sub_turn_signal_t> done = std::make_shared<sub_turn_signal_t> ();
+};
+
+dispatch_packet_result_t
+dispatch_spot_packet (const std::shared_ptr<detail::spot_node_builder_state_t> &target_node,
+                      const std::shared_ptr<detail::spot_context_state_t> &target_state,
+                      const std::string &payload_json,
+                      fw::service_provider_t &target_provider,
+                      fw::serializer_registry_t &target_serializers)
+{
+    dispatch_packet_result_t out;
+    messaging::envelope_header_t header;
+    header.kind = messaging::message_kind_t::command;
+    header.channel_name = channel;
+    header.message_name = event_t::packet_name;
+    header.content_type = messaging::envelope_codec_t::default_content_type;
+    auto parts = messaging::envelope_codec_t{}
+                   .encode_raw_body_parts (header, zlink::message_t::from (payload_json))
+                   .take_items ();
+    fw::runtime::host::ready_record_t owner{.owner_kind = fw::runtime::host::owner_kind_t::spot,
+                                            .domain =
+                                              fw::runtime::host::ready_domain_t::application,
+                                            .spot_id = std::string (target_state->spot_id)};
+    fw::runtime::host::receive_record_t record{.kind = fw::runtime::host::record_kind_t::spot_send,
+                                               .domain =
+                                                 fw::runtime::host::ready_domain_t::application};
+    auto decoded =
+      fw::runtime::decode_mesh_record_header (record, parts, false, target_node->dispatch);
+    if (!decoded || !decoded.value ())
+        return out;
+    out.dispatched =
+      detail::spot_node_runtime_t (target_node)
+        .dispatch_mesh_record (
+          owner, record, parts, decoded.value (), target_provider, target_serializers,
+          [done = out.done] { done->signal (); }, &out.terminal_deferred);
+    return out;
+}
+
+bool wait_for_pending_application_work (const std::shared_ptr<detail::spot_context_state_t> &state,
+                                        std::size_t baseline,
+                                        const std::function<bool ()> &also_done)
+{
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    while (std::chrono::steady_clock::now () < deadline) {
+        if (also_done ()
+            || state->serial_queue->pending_count (fw::runtime::serial_work_lane_t::application)
+                 > baseline)
+            return true;
+        std::this_thread::yield ();
+    }
+    return false;
+}
+
+TEST_F (SpotSubscribe, SubscriptionTurnIsMutuallyExclusiveWithSpotHandlerAndTimer)
+{
+    constexpr auto topic = "turn-mx";
+    auto probe = std::make_shared<sub_turn_probe_state_t> ();
+    auto exec = std::make_shared<fw::runtime::offload_executor_t> (2, "sub-turn-mx");
+    auto case_state = std::make_shared<detail::spot_context_state_t> ();
+    fw::service_collection_t turn_services;
+    turn_services.add_singleton<detail::actor_gateway_runtime_t> ();
+    auto turn_provider = turn_services.build_provider ();
+    sub_turn_fixture_guard_t guard{probe, node, case_state, exec, {}};
+    case_state->node = node;
+    case_state->spot_id = fw::spot_id_t ("sub-turn-mx");
+    case_state->channel_runtime = std::make_shared<detail::channel_runtime_state_t> ();
+    case_state->channel_runtime->serializers = &serializers;
+    case_state->serial_executor = exec;
+    case_state->serial_queue = std::make_shared<fw::runtime::serial_execution_queue_t> (
+      *exec, fw::runtime::serial_execution_queue_options_t{},
+      fw::runtime::serial_execution_queue_t::error_handler_t{},
+      fw::runtime::serial_lane_policy_t::spot_wide ());
+    auto spot = std::make_shared<turn_probe_spot_t> ();
+    spot->probe = probe;
+    case_state->spot_instance = spot;
+    probe->context_state = case_state;
+    auto case_context = detail::spot_context_access_t::create (case_state);
+    case_context.handlers ().add_subscribe<&turn_probe_spot_t::on_sub> (channel, topic);
+    case_context.handlers ().add_handler<&turn_probe_spot_t::on_packet> ();
+    detail::spot_node_runtime_t (node).set_route_client (fw::route_client_t{});
+    const auto spot_key = std::string (case_state->spot_id);
+    node->lane
+      .run ([&] {
+          node->spot_contexts_by_id.emplace (spot_key,
+                                             detail::spot_context_access_t::create (case_state));
+      })
+      .get ();
+    guard.registered_spot_id = spot_key;
+
+    // Direction A: active subscription blocks regular Spot handler and Spot timer.
+    probe->hold_sub.store (true, std::memory_order_release);
+    const auto parts = make_sub_event_parts (channel, topic);
+    auto sub_a = detail::spot_node_runtime_t (node).dispatch_subscription (
+      case_context, topic, parts, turn_provider, serializers);
+    ASSERT_TRUE (sub_a && sub_a.value ());
+    ASSERT_TRUE (probe->sub_entered.wait_for ());
+    EXPECT_TRUE (probe->sub_owns_turn.load (std::memory_order_acquire));
+
+    const auto pending_before_packet =
+      case_state->serial_queue->pending_count (fw::runtime::serial_work_lane_t::application);
+    auto packet_a =
+      dispatch_spot_packet (node, case_state, "{\"value\":2}", turn_provider, serializers);
+    ASSERT_TRUE (packet_a.dispatched);
+    ASSERT_TRUE (packet_a.terminal_deferred);
+    ASSERT_TRUE (wait_for_pending_application_work (
+      case_state, pending_before_packet, [&] { return probe->packet_entered.is_set (); }));
+    EXPECT_FALSE (probe->packet_entered.is_set ())
+      << "Spot handler overlapped with active subscription turn";
+    const auto pending_after_packet =
+      case_state->serial_queue->pending_count (fw::runtime::serial_work_lane_t::application);
+    ASSERT_GT (pending_after_packet, pending_before_packet);
+
+    auto timer =
+      case_context.add_timer<turn_probe_timer_t> ("sub-mx-timer", std::chrono::milliseconds (5));
+    ASSERT_TRUE (wait_for_pending_application_work (
+      case_state, pending_after_packet, [&] { return probe->timer_entered.is_set (); }));
+    EXPECT_FALSE (probe->packet_entered.is_set ())
+      << "Spot handler overlapped with active subscription turn";
+    EXPECT_FALSE (probe->timer_entered.is_set ())
+      << "Spot timer overlapped with active subscription turn";
+    EXPECT_FALSE (probe->sub_done.is_set ())
+      << "Subscription turn finished before explicit release";
+
+    probe->sub_release.signal ();
+    ASSERT_TRUE (probe->sub_done.wait_for ());
+    ASSERT_TRUE (probe->packet_entered.wait_for ());
+    ASSERT_TRUE (probe->packet_done.wait_for ());
+    ASSERT_TRUE (packet_a.done->wait_for ());
+    ASSERT_TRUE (probe->timer_entered.wait_for ());
+    ASSERT_TRUE (probe->timer_done.wait_for ());
+    const auto canceled = timer.cancel ().result_for (std::chrono::seconds (5));
+    EXPECT_TRUE (canceled && *canceled);
+    const auto sub_a_result = sub_a.value ()->result_for (std::chrono::seconds (5));
+    ASSERT_TRUE (sub_a_result && *sub_a_result);
+    EXPECT_FALSE (probe->sub_release_timed_out.load (std::memory_order_acquire));
+    EXPECT_TRUE (probe->packet_owns_turn.load (std::memory_order_acquire));
+    EXPECT_TRUE (probe->packet_saw_sub_finished.load (std::memory_order_acquire));
+    EXPECT_TRUE (probe->timer_saw_sub_finished.load (std::memory_order_acquire));
+    EXPECT_EQ (1, probe->max_concurrent_turns.load (std::memory_order_acquire));
+
+    // Direction B: active regular Spot handler blocks subscription turn.
+    probe->hold_sub.store (false, std::memory_order_release);
+    probe->hold_packet.store (true, std::memory_order_release);
+    probe->sub_finished.store (false, std::memory_order_release);
+    probe->packet_finished.store (false, std::memory_order_release);
+    probe->sub_release_timed_out.store (false, std::memory_order_release);
+    probe->packet_release_timed_out.store (false, std::memory_order_release);
+    probe->sub_entered.reset ();
+    probe->sub_done.reset ();
+    probe->packet_entered.reset ();
+    probe->packet_done.reset ();
+    probe->packet_release.reset ();
+
+    auto packet_b =
+      dispatch_spot_packet (node, case_state, "{\"value\":3}", turn_provider, serializers);
+    ASSERT_TRUE (packet_b.dispatched);
+    ASSERT_TRUE (packet_b.terminal_deferred);
+    ASSERT_TRUE (probe->packet_entered.wait_for ());
+    EXPECT_TRUE (probe->packet_owns_turn.load (std::memory_order_acquire));
+
+    const auto pending_before_sub =
+      case_state->serial_queue->pending_count (fw::runtime::serial_work_lane_t::application);
+    auto sub_b = detail::spot_node_runtime_t (node).dispatch_subscription (
+      case_context, topic, parts, provider, serializers);
+    ASSERT_TRUE (sub_b && sub_b.value ());
+    ASSERT_TRUE (wait_for_pending_application_work (case_state, pending_before_sub,
+                                                    [&] { return probe->sub_entered.is_set (); }));
+    EXPECT_FALSE (probe->sub_entered.is_set ())
+      << "Subscription handler overlapped with active Spot handler turn";
+    EXPECT_FALSE (probe->packet_done.is_set ())
+      << "Spot handler turn finished before explicit release";
+
+    probe->packet_release.signal ();
+    ASSERT_TRUE (probe->packet_done.wait_for ());
+    ASSERT_TRUE (packet_b.done->wait_for ());
+    ASSERT_TRUE (probe->sub_entered.wait_for ());
+    ASSERT_TRUE (probe->sub_done.wait_for ());
+    const auto sub_b_result = sub_b.value ()->result_for (std::chrono::seconds (5));
+    ASSERT_TRUE (sub_b_result && *sub_b_result);
+    EXPECT_FALSE (probe->packet_release_timed_out.load (std::memory_order_acquire));
+    EXPECT_TRUE (probe->sub_saw_packet_finished.load (std::memory_order_acquire));
+    EXPECT_EQ (1, probe->max_concurrent_turns.load (std::memory_order_acquire));
+}
+
+TEST_F (SpotSubscribe,
+        ApplicationSignaledSpotWideSubscriptionDeferHoldsReadinessAndRunsCompletionBeforeNext)
+{
+    constexpr auto topic = "sub-defer";
+    auto probe = std::make_shared<sub_turn_probe_state_t> ();
+    auto exec = std::make_shared<fw::runtime::offload_executor_t> (2, "sub-turn-defer");
+    auto case_state = std::make_shared<detail::spot_context_state_t> ();
+    sub_turn_fixture_guard_t guard{probe, node, case_state, exec, {}};
+    case_state->node = node;
+    case_state->spot_id = fw::spot_id_t ("sub-turn-defer");
+    case_state->execution_mode = fw::user_spot_execution_mode_t::spot_wide;
+    case_state->relocation_coordination_mode =
+      fw::spot_relocation_coordination_mode_t::application_signaled;
+    case_state->relocation_boundary_active = true;
+    case_state->serial_executor = exec;
+    case_state->serial_queue = std::make_shared<fw::runtime::serial_execution_queue_t> (
+      *exec, fw::runtime::serial_execution_queue_options_t{},
+      fw::runtime::serial_execution_queue_t::error_handler_t{},
+      fw::runtime::serial_lane_policy_t::spot_wide ());
+    case_state->lifecycle.on_relocation_ready_completed =
+      [probe] (void *, const fw::spot_relocation_ready_completion_t &completion) {
+          probe->ready_callback_count.fetch_add (1, std::memory_order_release);
+          probe->record_event (completion.outcome == fw::spot_relocation_ready_outcome_t::continued
+                                 ? "ready:continued"
+                                 : "ready:relocated");
+          probe->ready_completed.signal ();
+      };
+    auto spot = std::make_shared<turn_probe_spot_t> ();
+    spot->probe = probe;
+    case_state->spot_instance = spot;
+    probe->context_state = case_state;
+    probe->hold_sub.store (true, std::memory_order_release);
+    probe->call_defer_in_sub.store (true, std::memory_order_release);
+    auto case_context = detail::spot_context_access_t::create (case_state);
+    case_context.handlers ().add_subscribe<&turn_probe_spot_t::on_sub> (channel, topic);
+
+    const auto parts = make_sub_event_parts (channel, topic);
+    auto submitted = detail::spot_node_runtime_t (node).dispatch_subscription (
+      case_context, topic, parts, provider, serializers);
+    ASSERT_TRUE (submitted && submitted.value ());
+    ASSERT_TRUE (probe->sub_entered.wait_for ());
+    EXPECT_TRUE (probe->sub_owns_turn.load (std::memory_order_acquire));
+    EXPECT_FALSE (probe->defer_threw.load (std::memory_order_acquire));
+    EXPECT_FALSE (probe->ready_completed.is_set ());
+
+    std::shared_ptr<detail::deferred_barrier_t> barrier;
+    detail::relocation_ready_phase_t phase = detail::relocation_ready_phase_t::unregistered;
+    std::tie (phase, barrier) = node->lane
+                                  .run ([&] {
+                                      return std::make_pair (case_state->relocation_ready.phase,
+                                                             case_state->relocation_ready.barrier);
+                                  })
+                                  .get ();
+    ASSERT_EQ (detail::relocation_ready_phase_t::source_registered, phase);
+    ASSERT_TRUE (barrier);
+
+    auto next_ran = std::make_shared<sub_turn_signal_t> ();
+    ASSERT_TRUE (case_state->try_post_serial ("next-after-defer", [probe, next_ran] {
+        probe->record_event ("next");
+        next_ran->signal ();
+    }));
+    EXPECT_FALSE (probe->sub_done.is_set ())
+      << "Subscription turn finished before explicit release";
+
+    probe->sub_release.signal ();
+    ASSERT_TRUE (probe->sub_done.wait_for ());
+    const auto submitted_result = submitted.value ()->result_for (std::chrono::seconds (5));
+    ASSERT_TRUE (submitted_result && *submitted_result);
+    EXPECT_FALSE (probe->sub_release_timed_out.load (std::memory_order_acquire));
+
+    auto barrier_reached = std::make_shared<sub_turn_signal_t> ();
+    auto barrier_task =
+      barrier->run ([barrier_reached] { return signal_barrier_reached (barrier_reached); });
+    ASSERT_TRUE (barrier_reached->wait_for ());
+    const auto barrier_result = barrier_task.result_for (std::chrono::seconds (5));
+    ASSERT_TRUE (barrier_result && *barrier_result);
+    EXPECT_FALSE (probe->ready_completed.is_set ())
+      << "relocation readiness must stay deferred until completed";
+    EXPECT_FALSE (next_ran->is_set ())
+      << "subsequent Spot work must wait behind deferred relocation readiness";
+
+    case_state->complete_relocation_ready (fw::spot_relocation_ready_outcome_t::continued);
+    ASSERT_TRUE (probe->ready_completed.wait_for ());
+    ASSERT_TRUE (next_ran->wait_for ());
+    case_state->serial_queue->drain ();
+    EXPECT_EQ (1, probe->ready_callback_count.load (std::memory_order_acquire));
+    EXPECT_EQ ((std::vector<std::string>{"sub:entered", "ready:continued", "next"}),
+               probe->snapshot_events ());
+}
+
+TEST_F (SpotSubscribe, SubscriptionDeferRejectedForPerActorEntryAndInstanceSpots)
+{
+    struct reject_case_t
+    {
+        const char *name;
+        fw::user_spot_execution_mode_t execution_mode;
+        fw::spot_relocation_coordination_mode_t coordination_mode;
+        detail::spot_lifecycle_domain_t domain;
+    };
+    const std::vector<reject_case_t> cases{
+      {"spot_wide_framework_managed", fw::user_spot_execution_mode_t::spot_wide,
+       fw::spot_relocation_coordination_mode_t::framework_managed,
+       detail::spot_lifecycle_domain_t::user ()},
+      {"per_actor_application_signaled", fw::user_spot_execution_mode_t::per_actor,
+       fw::spot_relocation_coordination_mode_t::application_signaled,
+       detail::spot_lifecycle_domain_t::user ()},
+      {"entry_spot", fw::user_spot_execution_mode_t::spot_wide,
+       fw::spot_relocation_coordination_mode_t::application_signaled,
+       detail::spot_lifecycle_domain_t::entry ()},
+      {"instance_spot", fw::user_spot_execution_mode_t::spot_wide,
+       fw::spot_relocation_coordination_mode_t::application_signaled,
+       detail::spot_lifecycle_domain_t::instance ()}};
+
+    for (const auto &entry : cases) {
+        SCOPED_TRACE (entry.name);
+        const auto topic = std::string ("defer-reject:") + entry.name;
+        auto probe = std::make_shared<sub_turn_probe_state_t> ();
+        auto exec = std::make_shared<fw::runtime::offload_executor_t> (2, "sub-defer-reject");
+        auto case_state = std::make_shared<detail::spot_context_state_t> ();
+        sub_turn_fixture_guard_t guard{probe, node, case_state, exec, {}};
+        case_state->node = node;
+        case_state->spot_id = fw::spot_id_t (std::string ("sub-reject-") + entry.name);
+        case_state->execution_mode = entry.execution_mode;
+        case_state->relocation_coordination_mode = entry.coordination_mode;
+        case_state->lifecycle_domain = entry.domain;
+        case_state->serial_executor = exec;
+        case_state->serial_queue = std::make_shared<fw::runtime::serial_execution_queue_t> (
+          *exec, fw::runtime::serial_execution_queue_options_t{},
+          fw::runtime::serial_execution_queue_t::error_handler_t{},
+          entry.execution_mode == fw::user_spot_execution_mode_t::per_actor
+            ? fw::runtime::serial_lane_policy_t::per_actor_spot ()
+            : fw::runtime::serial_lane_policy_t::spot_wide ());
+        case_state->lifecycle.on_relocation_ready_completed =
+          [probe] (void *, const fw::spot_relocation_ready_completion_t &) {
+              probe->ready_callback_count.fetch_add (1, std::memory_order_release);
+          };
+        auto spot = std::make_shared<turn_probe_spot_t> ();
+        spot->probe = probe;
+        case_state->spot_instance = spot;
+        probe->context_state = case_state;
+        probe->call_defer_in_sub.store (true, std::memory_order_release);
+        auto case_context = detail::spot_context_access_t::create (case_state);
+        case_context.handlers ().add_subscribe<&turn_probe_spot_t::on_sub> (channel, topic);
+
+        const auto parts = make_sub_event_parts (channel, topic);
+        auto submitted = detail::spot_node_runtime_t (node).dispatch_subscription (
+          case_context, topic, parts, provider, serializers);
+        ASSERT_TRUE (submitted && submitted.value ());
+        ASSERT_TRUE (probe->sub_done.wait_for ());
+        const auto submitted_result = submitted.value ()->result_for (std::chrono::seconds (5));
+        ASSERT_TRUE (submitted_result && *submitted_result);
+        EXPECT_TRUE (probe->sub_owns_turn.load (std::memory_order_acquire));
+        EXPECT_TRUE (probe->defer_threw.load (std::memory_order_acquire));
+        EXPECT_EQ (fw::framework_error_kind_t::invalid_operation,
+                   probe->defer_error.load (std::memory_order_acquire));
+        EXPECT_EQ (0, probe->ready_callback_count.load (std::memory_order_acquire));
+    }
 }
 } // namespace

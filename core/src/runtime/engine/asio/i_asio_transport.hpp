@@ -100,6 +100,10 @@ class i_asio_transport
     //  speculative hot-path drains from completion handlers.
     virtual bool supports_speculative_read () const { return false; }
 
+    //  Returns true when the last synchronous read_some() ended with a clean
+    //  peer EOF (distinct from empty message frames and transport errors).
+    virtual bool last_read_eof () const { return false; }
+
     // Message-oriented transports remain byte carriers for protocol codecs,
     // but expose their framing capability so binary-only protocols can reject
     // a text opcode before decoding any payload bytes.

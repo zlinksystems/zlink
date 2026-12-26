@@ -4,10 +4,7 @@ import '../../.zlink-framework-json-schemas.cjs';
 import { NestFactory } from '@nestjs/core';
 import { Global, Module, type Type } from '@nestjs/common';
 import { createInterface } from 'node:readline';
-import {
-  ZLinkRedisLocationStore,
-  ZLinkRedisRelocationStore
-} from '@zlink-systems/framework-locations-redis';
+import { ZLinkRedisLocationStore } from '@zlink-systems/framework-locations-redis';
 import {
   zlinkFramework,
   zlinkModule,
@@ -46,10 +43,6 @@ export async function runHost(
     url: `redis://${config.redisEndpoint}`,
     keyPrefix: `${config.keyPrefix}location`
   });
-  const relocation = new ZLinkRedisRelocationStore({
-    url: `redis://${config.redisEndpoint}`,
-    keyPrefix: `${config.keyPrefix}relocation`
-  });
   @Global()
   @Module({
     providers: [{ provide: NODE_CONFIG, useValue: config }],
@@ -59,7 +52,6 @@ export async function runHost(
   class Host {}
   const builder = zlinkFramework();
   builder.addLocationStore(location);
-  builder.addRelocationStore(relocation);
   builder.configureLocations().messageFollowDurationMs(Limits.messageFollowMs);
   builder.configureDispatch().messageFlow('normal');
   const mesh = builder
@@ -177,7 +169,6 @@ export async function runHost(
       },
       (): Promise<void> => app.close(),
       (): Promise<void> => location.dispose(),
-      (): Promise<void> => relocation.dispose(),
       (): Promise<void> => diagnostics.shutdown()
     ];
     for (const release of cleanup) {

@@ -657,6 +657,7 @@ Server descriptor 조회와 owner lease 상태, monitoring이 제공하는 conne
   설정과 runtime 변경에서 거부한다.
 - 여러 Server에 나뉘는 비율이 weight를 따르며, Framework에는 ClientServer용 선택 코드가 없다.
 - 선택된 local Server의 handler도 실제 transport를 거쳐 실행한다.
+- 크기를 설정하지 않은 Server와 Client 사이에서 payload가 17 MiB인 send, request와 reply가 내용 그대로 도착한다.
 
 **재시작과 장애**
 

@@ -251,10 +251,7 @@ class provider_location_repository_t::store_format_t
             co_return std::nullopt;
         validate_marker (found->value.bytes);
         const auto floor = co_await read (generation_floor_key);
-        const auto *stored = std::get_if<store_found_t> (&floor);
-        if (!stored)
-            invalid_format ("The converted Location Store has no generation floor");
-        co_return migration_generation (stored->value.bytes);
+        co_return migration_generation (floor);
     }
 
     enum class legacy_state_t

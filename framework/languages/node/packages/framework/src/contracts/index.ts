@@ -64,7 +64,6 @@ export type {
 export * from './Locations/Diagnostics';
 export * from './Locations/RuntimeQuery';
 export * from './Locations/Readiness';
-export * from './Locations/RelocationStore';
 export * from './RouteMesh';
 export * from './Spots';
 export * from './Streams';

@@ -51,6 +51,7 @@ zlink::pipe_t *pipe_command_destination (const zlink::command_t &cmd_)
         case zlink::command_t::flow_state:
         case zlink::command_t::peer_weight:
         case zlink::command_t::hiccup:
+        case zlink::command_t::pipe_drain:
         case zlink::command_t::pipe_term:
         case zlink::command_t::pipe_term_ack:
         case zlink::command_t::pipe_hwm:
@@ -162,6 +163,10 @@ void zlink::object_t::process_command (const command_t &cmd_)
         case command_t::hiccup:
             process_hiccup (cmd_.args.hiccup.pipe,
                             cmd_.args.hiccup.generation);
+            break;
+
+        case command_t::pipe_drain:
+            process_pipe_drain ();
             break;
 
         case command_t::pipe_term:
@@ -465,6 +470,13 @@ void zlink::object_t::send_hiccup (pipe_t *destination_, void *pipe_,
     send_pipe_command (destination_, cmd, false);
 }
 
+void zlink::object_t::send_pipe_drain (pipe_t *destination_)
+{
+    command_t cmd;
+    cmd.type = command_t::pipe_drain;
+    send_pipe_command (destination_, cmd, false);
+}
+
 void zlink::object_t::send_pipe_term (pipe_t *destination_)
 {
     command_t cmd;
@@ -639,6 +651,11 @@ void zlink::object_t::process_peer_weight (uint32_t, uint64_t)
 }
 
 void zlink::object_t::process_hiccup (void *, uint64_t)
+{
+    zlink_assert (false);
+}
+
+void zlink::object_t::process_pipe_drain ()
 {
     zlink_assert (false);
 }

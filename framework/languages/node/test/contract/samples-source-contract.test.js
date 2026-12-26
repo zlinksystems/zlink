@@ -1072,14 +1072,10 @@ test('Bingo TypeScript sample uses channel peers and location store registration
     [apiModule, '.addRouteMesh(SampleNames.matchmakingMeshName'],
     [apiModule, '.listen(config.apiEndpoint)'],
     [playModule, '.addLocationStore(createBingoLocationStore(config))'],
-    [playModule, "createBingoRelocationStore(config)"],
-    [playModule, '.addRelocationStore(createBingoRelocationStore(config))'],
     [playModule, 'bingoLocationOptions(builder.configureLocations())'],
     [playModule, '.addRouteMesh(SampleNames.roomSpotNode'],
     [playModule, '.listen(config.playSpotEndpoint)'],
     [sessionModule, '.addLocationStore(createBingoLocationStore(endpoints))'],
-    [sessionModule, 'createBingoRelocationStore(endpoints)'],
-    [sessionModule, '.addRelocationStore(createBingoRelocationStore(endpoints))'],
     [sessionModule, 'bingoLocationOptions(builder.configureLocations())']
   ];
   const missing = required

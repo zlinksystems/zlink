@@ -1920,8 +1920,7 @@ int main ()
 
     zlink::framework::capability_builder_t capability;
     const auto capability_snapshot = capability.snapshot ();
-    if (!capability_snapshot.max_message_size
-        || capability_snapshot.max_message_size->bytes () != 16 * 1024 * 1024) {
+    if (capability_snapshot.max_message_size.has_value ()) {
         return 6;
     }
     zlink::framework::serializer_registry_t protobuf_serializers;

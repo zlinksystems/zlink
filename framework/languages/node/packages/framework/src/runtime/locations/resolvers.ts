@@ -580,7 +580,7 @@ export class ZLinkStoreLocationResolvers
         projectCanonicalActorRoute(current, actorId),
         leaseDeadlineMs,
         cache,
-        undefined,
+        leaseWindow.leaseExpiresAt,
         cacheEpoch
       );
       return route === undefined ? { kind: 'missing' } : { kind: 'ready', route };

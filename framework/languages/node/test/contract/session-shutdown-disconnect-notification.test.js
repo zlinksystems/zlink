@@ -14,6 +14,7 @@ const binding = require('@zlink-systems/zlink');
 const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
 const {
   ZLinkFrameworkInternalErrorKind,
+  createInternalFrameworkException,
   internalFrameworkErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const {
@@ -939,6 +940,315 @@ test('admitServiceRequest aborts pending pre-submit admission with RouteNotConne
     controller.abort();
     assert.equal(failedErrors.length, 0);
     assert.equal(failures.length, 0);
+  }
+});
+
+test('admitServiceRequest keeps pre-submit error kind deterministic when port and caller signals are both attached', () => {
+  function createPendingHandle() {
+    let pending = true;
+    const failures = [];
+    return {
+      handle: {
+        id: 1n,
+        deadlineMs: performance.now() + 30_000,
+        isPending: () => pending,
+        setFailureDispatcher() {},
+        clearFailureDispatcher() {},
+        fail(error) {
+          pending = false;
+          failures.push(error);
+          return true;
+        }
+      },
+      failures
+    };
+  }
+
+  function createTrackedSignal(controller) {
+    const wrapped = controller.signal;
+    const listeners = new Set();
+    const signal = {
+      get aborted() {
+        return wrapped.aborted;
+      },
+      get reason() {
+        return wrapped.reason;
+      },
+      addEventListener(type, listener, options) {
+        listeners.add(listener);
+        wrapped.addEventListener(type, listener, options);
+      },
+      removeEventListener(type, listener, options) {
+        listeners.delete(listener);
+        wrapped.removeEventListener(type, listener, options);
+      }
+    };
+    return { signal, activeListeners: () => listeners.size };
+  }
+
+  function createPort(observation, preSubmitAbortSignal) {
+    let routeListener;
+    let intentListener;
+    let activeRouteListeners = 0;
+    let activeIntentListeners = 0;
+    return {
+      port: {
+        preSubmitAbortSignal,
+        observePeerRoute: () => observation,
+        observePeerRouteChanged(listener) {
+          routeListener = listener;
+          activeRouteListeners += 1;
+          return () => {
+            if (routeListener !== listener) return;
+            routeListener = undefined;
+            activeRouteListeners -= 1;
+          };
+        },
+        observePeerConnectionIntentRemoved(listener) {
+          intentListener = listener;
+          activeIntentListeners += 1;
+          return () => {
+            if (intentListener !== listener) return;
+            intentListener = undefined;
+            activeIntentListeners -= 1;
+          };
+        }
+      },
+      notifyRouteChanged(target) {
+        routeListener?.(target);
+      },
+      activeListeners: () => activeRouteListeners + activeIntentListeners,
+      activeRouteListeners: () => activeRouteListeners,
+      activeIntentListeners: () => activeIntentListeners
+    };
+  }
+
+  const shutdownError = () =>
+    createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+      'Request peer route is not ready during host shutdown.'
+    );
+
+  // Case 1: explicit caller signal + port signal derived from the same source
+  // (derived aborts first during source abort) yields RouteNotConnected.
+  {
+    const source = new AbortController();
+    const derived = new AbortController();
+    source.signal.addEventListener('abort', () => derived.abort(shutdownError()), { once: true });
+    const portTracked = createTrackedSignal(derived);
+    const callerTracked = createTrackedSignal(source);
+    const { handle, failures } = createPendingHandle();
+    const trackedPort = createPort(
+      { ready: false, endpoint: 'tcp://127.0.0.1:9000' },
+      portTracked.signal
+    );
+    let started = 0;
+    const failedErrors = [];
+
+    admitServiceRequest(
+      trackedPort.port,
+      'peer-both-derived-first',
+      handle,
+      () => {
+        started += 1;
+      },
+      (error) => {
+        failedErrors.push(error);
+      },
+      'actorRequest',
+      1n,
+      callerTracked.signal
+    );
+    assert.equal(portTracked.activeListeners(), 1);
+    assert.equal(callerTracked.activeListeners(), 1);
+
+    source.abort(new Error('Shutdown requested.'));
+    assert.equal(started, 0);
+    assert.equal(failedErrors.length, 1);
+    assert.equal(
+      internalFrameworkErrorKind(failedErrors[0]),
+      ZLinkFrameworkInternalErrorKind.RouteNotConnected
+    );
+    assert.equal(failures.length, 0);
+    assert.equal(portTracked.activeListeners(), 0);
+    assert.equal(callerTracked.activeListeners(), 0);
+    assert.equal(trackedPort.activeListeners(), 0);
+  }
+
+  // Case 2: explicit caller signal stays live while port signal aborts first
+  // (draining publication before shutdown signal) still yields RouteNotConnected.
+  {
+    const portController = new AbortController();
+    const callerController = new AbortController();
+    const portTracked = createTrackedSignal(portController);
+    const callerTracked = createTrackedSignal(callerController);
+    const { handle, failures } = createPendingHandle();
+    const trackedPort = createPort(
+      { ready: false, endpoint: 'tcp://127.0.0.1:9000' },
+      portTracked.signal
+    );
+    let started = 0;
+    const failedErrors = [];
+
+    admitServiceRequest(
+      trackedPort.port,
+      'peer-both-port-first',
+      handle,
+      () => {
+        started += 1;
+      },
+      (error) => {
+        failedErrors.push(error);
+      },
+      'actorRequest',
+      1n,
+      callerTracked.signal
+    );
+
+    portController.abort(shutdownError());
+    callerController.abort(new Error('Shutdown requested.'));
+    assert.equal(started, 0);
+    assert.equal(failedErrors.length, 1);
+    assert.equal(
+      internalFrameworkErrorKind(failedErrors[0]),
+      ZLinkFrameworkInternalErrorKind.RouteNotConnected
+    );
+    assert.equal(failures.length, 0);
+    assert.equal(portTracked.activeListeners(), 0);
+    assert.equal(callerTracked.activeListeners(), 0);
+    assert.equal(trackedPort.activeListeners(), 0);
+  }
+
+  // Case 3: both signals already aborted at entry yields RouteNotConnected.
+  {
+    const portController = new AbortController();
+    const callerController = new AbortController();
+    portController.abort(shutdownError());
+    callerController.abort(new Error('Shutdown requested.'));
+    const { handle, failures } = createPendingHandle();
+    const trackedPort = createPort(
+      { ready: false, endpoint: 'tcp://127.0.0.1:9000' },
+      portController.signal
+    );
+    let started = 0;
+    const failedErrors = [];
+
+    admitServiceRequest(
+      trackedPort.port,
+      'peer-both-preaborted',
+      handle,
+      () => {
+        started += 1;
+      },
+      (error) => {
+        failedErrors.push(error);
+      },
+      'actorRequest',
+      1n,
+      callerController.signal
+    );
+    assert.equal(started, 0);
+    assert.equal(failedErrors.length, 1);
+    assert.equal(
+      internalFrameworkErrorKind(failedErrors[0]),
+      ZLinkFrameworkInternalErrorKind.RouteNotConnected
+    );
+    assert.equal(failures.length, 0);
+    assert.equal(trackedPort.activeListeners(), 0);
+  }
+
+  // Case 4: without an explicit caller signal (or when caller passes the same
+  // signal instance as the port), port RuntimeShutdown governs.
+  for (const passSameSignal of [false, true]) {
+    const portController = new AbortController();
+    const portTracked = createTrackedSignal(portController);
+    const { handle, failures } = createPendingHandle();
+    const trackedPort = createPort(
+      { ready: false, endpoint: 'tcp://127.0.0.1:9000' },
+      portTracked.signal
+    );
+    let started = 0;
+    const failedErrors = [];
+
+    admitServiceRequest(
+      trackedPort.port,
+      passSameSignal ? 'peer-same-signal' : 'peer-port-only',
+      handle,
+      () => {
+        started += 1;
+      },
+      (error) => {
+        failedErrors.push(error);
+      },
+      'actorRequest',
+      1n,
+      passSameSignal ? portTracked.signal : undefined
+    );
+    assert.equal(portTracked.activeListeners(), 1);
+
+    portController.abort(shutdownError());
+    assert.equal(started, 0);
+    assert.equal(failedErrors.length, 1);
+    assert.equal(
+      internalFrameworkErrorKind(failedErrors[0]),
+      ZLinkFrameworkInternalErrorKind.RuntimeShutdown
+    );
+    assert.equal(failures.length, 1);
+    assert.equal(
+      internalFrameworkErrorKind(failures[0]),
+      ZLinkFrameworkInternalErrorKind.RuntimeShutdown
+    );
+    assert.equal(portTracked.activeListeners(), 0);
+    assert.equal(trackedPort.activeListeners(), 0);
+  }
+
+  // Case 5: after observation.ready becomes true and start() runs, later aborts
+  // on both signals do not fail the submitted operation or leak listeners.
+  {
+    const portController = new AbortController();
+    const callerController = new AbortController();
+    const portTracked = createTrackedSignal(portController);
+    const callerTracked = createTrackedSignal(callerController);
+    const observation = { ready: false, endpoint: 'tcp://127.0.0.1:9000' };
+    const { handle, failures } = createPendingHandle();
+    const trackedPort = createPort(observation, portTracked.signal);
+    let started = 0;
+    let finish;
+    const failedErrors = [];
+
+    admitServiceRequest(
+      trackedPort.port,
+      'peer-both-submitted',
+      handle,
+      (_remaining, finished) => {
+        started += 1;
+        finish = finished;
+      },
+      (error) => {
+        failedErrors.push(error);
+      },
+      'actorRequest',
+      1n,
+      callerTracked.signal
+    );
+    assert.equal(portTracked.activeListeners(), 1);
+    assert.equal(callerTracked.activeListeners(), 1);
+
+    observation.ready = true;
+    trackedPort.notifyRouteChanged('peer-both-submitted');
+    assert.equal(started, 1);
+    assert.equal(portTracked.activeListeners(), 0);
+    assert.equal(callerTracked.activeListeners(), 0);
+    assert.equal(trackedPort.activeRouteListeners(), 0);
+    assert.equal(trackedPort.activeIntentListeners(), 1);
+
+    portController.abort(shutdownError());
+    callerController.abort(new Error('Shutdown requested.'));
+    assert.equal(failedErrors.length, 0);
+    assert.equal(failures.length, 0);
+
+    finish();
+    assert.equal(trackedPort.activeIntentListeners(), 0);
   }
 });
 

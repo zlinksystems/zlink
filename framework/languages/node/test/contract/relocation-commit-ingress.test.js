@@ -41,7 +41,6 @@ const {
 const {
   decodeRouteMeshIngress
 } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 const telemetry = require('./helpers/telemetry-log-capture');
 
@@ -97,7 +96,6 @@ async function startMove(
   const spotId = `room-${randomUUID()}`;
   const actorId = `player-${randomUUID()}`;
   const locationStore = new ZLinkInMemoryProviderLocationStore();
-  const relocationStore = new MemoryRelocationStore();
   const steps = [];
   const joined = deferred();
   const committing = deferred();
@@ -224,8 +222,7 @@ async function startMove(
   async function start(host) {
     const builder = nest
       .zlinkFramework()
-      .addLocationStore(locationStore)
-      .addRelocationStore(relocationStore);
+      .addLocationStore(locationStore);
     builder.configureDispatch().messageFlow('normal');
     builder
       .configureLocations()

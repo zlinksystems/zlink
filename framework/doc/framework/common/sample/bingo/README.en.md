@@ -312,6 +312,17 @@ message BingoRewardAcquiredEvent {
   string rarity = 6;
 }
 
+message GetBingoObservationReq {}
+
+message GetBingoObservationRes {
+  BingoRoomState state = 1;
+  optional BingoRewardAcquiredEvent reward = 2;
+}
+
+message BingoObservationStateNotify {
+  BingoRoomState state = 1;
+}
+
 message BingoRewardAnnouncedNotify {
   string room_id = 1;
   string actor_id = 2;
@@ -360,8 +371,9 @@ message BingoPlayerState {
 | `BingoRoomCreateReq` | API or Observer Actor → Play, Room Spot create payload | Input to create the room with the reservation settings or get the current Room Spot ref. |
 | `BingoRoomJoinReq/Res` | Entry Spot → Room Spot, Actor join payload/reply | The Actor join and lifecycle callback are complete. |
 | `SubmitBingoCardReq/Res` | Client → bound Actor, request | The card was validated and reflected in room state. |
-| `ObserveBingoEventsReq/Res` | Client → bound Actor, request | The observer room is ready and the Observer Actor's deferred join is registered. Receiving a published reward as `BingoRewardAnnouncedNotify` verifies the observation path actually works. |
+| `ObserveBingoEventsReq/Res` | Client → bound Actor, request | The observer room is ready and the Observer Actor's deferred join is registered. The join may still be running when the response arrives; `BingoObservationStateNotify` confirms that it completed. |
 | `StopObservingBingoEventsReq/Res` | Client → bound Actor, request | The Observer Actor left the observed room. |
+| `GetBingoObservationReq/Res` | Observer Actor or Observer room → Game room, request | The Game room's current state and its reward, if any, were read. The Observer Actor sends it to check whether observation can start, and the Observer room sends it after the join completes. |
 | `GetPlayerRecordReq/Res` | Room Spot → API, request | The player record was read. |
 | `ReportBingoResultReq/Res` | Room Spot → API, request | The game result was recorded once. |
 | `PlayerJoinedNotify` | Room Spot → existing player, bound push | Announces the new player and the state with the record reflected. |
@@ -369,6 +381,7 @@ message BingoPlayerState {
 | `BingoNumberDrawnNotify` | Room Spot → both players, bound push | Announces the number for that `draw_seq` and the updated state. |
 | `BingoGameEndedNotify` | Room Spot → both players, bound push | Announces the winner is confirmed and the room became `Finished`. |
 | `BingoRewardAcquiredEvent` | Game room → local room subscriber, publish | Announces the reward decision. Publish completion isn't subscriber processing completion. |
+| `BingoObservationStateNotify` | Observer room → Observer, bound push | Announces that the Observer's join completed, with the Game room's current state. |
 | `BingoRewardAnnouncedNotify` | Observer room → Observer, bound push | Delivers the same reward information as the publish event to the Client. |
 
 ### 6.3 State Values And Compatibility Fields
@@ -418,8 +431,12 @@ relocation, the Framework updates the binding route.
    `MatchBingoRes` alone does not prove the join completed.
 6. The Observer request first checks the Game room state. If the room is already `Finished` or no
    longer exists, it doesn't create an observation room and returns `Subscribed = false`. Otherwise,
-   it prepares the observation room and deferred join, then returns `Subscribed = true`. The later
-   reward publish and client push verify that the observation path actually works.
+   it prepares the observation room and deferred join, then returns `Subscribed = true`. Once the
+   join completes, the observation room reads the Game room state and sends
+   `BingoObservationStateNotify`. If the Game room is gone by then, it doesn't send the
+   notification. The Client requests matching for `player-2` only after receiving this notification.
+   If it does so on the response alone, the game can end before the Observer joins and the reward
+   can be missed.
 7. When `player-2` runs the same process, Redis returns the same reservation.
 8. Once the second Actor join finishes, the room changes to `Running` and sends
    `BingoGameStartedNotify` to both players. This notification is the authoritative game-start
@@ -468,9 +485,10 @@ The game room first confirms the end result and reward settlement, submits the p
 session.
 
 If the Game room is already `Finished` or no longer exists when observation starts, the request
-returns `Subscribed = false`. The end result is final, so an Observer that arrives late receives no
-finished snapshot or reward compensation. An Observer subscribed before the end receives the
-notification through the reward publish.
+returns `Subscribed = false`, and no finished snapshot or reward compensation is delivered. If the
+game becomes `Finished` after `Subscribed = true` but before the join completes, the Observer
+receives only the finished state through `BingoObservationStateNotify`, without reward compensation.
+An Observer whose join completed before the end receives the notification through the reward publish.
 
 The observation room doesn't participate in player membership, cards, the timer, or winner
 determination. A separate Spot type just for receiving rewards isn't created either. Normal publish
@@ -601,7 +619,10 @@ The client scenario confirms the following order and payloads with assertions.
 
 1. All three clients are each authenticated and receive different `ActorId`s.
 2. `player-1`'s matching result is `WaitingForPlayers` and has a valid `RoomId`.
-3. The Observer subscribes to the same `RoomId` and gets `Subscribed = true`.
+3. The Observer registers its waits for `BingoObservationStateNotify` and
+   `BingoRewardAnnouncedNotify` first, then subscribes to the same `RoomId`. The scenario continues
+   only after both `Subscribed = true` and the `BingoObservationStateNotify` for that `RoomId`
+   arrive.
 4. `player-2` gets the same `RoomId` and `Running` state.
 5. Only `player-1` gets `player-2`'s join notify, and both player records are included in the
    state.

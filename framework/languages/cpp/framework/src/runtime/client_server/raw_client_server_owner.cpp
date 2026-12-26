@@ -189,8 +189,14 @@ void raw_client_server_server_t::start (const channel_capability_snapshot_t *man
             _router->options ().handover (true);
             _router->options ().mandatory (true);
             _router->options ().linger (std::chrono::milliseconds (0));
-            _router->options ().max_message_size (
-              zlink::byte_size_t::bytes (_options.descriptor.effective_max_message_bytes));
+            const std::int64_t effective_max_bytes =
+              _options.max_message_bytes.has_value ()
+                ? *_options.max_message_bytes
+                : static_cast<std::int64_t> (_options.descriptor.effective_max_message_bytes);
+            if (effective_max_bytes > 0) {
+                _router->options ().max_message_size (
+                  zlink::byte_size_t::bytes (effective_max_bytes));
+            }
             const std::uint32_t initial_weight =
               _fenced.load (std::memory_order_acquire) ? 0u : _options.descriptor.weight;
             _router->options ().peer_weight (zlink::peer_weight_t::value (initial_weight));
