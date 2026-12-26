@@ -327,7 +327,9 @@ internal sealed class ActorDestroyStore(
                 throw new InvalidOperationException(
                     $"Owner lease termination returned {result.GetType().Name}."
                 );
-            events.WriteAt(committed.StoreNow, "ownerLeaseEnded");
+            // etcd clock.mjs ticks every 50 ms so storeNow can lag behind wall clock;
+            // match destroyReturned, callerObservedClosingForRelease, and releaseCommitted.
+            events.Write("ownerLeaseEnded");
         }
         finally
         {

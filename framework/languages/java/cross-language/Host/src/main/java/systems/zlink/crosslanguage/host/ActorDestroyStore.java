@@ -174,7 +174,9 @@ final class ActorDestroyStore implements ZLinkLocationStore, AutoCloseable {
         if (!(await(store.write(request, ACTIVE)) instanceof ZLinkStoreWriteApplied applied)) {
             throw new IllegalStateException("conditional owner lease termination failed");
         }
-        events.emitAt(applied.storeNow(), "ownerLeaseEnded");
+        // etcd clock.mjs ticks every 50 ms so storeNow can lag behind wall clock;
+        // match destroyReturned, callerObservedClosingForRelease, and releaseCommitted.
+        events.emit("ownerLeaseEnded");
     }
 
     private Authority requireOriginal() {
