@@ -12,12 +12,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamReceived;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -43,6 +46,86 @@ class ZLinkStreamReaderLivenessTest {
         void release() {
             released.countDown();
         }
+    }
+
+    @Test
+    void readerResumesSessionTimersAcrossPermitGrants() throws Exception {
+        var fixture = new ZLinkStreamRuntimeIngressTest();
+        var clock = new AtomicLong();
+        var stream = new ZLinkStreamRuntimeIngressTest.FakeStream();
+        int peers = 100;
+        var closed = new CountDownLatch(peers);
+        var reasons = new CopyOnWriteArrayList<String>();
+        try (var metrics =
+                ZLinkStreamRuntimeIngressTest.installClosedMetricSink(reasons, closed::countDown)) {
+            var runtime =
+                    fixture.startDeterministic(
+                            stream,
+                            clock,
+                            builder ->
+                                    builder.heartbeat(Duration.ofSeconds(2), Duration.ofSeconds(5))
+                                            .idleTimeout(Duration.ofMillis(500)));
+            try {
+                var queue = (ZLinkApplicationJobQueue) field(runtime, "applicationJobQueue");
+                var reader = (ExecutorService) field(runtime, "receiveExecutor");
+                var scheduler = (ManualScheduledExecutor) field(runtime, "livenessExecutor");
+                var commands = (java.util.Queue<?>) field(scheduler, "scheduledCommands");
+                for (int i = 0; i < peers; i++) {
+                    var id = RoutingId.from("peer-" + i);
+                    stream.errorHandler.handle(id, MonitorEventType.CONNECTION_READY, 0, "ready");
+                }
+                byte[] pong =
+                        ZLinkStreamFrameCodec.encode(ZLinkStreamHeader.HEARTBEAT_PONG, new byte[0]);
+                for (long millis : List.of(600L, 700L, 800L)) {
+                    var held = new ArrayList<ZLinkApplicationJobQueue.Permit>();
+                    var resumed = new CountDownLatch(1);
+                    try {
+                        var origin = ZLinkApplicationJobQueue.Origin.UNPAUSABLE;
+                        for (var permit = queue.reserveAvailable(origin);
+                                permit != null;
+                                permit = queue.reserveAvailable(origin)) {
+                            held.add(permit);
+                        }
+                        stream.enqueue(RoutingId.from("peer-0"), pong);
+                        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                        while (queue.snapshot().capacityWaiters() == 0) {
+                            assertTrue(System.nanoTime() < limit);
+                            Thread.yield();
+                        }
+                        reader.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                        stream.readabilityObserver = resumed::countDown;
+                        clock.set(TimeUnit.MILLISECONDS.toNanos(millis));
+                        fixture.fireLivenessTimers(runtime);
+                        assertTrue(scheduler.hasTimerDueAt(TimeUnit.MILLISECONDS.toNanos(1100)));
+                        assertEquals(peers, commands.size());
+                    } finally {
+                        held.forEach(ZLinkApplicationJobQueue.Permit::close);
+                    }
+                    assertTrue(resumed.await(5, TimeUnit.SECONDS));
+                    assertEquals(peers, commands.size());
+                    assertEquals(0, stream.sessionClosingSends.get());
+                }
+
+                clock.set(TimeUnit.MILLISECONDS.toNanos(1100));
+                fixture.fireLivenessTimers(runtime);
+                stream.awaitReaderProgress();
+                assertEquals(0, stream.sessionClosingSends.get());
+                assertTrue(scheduler.hasTimerDueAt(TimeUnit.MILLISECONDS.toNanos(1300)));
+                clock.set(TimeUnit.MILLISECONDS.toNanos(1300));
+                fixture.fireLivenessTimers(runtime);
+                assertTrue(closed.await(5, TimeUnit.SECONDS));
+                assertEquals(peers, reasons.size());
+                assertTrue(reasons.stream().allMatch("idle_timeout"::equals));
+            } finally {
+                fixture.resetSessionProbe();
+            }
+        }
+    }
+
+    private static Object field(Object owner, String name) throws ReflectiveOperationException {
+        var field = owner.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(owner);
     }
 
     @ParameterizedTest

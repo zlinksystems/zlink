@@ -1559,21 +1559,23 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
 
         private void resumeTurn(ZLinkApplicationJobQueue.Permit granted) {
-            inStateLane(
-                    () -> {
-                        permitGrants.incrementAndGet();
-                        permitResumedNanos = nanoTime.getAsLong();
-                        var active = sessions.get(streamNode.name());
-                        if (active != null) {
-                            for (var state : active.values()) {
-                                if (!state.serials().admissionSealed()) {
-                                    state.cancelLivenessTimer();
-                                    scheduleSessionLiveness(state, permitResumedNanos);
-                                }
+            try {
+                inStateLane(
+                        () -> {
+                            permitGrants.incrementAndGet();
+                            permitResumedNanos = nanoTime.getAsLong();
+                            while (!pendingExpiry.isEmpty()) {
+                                var group = pendingExpiry.firstEntry().getValue();
+                                var state = group.iterator().next().state();
+                                state.cancelLivenessTimer();
+                                scheduleSessionLiveness(state, permitResumedNanos);
                             }
-                        }
-                        return null;
-                    });
+                            return null;
+                        });
+            } catch (RuntimeException | Error failure) {
+                granted.abandonReservation();
+                throw failure;
+            }
             runTurn(granted);
         }
 
@@ -3225,6 +3227,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         state.reader.indexDeadline(state, deadline);
         if (deadline != Long.MAX_VALUE) {
             delay = Math.min(delay, deadline - now);
+        }
+        // A grant starts a full receive interval. Keep the next check within that interval.
+        if (state.reader.permitResumedNanos == StreamReceiveLoop.WAITING_FOR_PERMIT) {
+            if (state.heartbeatTimeoutNanos > 0) {
+                delay = Math.min(delay, state.heartbeatTimeoutNanos);
+            }
+            if (state.idleTimeoutNanos > 0) {
+                delay = Math.min(delay, state.idleTimeoutNanos);
+            }
         }
         long generation = ++state.timerGeneration;
         state.livenessTimer =
