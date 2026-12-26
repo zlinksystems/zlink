@@ -8,13 +8,16 @@
 
 #include <algorithm>
 #include <atomic>
-#include <memory>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <stop_token>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -27,46 +30,233 @@ namespace zlink::framework::runtime
 class live_location_reader_t final
 {
   public:
+    struct submission_gate_t
+    {
+        submission_gate_t (location_repository_t *store_,
+                           std::chrono::system_clock::duration fencing_margin_) :
+            store (store_), fencing_margin (fencing_margin_)
+        {
+        }
+
+        std::mutex mutex;
+        std::condition_variable idle;
+        bool closing = false;
+        std::size_t active_submissions = 0;
+        location_repository_t *store = nullptr;
+        std::chrono::system_clock::duration fencing_margin{};
+
+        struct submission_guard_t
+        {
+            submission_gate_t &gate;
+
+            ~submission_guard_t () noexcept
+            {
+                std::lock_guard lock (gate.mutex);
+                --gate.active_submissions;
+                if (gate.active_submissions == 0)
+                    gate.idle.notify_all ();
+            }
+        };
+
+        struct lease_t
+        {
+            location_repository_t *store = nullptr;
+            std::chrono::system_clock::duration fencing_margin{};
+
+            explicit operator bool () const noexcept { return store != nullptr; }
+        };
+
+        static bool is_cancelled (const location_store_cancellation_t &cancellation,
+                                  const std::shared_ptr<const std::atomic_bool> &cancelled_flag)
+        {
+            return (cancelled_flag && cancelled_flag->load (std::memory_order_acquire))
+                   || cancellation.stop_requested ();
+        }
+
+        lease_t begin_submission (const location_store_cancellation_t &cancellation,
+                                  const std::shared_ptr<const std::atomic_bool> &cancelled_flag)
+        {
+            if (cancellation.refresh && !cancellation.token.stop_requested ())
+                (*cancellation.refresh) ();
+            std::lock_guard lock (mutex);
+            if (closing || store == nullptr
+                || (cancelled_flag && cancelled_flag->load (std::memory_order_acquire))
+                || cancellation.token.stop_requested ()) {
+                return {};
+            }
+            ++active_submissions;
+            return {store, fencing_margin};
+        }
+
+        static task_t<authority_read_result_t>
+        read_authority_async (std::shared_ptr<submission_gate_t> gate,
+                              authority_key_t key,
+                              location_store_cancellation_t cancellation = {},
+                              std::shared_ptr<const std::atomic_bool> cancelled_flag = {})
+        {
+            std::optional<task_t<authority_read_result_t>> pending;
+            if (gate) {
+                if (const auto submission = gate->begin_submission (cancellation, cancelled_flag)) {
+                    submission_guard_t guard{*gate};
+                    pending.emplace (
+                      submission.store->read_authority (std::move (key), cancellation));
+                }
+            }
+            if (!pending) {
+                co_return result_t<authority_read_result_t>::failure (
+                  framework_error_kind_t::shutting_down, "location lookup cancelled");
+            }
+            gate.reset ();
+            auto result = co_await await_result (std::move (*pending));
+            if (is_cancelled (cancellation, cancelled_flag)) {
+                co_return result_t<authority_read_result_t>::failure (
+                  framework_error_kind_t::shutting_down, "location lookup cancelled");
+            }
+            if (!result.has_value ()) {
+                co_return detail::propagate_failure<authority_read_result_t> (
+                  result, "authority lookup failed");
+            }
+            co_return std::move (result.value ());
+        }
+
+        static task_t<std::optional<std::chrono::steady_clock::duration>>
+        owner_admission_lifetime_async (std::shared_ptr<submission_gate_t> gate,
+                                        std::string owner_id,
+                                        location_store_cancellation_t cancellation = {},
+                                        std::shared_ptr<const std::atomic_bool> cancelled_flag = {})
+        {
+            std::optional<task_t<owner_lease_read_result_t>> pending;
+            std::chrono::system_clock::duration fencing_margin{};
+            if (gate) {
+                if (const auto submission = gate->begin_submission (cancellation, cancelled_flag)) {
+                    fencing_margin = submission.fencing_margin;
+                    submission_guard_t guard{*gate};
+                    pending.emplace (
+                      submission.store->read_owner_lease (std::move (owner_id), cancellation));
+                }
+            }
+            if (!pending) {
+                co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
+                  framework_error_kind_t::shutting_down, "location lookup cancelled");
+            }
+            gate.reset ();
+            auto result = co_await await_result (std::move (*pending));
+            if (is_cancelled (cancellation, cancelled_flag)) {
+                co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
+                  framework_error_kind_t::shutting_down, "location lookup cancelled");
+            }
+            if (!result.has_value ()) {
+                co_return detail::propagate_failure<
+                  std::optional<std::chrono::steady_clock::duration>> (result,
+                                                                       "owner lease lookup failed");
+            }
+            const auto *found = std::get_if<owner_lease_found_t> (&result.value ());
+            if (found == nullptr)
+                co_return std::nullopt;
+            co_return admission_lifetime (found->token, found, fencing_margin);
+        }
+
+        static task_t<std::optional<std::chrono::steady_clock::duration>>
+        owner_admission_lifetime_async (std::shared_ptr<submission_gate_t> gate,
+                                        location_owner_token_t owner,
+                                        location_store_cancellation_t cancellation = {},
+                                        std::shared_ptr<const std::atomic_bool> cancelled_flag = {})
+        {
+            std::optional<task_t<owner_lease_read_result_t>> pending;
+            std::chrono::system_clock::duration fencing_margin{};
+            if (gate) {
+                if (const auto submission = gate->begin_submission (cancellation, cancelled_flag)) {
+                    fencing_margin = submission.fencing_margin;
+                    submission_guard_t guard{*gate};
+                    pending.emplace (
+                      submission.store->read_owner_lease (owner.owner_id, cancellation));
+                }
+            }
+            if (!pending) {
+                co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
+                  framework_error_kind_t::shutting_down, "location lookup cancelled");
+            }
+            gate.reset ();
+            auto result = co_await await_result (std::move (*pending));
+            if (is_cancelled (cancellation, cancelled_flag)) {
+                co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
+                  framework_error_kind_t::shutting_down, "location lookup cancelled");
+            }
+            if (!result.has_value ()) {
+                co_return detail::propagate_failure<
+                  std::optional<std::chrono::steady_clock::duration>> (result,
+                                                                       "owner lease lookup failed");
+            }
+            const auto *found = std::get_if<owner_lease_found_t> (&result.value ());
+            co_return admission_lifetime (owner, found, fencing_margin);
+        }
+
+        static task_t<bool>
+        owner_available_async (std::shared_ptr<submission_gate_t> gate,
+                               location_owner_token_t owner,
+                               location_store_cancellation_t cancellation = {},
+                               std::shared_ptr<const std::atomic_bool> cancelled_flag = {})
+        {
+            std::optional<task_t<owner_lease_read_result_t>> pending;
+            if (gate) {
+                if (const auto submission = gate->begin_submission (cancellation, cancelled_flag)) {
+                    submission_guard_t guard{*gate};
+                    pending.emplace (
+                      submission.store->read_owner_lease (owner.owner_id, cancellation));
+                }
+            }
+            if (!pending) {
+                co_return result_t<bool>::failure (framework_error_kind_t::shutting_down,
+                                                   "location lookup cancelled");
+            }
+            gate.reset ();
+            auto result = co_await await_result (std::move (*pending));
+            if (is_cancelled (cancellation, cancelled_flag)) {
+                co_return result_t<bool>::failure (framework_error_kind_t::shutting_down,
+                                                   "location lookup cancelled");
+            }
+            if (!result.has_value ())
+                co_return detail::propagate_failure<bool> (result, "owner lease lookup failed");
+            const auto *found = std::get_if<owner_lease_found_t> (&result.value ());
+            co_return owner_is_available (owner.lease_generation, found);
+        }
+    };
+
     live_location_reader_t (location_repository_t &store, location_options_t options = {}) :
-        _store (&store), _options (std::move (options))
+        _gate (std::make_shared<submission_gate_t> (&store, options.owner_lease_fencing_margin)),
+        _store (&store),
+        _options (std::move (options))
     {
     }
+
+    ~live_location_reader_t () noexcept
+    {
+        std::unique_lock lock (_gate->mutex);
+        _gate->closing = true;
+        _gate->store = nullptr;
+        _gate->idle.wait (lock, [this] { return _gate->active_submissions == 0; });
+    }
+
+    live_location_reader_t (const live_location_reader_t &) = delete;
+    live_location_reader_t &operator= (const live_location_reader_t &) = delete;
+    live_location_reader_t (live_location_reader_t &&) = delete;
+    live_location_reader_t &operator= (live_location_reader_t &&) = delete;
+
+    std::shared_ptr<submission_gate_t> submission_gate () const noexcept { return _gate; }
 
     task_t<std::optional<std::chrono::steady_clock::duration>>
     owner_admission_lifetime (std::string owner_id, location_store_cancellation_t cancellation = {})
     {
-        if (cancellation.stop_requested ()) {
-            co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
-              framework_error_kind_t::shutting_down, "location lookup cancelled");
-        }
-        const auto fencing_margin = _options.owner_lease_fencing_margin;
-        const auto lease = co_await _store->read_owner_lease (std::move (owner_id), cancellation);
-        if (cancellation.stop_requested ()) {
-            co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
-              framework_error_kind_t::shutting_down, "location lookup cancelled");
-        }
-        const auto *found = std::get_if<owner_lease_found_t> (&lease);
-        if (found == nullptr)
-            co_return std::nullopt;
-        co_return admission_lifetime (found->token, found, fencing_margin);
+        return submission_gate_t::owner_admission_lifetime_async (_gate, std::move (owner_id),
+                                                                  std::move (cancellation));
     }
 
     task_t<std::optional<std::chrono::steady_clock::duration>>
     owner_admission_lifetime (location_owner_token_t owner,
                               location_store_cancellation_t cancellation = {})
     {
-        if (cancellation.stop_requested ()) {
-            co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
-              framework_error_kind_t::shutting_down, "location lookup cancelled");
-        }
-        const auto fencing_margin = _options.owner_lease_fencing_margin;
-        const auto lease = co_await _store->read_owner_lease (owner.owner_id, cancellation);
-        if (cancellation.stop_requested ()) {
-            co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
-              framework_error_kind_t::shutting_down, "location lookup cancelled");
-        }
-        const auto *found = std::get_if<owner_lease_found_t> (&lease);
-        co_return admission_lifetime (owner, found, fencing_margin);
+        return submission_gate_t::owner_admission_lifetime_async (_gate, std::move (owner),
+                                                                  std::move (cancellation));
     }
 
   private:
@@ -282,30 +472,15 @@ class live_location_reader_t final
     task_t<authority_read_result_t> read_authority (authority_key_t key,
                                                     location_store_cancellation_t cancellation = {})
     {
-        if (cancellation.stop_requested ()) {
-            return task_t<authority_read_result_t> (result_t<authority_read_result_t>::failure (
-              framework_error_kind_t::shutting_down, "location lookup cancelled"));
-        }
-        return _store->read_authority (std::move (key), std::move (cancellation));
+        return submission_gate_t::read_authority_async (_gate, std::move (key),
+                                                        std::move (cancellation));
     }
 
     task_t<bool> owner_available (location_owner_token_t owner,
                                   location_store_cancellation_t cancellation = {})
     {
-        if (cancellation.stop_requested ()) {
-            co_return result_t<bool>::failure (framework_error_kind_t::shutting_down,
-                                               "location lookup cancelled");
-        }
-        auto result =
-          co_await await_result (_store->read_owner_lease (owner.owner_id, cancellation));
-        if (cancellation.stop_requested ()) {
-            co_return result_t<bool>::failure (framework_error_kind_t::shutting_down,
-                                               "location lookup cancelled");
-        }
-        if (!result.has_value ())
-            co_return detail::propagate_failure<bool> (result, "owner lease lookup failed");
-        const auto *found = std::get_if<owner_lease_found_t> (&result.value ());
-        co_return owner_is_available (owner.lease_generation, found);
+        return submission_gate_t::owner_available_async (_gate, std::move (owner),
+                                                         std::move (cancellation));
     }
 
     task_t<authority_scan_result_t> list_authorities (std::string prefix,
@@ -332,6 +507,7 @@ class live_location_reader_t final
     using mesh_source_catalog_t = std::map<std::string, std::shared_ptr<const mesh_observation_t>>;
     std::shared_ptr<const mesh_source_catalog_t> _mesh_sources{
       std::make_shared<const mesh_source_catalog_t> ()};
+    std::shared_ptr<submission_gate_t> _gate;
     location_repository_t *_store;
     location_options_t _options;
 };

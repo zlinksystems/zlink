@@ -835,9 +835,15 @@ class location_repository_t
     task_t<authority_read_result_t> read_authority (authority_key_t key,
                                                     location_store_cancellation_t cancellation = {})
     {
-        require_admission ();
-        auto result = co_await read_authority_core (key, cancellation);
         const auto access = std::atomic_load (&_access);
+        if (access && access->admit && !access->admit ())
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Location admission is closed");
+        auto result = co_await read_authority_core (key, cancellation);
+        if (cancellation.stop_requested ()) {
+            co_return result_t<authority_read_result_t>::failure (
+              framework_error_kind_t::shutting_down, "location lookup cancelled");
+        }
         const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
         if (access && access->observe_route)
             access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)

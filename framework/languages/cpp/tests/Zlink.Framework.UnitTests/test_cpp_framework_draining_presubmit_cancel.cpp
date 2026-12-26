@@ -734,13 +734,35 @@ void verify_host_begin_drain_cancels_unsent_before_publish ()
         assert (blocker_ptr->wait_started (2s));
 
         mesh::raw_mesh_node_owner_t target (make_options ('z'), context);
+        mesh::raw_mesh_node_owner_t connected_target0 (make_options ('u'), context);
+        mesh::raw_mesh_node_owner_t connected_target1 (make_options ('v'), context);
         target.start ();
+        connected_target0.start ();
+        connected_target1.start ();
         const auto remote = target.topology ().local_descriptor ();
+        const auto connected_remote0 = connected_target0.topology ().local_descriptor ();
+        const auto connected_remote1 = connected_target1.topology ().local_descriptor ();
 
         auto &owner0 = node0->native_node ().transport ();
         auto &owner1 = node1->native_node ().transport ();
         owner0.expect_peer (remote);
         owner1.expect_peer (remote);
+        assert (owner0.connect_peer (connected_target0.endpoint (), connected_remote0));
+        assert (owner1.connect_peer (connected_target1.endpoint (), connected_remote1));
+        wait_until (
+          [&] {
+              const auto p0 = owner0.topology ().peers ();
+              const auto p1 = owner1.topology ().peers ();
+              const auto t0 = connected_target0.topology ().peers ();
+              const auto t1 = connected_target1.topology ().peers ();
+              return p0.size () == 1 && p0.front ().ready && p1.size () == 1 && p1.front ().ready
+                     && t0.size () == 1 && t0.front ().ready && t1.size () == 1
+                     && t1.front ().ready;
+          },
+          [&] {
+              pump_node (connected_target0);
+              pump_node (connected_target1);
+          });
 
         auto term0 = std::make_shared<recorded_terminal_t> ();
         auto term1 = std::make_shared<recorded_terminal_t> ();
@@ -776,14 +798,45 @@ void verify_host_begin_drain_cancels_unsent_before_publish ()
         assert (
           !target.mailbox ().try_claim (mesh::service_mailbox_domain_t::application, 1, 4096));
 
+        // Even for actively connected peers, requests submitted after begin_drain()
+        // must fail immediately with shutdown and transmit zero packets.
+        auto connected_term0 = std::make_shared<recorded_terminal_t> ();
+        auto connected_term1 = std::make_shared<recorded_terminal_t> ();
+        auto connected_req0 =
+          owner0.request_to_node (connected_remote0.node_routing_id, payload, 15s,
+                                  [connected_term0] (foundation::operation_terminal_t terminal,
+                                                     auto) { connected_term0->record (terminal); });
+        auto connected_req1 =
+          owner1.request_to_node (connected_remote1.node_routing_id, payload, 15s,
+                                  [connected_term1] (foundation::operation_terminal_t terminal,
+                                                     auto) { connected_term1->record (terminal); });
+        wait_terminal (connected_term0);
+        wait_terminal (connected_term1);
+        assert (connected_term0->terminal == foundation::operation_terminal_t::shutdown);
+        assert (connected_term1->terminal == foundation::operation_terminal_t::shutdown);
+        pump_node (connected_target0);
+        pump_node (connected_target1);
+        assert (!connected_target0.mailbox ().try_claim (
+          mesh::service_mailbox_domain_t::application, 1, 4096));
+        assert (!connected_target1.mailbox ().try_claim (
+          mesh::service_mailbox_domain_t::application, 1, 4096));
+
         release_guard.release ();
         const auto stopped = shutdown_task.result_for (5s);
         assert (stopped && *stopped);
         host_thread.join ();
         (void) req0.result_for (2s);
         (void) req1.result_for (2s);
+        (void) connected_req0.result_for (2s);
+        (void) connected_req1.result_for (2s);
         assert (
           !target.mailbox ().try_claim (mesh::service_mailbox_domain_t::application, 1, 4096));
+        assert (!connected_target0.mailbox ().try_claim (
+          mesh::service_mailbox_domain_t::application, 1, 4096));
+        assert (!connected_target1.mailbox ().try_claim (
+          mesh::service_mailbox_domain_t::application, 1, 4096));
+        connected_target0.close ();
+        connected_target1.close ();
         target.close ();
     }
 
@@ -963,6 +1016,21 @@ void verify_actor_client_lookup_cancelled_on_drain (bool hold_lease)
     auto client = runtime::make_actor_client (locations, serializers, {source}, {}, options);
     const std::weak_ptr<zlink::framework::actor_client_t> weak_client = client;
 
+    std::atomic_int observe_calls{0};
+    std::atomic_int observe_route_calls{0};
+    if (!hold_lease) {
+        auto access = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+        access->observe = [&] (zlink::framework::authority_key_t,
+                               zlink::framework::authority_snapshot_t) {
+            observe_calls.fetch_add (1, std::memory_order_release);
+        };
+        access->observe_route = [&] (zlink::framework::authority_key_t,
+                                     std::optional<std::string>) {
+            observe_route_calls.fetch_add (1, std::memory_order_release);
+        };
+        store.configure_access (std::move (access));
+    }
+
     zlink::framework::actor_request_call_t request (
       *client, zlink::framework::actor_id_t (key.global_id), "Echo",
       zlink::framework::message_t::from (std::string ("hi")));
@@ -984,7 +1052,7 @@ void verify_actor_client_lookup_cancelled_on_drain (bool hold_lease)
     assert (settled->error_kind () == zlink::framework::framework_error_kind_t::shutting_down);
 
     // Releasing the lookup afterwards must never trigger follow-up Store calls,
-    // populate the route cache, or send remotely.
+    // invoke repository observers, populate the route cache, or send remotely.
     store.return_missing_on_next_authority.store (true, std::memory_order_release);
     if (hold_lease) {
         store.held_lease.complete (
@@ -994,6 +1062,9 @@ void verify_actor_client_lookup_cancelled_on_drain (bool hold_lease)
         store.held_authority.complete (
           zlink::framework::result_t<zlink::framework::authority_read_result_t>::success (
             saved_authority));
+        assert (observe_calls.load (std::memory_order_acquire) == 0);
+        assert (observe_route_calls.load (std::memory_order_acquire) == 0);
+        store.configure_access ({});
     }
 
     zlink::framework::actor_send_call_t probe_send (
@@ -1003,13 +1074,144 @@ void verify_actor_client_lookup_cancelled_on_drain (bool hold_lease)
     assert (probe && !*probe);
     assert (probe->error_kind () == zlink::framework::framework_error_kind_t::not_found);
     assert (store.authority_calls.load (std::memory_order_acquire) == 2);
-    assert (!runtime::actor_client_test_access_t::cached (*client, key.global_id));
 
-    // Wait for the cancelled resolve_actor coroutine to release its shared_from_this().
+    // Wait for the cancelled resolve_actor coroutine to release its shared_from_this()
+    // before asserting that no late route-cache write occurred.
+    wait_until ([&] { return client.use_count () == 1; }, [] {});
+    assert (!runtime::actor_client_test_access_t::cached (*client, key.global_id));
     client.reset ();
     wait_until ([&] { return weak_client.expired (); }, [] {});
 
     assert (store.lease_calls.load (std::memory_order_acquire) == (hold_lease ? 1 : 0));
+    assert (source->native_node ().transport ().pending_operation_count () == 0u);
+    assert (!target.mailbox ().try_claim (mesh::service_mailbox_domain_t::application, 1, 4096));
+
+    service.stop ();
+    target.close ();
+}
+
+void verify_actor_client_authority_completed_before_drain_destroys_reader ()
+{
+    auto context = std::make_shared<zlink::context_t> ();
+    auto reg = zlink::framework::test::runtime_failure_fixture<detail::mesh_node_builder_state_t> (
+      "actor-lookup-race-mesh");
+    reg->routing_id = zlink::routing_id_t::from ("actor-lookup-race-src");
+    reg->core_context = context;
+    zlink::framework::serializer_registry_t serializers;
+    runtime::mesh_node_host_service_t service (reg->spot_state->runtime_failures (), {reg},
+                                               serializers);
+    const auto source = service.nodes ().front ();
+    source->start ().result ().value ();
+
+    mesh::raw_mesh_node_owner_t target (make_options ('r'), context);
+    target.start ();
+    const auto remote = target.topology ().local_descriptor ();
+    const auto target_rid = zlink::routing_id_t::from (remote.node_routing_id);
+
+    held_actor_lookup_store_t store (false);
+    const auto owner = std::get<zlink::framework::owner_lease_claimed_t> (
+                         store.claim_owner_lease ("owner-r", 30s).result ().value ())
+                         .token;
+    const zlink::framework::object_creation_key_t key{
+      zlink::framework::placement_object_kind_t::actor, "actor-authority-race"};
+    const zlink::framework::object_creation_target_t placement{
+      "actor-lookup-race-mesh", zlink::framework::node_rid_t::from_string (target_rid.to_string ()),
+      remote.lifecycle_generation, owner};
+    const auto reserved = std::get<zlink::framework::object_reserved_t> (
+      store
+        .reserve ({.key = key,
+                   .intent = {.stable_type = "probe"},
+                   .target = placement,
+                   .capacity_bundle = {.actor_slots = 1}})
+        .result ()
+        .value ());
+    const auto payload =
+      runtime::encode_actor_authority_payload (runtime::actor_authority_payload_t{
+        .stable_type = "probe",
+        .actor_id = key.global_id,
+        .current_spot_id = "entry-r",
+        .current_spot_generation = remote.lifecycle_generation,
+        .current_spot_kind = runtime::actor_authority_spot_kind_t::entry,
+        .owner_id = owner.owner_id,
+        .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+        .mesh_name = placement.mesh_name,
+        .node_rid = placement.node_rid,
+        .node_generation = remote.lifecycle_generation});
+    assert (std::holds_alternative<zlink::framework::object_committed_t> (
+      store.commit ({key, reserved.fence, payload}).result ().value ()));
+
+    const auto saved_authority = store
+                                   .in_memory_location_repository_t::read_authority_core (
+                                     runtime::actor_authority_key (key.global_id), {})
+                                   .result ()
+                                   .value ();
+
+    zlink::framework::location_options_t options;
+    options.owner_lease_fencing_margin = 1s;
+    options.route_cache_max_age = 10s;
+    auto locations = std::make_unique<runtime::live_location_reader_t> (store, options);
+    auto client = runtime::make_actor_client (*locations, serializers, {source}, {}, options);
+    const std::weak_ptr<zlink::framework::actor_client_t> weak_client = client;
+
+    std::mutex hook_mutex;
+    std::condition_variable hook_changed;
+    bool hook_entered = false;
+    bool hook_release = false;
+    auto release_hook = [&] {
+        std::lock_guard lock (hook_mutex);
+        hook_release = true;
+        hook_changed.notify_all ();
+    };
+    struct hook_guard_t
+    {
+        std::function<void ()> release;
+        ~hook_guard_t () { release (); }
+    } hook_guard{release_hook};
+
+    runtime::actor_client_test_access_t::set_after_authority_hook (*client, [&] {
+        std::unique_lock lock (hook_mutex);
+        hook_entered = true;
+        hook_changed.notify_all ();
+        hook_changed.wait_for (lock, 5s, [&] { return hook_release; });
+    });
+
+    zlink::framework::actor_request_call_t request (
+      *client, zlink::framework::actor_id_t (key.global_id), "Echo",
+      zlink::framework::message_t::from (std::string ("hi")));
+    auto pending = request.timeout (15s).async<std::string> ();
+
+    wait_until ([&] { return store.authority_calls.load (std::memory_order_acquire) == 1; }, [] {});
+
+    // Complete authority before cancellation so resolve_actor passes the post-authority
+    // cancellation check and pauses right before submitting owner_admission_lifetime.
+    std::thread completer ([&] {
+        store.held_authority.complete (
+          zlink::framework::result_t<zlink::framework::authority_read_result_t>::success (
+            saved_authority));
+    });
+    {
+        std::unique_lock lock (hook_mutex);
+        assert (hook_changed.wait_for (lock, 2s, [&] { return hook_entered; }));
+    }
+
+    // Drain cancels the lookup, settles the request, and destroys the reader
+    // while resolve_actor is still paused before the follow-up lease submission.
+    service.begin_drain (std::chrono::steady_clock::now () + 15s);
+    const auto settled = pending.result_for (2s);
+    assert (settled && !*settled);
+    assert (settled->error_kind () == zlink::framework::framework_error_kind_t::shutting_down);
+    locations.reset ();
+
+    release_hook ();
+    completer.join ();
+
+    wait_until ([&] { return client.use_count () == 1; }, [] {});
+    assert (!runtime::actor_client_test_access_t::cached (*client, key.global_id));
+    client.reset ();
+    wait_until ([&] { return weak_client.expired (); }, [] {});
+
+    assert (store.authority_calls.load (std::memory_order_acquire) == 1);
+    assert (store.lease_calls.load (std::memory_order_acquire) == 0);
     assert (source->native_node ().transport ().pending_operation_count () == 0u);
     assert (!target.mailbox ().try_claim (mesh::service_mailbox_domain_t::application, 1, 4096));
 
@@ -1255,6 +1457,7 @@ int main ()
     verify_host_begin_drain_cancels_unsent_before_publish ();
     verify_actor_client_lookup_cancelled_on_drain (false);
     verify_actor_client_lookup_cancelled_on_drain (true);
+    verify_actor_client_authority_completed_before_drain_destroys_reader ();
     verify_live_location_reader_destroyed_before_late_provider_reply ();
     verify_source_reserved_cancel_preserves_queued_messages ();
     return 0;

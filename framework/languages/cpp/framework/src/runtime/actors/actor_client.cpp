@@ -470,6 +470,10 @@ class actor_client_impl_t final : public actor_client_t,
                    std::shared_ptr<lookup_cancellation_t> lookup_cancellation = {})
     {
         const auto lifetime = shared_from_this ();
+        const auto reader_gate = _store ? _store->submission_gate () : nullptr;
+        std::shared_ptr<const std::atomic_bool> cancelled_flag;
+        if (lookup_cancellation)
+            cancelled_flag = {lookup_cancellation, &lookup_cancellation->cancelled};
         const auto cancelled = [&] () noexcept {
             return lookup_cancellation ? lookup_cancellation->stop_requested (cancellation)
                                        : cancellation.stop_requested ();
@@ -511,8 +515,9 @@ class actor_client_impl_t final : public actor_client_t,
             co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::shutting_down,
                                                            "actor lookup cancelled");
         }
-        auto read = co_await await_result (
-          _store->read_authority (actor_authority_key (actor_id), cancellation));
+        auto read =
+          co_await await_result (live_location_reader_t::submission_gate_t::read_authority_async (
+            reader_gate, actor_authority_key (actor_id), cancellation, cancelled_flag));
         if (cancelled ()) {
             co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::shutting_down,
                                                            "actor lookup cancelled");
@@ -545,8 +550,16 @@ class actor_client_impl_t final : public actor_client_t,
                            snapshot->authority_owner_generation,
                            static_cast<std::uint64_t> (snapshot->owner.lease_generation),
                            snapshot->owner};
-        const auto lease_lifetime =
-          co_await await_result (_store->owner_admission_lifetime (snapshot->owner, cancellation));
+        std::function<void ()> after_authority_hook;
+        {
+            std::lock_guard lock (_route_cache_gate);
+            after_authority_hook = _after_authority_hook;
+        }
+        if (after_authority_hook)
+            after_authority_hook ();
+        const auto lease_lifetime = co_await await_result (
+          live_location_reader_t::submission_gate_t::owner_admission_lifetime_async (
+            reader_gate, snapshot->owner, cancellation, cancelled_flag));
         if (cancelled ()) {
             co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::shutting_down,
                                                            "actor lookup cancelled");
@@ -971,6 +984,7 @@ class actor_client_impl_t final : public actor_client_t,
     };
     std::mutex _route_cache_gate;
     std::map<std::string, cached_actor_t> _route_cache;
+    std::function<void ()> _after_authority_hook;
     std::chrono::milliseconds _default_timeout{std::chrono::seconds (30)};
     std::function<void ()> _admit_call;
     dispatch_options_t _dispatch;
@@ -1014,6 +1028,14 @@ bool actor_client_test_access_t::cached (actor_client_t &base, const std::string
     auto &client = dynamic_cast<actor_client_impl_t &> (base);
     std::lock_guard lock (client._route_cache_gate);
     return client._route_cache.contains (actor_id);
+}
+
+void actor_client_test_access_t::set_after_authority_hook (actor_client_t &base,
+                                                           std::function<void ()> hook)
+{
+    auto &client = dynamic_cast<actor_client_impl_t &> (base);
+    std::lock_guard lock (client._route_cache_gate);
+    client._after_authority_hook = std::move (hook);
 }
 
 detail::request_receiver_t<result_t<messaging::message_parts_t>>
