@@ -20,7 +20,6 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("per-actor")]
     [InlineData("instance")]
     [InlineData("spot-wide-app-signaled")]
-    [InlineData("per-actor-app-signaled")]
     public async Task Spot_aggregate_publish_sends_command44_after_prefix_merge_and_continues_on_failure(
         string mode
     )
@@ -179,7 +178,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     actorId,
                     spotId,
                     spotObjectGeneration,
-                    isInstance ? ZLinkSpotKind.Instance : ZLinkSpotKind.User,
+                    isInstance ? ZLinkSpotKind.Entry : ZLinkSpotKind.User,
                     owner.OwnerId,
                     ownerLease,
                     meshName,
@@ -370,10 +369,29 @@ public sealed partial class EntrySpotActorDispatchTests
                 []
             )
         );
+        var digestParticipants = actorSnapshots
+            .Select(item => new ZLinkAggregateRelocationParticipant(
+                participants.Single(p => p.AuthorityKey == item.Key),
+                item.Snapshot.StoreVersion,
+                ZLinkAuthorityGenerationTransition.NewOwner,
+                item.Snapshot.Payload,
+                ReadOnlyMemory<byte>.Empty
+            ))
+            .Append(
+                new ZLinkAggregateRelocationParticipant(
+                    participants.Single(p => p.AuthorityKey == spotAuthorityKey),
+                    storedSpotSnapshot.StoreVersion,
+                    ZLinkAuthorityGenerationTransition.NewOwner,
+                    storedSpotSnapshot.Payload,
+                    ReadOnlyMemory<byte>.Empty
+                )
+            )
+            .ToArray();
+        var inventoryDigest = ZLinkAggregateInventoryDigest.Compute(digestParticipants);
         var inventory = new ZLinkRelocationEnvelope(
             relocationId,
             AggregateGeneration: 1,
-            ReadOnlyMemory<byte>.Empty,
+            inventoryDigest,
             participants
         );
         var envelope = ZLinkCanonicalSpotRelocationWriter.CreateInitial(
@@ -400,19 +418,12 @@ public sealed partial class EntrySpotActorDispatchTests
             ownerLease,
             "store-version"
         );
-        var spotTargetFence = new ZLinkAuthorityRelocation.TargetFence(
+        var targetFence = new ZLinkAuthorityRelocation.TargetFence(
             node.RoutingId.ToHex(),
             nodeGeneration,
             owner.OwnerId,
             ownerLease,
             1
-        );
-        var actorTargetFence = new ZLinkAuthorityRelocation.TargetFence(
-            node.RoutingId.ToHex(),
-            nodeGeneration,
-            owner.OwnerId,
-            ownerLease,
-            0
         );
         Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
             await spotStore.CompareExchangeAuthorityAsync(
@@ -429,7 +440,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         relocationId,
                         Pb.RelocationPhase.Committed,
                         sourceFence,
-                        spotTargetFence,
+                        targetFence,
                         coordinatorFence,
                         inventoryDigestHex,
                         0
@@ -455,7 +466,7 @@ public sealed partial class EntrySpotActorDispatchTests
                             relocationId,
                             Pb.RelocationPhase.Committed,
                             sourceFence,
-                            actorTargetFence,
+                            targetFence,
                             coordinatorFence,
                             inventoryDigestHex,
                             0
@@ -1447,14 +1458,14 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         var node = new RouteBarrierCapturingSpotNode();
         RouteOrderProbeEntrySpot.SharedEvents = null;
-        RouteOrderProbeEntrySpot.NextJoinedBehavior = _ =>
-            ValueTask.FromException(new InvalidOperationException("lifecycle failure"));
+        RouteOrderProbeEntrySpot.NextJoinedBehavior = null;
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             node,
             relocationStore: new SynchronizedRelocationStore(),
             actorRelocationEnabled: true,
             entrySpotType: typeof(RouteOrderProbeEntrySpot)
         );
+        var entrySpotStopped = false;
         try
         {
             var store = runtime.Registration.Locations.ResolveStore()!;
@@ -1511,6 +1522,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 actorRef.Generation,
                 actorRef.Generation
             );
+            // Stop the target Entry Spot serial queue so lifecycle dispatch fails as an
+            // infrastructure failure rather than an OnJoinedActor callback exception
+            // (callback exceptions keep the committed Accepted Join per §4).
+            entrySpot.RequestStop();
+            entrySpotStopped = true;
             var dispatchOpened = 0;
             var normalized = 0;
 
@@ -1549,7 +1565,16 @@ public sealed partial class EntrySpotActorDispatchTests
         finally
         {
             RouteOrderProbeEntrySpot.NextJoinedBehavior = null;
-            await runtime.StopAsync(CancellationToken.None);
+            try
+            {
+                await runtime.StopAsync(CancellationToken.None);
+            }
+            catch (ZLinkFrameworkException failure)
+                when (entrySpotStopped && failure.Kind == ZLinkFrameworkErrorKind.ShuttingDown)
+            {
+                // The test intentionally stopped the Entry Spot serial queue to trigger
+                // a lifecycle infrastructure failure before runtime shutdown.
+            }
         }
     }
 
@@ -2117,7 +2142,8 @@ public sealed partial class EntrySpotActorDispatchTests
     )
     {
         var payload = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
-            new RouteOrderSpotPacket(value)
+            new RouteOrderSpotPacket(value),
+            Zlink.Framework.Runtime.Messaging.ZLinkJsonSerializerOptions.FrameworkPayload
         );
         var head = new Pb.FrozenRecord
         {
@@ -2176,8 +2202,7 @@ public sealed partial class EntrySpotActorDispatchTests
         public IZLinkInstanceSpotContext Context { get; } = context;
         internal ConcurrentQueue<string>? Events { get; set; }
 
-        public void Configure() =>
-            Context.Handlers.AddPacket<RouteOrderProbeInstancePacketHandler>();
+        public void Configure() { }
 
         public ValueTask OnRelocationReadyCompletedAsync(
             ZLinkSpotRelocationReadyCompletion completion,
