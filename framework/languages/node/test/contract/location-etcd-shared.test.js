@@ -1,0 +1,307 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { ZLinkEtcdLocationStore } = require('../../packages/framework-locations-etcd/dist');
+const {
+  encodeClock,
+  encodeMetadata
+} = require('../../packages/framework-locations-etcd/dist/internal/encoding');
+
+const key = { value: 'count' };
+const add = (delta, limit = 100n) => ({
+  conditions: [{ kind: 'sumAtMost', keys: [key], delta, limit }],
+  mutations: [{ kind: 'add', key, delta }]
+});
+
+function fixture(t, apply, read = () => {}) {
+  const store = new ZLinkEtcdLocationStore({
+    namespace: 'shared',
+    endpoints: ['http://127.0.0.1:2379']
+  });
+  t.after(() => store.dispose());
+  store.client.rpc = async (_service, _method, request) => {
+    if (request.compare) return apply(request);
+    await read();
+    return {
+      header: { cluster_id: '1', revision: '2' },
+      responses: request.success.map((_, i) => ({
+        response_range: { kvs: i === 0 ? [{ value: encodeClock(10n) }] : [] }
+      }))
+    };
+  };
+  return store;
+}
+
+const applied = { succeeded: true, header: { cluster_id: '1', revision: '3' } };
+
+test('shared adds retain independent outcomes and write the final counter once', async (t) => {
+  let calls = 0;
+  const store = fixture(t, (txn) => {
+    calls++;
+    assert.equal(txn.success.length, 2);
+    assert.equal(txn.success[1].request_put.value.toString(), '5');
+    return applied;
+  });
+  const results = await Promise.all([
+    store.write(add(2n)),
+    store.write(add(1n, 2n)),
+    store.write(add(-3n)),
+    store.write(add(3n))
+  ]);
+  assert.deepEqual(
+    results.map((r) => r.kind),
+    ['applied', 'conflict', 'corrupt', 'applied']
+  );
+  assert.equal(calls, 1);
+});
+
+for (const phase of ['read', 'apply']) {
+  test('abort during ' + phase + ' affects only the caller', async (t) => {
+    const controller = new AbortController();
+    const store = fixture(
+      t,
+      (txn) => {
+        if (phase === 'apply') controller.abort();
+        assert.equal(txn.success[1].request_put.value.toString(), phase === 'read' ? '3' : '5');
+        return applied;
+      },
+      () => {
+        if (phase === 'read') controller.abort();
+      }
+    );
+    const first = assert.rejects(store.write(add(2n), controller.signal), /stopped/);
+    const second = store.write(add(3n));
+    await first;
+    assert.equal((await second).kind, 'applied');
+  });
+}
+
+test('lost reply rejects applied writes and dependent decisions', async (t) => {
+  const store = fixture(t, () => {
+    throw Error('lost reply');
+  });
+  const results = await Promise.allSettled([
+    store.write(add(2n)),
+    store.write(add(1n, 2n)),
+    store.write(add(-3n))
+  ]);
+  for (const result of results) assert.equal(result.status, 'rejected');
+});
+
+test('expired caller is removed before commit', async (t) => {
+  const store = fixture(
+    t,
+    (txn) => {
+      assert.equal(txn.success[1].request_put.value.toString(), '3');
+      return applied;
+    },
+    () => new Promise((resolve) => setTimeout(resolve, 20))
+  );
+  const operation = store.client.operation.bind(store.client);
+  let first = true;
+  store.client.operation = () => {
+    const op = operation();
+    if (first) op.deadline = new Date(Date.now() + 5);
+    first = false;
+    return op;
+  };
+  await Promise.all([
+    assert.rejects(store.write(add(2n)), /failed/),
+    store.write(add(3n)).then((r) => assert.equal(r.kind, 'applied'))
+  ]);
+});
+
+test('failed compare retries every decision based on an earlier add', async (t) => {
+  let calls = 0;
+  const store = fixture(t, (txn) => {
+    assert.equal(txn.compare.length, 3);
+    return ++calls === 1 ? { succeeded: false } : applied;
+  });
+  const extra = { value: 'guard' };
+  const request = add(1n, 2n);
+  request.conditions.push({ kind: 'missing', key: extra });
+  const results = await Promise.all([store.write(add(2n)), store.write(request)]);
+  assert.deepEqual(
+    results.map((r) => r.kind),
+    ['applied', 'conflict']
+  );
+  assert.equal(calls, 2);
+});
+
+test('failed compare reevaluates dependent decisions from the next read', async (t) => {
+  let applies = 0;
+  let metaReads = 0;
+  const store = new ZLinkEtcdLocationStore({
+    namespace: 'shared',
+    endpoints: ['http://127.0.0.1:2379']
+  });
+  t.after(() => store.dispose());
+  store.client.rpc = async (_service, _method, body) => {
+    if (body.compare) {
+      applies++;
+      return applies === 1 ? { succeeded: false } : applied;
+    }
+    const isPayloadRead = body.success.every((op) => op.request_range.key.includes('\0p\0'));
+    if (isPayloadRead) {
+      return {
+        header: { cluster_id: '1', revision: '3' },
+        responses: body.success.map(() => ({
+          response_range: { kvs: [{ value: Buffer.from('2'), mod_revision: '2' }] }
+        }))
+      };
+    }
+    metaReads++;
+    return {
+      header: { cluster_id: '1', revision: String(metaReads + 1) },
+      responses: body.success.map((op, i) => {
+        if (i === 0) return { response_range: { kvs: [{ value: encodeClock(10n) }] } };
+        if (metaReads === 2 && op.request_range.key.toString().endsWith('count')) {
+          return {
+            response_range: {
+              kvs: [
+                {
+                  value: encodeMetadata({ hasExpiry: false, expiresAtMs: 0n, payloadLength: 1 }),
+                  mod_revision: '2'
+                }
+              ]
+            }
+          };
+        }
+        return { response_range: { kvs: [] } };
+      })
+    };
+  };
+  // Attempt 1: count=0 -> add(1) ok (1), add(2, limit=3) ok (3); compare fails.
+  // Attempt 2: count=2 -> add(1) ok (3), add(2, limit=3) conflicts (5 > 3).
+  const results = await Promise.all([store.write(add(1n, 10n)), store.write(add(2n, 3n))]);
+  assert.deepEqual(
+    results.map((r) => r.kind),
+    ['applied', 'conflict']
+  );
+  assert.equal(applies, 2);
+});
+
+test('settled missing conflict is not applied after a failed compare retry', async (t) => {
+  let reads = 0;
+  let applies = 0;
+  const x = { value: 'x' };
+  const y = { value: 'y' };
+  const store = new ZLinkEtcdLocationStore({
+    namespace: 'shared',
+    endpoints: ['http://127.0.0.1:2379']
+  });
+  t.after(() => store.dispose());
+  store.client.rpc = async (_service, _method, body) => {
+    if (body.compare) {
+      applies++;
+      if (applies === 1) return { succeeded: false };
+      const keys = body.success.map((op) => op.request_put?.key?.toString() ?? '');
+      assert.equal(
+        keys.some((k) => k.endsWith('\0x')),
+        false
+      );
+      assert.equal(
+        keys.some((k) => k.endsWith('\0y')),
+        true
+      );
+      return applied;
+    }
+    reads++;
+    return {
+      header: { cluster_id: '1', revision: String(reads + 1) },
+      responses: body.success.map((op, i) => {
+        if (i === 0) return { response_range: { kvs: [{ value: encodeClock(10n) }] } };
+        if (reads === 1 && op.request_range.key.toString().endsWith('\0x')) {
+          return {
+            response_range: {
+              kvs: [
+                {
+                  value: encodeMetadata({ hasExpiry: false, expiresAtMs: 0n, payloadLength: 1 }),
+                  mod_revision: '2'
+                }
+              ]
+            }
+          };
+        }
+        return { response_range: { kvs: [] } };
+      })
+    };
+  };
+  const conflict = {
+    conditions: [{ kind: 'missing', key: x }],
+    mutations: [{ kind: 'put', key: x, bytes: new Uint8Array([1]) }]
+  };
+  const addY = {
+    conditions: [{ kind: 'sumAtMost', keys: [y], delta: 1n, limit: 10n }],
+    mutations: [{ kind: 'add', key: y, delta: 1n }]
+  };
+  const results = await Promise.all([store.write(conflict), store.write(addY)]);
+  assert.deepEqual(
+    results.map((r) => r.kind),
+    ['conflict', 'applied']
+  );
+  assert.equal(applies, 2);
+});
+
+test('noncanonical counter payload is corrupt while another counter applies', async (t) => {
+  const other = { value: 'other' };
+  const store = new ZLinkEtcdLocationStore({
+    namespace: 'shared',
+    endpoints: ['http://127.0.0.1:2379']
+  });
+  t.after(() => store.dispose());
+  store.client.rpc = async (_service, _method, body) => {
+    if (body.compare) return applied;
+    const isPayloadRead = body.success.every((op) => op.request_range.key.includes('\0p\0'));
+    if (isPayloadRead) {
+      return {
+        header: { cluster_id: '1', revision: '2' },
+        responses: body.success.map(() => ({
+          response_range: { kvs: [{ value: Buffer.from('01'), mod_revision: '2' }] }
+        }))
+      };
+    }
+    return {
+      header: { cluster_id: '1', revision: '2' },
+      responses: body.success.map((op, i) => {
+        if (i === 0) return { response_range: { kvs: [{ value: encodeClock(10n) }] } };
+        if (op.request_range.key.toString().endsWith('\0count')) {
+          return {
+            response_range: {
+              kvs: [
+                {
+                  value: encodeMetadata({ hasExpiry: false, expiresAtMs: 0n, payloadLength: 2 }),
+                  mod_revision: '2'
+                }
+              ]
+            }
+          };
+        }
+        return { response_range: { kvs: [] } };
+      })
+    };
+  };
+  const results = await Promise.all([
+    store.write(add(1n)),
+    store.write({
+      conditions: [{ kind: 'sumAtMost', keys: [other], delta: 1n, limit: 10n }],
+      mutations: [{ kind: 'add', key: other, delta: 1n }]
+    })
+  ]);
+  assert.deepEqual(
+    results.map((r) => r.kind),
+    ['corrupt', 'applied']
+  );
+});
+
+test('a later non-counter condition starts a new transaction', async (t) => {
+  let calls = 0;
+  const store = fixture(t, () => {
+    calls++;
+    return applied;
+  });
+  await Promise.all([
+    store.write(add(1n)),
+    store.write({ conditions: [{ kind: 'missing', key }], mutations: [{ kind: 'delete', key }] })
+  ]);
+  assert.equal(calls, 2);
+});
