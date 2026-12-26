@@ -92,12 +92,14 @@ void StoreOutage::discard_all (bool shared, bool rejoin)
     std::vector<std::shared_ptr<detail::spot_context_state_t>> contexts;
     // Close settles on the offload worker after its lane turn erases the context entry.
     std::vector<std::shared_ptr<std::atomic<bool>>> close_settled;
-    const auto add_context = [&] (std::string id) {
+    const auto add_context = [&] (std::string id, bool track_close = false) {
         auto context = std::make_shared<detail::spot_context_state_t> ();
-        auto settled = std::make_shared<std::atomic<bool>> (false);
-        context->merged_close_results.push_back (
-          [settled] (result_t<bool>) mutable { settled->store (true); });
-        close_settled.push_back (settled);
+        if (track_close) {
+            auto settled = std::make_shared<std::atomic<bool>> (false);
+            context->merged_close_results.push_back (
+              [settled] (result_t<bool>) mutable { settled->store (true); });
+            close_settled.push_back (settled);
+        }
         context->node = node;
         context->lane_owner = node;
         context->serial_executor = scheduler;
@@ -111,7 +113,7 @@ void StoreOutage::discard_all (bool shared, bool rejoin)
         node->spot_contexts_by_id.emplace (id, detail::spot_context_access_t::create (context));
         return context;
     };
-    auto spot = add_context ("first-spot");
+    auto spot = add_context ("first-spot", true);
     auto entry = add_context ("entry");
     entry->lifecycle_domain = detail::spot_lifecycle_domain_t::entry ();
     std::map<std::string, std::shared_ptr<serial_execution_queue_t>> gates;
@@ -138,7 +140,7 @@ void StoreOutage::discard_all (bool shared, bool rejoin)
                                        return task_t<void> (result_t<void>::success ());
                                    });
     };
-    auto other_spot = add_context ("other-spot");
+    auto other_spot = add_context ("other-spot", true);
     auto other_spot_gate = other_spot->ensure_spot_serial_executor ()->spot_queue ();
     auto spot_gate = spot->ensure_spot_serial_executor ()->spot_queue ();
     auto entry_gate = entry->ensure_spot_serial_executor ()->spot_queue ();
@@ -229,7 +231,7 @@ void StoreOutage::discard_all (bool shared, bool rejoin)
         });
     };
     EXPECT_TRUE (wait ([&] {
-        return close_settled[0]->load () && close_settled[2]->load ()
+        return close_settled[0]->load () && close_settled[1]->load ()
                && std::all_of (discarded.begin (), discarded.end (), removed);
     }));
     EXPECT_TRUE (spot->closed.has_value ());
