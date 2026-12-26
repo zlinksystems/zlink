@@ -148,9 +148,9 @@ struct transport_pair_pipes_t
     //  Set while a thread consumes this pair's Completion pipe. The pipe has a
     //  single-consumer queue, so two owners must not read it at once.
     bool draining;
-    //  Local peer-weight is absolute. Each new physical pair starts from the
-    //  scheduler default and publishes a non-default value exactly once after
-    //  readiness; later changes update this record only after delivery.
+    //  Local peer-weight is absolute. Seeded from the value carried in READY
+    //  (or the scheduler default when no READY metadata was sent); updates
+    //  advance this record only after delivery.
     uint32_t local_peer_weight_advertised;
     //  Last remote receive-flow state accepted for this pair. The state is
     //  absolute, so a repeated value is idempotent and a frame whose epoch does
@@ -1136,6 +1136,7 @@ class socket_base_t : public own_t,
     bool deliver_local_peer_weight (pipe_t *pipe_, uint32_t weight_);
     void broadcast_local_peer_weight ();
     bool send_local_peer_weight (pipe_t *pipe_);
+    bool sync_local_peer_weight_if_needed (pipe_t *pipe_);
 
     //  Topology-selected flow state. Count 1 stages a Core control on the
     //  Application path; count 2 writes the historical Completion command.
