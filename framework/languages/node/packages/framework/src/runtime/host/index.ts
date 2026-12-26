@@ -502,11 +502,11 @@ export class ZLinkFrameworkRuntimeHost
       requestSources: () => this.spotNodeRuntime?.locationAutoConnect?.requestSources,
       shutdownSignal: () => this.executionState?.abortController.signal,
       routed: this.routeTransport,
+      admission: this.admission,
       meshNames: () =>
         [...this.options.registration.spotNodes]
           .filter(([, node]) => hasObjectClientCapability(node.objectRole))
           .map(([meshName]) => meshName),
-      isMeshConfigured: (meshName) => this.options.registration.spotNodes.has(meshName),
       meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
       completions: (meshName) => this.spotNodeRuntime?.meshCompletionTable(meshName),
       codecs: { serializers: options.registration.messageSerializers },

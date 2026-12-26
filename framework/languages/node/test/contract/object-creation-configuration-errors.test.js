@@ -17,14 +17,21 @@ const {
   ZLinkHostSpotAddressTransport
 } = require('../../packages/framework/dist/runtime/host/spot-address-transport');
 const {
+  decodeAuthorityKey
+} = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
 const {
   encodeActorAuthorityIdentity
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
 const {
+  encodeServiceInstanceAuthorityPayload,
   encodeServiceUserSpotAuthorityPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
+const {
+  ZLinkSubmitStatus
+} = require('../../packages/framework/dist/runtime/messaging/submission-result');
 const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
 const { createMeshHost } = require('./fixtures/mesh-host');
 
@@ -366,10 +373,162 @@ test('closed admission rejects User Spot and Actor creation before Mesh configur
   );
 });
 
+function readyAuthoritySnapshot(key) {
+  const decoded = decodeAuthorityKey(key);
+  if (decoded.kind === 'user_spot' && decoded.globalId === 'instance-1') {
+    return {
+      kind: 'snapshot',
+      objectGeneration: 1n,
+      authorityOwnerGeneration: 1n,
+      ownerId: 'owner-1',
+      ownerLeaseGeneration: 1n,
+      storeVersion: { value: 'v1' },
+      allocation: {
+        state: 'active',
+        objectKind: 'instance_spot',
+        stableType: 'cart',
+        descriptor: { meshName: 'mesh-a', rid: 'node-a' },
+        descriptorLifecycleGeneration: 1n,
+        capacity: { actors: 0, spots: 1 }
+      },
+      payload: encodeServiceInstanceAuthorityPayload({
+        state: 'ready',
+        stableType: 'cart',
+        spotId: 'instance-1',
+        ownerId: 'owner-1',
+        ownerLeaseGeneration: 1n,
+        ownerMeshName: 'mesh-a',
+        ownerNodeRid: 'node-a',
+        ownerNodeGeneration: 1n
+      })
+    };
+  }
+  if (decoded.kind === 'user_spot') {
+    return {
+      kind: 'snapshot',
+      objectGeneration: 1n,
+      authorityOwnerGeneration: 1n,
+      ownerId: 'owner-1',
+      ownerLeaseGeneration: 1n,
+      storeVersion: { value: 'v1' },
+      allocation: {
+        state: 'active',
+        objectKind: 'user_spot',
+        stableType: 'room',
+        descriptor: { meshName: 'mesh-a', rid: 'node-a' },
+        descriptorLifecycleGeneration: 1n,
+        capacity: { actors: 0, spots: 1 }
+      },
+      payload: encodeServiceUserSpotAuthorityPayload({
+        spotId: 'room-1',
+        stableType: 'room',
+        ownerMeshName: 'mesh-a',
+        ownerNodeRid: 'node-a',
+        ownerNodeGeneration: 1n,
+        ownerId: 'owner-1',
+        ownerLeaseGeneration: 1n,
+        state: 'ready'
+      })
+    };
+  }
+  return {
+    kind: 'snapshot',
+    objectGeneration: 1n,
+    authorityOwnerGeneration: 1n,
+    ownerId: 'owner-1',
+    ownerLeaseGeneration: 1n,
+    storeVersion: { value: 'v1' },
+    allocation: {
+      state: 'active',
+      objectKind: 'actor',
+      stableType: 'player',
+      descriptor: { meshName: 'mesh-a', rid: 'node-a' },
+      descriptorLifecycleGeneration: 1n,
+      capacity: { actors: 1, spots: 0 }
+    },
+    payload: encodeActorAuthorityIdentity({
+      actorType: 'player',
+      actor: {
+        actorId: 'actor-1',
+        objectGeneration: 1n,
+        meshName: 'mesh-a',
+        nodeRid: 'node-a'
+      },
+      meshName: 'mesh-a',
+      ownerNodeGeneration: 1n,
+      owner: { ownerId: 'owner-1', leaseGeneration: 1n },
+      state: 'ready',
+      spotId: 'entry-a',
+      spotGeneration: 1n,
+      spotKind: ZLinkSpotKind.Entry
+    })
+  };
+}
+
+function mockReadyAuthorities(t) {
+  let storeReads = 0;
+  t.mock.method(ZLinkLocationStoreRepository.prototype, 'readAuthority', async (key) => {
+    storeReads += 1;
+    return readyAuthoritySnapshot(key);
+  });
+  t.mock.method(ZLinkLocationStoreRepository.prototype, 'readOwnerLease', async (ownerId) => ({
+    kind: 'found',
+    token: { ownerId, leaseGeneration: 1n },
+    leaseExpiresAt: new Date(31_000),
+    storeNow: new Date(1_000)
+  }));
+  return () => storeReads;
+}
+
+test('closed admission rejects User Spot and Actor creation before missing Location Store error', async () => {
+  for (const [label, closeAdmission, expectedKind] of [
+    [
+      'Stopped',
+      (host) =>
+        host.admission.setRuntimeRefusal(() => ZLinkFrameworkInternalErrorKind.RuntimeShutdown),
+      ZLinkFrameworkErrorKind.ShuttingDown
+    ],
+    [
+      'Draining',
+      (host) =>
+        host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.RuntimeShutdown),
+      ZLinkFrameworkErrorKind.ShuttingDown
+    ],
+    [
+      'SpotMoving',
+      (host) => host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving),
+      ZLinkFrameworkErrorKind.Unavailable
+    ]
+  ]) {
+    const { host, actors } = createObjectCreationHarness({});
+    closeAdmission(host);
+
+    await assertRejectedFrameworkError(
+      () => host.createPublicSpotManager({}).create('room').submit(),
+      expectedKind
+    );
+    await assertRejectedFrameworkError(
+      () => host.createPublicSpotManager({}).getOrCreate('room-1', 'room').submit(),
+      expectedKind
+    );
+    await assertRejectedFrameworkError(
+      () => actors.create('actor-1', 'player').submit(),
+      expectedKind
+    );
+    await assertRejectedFrameworkError(
+      () => actors.getOrCreate('actor-1', 'player').submit(),
+      expectedKind
+    );
+    assert.ok(label.length > 0);
+  }
+});
+
 test('Mesh configuration errors are checked before reading existing Ready authority', async (t) => {
-  const provider = new framework.ZLinkInMemoryProviderLocationStore();
-  const { spots, actors } = createObjectCreationHarness({
-    locations: { storeInstance: provider },
+  const getStoreReads = mockReadyAuthorities(t);
+
+  const multiProvider = new framework.ZLinkInMemoryProviderLocationStore();
+  const multi = createObjectCreationHarness({
+    locations: { storeInstance: multiProvider },
     spotNodes: {
       'mesh-a': {
         router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-a' },
@@ -382,147 +541,408 @@ test('Mesh configuration errors are checked before reading existing Ready author
     }
   });
 
-  let storeReads = 0;
-  t.mock.method(ZLinkLocationStoreRepository.prototype, 'readAuthority', async (key) => {
-    storeReads += 1;
-    if (key.kind === 'user_spot') {
-      return {
-        kind: 'snapshot',
-        objectGeneration: 1n,
-        authorityOwnerGeneration: 1n,
-        ownerId: 'owner-1',
-        ownerLeaseGeneration: 1n,
-        storeVersion: { value: 'v1' },
-        allocation: {
-          state: 'active',
-          objectKind: 'user_spot',
-          stableType: 'room',
-          descriptor: { meshName: 'mesh-a', rid: 'node-a' },
-          descriptorLifecycleGeneration: 1n,
-          capacity: { actors: 0, spots: 1 }
-        },
-        payload: encodeServiceUserSpotAuthorityPayload({
-          spotId: 'room-1',
-          stableType: 'room',
-          meshName: 'mesh-a',
-          ownerNodeRid: 'node-a',
-          ownerNodeGeneration: 1n,
-          objectGeneration: 1n,
-          authorityOwnerGeneration: 1n,
-          ownerId: 'owner-1',
-          ownerLeaseGeneration: 1n,
-          state: 'ready'
-        })
-      };
+  await assertRejectedFrameworkError(
+    () => multi.spots.getOrCreate('room-1', 'room').submit(),
+    ZLinkFrameworkErrorKind.InvalidOperation
+  );
+  await assertRejectedFrameworkError(
+    () => multi.spots.getOrCreate('room-1', 'room').inMesh('missing').submit(),
+    ZLinkFrameworkErrorKind.NotFound
+  );
+  await assertRejectedFrameworkError(
+    () => multi.actors.getOrCreate('actor-1', 'player').submit(),
+    ZLinkFrameworkErrorKind.InvalidOperation
+  );
+  await assertRejectedFrameworkError(
+    () => multi.actors.getOrCreate('actor-1', 'player').inMesh('missing').submit(),
+    ZLinkFrameworkErrorKind.NotFound
+  );
+
+  const routeOnlyProvider = new framework.ZLinkInMemoryProviderLocationStore();
+  const routeOnly = createObjectCreationHarness({
+    locations: { storeInstance: routeOnlyProvider },
+    spotNodes: {
+      'route-only': {
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-route' }
+      }
     }
-    return {
-      kind: 'snapshot',
-      objectGeneration: 1n,
-      authorityOwnerGeneration: 1n,
-      ownerId: 'owner-1',
-      ownerLeaseGeneration: 1n,
-      storeVersion: { value: 'v1' },
-      allocation: {
-        state: 'active',
-        objectKind: 'actor',
-        stableType: 'player',
-        descriptor: { meshName: 'mesh-a', rid: 'node-a' },
-        descriptorLifecycleGeneration: 1n,
-        capacity: { actors: 1, spots: 0 }
-      },
-      payload: encodeActorAuthorityIdentity({
-        actorType: 'player',
-        actor: {
-          actorId: 'actor-1',
-          objectGeneration: 1n,
-          meshName: 'mesh-a',
-          nodeRid: 'node-a'
-        },
-        meshName: 'mesh-a',
-        ownerNodeGeneration: 1n,
-        owner: { ownerId: 'owner-1', leaseGeneration: 1n },
-        state: 'ready',
-        spotId: 'entry-a',
-        spotGeneration: 1n,
-        spotKind: ZLinkSpotKind.Entry
-      })
-    };
   });
-  t.mock.method(ZLinkLocationStoreRepository.prototype, 'readOwnerLease', async (ownerId) => ({
-    kind: 'found',
-    token: { ownerId, leaseGeneration: 1n },
-    leaseExpiresAt: new Date(31_000),
-    storeNow: new Date(1_000)
-  }));
 
   await assertRejectedFrameworkError(
-    () => spots.getOrCreate('room-1', 'room').submit(),
-    ZLinkFrameworkErrorKind.InvalidOperation
+    () => routeOnly.spots.getOrCreate('room-1', 'room').submit(),
+    ZLinkFrameworkErrorKind.NotConfigured
   );
   await assertRejectedFrameworkError(
-    () => spots.getOrCreate('room-1', 'room').inMesh('missing').submit(),
+    () => routeOnly.spots.getOrCreate('room-1', 'room').inMesh('route-only').submit(),
     ZLinkFrameworkErrorKind.NotFound
   );
   await assertRejectedFrameworkError(
-    () => actors.getOrCreate('actor-1', 'player').submit(),
-    ZLinkFrameworkErrorKind.InvalidOperation
+    () => routeOnly.actors.getOrCreate('actor-1', 'player').submit(),
+    ZLinkFrameworkErrorKind.NotConfigured
   );
   await assertRejectedFrameworkError(
-    () => actors.getOrCreate('actor-1', 'player').inMesh('missing').submit(),
+    () => routeOnly.actors.getOrCreate('actor-1', 'player').inMesh('route-only').submit(),
     ZLinkFrameworkErrorKind.NotFound
   );
-  assert.equal(storeReads, 0);
+  assert.equal(getStoreReads(), 0);
 });
 
-test('missing Instance Spot cold activation classifies object Mesh selection errors consistently', async () => {
-  for (const [name, meshNames, initialMeshName, expectedKind] of [
-    ['zero object Meshes', [], undefined, ZLinkFrameworkErrorKind.NotConfigured],
+test('valid object Mesh reads Ready authority and returns existing User Spot, Actor, and Instance Spot', async (t) => {
+  const getStoreReads = mockReadyAuthorities(t);
+  const provider = new framework.ZLinkInMemoryProviderLocationStore();
+  const { host, spots, actors } = createObjectCreationHarness({
+    locations: { storeInstance: provider },
+    spotNodes: {
+      'mesh-a': {
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-a' },
+        objectRole: 'client'
+      }
+    }
+  });
+  Object.defineProperty(host.locationOwner.currentRuntime, 'ownerAdmissionOpen', {
+    get: () => true,
+    configurable: true
+  });
+
+  const existingSpot = await spots.getOrCreate('room-1', 'room').submit();
+  assert.equal(existingSpot.state, 'existing');
+  assert.equal(existingSpot.spot.spotId, 'room-1');
+  assert.equal(existingSpot.spot.meshName, 'mesh-a');
+  const readsAfterSpot = getStoreReads();
+  assert.ok(readsAfterSpot > 0);
+
+  const existingActor = await actors.getOrCreate('actor-1', 'player').submit();
+  assert.equal(existingActor.status, 'existing');
+  assert.equal(existingActor.actor.actorId, 'actor-1');
+  assert.equal(existingActor.actor.meshName, 'mesh-a');
+  const readsAfterActor = getStoreReads();
+  assert.ok(readsAfterActor > readsAfterSpot);
+
+  let routedSends = 0;
+  let routedRequests = 0;
+  t.mock.method(host.routeTransport, 'sendToSpot', async (target) => {
+    routedSends += 1;
+    assert.equal(target.spotId, 'instance-1');
+    return { status: ZLinkSubmitStatus.Submitted };
+  });
+  t.mock.method(host.routeTransport, 'requestToSpot', (_target, _req, _call, observer) => {
+    routedRequests += 1;
+    observer.operationCompleted(1n, 'ready-reply');
+    return { operation: {} };
+  });
+
+  const sendResult = await host.spotAddressTransport.sendToSpotAddress(
+    'instance-1',
+    { hello: true },
+    { instanceSpot: true, instanceSpotType: 'cart', metadata: new Map() }
+  );
+  assert.deepEqual(sendResult, { status: ZLinkSubmitStatus.Submitted });
+  assert.equal(routedSends, 1);
+
+  const reply = await host.spotAddressTransport.requestToSpotAddress(
+    'instance-1',
+    { hello: true },
+    { instanceSpot: true, instanceSpotType: 'cart', metadata: new Map() }
+  );
+  assert.equal(reply, 'ready-reply');
+  assert.equal(routedRequests, 1);
+  assert.ok(getStoreReads() > readsAfterActor);
+});
+
+test('missing Location Store rejects Instance Spot send and request with NotConfigured', async () => {
+  const { host } = createObjectCreationHarness({
+    spotNodes: {
+      'route-only': {
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-route' }
+      }
+    }
+  });
+
+  for (const instanceSpot of [true, false]) {
+    const call = {
+      instanceSpot,
+      ...(instanceSpot ? { instanceSpotType: 'cart' } : {}),
+      metadata: new Map()
+    };
+    await assertRejectedFrameworkError(
+      () => host.spotAddressTransport.sendToSpotAddress('instance-1', { hello: true }, call),
+      ZLinkFrameworkErrorKind.NotConfigured
+    );
+    await assertRejectedFrameworkError(
+      () => host.spotAddressTransport.requestToSpotAddress('instance-1', { hello: true }, call),
+      ZLinkFrameworkErrorKind.NotConfigured
+    );
+  }
+});
+
+test('closed admission rejects missing Instance Spot send and request before Mesh configuration errors', async (t) => {
+  for (const [closeAdmission, expectedKind] of [
     [
-      'multiple object Meshes',
-      ['mesh-a', 'mesh-b'],
-      undefined,
-      ZLinkFrameworkErrorKind.InvalidOperation
+      (host) => host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving),
+      ZLinkFrameworkErrorKind.Unavailable
     ],
-    ['unknown Mesh', ['mesh-a'], 'missing', ZLinkFrameworkErrorKind.NotFound],
-    ['route-only Mesh', ['mesh-a'], 'route-only', ZLinkFrameworkErrorKind.NotFound]
+    [
+      (host) =>
+        host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.RuntimeShutdown),
+      ZLinkFrameworkErrorKind.ShuttingDown
+    ],
+    [(host) => host.admission.close(), ZLinkFrameworkErrorKind.ShuttingDown]
   ]) {
-    const transport = new ZLinkHostSpotAddressTransport({
-      resolver: () => ({
-        async resolve() {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
-            'spot missing'
-          );
-        }
-      }),
-      routed: {
-        async sendToSpot() {
-          throw new Error('Ready route must not be used.');
+    const provider = new framework.ZLinkInMemoryProviderLocationStore();
+    const { host } = createObjectCreationHarness({
+      locations: { storeInstance: provider },
+      spotNodes: {
+        'mesh-a': {
+          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-a' },
+          objectRole: 'client'
         },
-        requestToSpot() {
-          throw new Error('Ready route must not be used.');
+        'mesh-b': {
+          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-b' },
+          objectRole: 'client'
         }
-      },
-      meshNames: () => meshNames,
-      isMeshConfigured: (mesh) => meshNames.includes(mesh) || mesh === 'route-only',
-      meshNode: () => undefined,
-      completions: () => undefined,
-      defaultRequestTimeoutMs: 100
+      }
     });
+
+    let resolveCalls = 0;
+    let placementCalls = 0;
+    t.mock.method(host, 'createLocationSpotRouteResolver', () => ({
+      async resolve() {
+        resolveCalls += 1;
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
+          'spot missing'
+        );
+      }
+    }));
+    const meshNodeMock = {
+      instanceSpotPlacementTypes: () => ['cart'],
+      selectObjectPlacement: () => {
+        placementCalls += 1;
+        return { kind: 'unavailable' };
+      }
+    };
+    host.spotNodeRuntime = {
+      meshNode: () => meshNodeMock,
+      meshCompletionTable: () => undefined,
+      locationAutoConnect: {
+        requestSources: {
+          selectInstancePlacement: async () => {
+            placementCalls += 1;
+            return { kind: 'unavailable' };
+          }
+        }
+      }
+    };
+
+    closeAdmission(host);
+
+    const call = {
+      instanceSpot: true,
+      instanceSpotType: 'cart',
+      metadata: new Map()
+    };
+    await assertRejectedFrameworkError(
+      () => host.spotAddressTransport.sendToSpotAddress('missing-instance', { hello: true }, call),
+      expectedKind
+    );
+    assert.equal(resolveCalls, 1);
+    assert.equal(placementCalls, 0);
 
     await assertRejectedFrameworkError(
       () =>
-        transport.requestToSpotAddress(
-          'missing-instance',
-          { hello: true },
-          {
-            instanceSpot: true,
-            instanceSpotType: 'cart',
-            ...(initialMeshName === undefined ? {} : { initialMeshName }),
-            metadata: new Map()
-          }
-        ),
+        host.spotAddressTransport.requestToSpotAddress('missing-instance', { hello: true }, call),
       expectedKind
     );
+    assert.equal(resolveCalls, 2);
+    assert.equal(placementCalls, 0);
   }
+});
+
+test('closed admission does not block existing Ready Instance Spot send and request', async (t) => {
+  for (const closeAdmission of [
+    (host) => host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving),
+    (host) =>
+      host.admission.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.RuntimeShutdown)
+  ]) {
+    const provider = new framework.ZLinkInMemoryProviderLocationStore();
+    const { host } = createObjectCreationHarness({
+      locations: { storeInstance: provider },
+      spotNodes: {
+        'mesh-a': {
+          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-a' },
+          objectRole: 'client'
+        }
+      }
+    });
+    Object.defineProperty(host.locationOwner.currentRuntime, 'ownerAdmissionOpen', {
+      get: () => true,
+      configurable: true
+    });
+    mockReadyAuthorities(t);
+
+    let routedSends = 0;
+    let routedRequests = 0;
+    t.mock.method(host.routeTransport, 'sendToSpot', async () => {
+      routedSends += 1;
+      return { status: ZLinkSubmitStatus.Submitted };
+    });
+    t.mock.method(host.routeTransport, 'requestToSpot', (_target, _req, _call, observer) => {
+      routedRequests += 1;
+      observer.operationCompleted(1n, 'ready-reply');
+      return { operation: {} };
+    });
+
+    closeAdmission(host);
+
+    const call = { instanceSpot: true, instanceSpotType: 'cart', metadata: new Map() };
+    assert.deepEqual(
+      await host.spotAddressTransport.sendToSpotAddress('instance-1', { hello: true }, call),
+      { status: ZLinkSubmitStatus.Submitted }
+    );
+    assert.equal(
+      await host.spotAddressTransport.requestToSpotAddress('instance-1', { hello: true }, call),
+      'ready-reply'
+    );
+    assert.equal(routedSends, 1);
+    assert.equal(routedRequests, 1);
+    t.mock.restoreAll();
+  }
+});
+
+test('missing Instance Spot cold activation classifies object Mesh selection errors consistently through host role filter', async (t) => {
+  for (const [spotNodes, initialMeshName, expectedKind] of [
+    [
+      {
+        'route-only': {
+          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-route' }
+        }
+      },
+      undefined,
+      ZLinkFrameworkErrorKind.NotConfigured
+    ],
+    [
+      {
+        'mesh-a': {
+          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-a' },
+          objectRole: 'client'
+        },
+        'mesh-b': {
+          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-b' },
+          objectRole: 'client'
+        }
+      },
+      undefined,
+      ZLinkFrameworkErrorKind.InvalidOperation
+    ],
+    [
+      {
+        'mesh-a': {
+          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-a' },
+          objectRole: 'client'
+        }
+      },
+      'missing',
+      ZLinkFrameworkErrorKind.NotFound
+    ],
+    [
+      {
+        'mesh-a': {
+          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-a' },
+          objectRole: 'client'
+        },
+        'route-only': {
+          router: { bind: 'tcp://127.0.0.1:0', routingId: 'node-route' }
+        }
+      },
+      'route-only',
+      ZLinkFrameworkErrorKind.NotFound
+    ]
+  ]) {
+    const provider = new framework.ZLinkInMemoryProviderLocationStore();
+    const { host } = createObjectCreationHarness({
+      locations: { storeInstance: provider },
+      spotNodes
+    });
+    Object.defineProperty(host.locationOwner.currentRuntime, 'ownerAdmissionOpen', {
+      get: () => true,
+      configurable: true
+    });
+    let placementCalls = 0;
+    host.spotNodeRuntime = {
+      meshNode: () => ({
+        instanceSpotPlacementTypes: () => ['cart'],
+        selectObjectPlacement: () => {
+          placementCalls += 1;
+          return { kind: 'unavailable' };
+        }
+      }),
+      meshCompletionTable: () => undefined,
+      locationAutoConnect: {
+        requestSources: {
+          selectInstancePlacement: async () => {
+            placementCalls += 1;
+            return { kind: 'unavailable' };
+          }
+        }
+      }
+    };
+
+    const call = {
+      instanceSpot: true,
+      instanceSpotType: 'cart',
+      ...(initialMeshName === undefined ? {} : { initialMeshName }),
+      metadata: new Map()
+    };
+    await assertRejectedFrameworkError(
+      () => host.spotAddressTransport.sendToSpotAddress('missing-instance', { hello: true }, call),
+      expectedKind
+    );
+    await assertRejectedFrameworkError(
+      () =>
+        host.spotAddressTransport.requestToSpotAddress('missing-instance', { hello: true }, call),
+      expectedKind
+    );
+    assert.equal(placementCalls, 0);
+  }
+  t.mock.restoreAll();
+});
+
+test('missing Instance Spot transport without admission option still classifies Mesh errors', async () => {
+  const transport = new ZLinkHostSpotAddressTransport({
+    resolver: () => ({
+      async resolve() {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
+          'spot missing'
+        );
+      }
+    }),
+    routed: {
+      async sendToSpot() {
+        throw new Error('Ready route must not be used.');
+      },
+      requestToSpot() {
+        throw new Error('Ready route must not be used.');
+      }
+    },
+    meshNames: () => ['mesh-a'],
+    meshNode: () => undefined,
+    completions: () => undefined,
+    defaultRequestTimeoutMs: 100
+  });
+
+  await assertRejectedFrameworkError(
+    () =>
+      transport.requestToSpotAddress(
+        'missing-instance',
+        { hello: true },
+        {
+          instanceSpot: true,
+          instanceSpotType: 'cart',
+          initialMeshName: 'missing',
+          metadata: new Map()
+        }
+      ),
+    ZLinkFrameworkErrorKind.NotFound
+  );
 });

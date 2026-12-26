@@ -12,6 +12,7 @@ import {
   ZLinkRuntimeMessageFlowOutcome as ZLinkMessageFlowOutcome
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import { awaitWithAbort, isAbortError, NORMAL_COMPLETION } from '../abort';
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkRequestSourceResolver } from '../locations/request-source-resolver';
 import type { ZLinkBackendMeshNode } from '../backend/contracts';
 import {
@@ -64,8 +65,8 @@ export interface ZLinkHostSpotAddressTransportOptions {
   readonly requestSources?: () => ZLinkRequestSourceResolver | undefined;
   readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly routed: ZLinkSpotRoutedTransport;
+  readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly meshNames: () => readonly string[];
-  readonly isMeshConfigured?: (meshName: string) => boolean;
   readonly meshNode: (meshName: string) => ZLinkBackendMeshNode | undefined;
   readonly completions: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly codecs?: ZLinkChannelEnvelopeCodecRegistry;
@@ -193,6 +194,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     if (!call.instanceSpot) {
       return { status: ZLinkSubmitStatus.TargetNotFound };
     }
+    this.options.admission?.requireSpotCreate('Instance Spot create', call.initialMeshName);
     const shutdown = this.options.shutdownSignal?.();
     let selected: MissingTargetSelection;
     try {
@@ -319,6 +321,15 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           if (resolution !== undefined && 'kind' in resolution)
             call = this.reactivationCall(resolution, call);
           deadline.requireRemaining();
+          if (existing === undefined) {
+            if (!call.instanceSpot) {
+              throw createInternalFrameworkException(
+                ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
+                `Spot '${String(spotId)}' has no Ready authority.`
+              );
+            }
+            this.options.admission?.requireSpotCreate('Instance Spot create', call.initialMeshName);
+          }
           try {
             if (existing === undefined) {
               return await this.requestToMissingInstance(
@@ -436,12 +447,6 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     deadline: ZLinkSpotAddressDeadline,
     current?: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute
   ): Promise<TReply> {
-    if (!call.instanceSpot) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
-        `Spot '${String(spotId)}' has no Ready authority.`
-      );
-    }
     const selected = await waitRequestReply(
       this.selectMissingTarget(spotId, call, current, deadline.signal),
       'Instance Spot placement',
@@ -629,7 +634,10 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   ): Promise<ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined> {
     const resolver = this.options.resolver();
     if (resolver === undefined) {
-      throw new Error('Global Spot address resolution requires a Location Store.');
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
+        'Global Spot address resolution requires a Location Store.'
+      );
     }
     try {
       return await awaitWithAbort(
