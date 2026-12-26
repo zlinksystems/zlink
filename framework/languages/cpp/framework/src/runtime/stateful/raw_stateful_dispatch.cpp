@@ -762,6 +762,59 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
             sent = co_await _transport->send_to_spot (
               target_routing_id, application.source_spot_id.value_or (""), target,
               std::move (*application.application), application.operation, hop);
+        if (sent && advances && nonzero (application.operation)
+            && !application.source.node_routing_id.empty ()) {
+            const auto retained = co_await _objects->retained_relocation_source (owner);
+            if (retained && retained->owner.object_generation != 0
+                && retained->owner.authority_owner_generation != 0
+                && !retained->fence.node_routing_id.empty () && retained->fence.node_generation != 0
+                && retained->fence.lease_generation != 0
+                && target.authority_owner_generation > retained->owner.authority_owner_generation) {
+                const protocol::spot_route_fence_t source_fence{
+                  owner.key,
+                  retained->owner.object_generation,
+                  retained->fence.node_routing_id,
+                  retained->fence.node_generation,
+                  retained->owner.authority_owner_generation,
+                  retained->fence.lease_generation};
+                if (co_await _objects->try_begin_message_follow_notification (owner, source_fence,
+                                                                              target)) {
+                    const protocol::message_follow_notice_t notice{
+                      source_fence,
+                      target,
+                      static_cast<std::uint8_t> (hop),
+                      1,
+                      static_cast<std::uint32_t> (
+                        std::min<std::size_t> (turn.application_payload_bytes.value_or (0),
+                                               std::numeric_limits<std::uint32_t>::max ())),
+                      application.operation,
+                      application.reply_route_id.value_or (0)};
+                    bool accepted = false;
+                    try {
+                        if (application.source.node_routing_id
+                            == source_fence.target_node_routing_id) {
+                            std::function<void (const protocol::message_follow_notice_t &)> local;
+                            {
+                                std::lock_guard lock (_mutex);
+                                local = _local_message_follow_handler;
+                            }
+                            if (local) {
+                                local (notice);
+                                accepted = true;
+                            }
+                        } else {
+                            accepted = co_await _transport->send_message_follow (
+                              application.source.node_routing_id, notice);
+                        }
+                    }
+                    catch (...) {
+                        accepted = false;
+                    }
+                    (void) co_await _objects->complete_message_follow_notification (
+                      owner, source_fence, target, accepted);
+                }
+            }
+        }
     }
     co_return sent;
 }

@@ -388,55 +388,63 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         ZLinkFrameworkRelocationReason? terminalReason = null;
         var commitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted;
         var sourceTerminalized = true;
+        var authorityError = false;
+        var hasNonCancelUnknownCommit = false;
+        OperationCanceledException? cancellation = null;
         var spotNodes = AwaitStateLane(state.RunStateAsync(() => state.SpotNodes.Values.ToArray()));
         foreach (var spotNode in spotNodes)
         {
-            var result = await spotNode
-                .TryDrainSpotsAsync(
-                    relocate,
-                    hostShutdown,
-                    _relocationTargetSelection,
-                    phase,
-                    absoluteDeadline,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            ZLinkSpotDrainResult result;
+            try
+            {
+                result = await spotNode
+                    .TryDrainSpotsAsync(
+                        relocate,
+                        hostShutdown,
+                        _relocationTargetSelection,
+                        phase,
+                        absoluteDeadline,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException error)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                cancellation ??= error;
+                drained = false;
+                terminalReason ??= ZLinkFrameworkRelocationReason.RelocationFailed;
+                commitKnowledge = ZLinkRelocationCommitKnowledge.Unknown;
+                sourceTerminalized = false;
+                continue;
+            }
             drained &= result.Completed;
             terminalReason ??= result.TerminalReason;
             committedUnitCount = checked(committedUnitCount + result.CommittedUnitCount);
-            commitKnowledge = CombineCommitKnowledge(
+            commitKnowledge = ZLinkRelocationDrainAggregation.CombineCommitKnowledge(
                 commitKnowledge,
                 result.CommitKnowledge,
                 committedUnitCount
             );
             sourceTerminalized &= result.SourceTerminalized;
+            authorityError |= result.AuthorityError;
+            hasNonCancelUnknownCommit |= result.HasNonCancelUnknownCommit;
         }
+        ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
+            cancellation,
+            authorityError,
+            committedUnitCount,
+            hasNonCancelUnknownCommit
+        );
         return new ZLinkSpotDrainResult(
             drained,
             committedUnitCount,
             terminalReason,
             commitKnowledge,
-            sourceTerminalized
+            sourceTerminalized,
+            authorityError,
+            hasNonCancelUnknownCommit
         );
-    }
-
-    private static ZLinkRelocationCommitKnowledge CombineCommitKnowledge(
-        ZLinkRelocationCommitKnowledge left,
-        ZLinkRelocationCommitKnowledge right,
-        ulong committedUnitCount
-    )
-    {
-        if (
-            left == ZLinkRelocationCommitKnowledge.Unknown
-            || right == ZLinkRelocationCommitKnowledge.Unknown
-        )
-            return ZLinkRelocationCommitKnowledge.Unknown;
-        return
-            left == ZLinkRelocationCommitKnowledge.Committed
-            || right == ZLinkRelocationCommitKnowledge.Committed
-            || committedUnitCount != 0
-            ? ZLinkRelocationCommitKnowledge.Committed
-            : ZLinkRelocationCommitKnowledge.NotCommitted;
     }
 
     internal async ValueTask<ZLinkRelocationWorkloadDrainResult> DrainRelocationWorkloadsAsync(

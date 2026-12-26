@@ -163,8 +163,7 @@ task_t<relocation_preflight_t> relocation_topology_preflight_once (
               std::nullopt, relocation_target_application_version (options, source_version),
               source_version};
         }
-        if (!state.services.contains (std::type_index (typeid (relocation_repository_t)))
-            || !state.services.contains (std::type_index (typeid (location_repository_t)))) {
+        if (!state.services.contains (std::type_index (typeid (location_repository_t)))) {
             co_return relocation_preflight_t{relocation_reason_t::store_unavailable, 0};
         }
 

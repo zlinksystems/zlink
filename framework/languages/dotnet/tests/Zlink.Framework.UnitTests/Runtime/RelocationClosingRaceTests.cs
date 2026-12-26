@@ -700,7 +700,7 @@ public sealed class RelocationClosingRaceTests
     }
 
     [Fact]
-    public async Task Relocate_deadline_during_polling_after_committed_unit_returns_deadline_exceeded()
+    public async Task Relocate_deadline_during_polling_after_committed_unit_does_not_reopen_serving()
     {
         var reopened = false;
         var operations = new ZLinkDrainExecutionOperations(
@@ -767,10 +767,10 @@ public sealed class RelocationClosingRaceTests
             .AsTask()
             .WaitAsync(Wait);
 
-        Assert.Equal(ZLinkDrainExecutionDisposition.Blocked, result.Disposition);
-        Assert.Equal(ZLinkFrameworkRelocationReason.DeadlineExceeded, result.BlockedReason);
+        Assert.Equal(ZLinkDrainExecutionDisposition.RelocationError, result.Disposition);
+        Assert.Equal(ZLinkDrainForceReason.DeadlineExceeded, result.ForceReason);
         Assert.Equal(1UL, result.CommittedUnitCount);
-        Assert.True(reopened);
+        Assert.False(reopened);
     }
 
     [Theory]

@@ -106,7 +106,13 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
     }
 
     [Fact]
-    public async Task Shutdown_does_not_wait_for_a_request_that_could_not_be_sent()
+    public Task Shutdown_does_not_wait_for_a_request_that_could_not_be_sent() =>
+        RequestAdmissionObservationTests.AssertNoUnobservedFailureAsync(StopBeforeAdmissionAsync);
+
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.NoInlining
+    )]
+    private async Task<Exception> StopBeforeAdmissionAsync()
     {
         await using var hosts = await Hosts.StartAsync(serverWeight: 0);
         var request = hosts.RequestAsync("echo", TimeSpan.FromSeconds(10));
@@ -119,6 +125,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         // Waiting for it would have ended it at its own deadline instead.
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, await FailureKindAsync(request));
         Assert.Null(reason);
+        return Assert.Single(request.Exception!.InnerExceptions);
     }
 
     [Fact]

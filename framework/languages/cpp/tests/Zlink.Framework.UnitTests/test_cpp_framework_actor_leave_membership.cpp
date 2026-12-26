@@ -1473,7 +1473,8 @@ class TwoMemberActorLeave : public testing::Test
               }
           });
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
         auto mesh = options.add_route_mesh (mesh_name);

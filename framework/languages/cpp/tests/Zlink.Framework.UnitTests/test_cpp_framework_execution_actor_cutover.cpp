@@ -375,12 +375,7 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
       std::get<owner_lease_claimed_t> (
         locations->claim_owner_lease ("target-owner", 30s).result ().value ())
         .token;
-    auto relocation_store = std::make_shared<runtime::in_memory_relocation_store_t> ();
-    auto relocation_repository =
-      std::make_shared<runtime::provider_relocation_repository_t> (*relocation_store);
     auto authority = std::make_shared<stateful::public_authority_store_adapter_t> (*locations);
-    auto relocations =
-      std::make_shared<stateful::public_relocation_store_adapter_t> (relocation_repository);
     auto source_state = make_state ("actor-cutover-source", false);
     auto target_state = make_state ("actor-cutover-target", true);
     const auto relocation_failure = make_task_completion_source<std::exception_ptr> ();
@@ -433,8 +428,8 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
       cancel_source_delay
         ? std::static_pointer_cast<stateful::authority_relocation_port_t> (source_settlement)
         : authority;
-    source.configure_relocation_runtime (source_authority, relocations);
-    target.configure_relocation_runtime (authority, relocations);
+    source.configure_relocation_runtime (source_authority, {});
+    target.configure_relocation_runtime (authority, {});
     source.configure_session_route_owner (
       [source_owner] { return std::optional<location_owner_token_t>{source_owner}; });
     target.configure_session_route_owner (
@@ -565,9 +560,7 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
     target_spots.bind_service_provider (location_provider);
     target_spots.bind_spot_location_resolver (
       std::make_shared<runtime::store_location_resolvers_t> (*locations));
-    source_spots.bind_relocation_store (relocations);
     source_spots.bind_relocation_authority (source_authority);
-    target_spots.bind_relocation_store (relocations);
     target_spots.bind_relocation_authority (authority);
     const auto source_spot = source_spots.create_spot ("actor.cutover.spot");
     const auto target_spot_id = new_user_spot_id ();

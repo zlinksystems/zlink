@@ -1023,6 +1023,7 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
                  ? ": authority missing"
                  : ""));
     }
+    co_await clear_relocation_session_terminals (s->session_seal);
     const auto followed = relocated.settlement.follow_generations.find (
       std::pair{s->source_actor.kind, s->source_actor.key});
     s->committed_actor_authority_owner_generation =

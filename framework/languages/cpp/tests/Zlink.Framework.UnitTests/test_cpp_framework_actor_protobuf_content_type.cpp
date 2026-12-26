@@ -36,7 +36,7 @@
  * A payload announces the codec that encoded it, whichever call carries it. The receiver selects
  * its codec by that content type, so a Protobuf body announced as JSON is not delivered.
  */
-namespace zlink::framework::test::actor_maintenance_join
+namespace zlink::framework::test::actor_maintenance_join::protobuf_content_type
 {
 namespace
 {
@@ -1124,4 +1124,4 @@ TEST_F (ActorProtobufContentType, SpotRouteHop0ForHostedActorDispatchesNormally)
     EXPECT_EQ (0, caller_rejection_count->load (std::memory_order_acquire));
 }
 } // namespace
-} // namespace zlink::framework::test::actor_maintenance_join
+} // namespace zlink::framework::test::actor_maintenance_join::protobuf_content_type

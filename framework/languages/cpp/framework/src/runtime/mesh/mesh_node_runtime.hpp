@@ -189,7 +189,7 @@ class mesh_node_runtime_t
       host::instance_spot_activation_materializer_t materializer);
     void configure_relocation_runtime (
       std::shared_ptr<runtime::stateful::authority_relocation_port_t> authority,
-      std::shared_ptr<runtime::stateful::relocation_store_port_t> relocations,
+      std::shared_ptr<runtime::stateful::relocation_store_port_t> relocations = {},
       std::shared_ptr<runtime::stateful::aggregate_authority_port_t> aggregate_authority = {},
       runtime::stateful::relocation_limits_t relocation_limits = {});
     task_t<runtime::stateful::relocation_result_t>
@@ -559,6 +559,8 @@ class mesh_node_runtime_t
                                            const zlink::routing_id_t &expected_routing_id,
                                            const std::string &endpoint);
 
+    friend struct mesh_node_runtime_session_relocation_test_access_t;
+
     struct session_relocation_checkpoint_t
     {
         runtime::stateful::object_ref_t source;
@@ -649,7 +651,14 @@ class mesh_node_runtime_t
     make_session_relocation_abort (const session_relocation_checkpoint_t &checkpoint) const;
     task_t<bool>
     abort_bound_sessions (const std::vector<session_relocation_checkpoint_t> &checkpoints);
+    task_t<bool> abort_bound_sessions_with (
+      std::vector<session_relocation_checkpoint_t> checkpoints,
+      std::function<task_t<bool> (const zlink::routing_id_t &,
+                                  const runtime::protocol::session_relocation_route_t &)>
+        send_route);
     task_t<void> abort_relocation_session_routes (session_relocation_seal_outcome_t &session_seal);
+    task_t<void>
+    clear_relocation_session_terminals (session_relocation_seal_outcome_t &session_seal);
 
     struct peer_callback_gate_t
     {

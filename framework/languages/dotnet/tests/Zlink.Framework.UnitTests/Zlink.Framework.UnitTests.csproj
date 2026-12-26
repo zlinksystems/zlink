@@ -62,7 +62,6 @@
         <Compile Include="Runtime/EntrySpotGateTests.cs"/>
         <Compile Include="Runtime/ActorRemoteDestroyAcceptanceTests.cs"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
-        <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
         <Compile Include="Runtime/LocationStoreOnlyRelocationTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMarkerTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
@@ -376,9 +375,7 @@
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.IsolationDeferredAcknowledgment.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OneMiBCreationRequest.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.CapacityReservation.cs"/>
-        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.FormatMigration.cs"/>
-        <!-- Generated with git archive framework-dotnet/v0.34.1 and verify.sh legacy-dump (DumpV0341FormatMigrationFixture). -->
-        <EmbeddedResource Include="Runtime/v0341-aggregate-rows.json" LogicalName="v0341-aggregate-rows.json"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregateRecovery.cs"/>
         <EmbeddedResource Include="../../../node/test/contract/fixtures/actor-saved-work-dotnet.hex" LogicalName="actor-saved-work-dotnet.hex"/>
         <EmbeddedResource Include="../../../node/test/contract/fixtures/actor-saved-work-cpp.hex" LogicalName="actor-saved-work-cpp.hex"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OwnerTokenReleaseWait.cs"/>
