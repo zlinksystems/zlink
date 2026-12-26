@@ -143,7 +143,7 @@ void app_state_t::framework_assembly_t::register_transport_services (
     }
     if (!stream_snapshot.empty ()) {
         if (!_state->stream_dispatch_executor_configured) {
-            detail::configure_stream_dispatch_executor ();
+            detail::acquire_stream_dispatch_executor ();
             _state->stream_dispatch_executor_configured = true;
         }
         auto stream_runtime = detail::stream_runtime_t::from (_state->zlink);

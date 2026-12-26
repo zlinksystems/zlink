@@ -21,6 +21,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -173,7 +174,6 @@ struct session_observations_t
     std::atomic_bool suppress_relay_after_hold{false};
     std::atomic_bool relay_entered_signalled{false};
     std::atomic_bool relay_returned_signalled{false};
-    std::atomic_bool relay_submitted_signalled{false};
     std::atomic_bool notify_entered_signalled{false};
     std::atomic_bool notify_completed_signalled{false};
     std::shared_ptr<fw::task_completion_source_t<void>> release_relay =
@@ -213,12 +213,6 @@ struct session_observations_t
     {
         if (!relay_entered_signalled.exchange (true, std::memory_order_acq_rel))
             relay_entered.set_value ();
-    }
-
-    void signal_relay_submitted ()
-    {
-        if (!relay_submitted_signalled.exchange (true, std::memory_order_acq_rel))
-            relay_submitted.set_value ();
     }
 
     void signal_notify_entered ()
@@ -439,7 +433,9 @@ class live_peer_session_t final : public fw::packet_stream_session_t
         if (live || dispatch.packet_name == live_peer_relay_msg_t::packet_name) {
             if (live && obs)
                 ++obs->live_packets;
-            if (obs && obs->hold_next_relay.exchange (false, std::memory_order_acq_rel)) {
+            const bool held =
+              obs && obs->hold_next_relay.exchange (false, std::memory_order_acq_rel);
+            if (held) {
                 obs->signal_relay_entered ();
                 co_await obs->release_relay->task ();
                 obs->relay_returned_signalled.store (true, std::memory_order_release);
@@ -448,9 +444,16 @@ class live_peer_session_t final : public fw::packet_stream_session_t
             }
             if (live)
                 co_return;
-            co_await dispatch.actor->relay (message);
-            if (obs)
-                obs->signal_relay_submitted ();
+            try {
+                co_await dispatch.actor->relay (message);
+            }
+            catch (...) {
+                if (held)
+                    obs->relay_submitted.set_exception (std::current_exception ());
+                throw;
+            }
+            if (held)
+                obs->relay_submitted.set_value ();
             co_return;
         }
         if (dispatch.packet_name == live_peer_notify_disconnect_msg_t::packet_name) {
@@ -1036,6 +1039,8 @@ TEST (SessionShutdownLivePeer, InFlightRelayCompletesBeforeSingleDisconnectDurin
     bound_actor->send (live_peer_relay_msg_t{"warmup"}).submit ();
     ASSERT_TRUE (wait_future (actor_obs->warmup_future, wait_limit));
 
+    ASSERT_EQ (session_obs->relay_submitted_future.wait_for (std::chrono::seconds (0)),
+               std::future_status::timeout);
     session_obs->hold_next_relay.store (true, std::memory_order_release);
     bound_actor->send (live_peer_relay_msg_t{"inflight"}).submit ();
     ASSERT_TRUE (wait_future (session_obs->relay_entered_future, wait_limit));
@@ -1047,6 +1052,7 @@ TEST (SessionShutdownLivePeer, InFlightRelayCompletesBeforeSingleDisconnectDurin
 
     session_obs->release ();
     ASSERT_TRUE (wait_future (session_obs->relay_submitted_future, wait_limit));
+    session_obs->relay_submitted_future.get ();
 
     const auto terminal = shutdown.result_for (wait_limit);
     const auto elapsed = std::chrono::steady_clock::now () - started;

@@ -72,7 +72,7 @@ app_state_t::~app_state_t ()
     }
     hosted_services.clear ();
     if (std::exchange (stream_dispatch_executor_configured, false)) {
-        monitoring->runtime_failures->capture ([&] { shutdown_stream_dispatch_executor (); });
+        monitoring->runtime_failures->capture ([&] { release_stream_dispatch_executor (); });
     }
     {
         std::unique_lock lock (status_access->mutex);
@@ -132,7 +132,7 @@ void app_state_t::close_framework_resources (service_provider_t &provider,
         failures->capture ([&] { runtime::shutdown_handler_coroutine_executor (); });
     }
     if (std::exchange (stream_dispatch_executor_configured, false)) {
-        failures->capture ([&] { shutdown_stream_dispatch_executor (); });
+        failures->capture ([&] { release_stream_dispatch_executor (); });
     }
     failures->capture ([&] { shutdown_handler_invocation_executor (); });
     failures->capture ([&] { provider.close (); });
