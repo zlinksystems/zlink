@@ -520,7 +520,8 @@ publishing its route; this ordering is the same for `running` and `paused`.
 Only using the public surface (`livenessProbe`/`livenessAck`/liveness beacon wire format, the
 value reaching an application message handler, the state a connection/runtime snapshot shows,
 and the error a Channel call returns), the following is confirmed. Each item ties to one
-contract test.
+contract test. Values that the public surface doesn't show are listed separately at the end, under
+"Verified inside the runtime".
 
 **Bidirectional check**
 
@@ -605,12 +606,14 @@ contract test.
   notification of the current binding runs the callback of the peer's Actor once.
 - A normal `Shutdown` ends with `Stopped/None` within the deadline even when messages remain for a peer that
   doesn't respond.
-- The linger of the RouteMesh socket isn't visible on the public surface, so internal runtime tests verify it.
-  The value matches the table in [§7](#mesh-close-linger) while the host runs, in a normal `Shutdown` with more
-  than 1 second left, in a normal `Shutdown` with less than 1 second left, after the deadline has passed, in a
-  forced stop, and after a failed startup. A normal `Shutdown` doesn't call disconnect for each peer before the
-  close.
 - C++/.NET/JVM/Node.js provide the same fixed times and observed results.
+
+**Verified inside the runtime**
+
+- The linger of the RouteMesh `ROUTER` socket matches the table in [§7](#mesh-close-linger) while the host runs,
+  in a normal `Shutdown` with more than 1 second left, in a normal `Shutdown` with less than 1 second left, after
+  the deadline has passed, in a forced stop, and after a failed startup.
+- A normal `Shutdown` doesn't call disconnect for each peer before it closes the socket.
 
 ---
 

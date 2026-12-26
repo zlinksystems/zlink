@@ -464,7 +464,8 @@ pressure 절대 상태를 적용한 뒤 route를 게시하며, `running`과 `pau
 
 공개 표면(`livenessProbe`·`livenessAck`·liveness beacon wire 형식, application message
 handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태, Channel 호출이
-반환하는 오류)만으로 다음을 확인한다. 각 항목은 contract test 하나로 이어진다.
+반환하는 오류)만으로 다음을 확인한다. 각 항목은 contract test 하나로 이어진다. 공개 표면에 드러나지 않는 값은 마지막의
+"Runtime 내부에서 확인"에 따로 둔다.
 
 **양방향 확인**
 
@@ -534,10 +535,13 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
   직전에 보낸 작은 message가 상대에 닿는다. Reply를 기다리던 상대의 request는 성공으로 끝나고, 현재 binding의 Session disconnect
   통지는 상대 Actor의 callback을 한 번 실행한다.
 - 응답하지 않는 상대에게 보낼 message가 남아 있어도 정상 `Shutdown`은 deadline 안에 `Stopped/None`으로 끝난다.
-- RouteMesh socket의 linger는 공개 표면에 드러나지 않으므로 runtime 내부 시험으로 확인한다. 실행 중, deadline이 1초 넘게 남은 정상
-  `Shutdown`, 1초보다 적게 남은 정상 `Shutdown`, deadline 만료, 강제 종료와 시작 실패의 값이 [§7](#mesh-close-linger)의 표와 같고,
-  정상 `Shutdown`이 닫기 전에 peer마다 disconnect를 부르지 않는다.
 - C++·.NET·JVM·Node.js가 같은 고정 시간과 관찰 결과를 제공한다.
+
+**Runtime 내부에서 확인**
+
+- RouteMesh `ROUTER` socket의 linger 값이 실행 중, deadline이 1초 넘게 남은 정상 `Shutdown`, 1초보다 적게 남은 정상 `Shutdown`,
+  deadline 만료, 강제 종료와 시작 실패에서 [§7](#mesh-close-linger)의 표와 같다.
+- 정상 `Shutdown`은 socket을 닫기 전에 peer마다 disconnect를 부르지 않는다.
 
 ---
 
