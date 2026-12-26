@@ -41,55 +41,90 @@ public sealed class BoundSessionShutdownNotificationTests
         var locations = new ZLinkInMemoryProviderLocationStore();
         using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();
-        using var gateway = await StartGatewayAsync(owner, locations, autoConnect: autoConnect);
+        IHost? gateway = null;
+        GatewayOptions? gatewayOptions = null;
+        var gatewayStopped = false;
+        var ownerStopped = false;
         try
         {
+            gateway = await StartGatewayAsync(
+                owner,
+                locations,
+                autoConnect: autoConnect,
+                gateRelay: true
+            );
+            gatewayOptions = gateway.Services.GetRequiredService<GatewayOptions>();
             var actorId = "actor-" + Guid.NewGuid().ToString("N");
-            await using var client = await ConnectAndBindAsync(gateway, actorId);
-            var actors = owner.Services.GetRequiredService<IZLinkActorClient>();
-            var gatewayFramework = gateway.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+            await using (var client = await ConnectAndBindAsync(gateway, actorId))
+            {
+                var actors = owner.Services.GetRequiredService<IZLinkActorClient>();
+                var gatewayFramework =
+                    gateway.Services.GetRequiredService<IZLinkFrameworkRuntime>();
 
-            // Confirm the actor is bound and reachable before starting shutdown.
-            await actors
-                .RequestToActor(actorId, new Ping())
-                .Async<Ack>()
-                .AsTask()
-                .WaitAsync(ObserveTimeout);
+                // Confirm the actor is bound and reachable before starting shutdown.
+                await actors
+                    .RequestToActor(actorId, new Ping())
+                    .Async<Ack>()
+                    .AsTask()
+                    .WaitAsync(ObserveTimeout);
 
-            // Submit an accepted relay immediately before graceful shutdown starts.
-            await client.Send(new RelayNote(1)).Async().AsTask().WaitAsync(ObserveTimeout);
-            await probe.RelayEntered.Task.WaitAsync(ObserveTimeout);
+                // Hold an accepted relay before RelayAsync so it overlaps with graceful shutdown.
+                await client.Send(new RelayNote(1)).Async().AsTask().WaitAsync(ObserveTimeout);
+                await gatewayOptions.RelayAccepted.Task.WaitAsync(ObserveTimeout);
 
-            var result = await gatewayFramework
-                .ShutdownAsync(ShutdownTimeout)
-                .AsTask()
-                .WaitAsync(ObserveTimeout);
+                var shutdownTask = gatewayFramework.ShutdownAsync(ShutdownTimeout).AsTask();
+                Assert.Equal(ZLinkFrameworkRuntimeState.Draining, gatewayFramework.Status.State);
 
-            Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
-            Assert.Equal(ZLinkFrameworkTerminationReason.None, result.Reason);
+                gatewayOptions.ReleaseRelay.TrySetResult();
+                var result = await shutdownTask.WaitAsync(ObserveTimeout);
 
-            await probe.Disconnected.Task.WaitAsync(ObserveTimeout);
-            var actorContext = Volatile.Read(ref probe.ActorContext);
-            Assert.NotNull(actorContext);
+                Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
+                Assert.Equal(ZLinkFrameworkTerminationReason.None, result.Reason);
+
+                await probe.Disconnected.Task.WaitAsync(ObserveTimeout);
+                var actorContext = Volatile.Read(ref probe.ActorContext);
+                Assert.NotNull(actorContext);
+
+                // Serialize behind the disconnect turn so post-callback unbind has finished.
+                await actors
+                    .RequestToActor(actorId, new Ping())
+                    .Async<Ack>()
+                    .AsTask()
+                    .WaitAsync(ObserveTimeout);
+
+                var absent = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                    await actorContext.BoundSession.DisconnectAsync()
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, absent.Kind);
+            }
+
+            gatewayStopped = true;
+            await gateway.StopAsync();
+            var completedGateway = gateway;
+            gateway = null;
+            await DisposeHostAsync(completedGateway);
+
+            ownerStopped = true;
+            await owner.StopAsync();
+
             Assert.Equal(1, Volatile.Read(ref probe.DisconnectCount));
-
-            var events = probe.Timeline.ToArray();
-            var relayIndex = Array.IndexOf(events, "relay-1");
-            var disconnectIndex = Array.IndexOf(events, "disconnect");
-            Assert.True(
-                relayIndex >= 0 && disconnectIndex >= 0 && relayIndex < disconnectIndex,
-                $"Expected relay-1 before disconnect, saw: [{string.Join(", ", events)}]"
-            );
-
-            var absent = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await actorContext.BoundSession.DisconnectAsync()
-            );
-            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, absent.Kind);
+            Assert.Equal(new[] { "relay-1", "disconnect" }, probe.Timeline.ToArray());
         }
         finally
         {
-            await gateway.StopAsync();
-            await owner.StopAsync();
+            gatewayOptions?.ReleaseRelay.TrySetResult();
+            try
+            {
+                if (gateway is not null && !gatewayStopped)
+                    await gateway.StopAsync();
+            }
+            finally
+            {
+                if (gateway is not null)
+                    await DisposeHostAsync(gateway);
+                if (!ownerStopped)
+                    await owner.StopAsync();
+            }
         }
     }
 
@@ -432,9 +467,17 @@ public sealed class BoundSessionShutdownNotificationTests
                 Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
             }
         );
-        await client.Connect.Async();
-        await client.Request(new Login(actorId)).Async<Ack>();
-        return client;
+        try
+        {
+            await client.Connect.Async();
+            await client.Request(new Login(actorId)).Async<Ack>();
+            return client;
+        }
+        catch
+        {
+            await client.DisposeAsync();
+            throw;
+        }
     }
 
     private static IHost BuildOwnerHost(Probe probe, ZLinkInMemoryProviderLocationStore locations)
@@ -460,7 +503,8 @@ public sealed class BoundSessionShutdownNotificationTests
         IHost owner,
         ZLinkInMemoryProviderLocationStore locations,
         bool blockSessionDisconnect = false,
-        bool autoConnect = false
+        bool autoConnect = false,
+        bool gateRelay = false
     )
     {
         var ownerEndpoint = owner
@@ -468,7 +512,7 @@ public sealed class BoundSessionShutdownNotificationTests
             .GetListenerStatus(ZLinkListenerKind.RouteMesh, Mesh)
             .Endpoint;
         var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddSingleton(new GatewayOptions(blockSessionDisconnect));
+        builder.Services.AddSingleton(new GatewayOptions(blockSessionDisconnect, gateRelay));
         builder.Services.AddZLinkFramework(options =>
         {
             options.DisableImplicitHandlerAutoRegistration();
@@ -484,22 +528,53 @@ public sealed class BoundSessionShutdownNotificationTests
                 .AddSession<BoundSession>();
         });
         var gateway = builder.Build();
-        await gateway.StartAsync();
-        using var ready = new CancellationTokenSource(ReadyTimeout);
-        await foreach (
-            var observed in gateway
-                .Services.GetRequiredService<IZLinkRouteMeshRuntime>()
-                .ObserveAsync(Mesh, ready.Token)
-        )
-            if (observed.Status.ReadyPeerCount >= 1)
-                break;
-        return gateway;
+        var started = false;
+        try
+        {
+            await gateway.StartAsync();
+            started = true;
+            using var ready = new CancellationTokenSource(ReadyTimeout);
+            await foreach (
+                var observed in gateway
+                    .Services.GetRequiredService<IZLinkRouteMeshRuntime>()
+                    .ObserveAsync(Mesh, ready.Token)
+            )
+                if (observed.Status.ReadyPeerCount >= 1)
+                    break;
+            return gateway;
+        }
+        catch
+        {
+            try
+            {
+                if (started)
+                    await gateway.StopAsync();
+            }
+            finally
+            {
+                await DisposeHostAsync(gateway);
+            }
+            throw;
+        }
     }
 
-    public sealed class GatewayOptions(bool blockSessionDisconnect)
+    private static ValueTask DisposeHostAsync(IHost host)
+    {
+        if (host is IAsyncDisposable asyncDisposable)
+            return asyncDisposable.DisposeAsync();
+        host.Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    public sealed class GatewayOptions(bool blockSessionDisconnect, bool gateRelay = false)
     {
         public bool BlockSessionDisconnect { get; } = blockSessionDisconnect;
+        public bool GateRelay { get; } = gateRelay;
         public IZLinkSessionContext? LastSessionContext { get; set; }
+        public TaskCompletionSource RelayAccepted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseRelay { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     public sealed record Ack;
@@ -517,8 +592,6 @@ public sealed class BoundSessionShutdownNotificationTests
         public TaskCompletionSource HoldEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseHold { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource RelayEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Disconnected { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -590,6 +663,16 @@ public sealed class BoundSessionShutdownNotificationTests
                 return;
             }
 
+            if (
+                options.GateRelay
+                && dispatch.PacketName == nameof(RelayNote)
+                && message.Decode<RelayNote>().Sequence == 1
+            )
+            {
+                options.RelayAccepted.TrySetResult();
+                await options.ReleaseRelay.Task.ConfigureAwait(false);
+            }
+
             await Context.Actors.Bound.Single().RelayAsync(message);
         }
     }
@@ -645,7 +728,6 @@ public sealed class BoundSessionShutdownNotificationTests
         )
         {
             probe.Timeline.Enqueue($"relay-{message.Sequence}");
-            probe.RelayEntered.TrySetResult();
             return ValueTask.CompletedTask;
         }
     }
