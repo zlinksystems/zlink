@@ -336,8 +336,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         var hasNonCancelUnknownCommit = outcomes.Any(static outcome =>
             outcome.Cancellation is null
             && ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
-                outcome.Result.CommitKnowledge,
-                outcome.Result.SourceTerminalized
+                outcome.Result.CommitKnowledge
             )
         );
         var cancellation = outcomes

@@ -139,8 +139,7 @@ internal sealed class ZLinkActorDrainCoordinator(
         var hasNonCancelUnknownCommit = outcomes.Any(static outcome =>
             outcome.Cancellation is null
             && ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
-                outcome.Result.CommitKnowledge,
-                outcome.Result.SourceTerminalized
+                outcome.Result.CommitKnowledge
             )
         );
         var cancellation = outcomes
@@ -192,9 +191,21 @@ internal sealed class ZLinkActorDrainCoordinator(
         {
             if (actorState.Handoff.IsSourceMigrationInProgress)
             {
-                await actorState
-                    .Handoff.WaitForSourceCompletionAsync(cancellationToken)
-                    .ConfigureAwait(false);
+                try
+                {
+                    await actorState
+                        .Handoff.WaitForSourceCompletionAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (cancellationToken.IsCancellationRequested
+                        && !actorState.Handoff.IsSourceMigrationInProgress
+                        && actorState.Actor is null
+                    )
+                {
+                    // The in-progress migration retired the actor while cancellation
+                    // raced with WaitForSourceCompletionAsync.
+                }
                 if (actorState.Actor is null)
                 {
                     return new ZLinkActorDrainResult(

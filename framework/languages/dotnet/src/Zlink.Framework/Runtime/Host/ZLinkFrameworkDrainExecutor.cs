@@ -343,6 +343,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                         if (
                             workloads.CommitKnowledge == ZLinkRelocationCommitKnowledge.NotCommitted
                             && committedUnitCount == 0
+                            && !workloads.HasNonCancelUnknownCommit
                         )
                             return await RollBackBlockedRetireAsync(
                                     workloads.TerminalReason!.Value,
@@ -371,6 +372,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                             committedUnitCount == 0
                             && workloads.CommitKnowledge
                                 == ZLinkRelocationCommitKnowledge.NotCommitted
+                            && !workloads.HasNonCancelUnknownCommit
                         )
                             return await RollBackBlockedRetireAsync(
                                     ZLinkFrameworkRelocationReason.DeadlineExceeded,

@@ -1863,6 +1863,14 @@ public sealed class MaintenanceRuntimeTests
         var releasePublish = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var stoppedEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseStoppedLog = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var telemetrySubmission = new ZLinkTelemetrySubmission();
+        var retiredDuringStopLocation = true;
         var logger = new RecordingMaintenanceLogger();
         var failures = new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter();
         var admission = new ZLinkDrainAdmissionGate();
@@ -1871,6 +1879,11 @@ public sealed class MaintenanceRuntimeTests
         {
             lock (observedStates)
                 observedStates.Add(state);
+            if (state == ZLinkFrameworkRuntimeState.Stopped)
+            {
+                stoppedEntered.TrySetResult();
+                Assert.True(releaseStoppedLog.Task.Wait(TimeSpan.FromSeconds(5)));
+            }
         };
         void Record(string name)
         {
@@ -1939,6 +1952,7 @@ public sealed class MaintenanceRuntimeTests
             StopLocation: _ =>
             {
                 Record("stop-location");
+                retiredDuringStopLocation = telemetrySubmission.Current.Retired;
                 return ValueTask.CompletedTask;
             }
         );
@@ -1952,7 +1966,6 @@ public sealed class MaintenanceRuntimeTests
                 return Task.CompletedTask;
             }
         );
-        using var telemetrySubmission = new ZLinkTelemetrySubmission();
         using var drain = new ZLinkDrainCoordinator(
             admission,
             executor,
@@ -2016,6 +2029,12 @@ public sealed class MaintenanceRuntimeTests
         ]);
         releasePublish.TrySetException(rollbackFailure);
 
+        await stoppedEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(retiredDuringStopLocation);
+        Assert.False(telemetrySubmission.Current.Retired);
+        Assert.Equal(0, logger.CountPrefix("zlink.runtime.host.termination_changed"));
+
+        releaseStoppedLog.TrySetResult();
         var relocateResult = await relocateTask;
         var shutdownResult = await shutdownTask;
         await observerTask.WaitAsync(TimeSpan.FromSeconds(5));

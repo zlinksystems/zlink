@@ -241,10 +241,8 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
 
 internal static class ZLinkRelocationDrainAggregation
 {
-    internal static bool IsNonCancelUnknownCommit(
-        ZLinkRelocationCommitKnowledge commitKnowledge,
-        bool sourceTerminalized
-    ) => commitKnowledge == ZLinkRelocationCommitKnowledge.Unknown || !sourceTerminalized;
+    internal static bool IsNonCancelUnknownCommit(ZLinkRelocationCommitKnowledge commitKnowledge) =>
+        commitKnowledge == ZLinkRelocationCommitKnowledge.Unknown;
 
     internal static ZLinkRelocationCommitKnowledge CombineCommitKnowledge(
         ZLinkRelocationCommitKnowledge left,

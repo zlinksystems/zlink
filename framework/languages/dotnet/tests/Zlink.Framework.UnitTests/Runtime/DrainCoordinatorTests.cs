@@ -1216,10 +1216,15 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     [InlineData(false, false)]
     public async Task Phase_boundary_non_cancel_unknown_commit_and_cancellation_follow_single_rule(
         bool unknownInShells,
-        bool hasNonCancelUnknownCommit
+        bool isNonCancelUnknown
     )
     {
         using var cancellation = new CancellationTokenSource();
+        var hasNonCancelUnknownCommit =
+            isNonCancelUnknown
+            && ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
+                ZLinkRelocationCommitKnowledge.Unknown
+            );
         var coordinator = new ZLinkRelocationWorkloadCoordinator(
             (phase, ct) =>
             {
@@ -1231,7 +1236,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                                 0,
                                 null,
                                 ZLinkRelocationCommitKnowledge.Unknown,
-                                SourceTerminalized: !hasNonCancelUnknownCommit,
+                                SourceTerminalized: false,
                                 AuthorityError: false,
                                 HasNonCancelUnknownCommit: hasNonCancelUnknownCommit
                             )
@@ -1260,7 +1265,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                         null,
                         0,
                         ZLinkRelocationCommitKnowledge.Unknown,
-                        SourceTerminalized: !hasNonCancelUnknownCommit,
+                        SourceTerminalized: false,
                         AuthorityError: false,
                         HasNonCancelUnknownCommit: hasNonCancelUnknownCommit
                     )
@@ -1272,7 +1277,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             static () => false,
             cancellation.Token
         );
-        if (!hasNonCancelUnknownCommit)
+        if (!isNonCancelUnknown)
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                 coordinator.DrainAsync(control).AsTask()
@@ -1288,6 +1293,128 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.False(result.AuthorityError);
         Assert.True(result.HasNonCancelUnknownCommit);
         Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.TerminalReason);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Operation_in_progress_not_committed_recovers_serving_and_follows_single_rule(
+        bool withSiblingCancellation
+    )
+    {
+        Assert.False(
+            ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
+                ZLinkRelocationCommitKnowledge.NotCommitted
+            )
+        );
+        Assert.True(
+            ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
+                ZLinkRelocationCommitKnowledge.Unknown
+            )
+        );
+
+        using var cancellation = new CancellationTokenSource();
+        var coordinator = new ZLinkRelocationWorkloadCoordinator(
+            static (phase, _) =>
+                ValueTask.FromResult(
+                    new ZLinkSpotDrainResult(
+                        true,
+                        0,
+                        null,
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        SourceTerminalized: true
+                    )
+                ),
+            (_, _) =>
+            {
+                var nonCancel = ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
+                    ZLinkRelocationCommitKnowledge.NotCommitted
+                );
+                if (!withSiblingCancellation)
+                    return ValueTask.FromResult(
+                        new ZLinkActorDrainResult(
+                            false,
+                            ZLinkFrameworkRelocationReason.OperationInProgress,
+                            0,
+                            ZLinkRelocationCommitKnowledge.NotCommitted,
+                            SourceTerminalized: false,
+                            AuthorityError: false,
+                            HasNonCancelUnknownCommit: nonCancel
+                        )
+                    );
+
+                cancellation.Cancel();
+                ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
+                    new OperationCanceledException(cancellation.Token),
+                    authorityError: false,
+                    committedUnitCount: 0,
+                    hasNonCancelUnknownCommit: nonCancel
+                );
+                throw new InvalidOperationException("Unreachable.");
+            }
+        );
+
+        var control = new ZLinkRelocationWorkloadDrainControl(
+            static () => false,
+            cancellation.Token
+        );
+        if (withSiblingCancellation)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                coordinator.DrainAsync(control).AsTask()
+            );
+            return;
+        }
+
+        var workloads = await coordinator.DrainAsync(control);
+        Assert.False(workloads.Completed);
+        Assert.Equal<ulong>(0, workloads.CommittedUnitCount);
+        Assert.Equal(ZLinkRelocationCommitKnowledge.NotCommitted, workloads.CommitKnowledge);
+        Assert.False(workloads.SourceTerminalized);
+        Assert.False(workloads.AuthorityError);
+        Assert.False(workloads.HasNonCancelUnknownCommit);
+        Assert.Equal(ZLinkFrameworkRelocationReason.OperationInProgress, workloads.TerminalReason);
+
+        var probe = new DrainExecutionProbe();
+        var admission = new ZLinkDrainAdmissionGate();
+        admission.BeginDrain();
+        var operations = probe.Operations with
+        {
+            CaptureRelocationFence = () => new ZLinkRelocationAdmissionFence(1),
+            RestoreServing = _ =>
+            {
+                probe.Events.Add("restore-serving");
+                return ValueTask.FromResult(true);
+            },
+            ReopenRelocationAdmissions = (_, _) =>
+            {
+                probe.Events.Add("reopen-admission");
+                admission.Reset();
+                return true;
+            },
+            DrainRelocationWorkloads = _ => ValueTask.FromResult(workloads),
+        };
+        using var drainCoordinator = new ZLinkDrainCoordinator(
+            admission,
+            new ZLinkFrameworkDrainExecutor(
+                new AuditRuntimeFailureReporter(),
+                operations,
+                new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) }
+            )
+        );
+
+        var result = await drainCoordinator.DrainAsync(
+            ZLinkFrameworkLifecycleIntent.Relocate,
+            TimeSpan.FromSeconds(1),
+            cancellationToken: CancellationToken.None
+        );
+
+        var blocked = Assert.IsType<DrainBlocked>(result);
+        Assert.Equal(ZLinkFrameworkRelocationReason.OperationInProgress, blocked.Reason);
+        Assert.Equal(
+            new[] { "publish-draining", "restore-serving", "reopen-admission" },
+            probe.Events
+        );
     }
 
     [Fact]
