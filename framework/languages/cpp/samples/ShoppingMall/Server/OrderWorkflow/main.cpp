@@ -473,6 +473,7 @@ class planned_relocation_service_t final : public hosted_service_t
                           framework_error_kind_t::invalid_operation,
                           "planned relocation has no admitted workflow peer");
                     }
+                    const auto relocation_started = std::chrono::steady_clock::now ();
                     auto operation = _app.relocate ({.mode = relocation_mode_t::planned_maintenance,
                                                      .deadline = std::chrono::seconds (15)});
                     const auto readiness_deadline = std::chrono::steady_clock::now ()
@@ -496,7 +497,130 @@ class planned_relocation_service_t final : public hosted_service_t
                             }
                         }
                     });
-                    if (operation.result ().value ().outcome != relocation_outcome_t::relocated) {
+                    const auto result = operation.result ();
+                    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
+                                              std::chrono::steady_clock::now ()
+                                              - relocation_started)
+                                              .count ();
+                    const auto enum_number = [] (auto value) {
+                        return static_cast<int> (value);
+                    };
+                    const auto mode_name = [] (relocation_mode_t value) {
+                        switch (value) {
+                            case relocation_mode_t::planned_maintenance:
+                                return "planned_maintenance";
+                            case relocation_mode_t::rolling_update:
+                                return "rolling_update";
+                        }
+                        return "unknown";
+                    };
+                    const auto outcome_name = [] (relocation_outcome_t value) {
+                        switch (value) {
+                            case relocation_outcome_t::relocated:
+                                return "relocated";
+                            case relocation_outcome_t::blocked:
+                                return "blocked";
+                        }
+                        return "unknown";
+                    };
+                    const auto reason_name = [] (relocation_reason_t value) {
+                        switch (value) {
+                            case relocation_reason_t::none:
+                                return "none";
+                            case relocation_reason_t::target_unavailable:
+                                return "target_unavailable";
+                            case relocation_reason_t::store_unavailable:
+                                return "store_unavailable";
+                            case relocation_reason_t::relocation_disabled:
+                                return "relocation_disabled";
+                            case relocation_reason_t::state_incompatible:
+                                return "state_incompatible";
+                            case relocation_reason_t::deadline_exceeded:
+                                return "deadline_exceeded";
+                            case relocation_reason_t::relocation_failed:
+                                return "relocation_failed";
+                            case relocation_reason_t::runtime_not_ready:
+                                return "runtime_not_ready";
+                            case relocation_reason_t::manual_topology_unsupported:
+                                return "manual_topology_unsupported";
+                            case relocation_reason_t::shutdown_requested:
+                                return "shutdown_requested";
+                            case relocation_reason_t::operation_in_progress:
+                                return "operation_in_progress";
+                        }
+                        return "unknown";
+                    };
+                    if (result.has_value ()) {
+                        const auto &value = result.value ();
+                        std::osyncstream (std::cout)
+                          << "shoppingmall planned relocation result mode=" << mode_name (value.mode)
+                          << "(" << enum_number (value.mode) << ") outcome="
+                          << outcome_name (value.outcome) << "(" << enum_number (value.outcome)
+                          << ") reason=" << reason_name (value.reason) << "("
+                          << enum_number (value.reason) << ") elapsed_ms=" << elapsed_ms << '\n';
+                    } else {
+                        const auto *error = result.error ();
+                        std::string exception_message = error ? error->what () : "unknown exception";
+                        if (!error && result.exception ()) {
+                            try {
+                                std::rethrow_exception (result.exception ());
+                            } catch (const std::exception &exception) {
+                                exception_message = exception.what ();
+                            } catch (...) {
+                                exception_message = "non-standard exception";
+                            }
+                        }
+                        std::string error_kind_name = "unavailable";
+                        int error_kind_number = -1;
+                        if (error) {
+                            const auto error_kind = result.error_kind ();
+                            error_kind_number = enum_number (error_kind);
+                            switch (error_kind) {
+                                case framework_error_kind_t::not_found:
+                                    error_kind_name = "not_found";
+                                    break;
+                                case framework_error_kind_t::already_exists:
+                                    error_kind_name = "already_exists";
+                                    break;
+                                case framework_error_kind_t::type_mismatch:
+                                    error_kind_name = "type_mismatch";
+                                    break;
+                                case framework_error_kind_t::not_configured:
+                                    error_kind_name = "not_configured";
+                                    break;
+                                case framework_error_kind_t::rejected:
+                                    error_kind_name = "rejected";
+                                    break;
+                                case framework_error_kind_t::unavailable:
+                                    error_kind_name = "unavailable";
+                                    break;
+                                case framework_error_kind_t::deadline_exceeded:
+                                    error_kind_name = "deadline_exceeded";
+                                    break;
+                                case framework_error_kind_t::shutting_down:
+                                    error_kind_name = "shutting_down";
+                                    break;
+                                case framework_error_kind_t::protocol_error:
+                                    error_kind_name = "protocol_error";
+                                    break;
+                                case framework_error_kind_t::invalid_operation:
+                                    error_kind_name = "invalid_operation";
+                                    break;
+                                case framework_error_kind_t::data_lost:
+                                    error_kind_name = "data_lost";
+                                    break;
+                                case framework_error_kind_t::internal_failure:
+                                    error_kind_name = "internal_failure";
+                                    break;
+                            }
+                        }
+                        std::osyncstream (std::cerr)
+                          << "shoppingmall planned relocation failed: " << exception_message
+                          << " error_kind=" << error_kind_name << "(" << error_kind_number
+                          << ") elapsed_ms=" << elapsed_ms << '\n';
+                        return;
+                    }
+                    if (result.value ().outcome != relocation_outcome_t::relocated) {
                         throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                                      "planned relocation did not complete");
                     }
