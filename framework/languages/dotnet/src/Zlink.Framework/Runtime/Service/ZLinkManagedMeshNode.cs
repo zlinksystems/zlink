@@ -5956,7 +5956,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             async () => await confirm().ConfigureAwait(false) || IsPublishedTarget(),
             reject,
             requestAdmission,
-            readyInstanceRoute
+            readyInstanceRoute,
+            TargetSpot: spot
         );
         return true;
 

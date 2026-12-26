@@ -532,7 +532,8 @@ internal sealed record SpotTargetAdmission(
     Func<Task<bool>> Confirm,
     Action? Reject,
     ZLinkRequestAdmission? Admission = null,
-    Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null
+    Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null,
+    ZLinkManagedSpot? TargetSpot = null
 ) : MeshRecordPayload;
 
 internal interface ICanonicalRelocationTarget
