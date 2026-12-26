@@ -32,10 +32,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -727,7 +729,7 @@ final class ZLinkDeferredActorJoinScopeTest {
     @Test
     void aFailingBarrierJoinStillActivatesLaterRegisteredJoinsAndDoesNotWedgeTheirQueue() {
         ZLinkActorDispatchSerials serials = new ZLinkActorDispatchSerials();
-        List<String> order = new ArrayList<>();
+        List<String> order = new CopyOnWriteArrayList<>();
 
         CompletionStage<Void> handler =
                 ZLinkDeferredActorJoinHandlerScope.run(
@@ -759,11 +761,17 @@ final class ZLinkDeferredActorJoinScopeTest {
         // join-a's own failure never reaches it or replaces its outcome.
         handler.toCompletableFuture().join();
 
-        // If join-a's failure had short-circuited the registration-order
-        // chain, actor-b's activation latch would never fire and its queue
-        // would stay wedged behind that barrier turn forever. Prove it did
-        // not: a turn enqueued after the barrier still runs.
-        List<String> followUp = new ArrayList<>();
+        // Both actors activate independently after the handler terminal; prove
+        // neither actor queue is wedged behind its barrier turn.
+        List<String> followUp = new CopyOnWriteArrayList<>();
+        serials.enqueue(
+                        serials.prepareAsync("actor-a").toCompletableFuture().join(),
+                        () -> {
+                            followUp.add("actor-a-next-turn");
+                            return CompletableFuture.completedFuture(null);
+                        })
+                .toCompletableFuture()
+                .join();
         serials.enqueue(
                         serials.prepareAsync("actor-b").toCompletableFuture().join(),
                         () -> {
@@ -773,8 +781,10 @@ final class ZLinkDeferredActorJoinScopeTest {
                 .toCompletableFuture()
                 .join();
 
-        assertEquals(List.of("handler-terminal", "join-a", "join-b"), order);
-        assertEquals(List.of("actor-b-next-turn"), followUp);
+        assertEquals(3, order.size());
+        assertEquals("handler-terminal", order.get(0));
+        assertEquals(Set.of("join-a", "join-b"), Set.copyOf(order.subList(1, 3)));
+        assertEquals(List.of("actor-a-next-turn", "actor-b-next-turn"), followUp);
     }
 
     @Test
