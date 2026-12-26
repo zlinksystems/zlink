@@ -585,21 +585,6 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
         }
     }
 
-    private async ValueTask<ZLinkStandaloneActorRelocationProgress> ReadCurrentAsync(
-        ZLinkRelocationEnvelope identity,
-        ZLinkLocationOwnerToken targetOwner,
-        CancellationToken cancellationToken
-    ) =>
-        (
-            await ReadCurrentCoreAsync(
-                    identity,
-                    targetOwner,
-                    allowNormalized: false,
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
-        ).Progress!;
-
     private ValueTask<(
         ZLinkStandaloneActorRelocationProgress? Progress,
         ZLinkAuthoritySnapshot? Normalized

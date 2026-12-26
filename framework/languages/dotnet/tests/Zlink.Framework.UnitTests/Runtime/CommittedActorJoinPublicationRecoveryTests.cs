@@ -219,7 +219,11 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         var leaseRenewedCount = 0;
         var openDuringLeaseRenewal = true;
         var allowProbeAck = 0;
-        var deferredProbeAcks = new ConcurrentQueue<Action>();
+        var armConfirmationHold = 0;
+        object? expectedSourceConnection = null;
+        var sourceNewsConnections =
+            new ConcurrentDictionary<ZLinkExecutionRight.PeerConnection, ZLinkStoreId>();
+        var deferredProbeAcks = new ConcurrentQueue<(long Confirmation, Action Replay)>();
         ZLinkStoreKey? targetOwnerKey = null;
         var state = new RecoveryState
         {
@@ -244,6 +248,7 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
             new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
             onCommitted: () =>
             {
+                Volatile.Write(ref armConfirmationHold, 1);
                 targetTime.AdvanceMonotonicWithoutTimers(
                     renewInterval + renewTimeout + TimeSpan.FromTicks(1)
                 );
@@ -293,7 +298,6 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         );
         var targetLocations = target.Services.GetRequiredService<ZLinkLocationRuntime>();
         targetOwnerKey = ZLinkProviderLocationRepository.OwnerKey(targetLocations.OwnerId);
-        await WaitForPeersAsync(source, target);
 
         var targetMeshNode = Assert
             .IsType<Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper>(
@@ -303,17 +307,65 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         var originalProbeAck = targetMeshNode.ProbeAcknowledgedCallback!;
         targetMeshNode.ProbeAcknowledgedCallback = (connection, confirmation, news) =>
         {
+            var isConfirmed = confirmation != ZLinkExecutionRight.NoConfirmation;
             if (
-                confirmation != ZLinkExecutionRight.NoConfirmation
+                isConfirmed
+                && Volatile.Read(ref armConfirmationHold) != 0
                 && Volatile.Read(ref allowProbeAck) == 0
+                && Volatile.Read(ref expectedSourceConnection)
+                    is ZLinkExecutionRight.PeerConnection expected
+                && connection == expected
+                && targetLocations.ExecutionRight.Snapshot().Confirmation is { } pending
+                && confirmation == pending.Number
             )
             {
-                deferredProbeAcks.Enqueue(() => originalProbeAck(connection, confirmation, news));
+                deferredProbeAcks.Enqueue(
+                    (confirmation, () => originalProbeAck(connection, confirmation, news))
+                );
                 ackDeferred.TrySetResult();
                 return;
             }
             originalProbeAck(connection, confirmation, news);
+            if (
+                !isConfirmed
+                && connection.Node == source.LocalNodeRid
+                && news is { } peerNews
+                && targetLocations.ExecutionRight.CurrentStoreId is { } storeId
+                && peerNews.StoreId == storeId
+            )
+            {
+                sourceNewsConnections[connection] = peerNews.StoreId;
+            }
         };
+
+        await WaitForPeersAsync(source, target);
+        ZLinkExecutionRight.PeerConnection sourceConnection = default;
+        await WaitUntilAsync(
+            () =>
+            {
+                var currentGeneration = targetMeshNode
+                    .ObservePeerRoute(source.LocalNodeRid)
+                    .ReadyGeneration;
+                var currentStoreId = targetLocations.ExecutionRight.CurrentStoreId;
+                var candidate = new ZLinkExecutionRight.PeerConnection(
+                    source.LocalNodeRid,
+                    currentGeneration
+                );
+                if (
+                    currentGeneration != 0
+                    && currentStoreId is { } storeId
+                    && sourceNewsConnections.TryGetValue(candidate, out var ackStoreId)
+                    && ackStoreId == storeId
+                )
+                {
+                    sourceConnection = candidate;
+                    return ValueTask.FromResult(true);
+                }
+                return ValueTask.FromResult(false);
+            },
+            "Target did not process a normal probe acknowledgment with matching Store ID for the current source connection."
+        );
+        Volatile.Write(ref expectedSourceConnection, sourceConnection);
 
         var room = await target
             .Services.GetRequiredService<IZLinkSpotManager>()
@@ -374,6 +426,10 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
 
         // Keep the rule 4 peer confirmation deferred while OwnerLeaseRenewed completes, so
         // renewal runs while execution right is still closed and cannot schedule recovery.
+        var pendingConfirmation = Assert.IsType<ZLinkExecutionRight.Confirmation>(
+            targetLocations.ExecutionRight.PendingConfirmation
+        );
+        Assert.Contains(sourceConnection, pendingConfirmation.Unanswered);
         releaseRenewal.SetResult();
         await leaseRenewedDone.Task.WaitAsync(Wait);
         Assert.False(Volatile.Read(ref openDuringLeaseRenewal));
@@ -388,7 +444,10 @@ public sealed class CommittedActorJoinPublicationRecoveryTests
         // Now deliver the deferred peer confirmation so ExecutionOpened alone reopens and recovers.
         Volatile.Write(ref allowProbeAck, 1);
         while (deferredProbeAcks.TryDequeue(out var replayAck))
-            replayAck();
+        {
+            Assert.Equal(pendingConfirmation.Number, replayAck.Confirmation);
+            replayAck.Replay();
+        }
         await executionOpenedDone.Task.WaitAsync(Wait);
         Assert.True(target.Runtime.IsOwnerAdmissionOpen);
         Assert.Equal(1, Volatile.Read(ref executionOpenedAfterStall));
