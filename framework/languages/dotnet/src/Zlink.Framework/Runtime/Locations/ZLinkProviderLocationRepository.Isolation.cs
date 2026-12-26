@@ -123,12 +123,15 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (markers.Count != 0)
         {
             var keys = markers.Select(marker => marker.Authority).ToHashSet();
+            ZLinkAuthorityKey? firstIsolated = null;
             foreach (var participant in participants)
-                if (keys.Contains(participant))
+                if (keys.Remove(participant))
                 {
                     await NotifyAuthorityInvalidatedAsync(participant).ConfigureAwait(false);
-                    throw ZLinkLocationStoreFailure.IsolatedAuthority(participant);
+                    firstIsolated ??= participant;
                 }
+            if (firstIsolated is { } isolated)
+                throw ZLinkLocationStoreFailure.IsolatedAuthority(isolated);
         }
         return revision;
     }
