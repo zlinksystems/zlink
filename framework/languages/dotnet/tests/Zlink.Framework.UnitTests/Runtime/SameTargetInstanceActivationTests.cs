@@ -96,10 +96,18 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Theory]
-    [InlineData("disabled")]
-    [InlineData("recreate")]
-    [InlineData("unregistered")]
-    public async Task EndedInstanceIntentUsesStoredTypeMeshAndTargetPolicy(string policy)
+    [InlineData("disabled", false)]
+    [InlineData("disabled", true)]
+    [InlineData("recreate", false)]
+    [InlineData("recreate", true)]
+    [InlineData("snapshot", false)]
+    [InlineData("snapshot", true)]
+    [InlineData("unregistered", false)]
+    [InlineData("unregistered", true)]
+    public async Task EndedInstanceIntentUsesStoredTypeMeshAndTargetPolicy(
+        string policy,
+        bool inMemory
+    )
     {
         ReclaimedColdSpot.Initializations = 0;
         var node = new JoinedActivationNode();
@@ -114,8 +122,10 @@ public sealed partial class EntrySpotActorDispatchTests
             relocationStore: blobs,
             locationTimeProvider: time,
             joinTimeProvider: time,
-            locationStoreWrapper: inner =>
-                counter = new CountingIntentStore(inner, "ended-instance"),
+            inMemoryLocationStore: inMemory,
+            locationStoreWrapper: inMemory
+                ? null
+                : inner => counter = new CountingIntentStore(inner, "ended-instance"),
             configureNode: registration =>
             {
                 if (policy == "recreate")
@@ -123,6 +133,13 @@ public sealed partial class EntrySpotActorDispatchTests
                         registration.InstanceSpotRelocations["Tests.InstanceSpot"] with
                         {
                             PolicyKind = ZLinkObjectRelocationRegistration.RecreatePolicy,
+                        };
+                if (policy == "snapshot")
+                    registration.InstanceSpotRelocations["Tests.InstanceSpot"] =
+                        registration.InstanceSpotRelocations["Tests.InstanceSpot"] with
+                        {
+                            PolicyKind = ZLinkObjectRelocationRegistration.SnapshotPolicy,
+                            AdapterType = typeof(object),
                         };
                 if (policy == "unregistered")
                     registration.InstanceSpotRelocations.Remove("Tests.InstanceSpot");
@@ -137,7 +154,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             var oldOwner = Assert
                 .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
-                    await PeerLocationStore(runtime)
+                    await PeerRepository(runtime)
                         .ClaimOwnerLeaseAsync("ended-instance-owner", TimeSpan.FromMinutes(2))
                 )
                 .Token;
@@ -225,16 +242,19 @@ public sealed partial class EntrySpotActorDispatchTests
             await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await runtime.ResolveSpotHandleAsync(spotId, CancellationToken.None)
             );
-            var authorityReads = counter!.AuthorityReads;
-            var ownerReads = counter.EndedOwnerReads;
+            var authorityReads = counter?.AuthorityReads ?? 0;
+            var ownerReads = counter?.EndedOwnerReads ?? 0;
             var resolution = await runtime.ResolveInstanceSpotAsync(
                 address,
                 CancellationToken.None,
                 runtime.Registration.TimeProvider.GetElapsedTime(0)
                     + runtime.Registration.DefaultRequestTimeout
             );
-            Assert.Equal(authorityReads + 1, counter.AuthorityReads);
-            Assert.Equal(ownerReads + 1, counter.EndedOwnerReads);
+            if (!inMemory)
+            {
+                Assert.Equal(authorityReads + 1, counter!.AuthorityReads);
+                Assert.Equal(ownerReads + 1, counter.EndedOwnerReads);
+            }
             var canonical = resolution.Address;
             Assert.Equal("entry", canonical.MeshName);
             Assert.Equal("Tests.InstanceSpot", canonical.InstanceSpotType);
@@ -286,8 +306,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 await target.ActivateAsync(Operation(99), null, payload, CancellationToken.None)
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+            Assert.Equal(0, ReclaimedColdSpot.Initializations);
             await PassReleaseWaitAsync(runtime, time);
-            if (policy == "disabled")
+            if (policy is "disabled" or "recreate" or "snapshot")
             {
                 var results = await Task.WhenAll(
                     target
@@ -303,6 +324,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
                     .Snapshot;
                 Assert.True(after.ObjectGeneration > before.ObjectGeneration);
+                Assert.NotEqual(before.OwnerId, after.OwnerId);
                 var old = Assert.Single(
                     await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
                     row => row.Rid == oldDescriptor.Rid
@@ -316,12 +338,14 @@ public sealed partial class EntrySpotActorDispatchTests
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
                 Assert.Equal(0, ReclaimedColdSpot.Initializations);
-                Assert.Equal(
-                    before.StoreVersion,
-                    Assert
-                        .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
-                        .Snapshot.StoreVersion
+                Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                    await store.ReadAuthorityAsync(key)
                 );
+                var old = Assert.Single(
+                    await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                    row => row.Rid == oldDescriptor.Rid
+                );
+                Assert.Equal(0, old.Capacity.Spots.Active);
             }
         }
         finally
