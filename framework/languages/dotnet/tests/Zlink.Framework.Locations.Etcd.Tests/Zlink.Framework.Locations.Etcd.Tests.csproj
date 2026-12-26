@@ -15,7 +15,10 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <PackageReference Include="Xunit.SkippableFact" />
+    <ProjectReference Include="../../src/Zlink.Framework.Provider.Abstractions/Zlink.Framework.Provider.Abstractions.csproj" />
     <ProjectReference Include="../../src/Zlink.Framework.Locations.Etcd/Zlink.Framework.Locations.Etcd.csproj" Aliases="etcdprovider" />
+    <ProjectReference Include="../../src/Zlink.Framework/Zlink.Framework.csproj" />
+    <ProjectReference Include="../../src/Zlink.Framework.AspNetCore/Zlink.Framework.AspNetCore.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Protobuf Include="$(EtcdProtoRoot)/**/*.proto" ProtoRoot="$(EtcdProtoRoot)" GrpcServices="Both" />
@@ -25,5 +28,9 @@
         <Compile Include="../Common/LocationStoreCounterContract.cs" Link="Common/LocationStoreCounterContract.cs"/>
         <Compile Include="../Common/ProviderSpiContract.cs" Link="Common/ProviderSpiContract.cs"/>
         <Compile Include="../Common/EtcdTestNamespace.cs" Link="Common/EtcdTestNamespace.cs"/>
+        <Compile Include="../Common/LocationCreationContentionContract.cs" Link="Common/LocationCreationContentionContract.cs"/>
+        <Compile Include="../Common/LocationContentionFixture.cs" Link="Common/LocationContentionFixture.cs"/>
+        <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
+        <Compile Include="../Zlink.Framework.UnitTests/Runtime/ActorDestroyTerminal.cs" Link="Common/ActorDestroyTerminal.cs"/>
     </ItemGroup>
 </Project>
