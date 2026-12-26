@@ -289,11 +289,6 @@ internal sealed record ZLinkObjectReservationRequest(
         new(reservationId);
 }
 
-internal readonly record struct ZLinkCreationAuthorityRecovery(
-    ZLinkMeshNodeDescriptorKey TargetDescriptor,
-    ulong TargetNodeLifecycleGeneration
-);
-
 internal sealed record ZLinkObjectReservation(
     ZLinkAuthorityKey Key,
     string StoreVersion,

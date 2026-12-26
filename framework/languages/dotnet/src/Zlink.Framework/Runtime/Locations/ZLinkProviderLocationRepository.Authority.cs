@@ -672,10 +672,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 var reclaim = await TryReclaimStaleAuthorityAsync(
                         current,
                         cancellationToken,
-                        new ZLinkCreationAuthorityRecovery(
-                            request.TargetDescriptor,
-                            request.TargetNodeLifecycleGeneration
-                        ),
+                        forCreation: true,
                         noteTakeover
                     )
                     .ConfigureAwait(false);
@@ -858,7 +855,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     private async ValueTask<StaleAuthorityReclaimResult> TryReclaimStaleAuthorityAsync(
         StoredAuthority current,
         CancellationToken cancellationToken,
-        ZLinkCreationAuthorityRecovery? creationTarget = null,
+        bool forCreation = false,
         Action? noteTakeover = null,
         ZLinkLocationOwnerToken? requiredOwner = null,
         bool discarded = false
@@ -866,7 +863,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     {
         var active = current.Snapshot.Allocation.State == ZLinkPlacementAllocationState.Active;
         var actorClosing = ZLinkActorAuthorityPayloadCodec.IsClosing(current.Snapshot);
-        if (active && creationTarget is null && !discarded && !actorClosing)
+        if (active && !forCreation && !discarded && !actorClosing)
             return StaleAuthorityReclaimResult.NotReclaimable;
 
         // Relocation authority retains its own recovery protocol.
@@ -1131,13 +1128,13 @@ internal sealed partial class ZLinkProviderLocationRepository
     public ValueTask<bool> ReleaseEndedReservationAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,
-        ZLinkCreationAuthorityRecovery? creationTarget = null,
+        bool forCreation = false,
         CancellationToken cancellationToken = default
     ) =>
         ReleaseEndedReservationAsync(
             key,
             expectedStoreVersion,
-            creationTarget,
+            forCreation,
             cancellationToken,
             null
         );
@@ -1145,7 +1142,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     private async ValueTask<bool> ReleaseEndedReservationAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,
-        ZLinkCreationAuthorityRecovery? creationTarget,
+        bool forCreation,
         CancellationToken cancellationToken,
         ZLinkLocationOwnerToken? requiredOwner
     )
@@ -1160,7 +1157,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             var result = await TryReclaimStaleAuthorityAsync(
                     current,
                     cancellationToken,
-                    creationTarget,
+                    forCreation,
                     requiredOwner: requiredOwner
                 )
                 .ConfigureAwait(false);

@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
@@ -294,22 +296,33 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Theory]
-    [InlineData(ZLinkObjectRelocationRegistration.DisabledPolicy)]
-    [InlineData(ZLinkObjectRelocationRegistration.RecreatePolicy)]
-    [InlineData(ZLinkObjectRelocationRegistration.SnapshotPolicy)]
-    public async Task EndedEmptyUserSpotGetOrCreateCreatesNewGeneration(byte policyKind)
+    [InlineData(ZLinkObjectRelocationRegistration.DisabledPolicy, false)]
+    [InlineData(ZLinkObjectRelocationRegistration.DisabledPolicy, true)]
+    [InlineData(ZLinkObjectRelocationRegistration.RecreatePolicy, false)]
+    [InlineData(ZLinkObjectRelocationRegistration.RecreatePolicy, true)]
+    [InlineData(ZLinkObjectRelocationRegistration.SnapshotPolicy, false)]
+    [InlineData(ZLinkObjectRelocationRegistration.SnapshotPolicy, true)]
+    public async Task EndedEmptyUserSpotGetOrCreateCreatesNewGeneration(
+        byte policyKind,
+        bool inMemory
+    )
     {
+        var ownerId = $"ended-empty-user-{policyKind}-{inMemory}";
+        var oldNodeRid = RoutingId.From($"ended-empty-user-node-{policyKind}-{inMemory}");
         await using var fixture = await CreateReadyAuthorityFixtureAsync(
-            $"ended-empty-user-{policyKind}",
-            RoutingId.From($"ended-empty-user-node-{policyKind}"),
+            ownerId,
+            oldNodeRid,
             TimeSpan.FromSeconds(1),
             userSpot: true,
-            userSpotRelocationPolicy: policyKind
+            userSpotRelocationPolicy: policyKind,
+            inMemoryLocationStore: inMemory,
+            userSpotType: typeof(CountingUserSpot),
+            removeOldDescriptor: false
         );
-        var before = await ReadAuthorityAsync(fixture.Store, fixture.AuthorityKey);
+        CountingUserSpot.Initializations.TryRemove(fixture.ObjectId, out _);
         fixture.Runtime.Registration.SpotNodes["entry"].SpotRelocations[fixture.StableType] =
             new ZLinkObjectRelocationRegistration(
-                typeof(EmptyUserSpot),
+                typeof(CountingUserSpot),
                 new ZLinkObjectPlacementOptions(),
                 policyKind,
                 policyKind == ZLinkObjectRelocationRegistration.SnapshotPolicy
@@ -317,11 +330,27 @@ public sealed partial class EntrySpotActorDispatchTests
                     : null,
                 null
             );
+        var before = await ReadAuthorityAsync(fixture.Store, fixture.AuthorityKey);
         fixture.Time.Advance(TimeSpan.FromSeconds(2));
         var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await fixture.Runtime.GetOrCreate(fixture.ObjectId, fixture.StableType).Async()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+        Assert.Equal(
+            before.StoreVersion,
+            (await ReadAuthorityAsync(fixture.Store, fixture.AuthorityKey)).StoreVersion
+        );
+        Assert.Equal(
+            1,
+            Assert
+                .Single(
+                    await fixture.Store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                    row => row.Rid == oldNodeRid
+                )
+                .Capacity.Spots.Active
+        );
+        Assert.Equal(0, CountingUserSpot.Initializations.GetValueOrDefault(fixture.ObjectId));
+
         await PassReleaseWaitAsync(fixture.Runtime, fixture.Time);
         var result = await fixture
             .Runtime.GetOrCreate(fixture.ObjectId, fixture.StableType)
@@ -330,6 +359,458 @@ public sealed partial class EntrySpotActorDispatchTests
         var after = await ReadAuthorityAsync(fixture.Store, fixture.AuthorityKey);
         Assert.True(after.ObjectGeneration > before.ObjectGeneration);
         Assert.NotEqual(before.OwnerId, after.OwnerId);
+        Assert.Equal(1, CountingUserSpot.Initializations.GetValueOrDefault(fixture.ObjectId));
+        Assert.Equal(
+            0,
+            Assert
+                .Single(
+                    await fixture.Store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                    row => row.Rid == oldNodeRid
+                )
+                .Capacity.Spots.Active
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EndedUserSpotGetOrCreateWithoutCandidateReleasesAuthorityAndCapacity(
+        bool inMemory
+    )
+    {
+        var ownerId = $"ended-no-candidate-spot-{inMemory}";
+        var oldNodeRid = RoutingId.From($"ended-no-candidate-spot-node-{inMemory}");
+        await using var fixture = await CreateReadyAuthorityFixtureAsync(
+            ownerId,
+            oldNodeRid,
+            TimeSpan.FromSeconds(1),
+            userSpot: true,
+            userSpotRelocationPolicy: ZLinkObjectRelocationRegistration.DisabledPolicy,
+            inMemoryLocationStore: inMemory,
+            userSpotType: typeof(CountingUserSpot),
+            removeOldDescriptor: false
+        );
+        CountingUserSpot.Initializations.TryRemove(fixture.ObjectId, out _);
+        var local = Assert.Single(
+            await fixture.Store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+            row => row.Rid == RoutingId.From("entry-node")
+        );
+        var localOwner = fixture
+            .Runtime.Services.GetRequiredService<ZLinkLocationRuntime>()
+            .OwnerToken;
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await fixture.Store.RemoveMeshNodeAsync(
+                new ZLinkMeshNodeDescriptorKey("entry", local.Rid),
+                localOwner
+            )
+        );
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await fixture.Store.UpdateMeshNodeAsync(
+                    local with
+                    {
+                        OwnerId = localOwner.OwnerId,
+                        LeaseGeneration = localOwner.LeaseGeneration,
+                        LifecycleGeneration = checked(local.LifecycleGeneration + 1),
+                        DescriptorRevision = 1,
+                        ObjectCapabilities = local
+                            .ObjectCapabilities.Where(capability =>
+                                capability.ObjectKind != ZLinkPlacementObjectKind.UserSpot
+                            )
+                            .ToArray(),
+                        Capacity = local.Capacity with { SpotTypes = [] },
+                    },
+                    ZLinkLocationWriteIntent.NewClaim
+                )
+            ).Status
+        );
+        var before = await ReadAuthorityAsync(fixture.Store, fixture.AuthorityKey);
+        fixture.Time.Advance(TimeSpan.FromSeconds(2));
+
+        var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await fixture.Runtime.GetOrCreate(fixture.ObjectId, fixture.StableType).Async()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+        Assert.Equal(
+            before.StoreVersion,
+            (await ReadAuthorityAsync(fixture.Store, fixture.AuthorityKey)).StoreVersion
+        );
+        Assert.Equal(
+            1,
+            Assert
+                .Single(
+                    await fixture.Store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                    row => row.Rid == oldNodeRid
+                )
+                .Capacity.Spots.Active
+        );
+        Assert.Equal(0, CountingUserSpot.Initializations.GetValueOrDefault(fixture.ObjectId));
+
+        await PassReleaseWaitAsync(fixture.Runtime, fixture.Time);
+
+        var unavailable = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await fixture.Runtime.GetOrCreate(fixture.ObjectId, fixture.StableType).Async()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, unavailable.Kind);
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+            await fixture.Store.ReadAuthorityAsync(fixture.AuthorityKey)
+        );
+        Assert.Equal(
+            0,
+            Assert
+                .Single(
+                    await fixture.Store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                    row => row.Rid == oldNodeRid
+                )
+                .Capacity.Spots.Active
+        );
+        Assert.Equal(0, CountingUserSpot.Initializations.GetValueOrDefault(fixture.ObjectId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EndedUserSpotGetOrCreateOccupyingLastSlotReleasesAndRecreates(bool inMemory)
+    {
+        var time = new ManualTimeProvider();
+        var node = new CapturingSpotNode();
+        var stableType = typeof(CountingUserSpot).FullName!;
+        var spotId = $"last-slot-spot-{inMemory}";
+        var blockerSpotId = $"last-slot-blocker-spot-{inMemory}";
+        var oldNodeRid = RoutingId.From($"last-slot-old-spot-node-{inMemory}");
+        var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
+        var blockerKey = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(blockerSpotId);
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            node,
+            includeActorFactory: false,
+            userSpotType: typeof(CountingUserSpot),
+            preseedActorOwnership: false,
+            locationTimeProvider: time,
+            joinTimeProvider: time,
+            inMemoryLocationStore: inMemory,
+            configureNode: registration =>
+            {
+                registration.SpotLimit = 1;
+                registration.UserSpotFactoryOptions[typeof(CountingUserSpot)] =
+                    registration.UserSpotFactoryOptions[typeof(CountingUserSpot)] with
+                    {
+                        StableTypeLimit = 1,
+                    };
+            }
+        );
+        try
+        {
+            CountingUserSpot.Initializations.TryRemove(spotId, out _);
+            runtime.Registration.SpotNodes["entry"].SpotRelocations[stableType] =
+                new ZLinkObjectRelocationRegistration(
+                    typeof(CountingUserSpot),
+                    new ZLinkObjectPlacementOptions(),
+                    ZLinkObjectRelocationRegistration.DisabledPolicy,
+                    null,
+                    null
+                );
+            var store = RequireLocationStore(runtime);
+            var oldOwner = await PublishCandidateAsync(
+                runtime,
+                $"last-slot-spot-old-{inMemory}",
+                oldNodeRid,
+                TimeSpan.FromSeconds(1)
+            );
+            var oldReady = ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                new ZLinkUserSpotAuthorityPayload(
+                    ZLinkUserSpotAuthorityState.Ready,
+                    stableType,
+                    spotId,
+                    oldOwner.OwnerId,
+                    checked((ulong)oldOwner.LeaseGeneration),
+                    "entry",
+                    oldNodeRid,
+                    1
+                )
+            );
+            await ReserveAndCommitLocalAuthorityAsync(
+                store,
+                key,
+                ZLinkPlacementObjectKind.UserSpot,
+                stableType,
+                oldNodeRid,
+                oldOwner,
+                oldReady,
+                new ZLinkCapacityVector(
+                    0,
+                    1,
+                    new ZLinkSpotTypeCapacityDelta(ZLinkPlacementObjectKind.UserSpot, stableType, 1)
+                )
+            );
+            var before = await ReadAuthorityAsync(store, key);
+            var local = Assert.Single(
+                await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                row => row.Rid == node.RoutingId
+            );
+            var runtimeOwner = runtime
+                .Services.GetRequiredService<ZLinkLocationRuntime>()
+                .OwnerToken;
+            var blockerReady = ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                new ZLinkUserSpotAuthorityPayload(
+                    ZLinkUserSpotAuthorityState.Ready,
+                    stableType,
+                    blockerSpotId,
+                    runtimeOwner.OwnerId,
+                    checked((ulong)runtimeOwner.LeaseGeneration),
+                    "entry",
+                    node.RoutingId,
+                    local.LifecycleGeneration
+                )
+            );
+            await ReserveAndCommitLocalAuthorityAsync(
+                store,
+                blockerKey,
+                ZLinkPlacementObjectKind.UserSpot,
+                stableType,
+                node.RoutingId,
+                runtimeOwner,
+                blockerReady,
+                new ZLinkCapacityVector(
+                    0,
+                    1,
+                    new ZLinkSpotTypeCapacityDelta(ZLinkPlacementObjectKind.UserSpot, stableType, 1)
+                )
+            );
+            time.Advance(TimeSpan.FromSeconds(2));
+
+            var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await runtime.GetOrCreate(spotId, stableType).Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+            Assert.Equal(before.StoreVersion, (await ReadAuthorityAsync(store, key)).StoreVersion);
+            Assert.Equal(
+                1,
+                Assert
+                    .Single(
+                        await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                        row => row.Rid == oldNodeRid
+                    )
+                    .Capacity.Spots.Active
+            );
+            Assert.Equal(0, CountingUserSpot.Initializations.GetValueOrDefault(spotId));
+
+            await PassReleaseWaitAsync(runtime, time);
+
+            var full = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await runtime.GetOrCreate(spotId, stableType).Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, full.Kind);
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
+            Assert.Equal(
+                0,
+                Assert
+                    .Single(
+                        await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                        row => row.Rid == oldNodeRid
+                    )
+                    .Capacity.Spots.Active
+            );
+            Assert.Equal(0, CountingUserSpot.Initializations.GetValueOrDefault(spotId));
+
+            var blocker = await ReadAuthorityAsync(store, blockerKey);
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
+                await store.CompareExchangeAuthorityAsync(
+                    blockerKey,
+                    blocker.StoreVersion,
+                    new ZLinkAuthorityMutation.Delete()
+                )
+            );
+            var created = await runtime.GetOrCreate(spotId, stableType).Async();
+            Assert.Equal(ZLinkSpotCreateState.Created, created.State);
+            var after = await ReadAuthorityAsync(store, key);
+            Assert.True(after.ObjectGeneration > before.ObjectGeneration);
+            Assert.NotEqual(before.OwnerId, after.OwnerId);
+            Assert.Equal(1, CountingUserSpot.Initializations.GetValueOrDefault(spotId));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(ZLinkObjectRelocationRegistration.DisabledPolicy, false)]
+    [InlineData(ZLinkObjectRelocationRegistration.DisabledPolicy, true)]
+    [InlineData(ZLinkObjectRelocationRegistration.RecreatePolicy, false)]
+    [InlineData(ZLinkObjectRelocationRegistration.RecreatePolicy, true)]
+    [InlineData(ZLinkObjectRelocationRegistration.SnapshotPolicy, false)]
+    [InlineData(ZLinkObjectRelocationRegistration.SnapshotPolicy, true)]
+    public async Task EndedPerActorUserSpotGetOrCreateReleasesMemberAndAllowsActorRecreation(
+        byte policyKind,
+        bool inMemory
+    )
+    {
+        var time = new ManualTimeProvider();
+        var node = new CapturingSpotNode
+        {
+            ActorLookupResult = new ZLinkBackendActorRef(
+                RoutingId.From("actor-node"),
+                "actor-a",
+                1
+            ),
+        };
+        var stableType = typeof(CountingUserSpot).FullName!;
+        var spotId = $"ended-per-actor-spot-{policyKind}-{inMemory}";
+        var memberActorId = $"ended-per-actor-member-{policyKind}-{inMemory}";
+        var oldNodeRid = RoutingId.From($"ended-per-actor-node-{policyKind}-{inMemory}");
+        var spotKey = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
+        var memberKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(memberActorId);
+        var actorFactoryCalls = 0;
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            node,
+            entrySpotType: typeof(AcceptingProbeEntrySpot),
+            includeActorFactory: true,
+            userSpotType: typeof(CountingUserSpot),
+            userSpotExecutionMode: ZLinkUserSpotExecutionMode.PerActor,
+            preseedActorOwnership: false,
+            locationTimeProvider: time,
+            joinTimeProvider: time,
+            inMemoryLocationStore: inMemory,
+            onActorFactory: _ => Interlocked.Increment(ref actorFactoryCalls),
+            configureNode: registration =>
+            {
+                registration.SpotRelocations[stableType] = registration.SpotRelocations[
+                    stableType
+                ] with
+                {
+                    PolicyKind = policyKind,
+                    AdapterType =
+                        policyKind == ZLinkObjectRelocationRegistration.SnapshotPolicy
+                            ? typeof(object)
+                            : null,
+                };
+            }
+        );
+        try
+        {
+            CountingUserSpot.Initializations.TryRemove(spotId, out _);
+            runtime.Registration.SpotNodes["entry"].SpotRelocations[stableType] =
+                new ZLinkObjectRelocationRegistration(
+                    typeof(CountingUserSpot),
+                    new ZLinkObjectPlacementOptions(),
+                    policyKind,
+                    policyKind == ZLinkObjectRelocationRegistration.SnapshotPolicy
+                        ? typeof(object)
+                        : null,
+                    null
+                );
+            var store = RequireLocationStore(runtime);
+            var oldOwner = await PublishCandidateAsync(
+                runtime,
+                $"ended-per-actor-owner-{policyKind}-{inMemory}",
+                oldNodeRid,
+                TimeSpan.FromSeconds(1),
+                actorType: "probe"
+            );
+            var spotPayload = ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                new ZLinkUserSpotAuthorityPayload(
+                    ZLinkUserSpotAuthorityState.Ready,
+                    stableType,
+                    spotId,
+                    oldOwner.OwnerId,
+                    checked((ulong)oldOwner.LeaseGeneration),
+                    "entry",
+                    oldNodeRid,
+                    1
+                )
+            );
+            await ReserveAndCommitLocalAuthorityAsync(
+                store,
+                spotKey,
+                ZLinkPlacementObjectKind.UserSpot,
+                stableType,
+                oldNodeRid,
+                oldOwner,
+                spotPayload,
+                new ZLinkCapacityVector(
+                    0,
+                    1,
+                    new ZLinkSpotTypeCapacityDelta(ZLinkPlacementObjectKind.UserSpot, stableType, 1)
+                )
+            );
+            var beforeSpot = await ReadAuthorityAsync(store, spotKey);
+            var memberPayload = ZLinkActorAuthorityPayloadCodec.Encode(
+                new ZLinkActorAuthorityPayload(
+                    ZLinkActorAuthorityState.Ready,
+                    "probe",
+                    memberActorId,
+                    spotId,
+                    beforeSpot.ObjectGeneration,
+                    ZLinkSpotKind.User,
+                    oldOwner.OwnerId,
+                    checked((ulong)oldOwner.LeaseGeneration),
+                    "entry",
+                    oldNodeRid,
+                    1
+                )
+            );
+            await ReserveAndCommitLocalAuthorityAsync(
+                store,
+                memberKey,
+                ZLinkPlacementObjectKind.Actor,
+                "probe",
+                oldNodeRid,
+                oldOwner,
+                memberPayload,
+                new ZLinkCapacityVector(1, 0, null)
+            );
+            var beforeMember = await ReadAuthorityAsync(store, memberKey);
+            time.Advance(TimeSpan.FromSeconds(2));
+
+            var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await runtime.GetOrCreate(spotId, stableType).Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+            Assert.Equal(
+                beforeSpot.StoreVersion,
+                (await ReadAuthorityAsync(store, spotKey)).StoreVersion
+            );
+            Assert.Equal(
+                beforeMember.StoreVersion,
+                (await ReadAuthorityAsync(store, memberKey)).StoreVersion
+            );
+            Assert.Equal(0, CountingUserSpot.Initializations.GetValueOrDefault(spotId));
+            Assert.Equal(0, actorFactoryCalls);
+
+            await PassReleaseWaitAsync(runtime, time);
+
+            var recreatedSpot = await runtime.GetOrCreate(spotId, stableType).Async();
+            Assert.Equal(ZLinkSpotCreateState.Created, recreatedSpot.State);
+            var afterSpot = await ReadAuthorityAsync(store, spotKey);
+            Assert.True(afterSpot.ObjectGeneration > beforeSpot.ObjectGeneration);
+            Assert.NotEqual(beforeSpot.OwnerId, afterSpot.OwnerId);
+            Assert.Equal(1, CountingUserSpot.Initializations.GetValueOrDefault(spotId));
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                await store.ReadAuthorityAsync(memberKey)
+            );
+            var oldNode = Assert.Single(
+                await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                row => row.Rid == oldNodeRid
+            );
+            Assert.Equal(0, oldNode.Capacity.Spots.Active);
+            Assert.Equal(0, oldNode.Capacity.Actors.Active);
+
+            node.ActorLookupResult = null;
+            var manager = new ZLinkActorManagerService(runtime);
+            var recreatedActor = Assert.IsType<ZLinkActorCreateResult.Created>(
+                await manager.GetOrCreate(memberActorId, "probe").InMesh("entry").Async()
+            );
+            Assert.True(recreatedActor.Actor.ObjectGeneration > beforeMember.ObjectGeneration);
+            var afterMember = await ReadAuthorityAsync(store, memberKey);
+            Assert.NotEqual(beforeMember.OwnerId, afterMember.OwnerId);
+            Assert.Equal(1, actorFactoryCalls);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
     }
 
     [Fact]
@@ -835,6 +1316,26 @@ public sealed partial class EntrySpotActorDispatchTests
         ZLinkFrameworkRuntime runtime
     ) => new(runtime.Registration.Locations.StoreInstance!);
 
+    private static IZLinkLocationRepository PeerRepository(ZLinkFrameworkRuntime runtime) =>
+        runtime.Registration.Locations.ResolveStore() is ZLinkInMemoryLocationStore inMemory
+            ? inMemory
+            : PeerLocationStore(runtime);
+
+    private sealed class CountingUserSpot : IZLinkSpot
+    {
+        internal static readonly ConcurrentDictionary<string, int> Initializations = new(
+            StringComparer.Ordinal
+        );
+
+        public CountingUserSpot(IZLinkSpotContext context)
+        {
+            Context = context;
+            Initializations.AddOrUpdate(context.SpotId, 1, static (_, count) => count + 1);
+        }
+
+        public IZLinkSpotContext Context { get; }
+    }
+
     /// <summary>The wait passes while the host of the runtime keeps its owner lease.</summary>
     private static async Task PassReleaseWaitAsync(
         ZLinkFrameworkRuntime runtime,
@@ -858,7 +1359,7 @@ public sealed partial class EntrySpotActorDispatchTests
         string? actorType = null
     )
     {
-        var store = PeerLocationStore(runtime);
+        var store = PeerRepository(runtime);
         var owner = await store.ClaimLiveOwnerAsync(ownerId, leaseTtl);
         var local = Assert.Single(
             (await store.ListMeshNodesAsync("entry", new ZLinkPageRequest(100))).Items,
@@ -876,7 +1377,12 @@ public sealed partial class EntrySpotActorDispatchTests
                 ? local.ObjectCapabilities
                 :
                 [
-                    .. local.ObjectCapabilities,
+                    .. local.ObjectCapabilities.Where(capability =>
+                        !(
+                            capability.ObjectKind == ZLinkPlacementObjectKind.Actor
+                            && capability.StableType == actorType
+                        )
+                    ),
                     new ZLinkObjectCapability(
                         ZLinkPlacementObjectKind.Actor,
                         actorType,
@@ -906,17 +1412,21 @@ public sealed partial class EntrySpotActorDispatchTests
         TimeSpan leaseTtl,
         bool userSpot,
         bool corruptExpiry = false,
-        byte? userSpotRelocationPolicy = null
+        byte? userSpotRelocationPolicy = null,
+        bool inMemoryLocationStore = false,
+        Type? userSpotType = null,
+        bool removeOldDescriptor = true
     )
     {
         var time = new ManualTimeProvider();
         ToggleMissingOwnerLeaseExpiryStore? corruptStore = null;
+        var spotType = userSpot ? userSpotType ?? typeof(EmptyUserSpot) : null;
         var node = new CapturingSpotNode();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             entrySpotType: userSpot ? null : typeof(AcceptingProbeEntrySpot),
             includeActorFactory: !userSpot,
-            userSpotType: userSpot ? typeof(EmptyUserSpot) : null,
+            userSpotType: spotType,
             preseedActorOwnership: false,
             locationStoreWrapper: corruptExpiry
                 ? inner =>
@@ -924,11 +1434,12 @@ public sealed partial class EntrySpotActorDispatchTests
                 : null,
             locationTimeProvider: time,
             joinTimeProvider: time,
+            inMemoryLocationStore: inMemoryLocationStore,
             configureNode: registration =>
             {
-                if (userSpotRelocationPolicy is { } targetPolicy)
+                if (userSpotRelocationPolicy is { } targetPolicy && spotType is not null)
                 {
-                    var stableType = typeof(EmptyUserSpot).FullName!;
+                    var stableType = spotType.FullName!;
                     registration.SpotRelocations[stableType] = registration.SpotRelocations[
                         stableType
                     ] with
@@ -953,7 +1464,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 actorType: userSpot ? null : "probe"
             );
             var objectId = userSpot ? $"ready-spot-{ownerId}" : $"ready-actor-{ownerId}";
-            var stableType = userSpot ? typeof(EmptyUserSpot).FullName! : "probe";
+            var stableType = userSpot ? spotType!.FullName! : "probe";
             var key = userSpot
                 ? ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(objectId)
                 : ZLinkActorAuthorityPayloadCodec.AuthorityKey(objectId);
@@ -1005,13 +1516,14 @@ public sealed partial class EntrySpotActorDispatchTests
                     )
                     : new ZLinkCapacityVector(1, 0, null)
             );
-            Assert.Equal(
-                ZLinkLocationWriteStatus.Stored,
-                await store.RemoveMeshNodeAsync(
-                    new ZLinkMeshNodeDescriptorKey("entry", ownerNodeRid),
-                    owner
-                )
-            );
+            if (removeOldDescriptor)
+                Assert.Equal(
+                    ZLinkLocationWriteStatus.Stored,
+                    await store.RemoveMeshNodeAsync(
+                        new ZLinkMeshNodeDescriptorKey("entry", ownerNodeRid),
+                        owner
+                    )
+                );
             if (!userSpot)
             {
                 var local = Assert.Single(

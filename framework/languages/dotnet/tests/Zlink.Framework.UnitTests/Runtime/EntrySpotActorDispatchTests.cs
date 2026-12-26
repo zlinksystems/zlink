@@ -14013,7 +14013,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         Action<ZLinkSpotNodeRegistration>? configureNode = null,
         EntryTimerSerialProbe? entryTimerProbe = null,
         bool actorRelocationEnabled = false,
-        Action<IZLinkActorContext>? onActorFactory = null
+        Action<IZLinkActorContext>? onActorFactory = null,
+        bool inMemoryLocationStore = false
     )
     {
         const string locationOwnerId = "entry-spot-dispatch-owner";
@@ -14026,17 +14027,18 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             PollingInterval = TimeSpan.Zero,
             OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(1),
         };
-        var locationStore = new ZLinkProviderLocationRepository(
-            locationProvider,
-            locationTime,
-            locationOptions.OwnerLeaseFencingMargin * 3
-        );
+        IZLinkLocationRepository locationStore = inMemoryLocationStore
+            ? new ZLinkInMemoryLocationStore(locationTime)
+            : new ZLinkProviderLocationRepository(
+                locationProvider,
+                locationTime,
+                locationOptions.OwnerLeaseFencingMargin * 3
+            );
         locationStoreCapture?.Invoke(locationStore);
         // One host shares one repository, which holds the owner lease of the host.
-        var runtimeLocationStore = new ZLinkProviderLocationRepository(
-            runtimeLocationProvider,
-            locationTime
-        );
+        IZLinkLocationRepository runtimeLocationStore = inMemoryLocationStore
+            ? locationStore
+            : new ZLinkProviderLocationRepository(runtimeLocationProvider, locationTime);
         await locationStore.ClaimLiveOwnerAsync(locationOwnerId, TimeSpan.FromMinutes(5));
         var leaseTracker = new ZLinkOwnerLeaseTracker(
             runtimeLocationStore,

@@ -168,13 +168,13 @@ internal interface IZLinkLocationRepository
     ValueTask<bool> ReleaseEndedReservationAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,
-        ZLinkCreationAuthorityRecovery? creationTarget = null,
+        bool forCreation = false,
         CancellationToken cancellationToken = default
     ) =>
         throw new NotSupportedException(
-            creationTarget is null
-                ? "Reservation lifecycle recovery is not supported."
-                : "Creation authority recovery is not supported."
+            forCreation
+                ? "Creation authority recovery is not supported."
+                : "Reservation lifecycle recovery is not supported."
         );
 
     ValueTask<ZLinkObjectCommitResult> CommitAsync(

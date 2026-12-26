@@ -774,15 +774,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.IsType<ZLinkAuthorityReadResult.Found>(
             await repository.ReadAuthorityAsync(request.Key)
         );
-        var recovery = new ZLinkCreationAuthorityRecovery(
-            request.TargetDescriptor,
-            request.TargetNodeLifecycleGeneration
-        );
         var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await repository.ReleaseEndedReservationAsync(
                 request.Key,
                 committed.StoreVersion,
-                recovery
+                forCreation: true
             )
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
@@ -815,7 +811,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             await repository.ReleaseEndedReservationAsync(
                 request.Key,
                 committed.StoreVersion,
-                recovery
+                forCreation: true
             )
         );
         Assert.Equal(inMemory ? 0 : 1, conflicts);
@@ -2217,7 +2213,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             repository,
             request.Key,
             closing,
-            () => throw new InvalidOperationException("Closing selected a placement target"),
             default
         );
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(

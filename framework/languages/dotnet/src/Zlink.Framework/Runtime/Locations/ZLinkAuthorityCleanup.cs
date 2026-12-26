@@ -88,30 +88,14 @@ internal static class ZLinkAuthorityCleanup
         IZLinkLocationRepository repository,
         ZLinkAuthorityKey key,
         ZLinkAuthoritySnapshot current,
-        Func<ValueTask<ZLinkMeshNodeDescriptor?>> selectTarget,
         CancellationToken cancellationToken
     )
     {
-        ZLinkCreationAuthorityRecovery? creationTarget = null;
-        if (
+        var forCreation =
             current.Allocation.State == ZLinkPlacementAllocationState.Active
-            && !ZLinkActorAuthorityPayloadCodec.IsClosing(current)
-        )
-        {
-            if (await selectTarget().ConfigureAwait(false) is not { } target)
-                return;
-            creationTarget = new ZLinkCreationAuthorityRecovery(
-                new ZLinkMeshNodeDescriptorKey(target.MeshName, target.Rid),
-                target.LifecycleGeneration
-            );
-        }
+            && !ZLinkActorAuthorityPayloadCodec.IsClosing(current);
         await repository
-            .ReleaseEndedReservationAsync(
-                key,
-                current.StoreVersion,
-                creationTarget,
-                cancellationToken
-            )
+            .ReleaseEndedReservationAsync(key, current.StoreVersion, forCreation, cancellationToken)
             .ConfigureAwait(false);
     }
 

@@ -65,10 +65,16 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.Equal(entryAcceptsActor, entryAccepted.GetBoolean());
     }
 
-    [Fact]
-    public async Task EndedActorGetOrCreateUsesRemoteFactoryTarget()
+    [Theory]
+    [InlineData(ZLinkObjectRelocationRegistration.DisabledPolicy, false)]
+    [InlineData(ZLinkObjectRelocationRegistration.DisabledPolicy, true)]
+    [InlineData(ZLinkObjectRelocationRegistration.RecreatePolicy, false)]
+    [InlineData(ZLinkObjectRelocationRegistration.RecreatePolicy, true)]
+    [InlineData(ZLinkObjectRelocationRegistration.SnapshotPolicy, false)]
+    [InlineData(ZLinkObjectRelocationRegistration.SnapshotPolicy, true)]
+    public async Task EndedActorGetOrCreateUsesRemoteFactoryTarget(byte policyKind, bool inMemory)
     {
-        const string actorId = "split-player";
+        var actorId = $"split-player-{policyKind}-{inMemory}";
         var time = new ManualTimeProvider();
         var node = new CapturingSpotNode();
         AdmitAcceptingPeer(node);
@@ -78,23 +84,40 @@ public sealed partial class EntrySpotActorDispatchTests
             preseedActorOwnership: false,
             includeEntrySpotActivation: false,
             locationTimeProvider: time,
-            objectClient: true
+            objectClient: true,
+            inMemoryLocationStore: inMemory
         );
         try
         {
             var store = RequireLocationStore(runtime);
             var prior = await ProviderLocationRepositoryAuthorityTests.SeedExpiredPlayerAsync(
-                PeerLocationStore(runtime),
+                PeerRepository(runtime),
                 time,
                 actorId
             );
-            var target = await PublishAcceptingNodeAsync(runtime, store, actorType: "player");
+            var targetPolicy = (ZLinkObjectMaintenancePolicyKind)policyKind;
+            var target = await PublishAcceptingNodeAsync(
+                runtime,
+                store,
+                actorType: "player",
+                policy: targetPolicy
+            );
             var remoteCreates = HandleRemoteCreatesOnAcceptingNode(node, runtime, store);
             var manager = new ZLinkActorManagerService(runtime);
             var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await manager.GetOrCreate(actorId, "player").InMesh("entry").Async()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+            Assert.Empty(remoteCreates);
+            Assert.Equal(
+                1,
+                Assert
+                    .Single(
+                        await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                        row => row.Rid == RoutingId.From("source")
+                    )
+                    .Capacity.Actors.Active
+            );
             await PassReleaseWaitAsync(runtime, time);
 
             var created = Assert.IsType<ZLinkActorCreateResult.Created>(
@@ -102,7 +125,263 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.Equal(target.Rid, created.Actor.NodeRid);
             Assert.True(created.Actor.ObjectGeneration > prior.ObjectGeneration);
+            var after = await ReadAuthorityAsync(
+                store,
+                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+            );
+            Assert.NotEqual(prior.TargetOwner.OwnerId, after.OwnerId);
             Assert.Equal(actorId, Assert.Single(remoteCreates));
+            Assert.Empty(node.CreatedActors);
+            Assert.Equal(
+                0,
+                Assert
+                    .Single(
+                        await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                        row => row.Rid == RoutingId.From("source")
+                    )
+                    .Capacity.Actors.Active
+            );
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EndedActorGetOrCreateWithoutCandidateReleasesAuthorityAndCapacity(
+        bool inMemory
+    )
+    {
+        var actorId = $"no-target-player-{inMemory}";
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+        var time = new ManualTimeProvider();
+        var node = new CapturingSpotNode();
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            node,
+            includeActorFactory: false,
+            preseedActorOwnership: false,
+            includeEntrySpotActivation: false,
+            locationTimeProvider: time,
+            objectClient: true,
+            inMemoryLocationStore: inMemory
+        );
+        try
+        {
+            var store = RequireLocationStore(runtime);
+            var prior = await ProviderLocationRepositoryAuthorityTests.SeedExpiredPlayerAsync(
+                PeerRepository(runtime),
+                time,
+                actorId
+            );
+            var manager = new ZLinkActorManagerService(runtime);
+            var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await manager.GetOrCreate(actorId, "player").InMesh("entry").Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+            var stillFound = await ReadAuthorityAsync(store, key);
+            Assert.Equal(prior.ObjectGeneration, stillFound.ObjectGeneration);
+            Assert.Equal(
+                1,
+                Assert
+                    .Single(
+                        await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                        row => row.Rid == RoutingId.From("source")
+                    )
+                    .Capacity.Actors.Active
+            );
+            Assert.Empty(node.CreatedActors);
+
+            await PassReleaseWaitAsync(runtime, time);
+
+            var unavailable = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await manager.GetOrCreate(actorId, "player").InMesh("entry").Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, unavailable.Kind);
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
+            Assert.Equal(
+                0,
+                Assert
+                    .Single(
+                        await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                        row => row.Rid == RoutingId.From("source")
+                    )
+                    .Capacity.Actors.Active
+            );
+            Assert.Empty(node.CreatedActors);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EndedActorGetOrCreateOccupyingLastSlotReleasesAndRecreates(bool inMemory)
+    {
+        var actorId = $"last-slot-actor-{inMemory}";
+        var blockerActorId = $"last-slot-blocker-{inMemory}";
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+        var blockerKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(blockerActorId);
+        var time = new ManualTimeProvider();
+        var node = new CapturingSpotNode();
+        AdmitAcceptingPeer(node);
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            node,
+            includeActorFactory: false,
+            preseedActorOwnership: false,
+            includeEntrySpotActivation: false,
+            locationTimeProvider: time,
+            objectClient: true,
+            inMemoryLocationStore: inMemory
+        );
+        try
+        {
+            var store = RequireLocationStore(runtime);
+            var peer = PeerRepository(runtime);
+            var prior = await ProviderLocationRepositoryAuthorityTests.SeedExpiredPlayerAsync(
+                peer,
+                time,
+                actorId
+            );
+            var targetOwner = await peer.ClaimLiveOwnerAsync(
+                $"last-slot-target-{inMemory}",
+                TimeSpan.FromMinutes(2)
+            );
+            var targetDescriptor = CreateNodeDescriptor(
+                runtime.Registration,
+                AcceptingNodeRid,
+                typeof(AcceptingProbeEntrySpot),
+                "player"
+            ) with
+            {
+                OwnerId = targetOwner.OwnerId,
+                LeaseGeneration = targetOwner.LeaseGeneration,
+                Capacity = new ZLinkPlacementCapacity(
+                    new ZLinkPopulationCapacity(0, 0, 1),
+                    new ZLinkPopulationCapacity(0, 0, 0),
+                    []
+                ),
+            };
+            Assert.Equal(
+                ZLinkLocationWriteStatus.Stored,
+                (
+                    await peer.UpdateMeshNodeAsync(
+                        targetDescriptor,
+                        ZLinkLocationWriteIntent.NewClaim
+                    )
+                ).Status
+            );
+            var blocker = Assert
+                .IsType<ZLinkObjectReserveResult.Reserved>(
+                    await peer.ReserveAsync(
+                        new ZLinkObjectReservationRequest(
+                            ZLinkPlacementObjectKind.Actor,
+                            blockerKey,
+                            "player",
+                            ReadOnlyMemory<byte>.Empty,
+                            new ZLinkMeshNodeDescriptorKey("entry", AcceptingNodeRid),
+                            targetDescriptor.LifecycleGeneration,
+                            targetOwner,
+                            ZLinkActorAuthorityPayloadCodec.Encode(
+                                new ZLinkActorAuthorityPayload(
+                                    ZLinkActorAuthorityState.Creating,
+                                    "player",
+                                    blockerActorId,
+                                    $"entry:{AcceptingNodeRid}",
+                                    1,
+                                    ZLinkSpotKind.Entry,
+                                    targetOwner.OwnerId,
+                                    checked((ulong)targetOwner.LeaseGeneration),
+                                    "entry",
+                                    AcceptingNodeRid,
+                                    targetDescriptor.LifecycleGeneration
+                                )
+                            ),
+                            new ZLinkCapacityVector(1, 0, null)
+                        )
+                    )
+                )
+                .Reservation;
+            Assert.IsType<ZLinkObjectCommitResult.Committed>(
+                await peer.CommitAsync(
+                    blocker,
+                    ZLinkActorAuthorityPayloadCodec.Encode(
+                        new ZLinkActorAuthorityPayload(
+                            ZLinkActorAuthorityState.Ready,
+                            "player",
+                            blockerActorId,
+                            $"entry:{AcceptingNodeRid}",
+                            1,
+                            ZLinkSpotKind.Entry,
+                            targetOwner.OwnerId,
+                            checked((ulong)targetOwner.LeaseGeneration),
+                            "entry",
+                            AcceptingNodeRid,
+                            targetDescriptor.LifecycleGeneration
+                        )
+                    )
+                )
+            );
+            var remoteCreates = HandleRemoteCreatesOnAcceptingNode(node, runtime, store);
+            var manager = new ZLinkActorManagerService(runtime);
+
+            var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await manager.GetOrCreate(actorId, "player").InMesh("entry").Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+            Assert.Empty(remoteCreates);
+            Assert.Equal(
+                prior.ObjectGeneration,
+                (await ReadAuthorityAsync(store, key)).ObjectGeneration
+            );
+            Assert.Equal(
+                1,
+                Assert
+                    .Single(
+                        await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                        row => row.Rid == RoutingId.From("source")
+                    )
+                    .Capacity.Actors.Active
+            );
+
+            await PassReleaseWaitAsync(runtime, time);
+
+            var full = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await manager.GetOrCreate(actorId, "player").InMesh("entry").Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, full.Kind);
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
+            Assert.Equal(
+                0,
+                Assert
+                    .Single(
+                        await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                        row => row.Rid == RoutingId.From("source")
+                    )
+                    .Capacity.Actors.Active
+            );
+            Assert.Empty(remoteCreates);
+
+            var blockerSnapshot = await ReadAuthorityAsync(store, blockerKey);
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
+                await store.CompareExchangeAuthorityAsync(
+                    blockerKey,
+                    blockerSnapshot.StoreVersion,
+                    new ZLinkAuthorityMutation.Delete()
+                )
+            );
+            var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+                await manager.GetOrCreate(actorId, "player").InMesh("entry").Async()
+            );
+            Assert.Equal(AcceptingNodeRid, created.Actor.NodeRid);
+            Assert.True(created.Actor.ObjectGeneration > prior.ObjectGeneration);
+            Assert.Equal(actorId, Assert.Single(remoteCreates));
+            Assert.Equal(targetOwner.OwnerId, (await ReadAuthorityAsync(store, key)).OwnerId);
             Assert.Empty(node.CreatedActors);
         }
         finally
@@ -278,10 +557,11 @@ public sealed partial class EntrySpotActorDispatchTests
     private static async Task<ZLinkMeshNodeDescriptor> PublishAcceptingNodeAsync(
         ZLinkFrameworkRuntime runtime,
         IZLinkLocationRepository store,
-        string actorType = "probe"
+        string actorType = "probe",
+        ZLinkObjectMaintenancePolicyKind policy = ZLinkObjectMaintenancePolicyKind.Disabled
     )
     {
-        var owner = await PeerLocationStore(runtime)
+        var owner = await PeerRepository(runtime)
             .ClaimLiveOwnerAsync("accepting-owner", TimeSpan.FromMinutes(1));
         var descriptor = CreateNodeDescriptor(
             runtime.Registration,
@@ -292,6 +572,22 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             OwnerId = owner.OwnerId,
             LeaseGeneration = owner.LeaseGeneration,
+        };
+        descriptor = descriptor with
+        {
+            ObjectCapabilities = descriptor
+                .ObjectCapabilities.Select(capability =>
+                    capability.ObjectKind == ZLinkPlacementObjectKind.Actor
+                    && capability.StableType == actorType
+                        ? capability with
+                        {
+                            Policy = policy,
+                            HasSnapshotAdapter =
+                                policy == ZLinkObjectMaintenancePolicyKind.Snapshot,
+                        }
+                        : capability
+                )
+                .ToArray(),
         };
         Assert.Equal(
             ZLinkLocationWriteStatus.Stored,

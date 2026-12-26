@@ -448,17 +448,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                     || existing.Allocation.StableType != request.StableType
                 )
                     return new ZLinkObjectReserveResult.TypeMismatch(existing);
-                if (
-                    !TryReleaseEndedReservation(
-                        request.Key,
-                        existing,
-                        now,
-                        new ZLinkCreationAuthorityRecovery(
-                            request.TargetDescriptor,
-                            request.TargetNodeLifecycleGeneration
-                        )
-                    )
-                )
+                if (!TryReleaseEndedReservation(request.Key, existing, now, forCreation: true))
                     return existing.Allocation.State == ZLinkPlacementAllocationState.Active
                         ? new ZLinkObjectReserveResult.AlreadyExists(existing)
                         : new ZLinkObjectReserveResult.Conflict(
@@ -765,7 +755,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
     public ValueTask<bool> ReleaseEndedReservationAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,
-        ZLinkCreationAuthorityRecovery? creationTarget = null,
+        bool forCreation = false,
         CancellationToken cancellationToken = default
     )
     {
@@ -773,7 +763,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
         return _lane.RunAsync(() =>
             _authorities.TryGetValue(key.Value, out var current)
             && current.StoreVersion == expectedStoreVersion
-            && TryReleaseEndedReservation(key, current, _time.GetUtcNow(), creationTarget)
+            && TryReleaseEndedReservation(key, current, _time.GetUtcNow(), forCreation)
         );
     }
 
@@ -801,7 +791,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
         ZLinkAuthorityKey key,
         ZLinkAuthoritySnapshot current,
         DateTimeOffset now,
-        ZLinkCreationAuthorityRecovery? creationTarget = null,
+        bool forCreation = false,
         bool discarded = false
     )
     {
@@ -809,7 +799,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
         if (
             (
                 current.Allocation.State == ZLinkPlacementAllocationState.Active
-                    ? creationTarget is null && !discarded && !actorClosing
+                    ? !forCreation && !discarded && !actorClosing
                     : current.ReservedCreation is null
             ) || IsAuthorityInPreparedAggregate(key)
         )
@@ -845,7 +835,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
         var requiresReleaseWait = active && !actorClosing && !discarded;
         if (requiresReleaseWait && !ownerLive)
             _ownerLeaseReleaseWait.Observe(owner, now);
-        if (endedUserSpotId is not null && !discarded && creationTarget is not null)
+        if (endedUserSpotId is not null && !discarded)
             members = EndedUserSpotMembers(key, current, endedUserSpotId, now);
         if (requiresReleaseWait)
         {
