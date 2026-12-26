@@ -121,6 +121,18 @@ import type {
 import { ZLinkMeshNodeDescriptorConflictException } from '../locations/descriptor-publication';
 export { ZLinkMeshNodeDescriptorConflictException } from '../locations/descriptor-publication';
 
+const MESH_ROUTER_SHUTDOWN_LINGER_MS = 1_000;
+
+function computeGracefulRouterLingerMs(deadline?: {
+  readonly wallTime: Date;
+  readonly signal: AbortSignal;
+}): number {
+  if (deadline === undefined || deadline.signal.aborted) return 0;
+  const remainingMs = deadline.wallTime.getTime() - Date.now();
+  if (remainingMs < 1) return 0;
+  return Math.min(MESH_ROUTER_SHUTDOWN_LINGER_MS, Math.floor(remainingMs));
+}
+
 const DEFAULT_SPOT_NODE_SHUTDOWN_TIMEOUT_MS = 1000;
 
 const ZLINK_SEND_DONT_WAIT = 1;
@@ -1026,11 +1038,19 @@ export class ZLinkSpotNodeRuntimeManager {
     ).filter(([, channel]) => channel.server === true);
   }
 
-  dispose(signal?: AbortSignal, deadline?: SpotClosingDeadline): Promise<void> {
-    return this.disposal.run(() => this.disposeCore(signal, deadline));
+  dispose(
+    signal?: AbortSignal,
+    deadline?: SpotClosingDeadline,
+    routerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
+    return this.disposal.run(() => this.disposeCore(signal, deadline, routerLingerDeadline));
   }
 
-  private async disposeCore(signal?: AbortSignal, deadline?: SpotClosingDeadline): Promise<void> {
+  private async disposeCore(
+    signal?: AbortSignal,
+    deadline?: SpotClosingDeadline,
+    routerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
     const autoConnectLoops = [...this.autoConnectLoops];
     const entryActivations = [...this.entryActivations.values()];
     const meshPumps = [...this.meshPumps.values()];
@@ -1046,11 +1066,13 @@ export class ZLinkSpotNodeRuntimeManager {
           .map((result) => result.reason)
       );
     };
+    const gracefulClose = computeGracefulRouterLingerMs(routerLingerDeadline) > 0;
     await settle(publishers.map(async (publisher) => publisher.close()));
     await settle(
       autoConnectLoops.map(async (loop) => {
         await loop.prepareTransportShutdown();
-        loop.disconnectPeers();
+        if (gracefulClose) loop.clearPeers();
+        else loop.disconnectPeers();
       })
     );
     this.locationAutoConnect?.requestSources.clear();
@@ -1062,7 +1084,9 @@ export class ZLinkSpotNodeRuntimeManager {
     await settle(meshPumps.reverse().map((pump) => pump.dispose(signal)));
     await settle(
       meshNodes.reverse().map(async (node) => {
-        await node.shutdown(DEFAULT_SPOT_NODE_SHUTDOWN_TIMEOUT_MS);
+        await node.shutdown(DEFAULT_SPOT_NODE_SHUTDOWN_TIMEOUT_MS, () =>
+          computeGracefulRouterLingerMs(routerLingerDeadline)
+        );
         await node.close();
       })
     );
