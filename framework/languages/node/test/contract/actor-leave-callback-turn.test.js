@@ -81,12 +81,13 @@ function createFixture({ onTimer }) {
   const handlerAdmitted = deferred();
   let markNextAdmitted = null;
   serial.execute = (operation, workOptions, replay, member) => {
-    if (markNextAdmitted !== null) {
-      const marker = markNextAdmitted;
-      markNextAdmitted = null;
+    const marker = markNextAdmitted;
+    markNextAdmitted = null;
+    const result = originalExecute(operation, workOptions, replay, member);
+    if (marker !== null) {
       marker.resolve();
     }
-    return originalExecute(operation, workOptions, replay, member);
+    return result;
   };
 
   const leaveEntered = deferred();
@@ -206,6 +207,7 @@ function createFixture({ onTimer }) {
   });
 
   const leaveFailed = deferred();
+  leaveFailed.promise.catch(() => {});
   const coordinator = new framework.ZLinkActorNativeJoinCoordinator({
     node,
     entrySpotIdProvider: () => 'node-a',
@@ -224,6 +226,7 @@ function createFixture({ onTimer }) {
     },
     reportSourceLeaveError(error) {
       leaveFailed.reject(error);
+      leaveEntered.reject(error);
     }
   });
 
@@ -318,7 +321,6 @@ for (const afterWait of [false, true]) {
     let nextHandlerFollowedLeave = false;
     let nextHandlerDone;
     let callingDone;
-    let timerSubmitted = false;
 
     try {
       await f.addTimer();
@@ -337,11 +339,15 @@ for (const afterWait of [false, true]) {
         returnedSettled = true;
         returned.resolve();
       });
+      callingDone.catch((error) => {
+        entered.reject(error);
+        f.leaveEntered.reject(error);
+      });
 
       await entered.promise;
       if (afterWait) go.resolve();
 
-      await f.leaveEntered.promise;
+      await Promise.race([f.leaveEntered.promise, f.leaveFailed.promise]);
       assert.equal(f.state().leaveIsSpotTurn, true, 'onLeaveActor must run inside a Spot turn');
       assert.ok(callingTurn, 'calling handler must have captured its Spot turn');
       assert.notEqual(
@@ -368,7 +374,6 @@ for (const afterWait of [false, true]) {
       await f.handlerAdmitted.promise;
 
       f.submitTimerTick();
-      timerSubmitted = true;
       await f.timerAdmitted.promise;
 
       await flushTurns();
@@ -403,13 +408,17 @@ for (const afterWait of [false, true]) {
       assert.equal(f.events.filter((event) => event === 'source-begin').length, 1);
       assert.equal(f.events.filter((event) => event === 'leave:start').length, 1);
       assert.equal(f.events.filter((event) => event === 'source-departure').length, 1);
+      const leaveEndIdx = f.events.indexOf('leave:end');
+      const handlerStartIdx = f.events.indexOf('handler:start');
+      const timerStartIdx = f.events.indexOf('timer:start');
+      assert.ok(leaveEndIdx >= 0, `missing leave:end in ${JSON.stringify(f.events)}`);
+      assert.ok(handlerStartIdx > leaveEndIdx, `handler ran before leave:end: ${JSON.stringify(f.events)}`);
+      assert.ok(timerStartIdx > handlerStartIdx, `timer ran before handler:start: ${JSON.stringify(f.events)}`);
     } finally {
       go.resolve();
       f.leaveRelease.resolve();
       await f.timers.dispose();
-      const pending = [callingDone, nextHandlerDone];
-      if (timerSubmitted) pending.push(f.timerDone.promise);
-      await Promise.allSettled(pending);
+      await Promise.allSettled([callingDone, nextHandlerDone]);
     }
   });
 }
