@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: boundary } = require('node:timers/promises');
 const framework = require('../../packages/framework/dist/internal');
-const { createMeshHost } = require('./fixtures/mesh-host');
+const { createStartedMeshHost } = require('./fixtures/mesh-host');
 const {
   ZLinkPlacementExclusions
 } = require('../../packages/framework/dist/runtime/locations/placement-exclusions');
@@ -252,7 +252,7 @@ for (let iteration = 1; iteration <= 40; iteration++) {
 
 function emptyMeshCreate(t, kind) {
   const sources = resolver();
-  const { host, meshRuntime } = createMeshHost({
+  const { host, meshRuntime } = createStartedMeshHost({
     registration: framework.createFrameworkRegistration({
       locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
       spotNodes: {
