@@ -899,12 +899,11 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         terminal.outcome = relocation_outcome_t::relocated;
         terminal.reason = relocation_reason_t::none;
     }
-    catch (const framework_exception_t &) {
-        terminal.reason = shutdown_requested () ? relocation_reason_t::shutdown_requested
-                                                : relocation_reason_t::store_unavailable;
-    }
     catch (...) {
-        terminal.reason = relocation_reason_t::store_unavailable;
+        // Closed Location admission is also ShuttingDown, so the error kind does not name the
+        // host's stop. complete () misses a stop that began before this relocation was started.
+        terminal.reason = state.delays.stop_deadline () ? relocation_reason_t::shutdown_requested
+                                                        : relocation_reason_t::store_unavailable;
     }
     complete (terminal);
     co_return;
@@ -1156,24 +1155,17 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         catch (...) {
         }
     }
-    bool teardown_completed = true;
     {
-        std::unique_lock lock (state.termination_teardown_mutex);
+        std::lock_guard lock (state.termination_teardown_mutex);
         state.stop_requested.store (true, std::memory_order_release);
-        state.termination_teardown_changed.notify_all ();
-        if (state.run_active) {
-            teardown_completed = state.termination_teardown_changed.wait_until (
-              lock, deadline_at, [&] { return state.teardown_complete; });
-        }
     }
-    if (!teardown_completed) {
+    state.termination_teardown_changed.notify_all ();
+    (void) state.teardown.wait_ended_before (deadline_at, [&] {
         if (force_stopped)
             state.termination_operation.cleanup_cancellation.request_stop ();
         else
             force ();
-        std::unique_lock lock (state.termination_teardown_mutex);
-        state.termination_teardown_changed.wait (lock, [&] { return state.teardown_complete; });
-    }
+    });
 
     state.delays.finish_shutdown_deadline ();
     const auto store_release_failure = state.release_termination_stores ();

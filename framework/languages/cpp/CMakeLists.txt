@@ -274,6 +274,8 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/mesh/service_topology_registry.cpp
   framework/src/runtime/locations/relocation_completion_store.cpp
   framework/src/runtime/locations/location_store_format.cpp
+  framework/src/runtime/locations/execution_right.cpp
+  framework/src/runtime/locations/store_observation.cpp
   framework/src/runtime/locations/location_runtime.cpp
   framework/src/runtime/locations/location_runtime_resolvers.cpp
   framework/src/runtime/locations/provider_location_repository.cpp
@@ -2813,6 +2815,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_app_host.cpp
     "framework-unit;framework-host;framework-config;framework-http;framework-http-e2e")
   add_zlink_framework_test(
+    test_cpp_framework_host_teardown
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_host_teardown.cpp
+    "framework-unit;framework-regression;framework-host"
+    unit)
+  target_use_zlink_gtest_main(test_cpp_framework_host_teardown)
+  add_zlink_framework_test(
     test_cpp_framework_logging_async
     tests/Zlink.Framework.UnitTests/test_cpp_framework_logging_async.cpp
     "framework-unit;framework-regression;framework-config"
@@ -3842,13 +3850,15 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
 
   zlink_framework_cpp_add_test_program(test_cpp_framework_discarded_authority
     tests/Zlink.Framework.UnitTests/test_cpp_framework_discarded_authority.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_isolated_handler.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_owner_token_release_wait.cpp)
   target_compile_features(test_cpp_framework_discarded_authority PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_discarded_authority)
   target_use_zlink_gtest_main(test_cpp_framework_discarded_authority)
   target_link_libraries(test_cpp_framework_discarded_authority PRIVATE zlink::framework)
   target_include_directories(test_cpp_framework_discarded_authority PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_discarded_authority)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_discarded_authority
@@ -3860,6 +3870,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   zlink_framework_cpp_add_test_program(test_cpp_framework_location_runtime COUNT_ALLOCATIONS
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_destruction.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_publication.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_execution_right.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_heartbeat.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_startup.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_worker.cpp
@@ -3870,6 +3881,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_outage_recovery.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_outage_owner_loss.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_outage_publication.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_store_observation.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_entry_spot_selection.cpp)
   target_compile_features(test_cpp_framework_location_runtime PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_location_runtime)
@@ -3960,6 +3972,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_authority_publication.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_previous_publication.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_host_relocation.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_outage_relocation.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_outage_creation.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_lifecycle_turns.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_authority_turns.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_return_join.cpp
@@ -4914,6 +4928,15 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-contract;framework-regression;messaging" "unit")
   target_use_zlink_gtest_main(test_cpp_framework_request_wire_identity)
   target_include_directories(test_cpp_framework_request_wire_identity PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
+    test_cpp_framework_mesh_router_shutdown_linger
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_router_shutdown_linger.cpp
+    "framework-unit;framework-contract;framework-regression;liveness;termination" "unit")
+  target_use_zlink_gtest_main(test_cpp_framework_mesh_router_shutdown_linger)
+  target_link_libraries(test_cpp_framework_mesh_router_shutdown_linger PRIVATE
+    opentelemetry-cpp::metrics)
+  target_include_directories(test_cpp_framework_mesh_router_shutdown_linger PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
     add_zlink_framework_test(test_cpp_framework_request_native_counts

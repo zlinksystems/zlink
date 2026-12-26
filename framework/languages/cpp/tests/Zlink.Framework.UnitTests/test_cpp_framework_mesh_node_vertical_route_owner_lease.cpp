@@ -209,7 +209,7 @@ void verify_route_internal_packets_precede_application_dispatch ()
       std::unique_ptr<location_repository_t> (owned_store.release ()));
     services.add_singleton<runtime::location_runtime_t> (
       std::make_unique<runtime::location_runtime_t> (location_store));
-    location_store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    location_store.configure_release_wait (std::chrono::milliseconds::zero ());
     register_mesh_location_resolvers (services);
     auto provider = services.build_provider ();
     auto &actor_gateway = provider.get_required<actor_gateway_runtime_t> ();
@@ -292,8 +292,8 @@ void verify_route_internal_packets_precede_application_dispatch ()
       };
     const auto binding_before = actor_gateway.bound_session_route_async (actor).result ();
     assert (binding_before && !binding_before.value ());
-    runtime::location_runtime_test_access_t::set_deadline (
-      location_runtime, std::chrono::steady_clock::time_point::min ());
+    runtime::execution_right_test_access_t::withdraw_publication (
+      runtime::location_runtime_test_access_t::right (location_runtime));
     assert (!location_runtime.owner_lease_usable ());
     messaging::client_call_codec_t node_send_codec;
     auto node_send_header = node_send_codec.create_envelope (messaging::message_kind_t::command,

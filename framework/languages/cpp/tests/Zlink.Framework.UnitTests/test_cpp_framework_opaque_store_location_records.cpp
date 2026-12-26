@@ -419,7 +419,7 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsLeaseAndDescript
 {
     in_memory_location_store_t provider;
     provider_location_repository_t first (provider);
-    first.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    first.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claim = first.claim_owner_lease ("owner-a", 30s).result ().value ();
     const auto *claimed = std::get_if<owner_lease_claimed_t> (&claim);
     ASSERT_NE (claimed, nullptr);
@@ -440,7 +440,7 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsLeaseAndDescript
     ASSERT_EQ (stored.status, location_write_status_t::stored);
 
     provider_location_repository_t second (provider);
-    second.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    second.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto lease = second.read_owner_lease ("owner-a").result ().value ();
     ASSERT_TRUE (std::holds_alternative<owner_lease_found_t> (lease));
     const auto page = second.list_mesh_nodes ("play").result ().value ();
@@ -496,7 +496,7 @@ TEST (CppFrameworkOpaqueLocationStore, MissingRecordVersionFailsClosed)
 {
     in_memory_location_store_t provider;
     provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claim = repository.claim_owner_lease ("owner-a", 30s).result ().value ();
     const auto *claimed = std::get_if<owner_lease_claimed_t> (&claim);
     ASSERT_NE (claimed, nullptr);
@@ -552,7 +552,7 @@ TEST (CppFrameworkOpaqueLocationStore, MissingRecordVersionFailsClosed)
     ASSERT_GE (strip_record_version_fields (provider), 3u);
 
     provider_location_repository_t reopened (provider);
-    reopened.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    reopened.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner_failure = reopened.read_owner_lease ("owner-a").result ();
     ASSERT_FALSE (owner_failure);
     EXPECT_NE (std::string (owner_failure.error ()->what ()).find ("recordVersion"),

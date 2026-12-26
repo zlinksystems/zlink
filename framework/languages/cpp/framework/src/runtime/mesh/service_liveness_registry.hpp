@@ -14,12 +14,6 @@
 #include <string>
 #include <vector>
 
-namespace zlink::framework::runtime::client_server
-{
-class raw_client_server_server_t;
-class raw_client_server_client_t;
-}
-
 namespace zlink::framework::runtime::mesh
 {
 
@@ -80,6 +74,8 @@ class service_liveness_registry_t
         std::atomic<clock_t::time_point> deadline;
         clock_t::time_point next_probe;
         std::optional<std::uint64_t> outstanding_probe;
+        // The confirmation number the outstanding probe was sent for; 0 for a periodic probe.
+        std::uint64_t confirmation = 0;
 
       private:
         friend class service_liveness_registry_t;
@@ -99,10 +95,20 @@ class service_liveness_registry_t
     connection_t connection (const std::vector<std::uint8_t> &node_routing_id) const;
     bool disconnect (const std::vector<std::uint8_t> &node_routing_id,
                      const std::vector<std::uint8_t> &connection_id);
-    bool acknowledge (const std::vector<std::uint8_t> &node_routing_id,
-                      std::span<const std::uint8_t> connection_id,
-                      std::uint64_t probe_id,
-                      clock_t::time_point now);
+    // Returns the confirmation number of the outstanding probe that this ACK answers, 0 for a
+    // periodic probe. Empty when no probe of this connection waits for the ID.
+    std::optional<std::uint64_t> acknowledge (const std::vector<std::uint8_t> &node_routing_id,
+                                              std::span<const std::uint8_t> connection_id,
+                                              std::uint64_t probe_id,
+                                              clock_t::time_point now);
+    // Transport liveness §3: a host that was stalled replaces the outstanding ID, because an ACK
+    // of the old one says nothing about the time after the stall. The periodic probes then repeat
+    // the new ID, and the peer deadline stays. Empty when the connection is gone or already waits
+    // for a probe of this or a later confirmation.
+    std::optional<service_probe_t> confirm (const std::vector<std::uint8_t> &node_routing_id,
+                                            std::span<const std::uint8_t> connection_id,
+                                            std::uint64_t confirmation,
+                                            clock_t::time_point now);
     std::optional<service_probe_t>
     acknowledge_probe (const std::vector<std::uint8_t> &node_routing_id,
                        std::span<const std::uint8_t> connection_id,
@@ -134,10 +140,8 @@ class service_liveness_registry_t
     std::size_t size () const;
 
   private:
-    // Raw mesh, ClientServer and topology already enter the borrowed owner.
+    // Raw mesh and topology already enter the borrowed owner.
     // Their mutation bodies must not schedule a second turn on that owner.
-    friend class client_server::raw_client_server_server_t;
-    friend class client_server::raw_client_server_client_t;
     friend class raw_mesh_node_owner_t;
     friend class service_topology_registry_t;
     void set_admission_pending_owned (bool pending);
@@ -149,10 +153,16 @@ class service_liveness_registry_t
                               clock_t::time_point now);
     bool disconnect_owned (const std::vector<std::uint8_t> &node_routing_id,
                            const std::vector<std::uint8_t> &connection_id);
-    bool acknowledge_owned (const std::vector<std::uint8_t> &node_routing_id,
-                            std::span<const std::uint8_t> connection_id,
-                            std::uint64_t probe_id,
-                            clock_t::time_point now);
+    std::optional<std::uint64_t>
+    acknowledge_owned (const std::vector<std::uint8_t> &node_routing_id,
+                       std::span<const std::uint8_t> connection_id,
+                       std::uint64_t probe_id,
+                       clock_t::time_point now);
+    std::optional<service_probe_t> confirm_owned (const std::vector<std::uint8_t> &node_routing_id,
+                                                  std::span<const std::uint8_t> connection_id,
+                                                  std::uint64_t confirmation,
+                                                  clock_t::time_point now);
+    std::uint64_t take_probe_id_owned () noexcept;
     std::optional<service_probe_t>
     acknowledge_probe_owned (const std::vector<std::uint8_t> &node_routing_id,
                              std::span<const std::uint8_t> connection_id,

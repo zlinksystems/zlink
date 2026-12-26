@@ -314,7 +314,7 @@ void verify_entry_spot_descriptor_mapping_survives_node_removal ()
 {
     using namespace zlink::framework;
     runtime::in_memory_location_repository_t store;
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto first_owner = std::get<owner_lease_claimed_t> (
                                store.claim_owner_lease ("entry-owner-a", 15s).result ().value ())
                                .token;

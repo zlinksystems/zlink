@@ -382,16 +382,12 @@ class stateful_object_runtime_t
                             runtime::serial_execution_queue_t::ready_confirmation_t writer,
                             std::chrono::steady_clock::time_point at);
     task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
-    discard_location_execution (runtime::serial_execution_queue_t::execution_admission_t lost,
-                                isolated_authorities_t isolated = {});
-    static task_t<void> recover_location_execution (
-      std::shared_ptr<stateful_object_runtime_t> self,
-      std::function<task_t<runtime::serial_execution_queue_t::execution_operation_t> (
-        authority_key_t, authority_snapshot_t, std::function<task_t<void> (authority_snapshot_t)>)>
-        recover,
-      std::chrono::steady_clock::time_point observed_at);
-    task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
-    execution_gate (object_ref_t object) const;
+    discard_location_execution (runtime::serial_execution_queue_t::execution_admission_t lost);
+    // Closes the admission of each isolated ID (Location runtime §3.5, step 2). Returns the IDs
+    // that still have a local transition, so their cleanup cannot end yet.
+    task_t<std::set<std::string>>
+    isolate_location_execution (isolated_authorities_t isolated,
+                                runtime::isolation_attempt_t attempt = {});
     task_t<bool> fence_location_authority (object_ref_t observed, bool owner_matches);
     task_t<void> bind_execution_gate (object_ref_t object,
                                       std::weak_ptr<runtime::serial_execution_queue_t> gate);
@@ -648,6 +644,7 @@ class stateful_object_runtime_t
         std::weak_ptr<runtime::serial_execution_queue_t> execution_gate;
         std::optional<authority_snapshot_t> location_fence;
         std::uint64_t attempt = 0;
+        std::uint64_t creation_sequence = runtime::next_local_object_sequence ();
         std::string membership;
         std::optional<relocation_restore_identity_t> restore_identity;
         std::optional<relocation_restore_identity_t> committed_restore_identity;
@@ -754,6 +751,7 @@ class stateful_object_runtime_t
     bool replaceable_relocation_remnant (const object_record_t &record,
                                          const object_ref_t &target) const;
     static object_key_t key_for (const object_ref_t &reference);
+    std::pair<stateful_error_t, bool> close_spot_on_lane (const object_ref_t &spot);
     const object_record_t *find_closeable_spot_locked (const object_ref_t &spot,
                                                        stateful_error_t &error) const;
     object_record_t *find_record_locked (const object_ref_t &reference, stateful_error_t &error);

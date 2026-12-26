@@ -10,6 +10,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/location_record_fields.hpp"
+#include "runtime/locations/location_store_id.hpp"
 #include "runtime/locations/location_store_write.hpp"
 #include "runtime/locations/sha256.hpp"
 #include <service_wire_validator.generated.hpp>
@@ -87,6 +88,8 @@ template <typename T> class cancellable_provider_task_t
 };
 
 constexpr std::string_view authority_domain = "authority";
+constexpr std::string_view object_counter_prefix = "zlink:v12:object-counter";
+constexpr std::string_view authority_owner_counter_prefix = "zlink:v12:authority-owner-counter";
 constexpr std::string_view isolation_domain = "authority-isolation";
 const store_key_t isolation_revision_key{"authority-isolation-revision"};
 
@@ -273,12 +276,13 @@ task_t<store_read_result_t> provider_location_repository_t::provider_boundary_t:
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_read_result_t> ();
     try {
-        auto start = [key = std::move (key)] (location_store_t &provider) {
-            return provider.read (key);
-        };
+        const auto asked = _repository._observation.read_started (key);
+        auto start = [key] (location_store_t &provider) { return provider.read (key); };
         auto pending = _provider.invoke<store_read_result_t> (std::move (start));
-        co_return co_await cancellable_provider_task_t (
+        auto answer = co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
+        _repository._observation.answered (asked, key, answer);
+        co_return answer;
     }
     catch (...) {
         rethrow_provider_failure ("read");
@@ -292,12 +296,33 @@ provider_location_repository_t::provider_boundary_t::write (store_write_request_
 }
 
 task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t::write_as (
-  store_write_request_t request, const char *operation, location_store_cancellation_t cancellation)
+  store_write_request_t request,
+  const char *operation,
+  location_store_cancellation_t cancellation,
+  std::optional<isolation_attempt_t> attempt)
 {
     // Location Store §8.1: nothing is written to a Store before its format is judged. A host that
     // started without the Store gets here before its heartbeat has prepared the format.
-    if (_repository._generation_floor.load (std::memory_order_relaxed) == 0)
-        co_await _repository.ensure_store_format (cancellation.token);
+    const auto joined = _repository.current_joined_store ();
+    if (attempt) {
+        if (!attempt->active ()
+            || (attempt->expected_store_id
+                && (!joined || joined->store_id != *attempt->expected_store_id)))
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "owner lease isolation attempt is no longer active");
+        if (!joined || joined->generation_floor == 0) {
+            const auto prepared = co_await _repository.ensure_store_format (
+              cancellation.token, attempt->expected_store_id);
+            if (prepared == store_format_result_t::store_changed || !attempt->active ())
+                throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                             "owner lease isolation attempt is no longer active");
+        }
+    } else if (!joined || joined->generation_floor == 0) {
+        const auto prepared = co_await _repository.ensure_store_format (cancellation.token);
+        if (prepared == store_format_result_t::store_changed)
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "The Location Store changed during its preparation");
+    }
     co_return co_await submit (std::move (request), operation, cancellation);
 }
 
@@ -307,12 +332,15 @@ task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_write_result_t> ();
     try {
-        auto start = [request = std::move (request)] (location_store_t &provider) {
-            return provider.write (request);
-        };
+        const auto asked = _repository._observation.started ();
+        // The provider call can outlive this one.
+        const auto input = std::make_shared<const store_write_request_t> (std::move (request));
+        auto start = [input] (location_store_t &provider) { return provider.write (*input); };
         auto pending = _provider.invoke<store_write_result_t> (std::move (start));
-        co_return co_await cancellable_provider_task_t (
+        auto answer = co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
+        _repository._observation.answered (asked, *input, answer);
+        co_return answer;
     }
     catch (...) {
         rethrow_provider_failure (operation);
@@ -334,9 +362,12 @@ task_t<store_scan_result_t> provider_location_repository_t::provider_boundary_t:
         auto start = [request = std::move (request)] (location_store_t &provider) {
             return provider.scan (request);
         };
+        const auto asked = _repository._observation.started ();
         auto pending = _provider.invoke<store_scan_result_t> (std::move (start));
-        co_return co_await cancellable_provider_task_t (
+        auto answer = co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
+        _repository._observation.answered (asked, answer);
+        co_return answer;
     }
     catch (...) {
         rethrow_provider_failure ("read");
@@ -387,6 +418,43 @@ provider_location_repository_t::provider_location_repository_t (
     _capacity_metrics (_monitoring),
     _store (std::move (store), *this)
 {
+    auto listener = std::make_shared<store_observation_t::listener_t> ();
+    listener->answered = [this] (const store_time_t &answer) {
+        if (const auto access = host_access (); access && access->store_answered)
+            access->store_answered (answer);
+    };
+    listener->went_back = [this] {
+        if (const auto access = host_access (); access && access->store_went_back)
+            access->store_went_back ();
+    };
+    _observation.listen (std::move (listener));
+}
+
+// The counters that issue generations. They only grow and are never deleted.
+store_observation_t::counter_t
+provider_location_repository_t::classify_counter (const store_key_t &key)
+{
+    if (key.value == counter_key.value)
+        return store_observation_t::counter_t::owner;
+    if (key.value.starts_with (object_counter_prefix)
+        || key.value.starts_with (authority_owner_counter_prefix))
+        return store_observation_t::counter_t::id;
+    return store_observation_t::counter_t::none;
+}
+
+namespace
+{
+std::atomic<std::uint64_t> local_object_sequence{1};
+} // namespace
+
+std::uint64_t next_local_object_sequence () noexcept
+{
+    return local_object_sequence.fetch_add (1, std::memory_order_acq_rel) + 1;
+}
+
+std::uint64_t current_local_object_sequence () noexcept
+{
+    return local_object_sequence.load (std::memory_order_acquire);
 }
 
 provider_location_repository_t::~provider_location_repository_t ()
@@ -407,15 +475,49 @@ task_t<owner_lease_claim_result_t>
 provider_location_repository_t::claim_owner_lease (std::string owner_id,
                                                    std::chrono::milliseconds lease_ttl)
 {
+    return claim_owner_lease (std::move (owner_id), lease_ttl, {});
+}
+
+task_t<owner_lease_claim_result_t> provider_location_repository_t::claim_owner_lease (
+  std::string owner_id, std::chrono::milliseconds lease_ttl, isolation_attempt_t parent_attempt)
+{
     if (owner_id.empty () || lease_ttl <= std::chrono::milliseconds::zero ())
         throw std::invalid_argument ("owner lease claim is incomplete");
+    if (!parent_attempt.active ())
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "owner lease claim is no longer active");
+    const auto access = host_access ();
+    const auto expected_owner = access && access->owner ? access->owner () : std::nullopt;
     const auto owner_key = key_owner (owner_id);
+    const auto store_id = co_await join_store ();
+    const auto parent_is_current = parent_attempt.is_current;
+    const auto parent_deadline = parent_attempt.deadline;
+    const auto parent_store_changed = [&] {
+        return std::chrono::steady_clock::now () < parent_deadline
+               && (!parent_is_current || parent_is_current ())
+               && remembered_store_id () != store_id;
+    };
+    auto attempt = begin_isolation_attempt (std::move (parent_attempt), expected_owner, store_id);
+    if (!attempt.active ()) {
+        if (parent_store_changed ())
+            co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "owner lease claim is no longer active");
+    }
     for (;;) {
+        if (!attempt.active ()) {
+            if (parent_store_changed ())
+                co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "owner lease claim is no longer active");
+        }
         auto owner = co_await _store.read (owner_key);
         if (std::holds_alternative<store_found_t> (owner))
             co_return owner_lease_claim_result_t{owner_lease_conflict_t{}};
 
         auto counter = co_await _store.read (counter_key);
+        if (_observation.left (store_id))
+            co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
         std::int64_t generation = 1;
         if (const auto *found = std::get_if<store_found_t> (&counter))
             generation = parse_i64 (found->value.bytes);
@@ -426,16 +528,38 @@ provider_location_repository_t::claim_owner_lease (std::string owner_id,
         store_write_request_t request;
         request.conditions.push_back (missing_condition (owner_key));
         request.conditions.push_back (condition_for (counter_key, counter));
+        request.conditions.push_back (store_id_condition (store_id));
         request.mutations.push_back (store_put_t{owner_key, payload, lease_ttl});
         request.mutations.push_back (
           store_put_t{counter_key, to_bytes (std::to_string (generation + 1)), std::nullopt});
         const location_owner_token_t token{owner_id, generation};
-        auto scan = co_await acknowledge_isolation (token, request);
-        auto written = co_await write_async (std::move (request));
-        if (std::holds_alternative<store_write_conflict_t> (written))
+        auto scan = co_await acknowledge_isolation (token, request, attempt);
+        if (!scan || !attempt.active ()) {
+            if (parent_store_changed ())
+                co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "owner lease claim is no longer active");
+        }
+        store_write_result_t written;
+        try {
+            written =
+              co_await write_async (std::move (request), nullptr, {}, "compare_exchange",
+                                    std::chrono::steady_clock::time_point::max (), {}, attempt);
+        }
+        catch (const framework_exception_t &error) {
+            if (error.kind () == framework_error_kind_t::deadline_exceeded
+                && parent_store_changed ())
+                co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
+            throw;
+        }
+        if (std::holds_alternative<store_write_conflict_t> (written)) {
+            const auto current = co_await read_store_id ();
+            if (current != store_id || _observation.left (store_id))
+                co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
             continue;
+        }
         const auto &applied = std::get<store_write_applied_t> (written);
-        schedule_isolation_cleanup (std::move (scan), lease_ttl);
+        schedule_isolation_cleanup (std::move (*scan));
         co_return owner_lease_claim_result_t{owner_lease_claimed_t{
           {std::move (owner_id), generation}, applied.store_now + lease_ttl, applied.store_now}};
     }
@@ -460,10 +584,29 @@ task_t<owner_lease_renew_result_t>
 provider_location_repository_t::renew_owner_lease (location_owner_token_t token,
                                                    std::chrono::milliseconds lease_ttl)
 {
+    return renew_owner_lease (std::move (token), lease_ttl, {});
+}
+
+task_t<owner_lease_renew_result_t>
+provider_location_repository_t::renew_owner_lease (location_owner_token_t token,
+                                                   std::chrono::milliseconds lease_ttl,
+                                                   isolation_attempt_t parent_attempt)
+{
     if (lease_ttl <= std::chrono::milliseconds::zero ())
         throw std::invalid_argument ("owner lease TTL must be positive");
+    if (!parent_attempt.active ())
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "owner lease renewal is no longer active");
+    const auto store_id = co_await join_store ();
+    auto attempt = begin_isolation_attempt (std::move (parent_attempt), token, store_id);
+    if (!attempt.active ())
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "owner lease renewal is no longer active");
     const auto key = key_owner (token.owner_id);
     for (;;) {
+        if (!attempt.active ())
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "owner lease renewal is no longer active");
         auto current = co_await _store.read (key);
         const auto *found = std::get_if<store_found_t> (&current);
         if (!found || owner_generation (found->value.bytes) != token.lease_generation)
@@ -471,13 +614,18 @@ provider_location_repository_t::renew_owner_lease (location_owner_token_t token,
         store_write_request_t request;
         request.conditions.push_back (version_condition (key, found->value.version));
         request.mutations.push_back (store_put_t{key, found->value.bytes, lease_ttl});
-        auto scan = co_await acknowledge_isolation (token, request);
-        auto result = co_await write_async (std::move (request), nullptr, {}, "lease_renew");
+        auto scan = co_await acknowledge_isolation (token, request, attempt);
+        if (!scan || !attempt.active ())
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "owner lease renewal is no longer active");
+        auto result =
+          co_await write_async (std::move (request), nullptr, {}, "lease_renew",
+                                std::chrono::steady_clock::time_point::max (), {}, attempt);
         // A revision race requires a fresh scan, not a new owner generation.
         if (std::holds_alternative<store_write_conflict_t> (result))
             continue;
         const auto &applied = std::get<store_write_applied_t> (result);
-        schedule_isolation_cleanup (std::move (scan), lease_ttl);
+        schedule_isolation_cleanup (std::move (*scan));
         co_return owner_lease_renew_result_t{
           owner_lease_renewed_t{applied.store_now + lease_ttl, applied.store_now}};
     }
@@ -545,14 +693,25 @@ provider_location_repository_t::remove_mesh_node (mesh_node_descriptor_key_t key
     return remove_descriptor (key_mesh (key.mesh_name, key.rid), std::move (owner), deadline);
 }
 
+mesh_node_descriptor_t provider_location_repository_t::mesh_descriptor_of (const json_t &record)
+{
+    return decode_mesh_descriptor (record.at (location_record_fields::descriptor));
+}
+
+// The capacity counters are not read: the caller asks who could host objects, not how many.
+task_t<location_page_t<mesh_node_descriptor_t>>
+provider_location_repository_t::list_all_mesh_nodes_core (location_page_request_t page)
+{
+    return list_descriptors<mesh_node_descriptor_t> (preimage ({"mesh-node", ""}), std::move (page),
+                                                     &mesh_descriptor_of);
+}
+
 task_t<location_page_t<mesh_node_descriptor_t>>
 provider_location_repository_t::list_mesh_nodes_core (std::string mesh_name,
                                                       location_page_request_t page)
 {
     auto listed = co_await list_descriptors<mesh_node_descriptor_t> (
-      prefix_mesh (mesh_name), std::move (page), [] (const nlohmann::json &record) {
-          return decode_mesh_descriptor (record.at (location_record_fields::descriptor));
-      });
+      prefix_mesh (mesh_name), std::move (page), &mesh_descriptor_of);
     for (auto &descriptor : listed.items) {
         const auto scope = capacity_prefix (descriptor.mesh_name, descriptor.rid.to_hex ());
         project_capacity (scope, descriptor.capacity, co_await read_capacity (scope));
@@ -1183,6 +1342,13 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
                                          version_condition (target->key, target->provider_version),
                                          owner_condition (creation_target.owner)},
                                         {}};
+    // The requesting host proves its own lease too; as the target it already has.
+    const auto requester = writing_owner ();
+    if (requester && requester->owner_id != creation_target.owner.owner_id)
+        write_request.conditions.push_back (owner_condition (*requester));
+    else if (requester && !same_owner (*requester, creation_target.owner))
+        co_return object_reserve_result_t{
+          object_reserve_conflict_t{authority_missing_t{store_now}}};
     const auto object_generation =
       co_await issue_generation (authority_key, generation_kind_t::object, write_request);
     const auto owner_generation =
@@ -1199,7 +1365,7 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     fence.target = creation_target;
     fence.capacity_bundle = request.capacity_bundle;
     authority_snapshot_t creating{aggregate_status::pending,
-                                  request.creating_payload,
+                                  std::move (creating_payload),
                                   *object_generation,
                                   *owner_generation,
                                   creation_target.owner,
@@ -1242,6 +1408,8 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     if (!applied) {
         *retry_reclaim = co_await conflict_qualification_unchanged (
           authority_key, std::nullopt, creation_target.owner, request.operation_deadline);
+        if (*retry_reclaim && requester)
+            *retry_reclaim = co_await owner_is_live_async (*requester);
         if (*retry_reclaim && capacity.limited ()) {
             const auto qualified = co_await read_target_descriptor_async (creation_target);
             *retry_reclaim = qualified
@@ -1375,8 +1543,10 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
                                              "Instance Spot is not steady Ready");
         }
     }
-    const bool wait_elapsed =
-      !active || closing_actor || authority_release_wait_elapsed (current.owner);
+    // §6.1: only another host's steady Ready record waits. An ended reservation, a Closing Actor and
+    // an object this process recorded as discarded do not.
+    const bool wait_elapsed = !active || closing_actor || discarded
+                              || release_wait_elapsed (current.owner, store_now_of (owner));
     if (!wait_elapsed) {
         const auto observed = co_await _store.read (authority_key);
         if (!matches_store_version (observed, stored_authority.value.version))
@@ -1407,10 +1577,7 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
     add_creation_request_delete (write_request, current);
     // §6.1: each ended-owner member is released in the same batch, fenced by its
     // authority version and the observed (invalid) state of its own owner lease.
-    const auto *spot_owner = std::get_if<store_found_t> (&owner);
-    std::map<std::string, std::optional<store_found_t>> member_owners{
-      {current.owner.owner_id,
-       spot_owner ? std::optional<store_found_t>{*spot_owner} : std::nullopt}};
+    std::map<std::string, store_read_result_t> member_owners{{current.owner.owner_id, owner}};
     bool members_wait_elapsed = true;
     for (const auto &member : members) {
         const auto member_key = key_authority (member.key.value);
@@ -1418,14 +1585,11 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
         if (!member_owners.contains (member_owner.owner_id)) {
             const auto member_owner_key = key_owner (member_owner.owner_id);
             auto lease_read = co_await _store.read (member_owner_key);
-            const auto *found = std::get_if<store_found_t> (&lease_read);
-            write_request.conditions.push_back (
-              found ? version_condition (member_owner_key, found->value.version)
-                    : missing_condition (member_owner_key));
-            member_owners.emplace (member_owner.owner_id,
-                                   found ? std::optional<store_found_t>{*found} : std::nullopt);
+            write_request.conditions.push_back (condition_for (member_owner_key, lease_read));
+            member_owners.emplace (member_owner.owner_id, std::move (lease_read));
         }
-        if (const auto &found = member_owners.at (member_owner.owner_id)) {
+        const auto &owner_read = member_owners.at (member_owner.owner_id);
+        if (const auto *found = std::get_if<store_found_t> (&owner_read)) {
             const auto lease = decode_owner_lease (*found);
             if (lease.token.owner_id != member_owner.owner_id)
                 throw framework_exception_t (framework_error_kind_t::data_lost,
@@ -1435,7 +1599,7 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
                   framework_error_kind_t::unavailable,
                   "User Spot still has a member with a live owner lease");
         }
-        if (!authority_release_wait_elapsed (member_owner)) {
+        if (!release_wait_elapsed (member_owner, store_now_of (owner_read))) {
             const auto observed = co_await _store.read (member_key);
             if (!matches_store_version (observed, store_version_t{member.snapshot.store_version}))
                 co_return stale_authority_reclaim_result_t::conflict;
@@ -1445,8 +1609,6 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
           version_condition (member_key, store_version_t{member.snapshot.store_version}));
         write_request.mutations.push_back (store_delete_t{member_key});
     }
-    if (discarded && !wait_elapsed)
-        co_return stale_authority_reclaim_result_t::recovery_required;
     if (!wait_elapsed || !members_wait_elapsed)
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Owner lease release observation is still waiting");
@@ -2350,7 +2512,8 @@ task_t<store_write_result_t> provider_location_repository_t::write_async (
   std::chrono::system_clock::time_point terminal_store_now,
   const char *operation,
   std::chrono::steady_clock::time_point deadline,
-  location_store_cancellation_t cancellation)
+  location_store_cancellation_t cancellation,
+  std::optional<isolation_attempt_t> attempt)
 {
     if (terminal) {
         const auto terminal_retention =
@@ -2362,9 +2525,13 @@ task_t<store_write_result_t> provider_location_repository_t::write_async (
         request.mutations.push_back (
           store_put_t{terminal_key, terminal->terminal_envelope, terminal_retention});
     }
+    if (attempt && !attempt->active ())
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "owner lease isolation attempt is no longer active");
     if (!(co_await guard_authority_mutations (request)))
         co_return store_write_conflict_t{};
-    co_return co_await apply_write_async (request, operation, deadline, cancellation);
+    co_return co_await apply_write_async (request, operation, deadline, cancellation,
+                                          std::move (attempt));
 }
 
 task_t<bool>
@@ -2395,12 +2562,20 @@ task_t<store_write_result_t>
 provider_location_repository_t::apply_write_async (const store_write_request_t &request,
                                                    const char *operation,
                                                    std::chrono::steady_clock::time_point deadline,
-                                                   location_store_cancellation_t cancellation)
+                                                   location_store_cancellation_t cancellation,
+                                                   std::optional<isolation_attempt_t> attempt)
 {
     if (std::chrono::steady_clock::now () >= deadline)
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "Store cleanup deadline expired");
-    auto result = co_await await_result (_store.write_as (request, operation, cancellation));
+    if (attempt && !attempt->active ())
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "owner lease isolation attempt is no longer active");
+    auto result =
+      co_await await_result (_store.write_as (request, operation, cancellation, attempt));
+    if (!result && attempt && !attempt->active ()
+        && detail::failure_kind (result) == framework_error_kind_t::deadline_exceeded)
+        (void) result.value ();
     // A renewed token has identical bytes. A read cannot prove that this scan extended its deadline.
     if (!result && std::string_view (operation) != "lease_renew") {
         if (auto applied = co_await reconcile_write_async (request, deadline, cancellation))
@@ -2409,7 +2584,11 @@ provider_location_repository_t::apply_write_async (const store_write_request_t &
             if (std::chrono::steady_clock::now () >= deadline)
                 throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                              "Store cleanup deadline expired");
-            result = co_await await_result (_store.write_as (request, operation, cancellation));
+            if (attempt && !attempt->active ())
+                throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                             "owner lease isolation attempt is no longer active");
+            result =
+              co_await await_result (_store.write_as (request, operation, cancellation, attempt));
             if (!result)
                 if (auto applied = co_await reconcile_write_async (request, deadline, cancellation))
                     co_return store_write_result_t{std::move (*applied)};
@@ -2518,23 +2697,35 @@ provider_location_repository_t::owner_condition (const location_owner_token_t &o
     return value_condition (key_owner (owner.owner_id), owner_lease_bytes (owner));
 }
 
+std::vector<store_condition_t> provider_location_repository_t::writing_owner_conditions () const
+{
+    const auto owner = writing_owner ();
+    if (!owner)
+        return {};
+    return {owner_condition (*owner)};
+}
+
+std::chrono::system_clock::time_point
+provider_location_repository_t::store_now_of (const store_read_result_t &read)
+{
+    if (const auto *found = std::get_if<store_found_t> (&read))
+        return found->value.store_now;
+    return std::get<store_missing_t> (read).store_now;
+}
+
 task_t<provider_location_repository_t::isolation_scan_t>
 provider_location_repository_t::scan_isolation ()
 {
     const auto revision = co_await _store.read (isolation_revision_key);
-    const auto *found = std::get_if<store_found_t> (&revision);
-    isolation_scan_t result{condition_for (isolation_revision_key, revision),
-                            {},
-                            found ? found->value.store_now
-                                  : std::get<store_missing_t> (revision).store_now};
-    result.markers = co_await isolation_rows (preimage ({isolation_domain, ""}));
-    co_return result;
+    auto markers = co_await isolation_rows (preimage ({isolation_domain, ""}));
+    co_return isolation_scan_t{condition_for (isolation_revision_key, revision),
+                               std::move (markers.items)};
 }
 
-task_t<std::vector<store_scan_item_t>>
+task_t<provider_location_repository_t::isolation_rows_t>
 provider_location_repository_t::isolation_rows (std::string prefix)
 {
-    std::vector<store_scan_item_t> result;
+    isolation_rows_t result;
     store_scan_request_t request{std::move (prefix), {}, location_page_item_limit};
     do {
         auto response = co_await _store.scan (request);
@@ -2542,8 +2733,10 @@ provider_location_repository_t::isolation_rows (std::string prefix)
         if (!page)
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Authority isolation scan expired");
+        if (!request.cursor)
+            result.store_now = page->store_now;
         for (auto &item : page->items)
-            result.push_back (std::move (item));
+            result.items.push_back (std::move (item));
         request.cursor = std::move (page->next_cursor);
     } while (request.cursor);
     co_return result;
@@ -2590,19 +2783,124 @@ task_t<bool> provider_location_repository_t::guard_authorities (
     co_return true;
 }
 
-task_t<provider_location_repository_t::isolation_scan_t>
+isolation_attempt_t provider_location_repository_t::begin_isolation_attempt (
+  isolation_attempt_t parent_attempt,
+  std::optional<location_owner_token_t> expected_owner,
+  const store_id_t &store_id)
+{
+    const auto access = host_access ();
+    const bool has_access = static_cast<bool> (access);
+    const std::weak_ptr<const access_t> expected_access = access;
+    const auto owner_matches = [] (const std::shared_ptr<const access_t> &current_access,
+                                   const std::optional<location_owner_token_t> &expected) {
+        if (!current_access->owner)
+            return true;
+        const auto current_owner = current_access->owner ();
+        if (expected)
+            return current_owner && current_owner->owner_id == expected->owner_id
+                   && current_owner->lease_generation == expected->lease_generation;
+        return !current_owner;
+    };
+    const auto inactive_attempt = [&] {
+        isolation_attempt_t inactive;
+        inactive.creation_watermark = parent_attempt.creation_watermark;
+        inactive.deadline = parent_attempt.deadline;
+        inactive.is_current = [] { return false; };
+        return inactive;
+    };
+    std::uint64_t expected_join_generation = 0;
+    {
+        const std::lock_guard lock (_store_id_mutex);
+        if (!_joined_store || _joined_store->store_id != store_id)
+            return inactive_attempt ();
+        expected_join_generation = _store_join_generation->load (std::memory_order_acquire);
+    }
+    if (parent_attempt.expected_store_id && *parent_attempt.expected_store_id != store_id)
+        return inactive_attempt ();
+    const auto observed = _isolation_attempt_sequence->load (std::memory_order_acquire);
+    if (_isolation_cleanup_stop.stop_requested () || !parent_attempt.active ())
+        return inactive_attempt ();
+    if (has_access) {
+        const auto current_access = expected_access.lock ();
+        if (!current_access || host_access () != current_access
+            || !owner_matches (current_access, expected_owner))
+            return inactive_attempt ();
+    }
+    const auto renewal_number = parent_attempt.renewal_number;
+    if (renewal_number != 0) {
+        auto latest = _latest_renewal_number->load (std::memory_order_acquire);
+        for (;;) {
+            if (renewal_number < latest)
+                return inactive_attempt ();
+            if (renewal_number == latest)
+                break;
+            if (_latest_renewal_number->compare_exchange_weak (
+                  latest, renewal_number, std::memory_order_acq_rel, std::memory_order_acquire))
+                break;
+        }
+    }
+    auto expected_sequence = observed;
+    if (!_isolation_attempt_sequence->compare_exchange_strong (
+          expected_sequence, observed + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+        return inactive_attempt ();
+    const auto sequence = observed + 1;
+    isolation_attempt_t attempt;
+    attempt.sequence = sequence;
+    attempt.renewal_number = renewal_number;
+    attempt.creation_watermark = parent_attempt.creation_watermark;
+    attempt.expected_store_id = store_id;
+    attempt.deadline = parent_attempt.deadline;
+    attempt.is_current = [this, active_sequence = _isolation_attempt_sequence, sequence,
+                          join_generation = _store_join_generation, expected_join_generation,
+                          latest_renewal = _latest_renewal_number, renewal_number,
+                          expected_store_id = store_id, parent_attempt = std::move (parent_attempt),
+                          has_access, expected_access, expected_owner = std::move (expected_owner),
+                          owner_matches, stop = _isolation_cleanup_stop.get_token ()] {
+        if (stop.stop_requested () || !parent_attempt.active ())
+            return false;
+        if (active_sequence->load (std::memory_order_acquire) != sequence)
+            return false;
+        if (join_generation->load (std::memory_order_acquire) != expected_join_generation)
+            return false;
+        if (renewal_number != 0
+            && latest_renewal->load (std::memory_order_acquire) > renewal_number)
+            return false;
+        if (remembered_store_id () != expected_store_id)
+            return false;
+        if (has_access) {
+            const auto current_access = expected_access.lock ();
+            if (!current_access || !owner_matches (current_access, expected_owner))
+                return false;
+        }
+        return true;
+    };
+    return attempt;
+}
+
+task_t<std::optional<provider_location_repository_t::isolation_scan_t>>
 provider_location_repository_t::acknowledge_isolation (const location_owner_token_t &token,
-                                                       store_write_request_t &batch)
+                                                       store_write_request_t &batch,
+                                                       isolation_attempt_t &attempt)
 {
     for (;;) {
+        if (!attempt.active ())
+            co_return std::nullopt;
+        if (attempt.creation_watermark == 0)
+            attempt.creation_watermark = current_local_object_sequence ();
         auto scan = co_await scan_isolation ();
+        if (!attempt.active ())
+            co_return std::nullopt;
         if (scan.markers.empty ()) {
+            if (!attempt.active ())
+                co_return std::nullopt;
             batch.conditions.push_back (scan.revision);
             co_return scan;
         }
         auto ids = std::make_shared<std::set<std::string>> ();
-        std::vector<store_put_t> pending_acknowledgments;
+        std::map<std::string, store_put_t> pending_acknowledgments;
         for (const auto &item : scan.markers) {
+            if (!attempt.active ())
+                co_return std::nullopt;
             const auto marker = parse_canonical_record (item.value.bytes, "authority isolation");
             const auto &kind = marker.at ("kind").get_ref<const std::string &> ();
             const auto &id = marker.at ("id").get_ref<const std::string &> ();
@@ -2616,28 +2914,44 @@ provider_location_repository_t::acknowledge_isolation (const location_owner_toke
                 throw framework_exception_t (framework_error_kind_t::data_lost,
                                              "Invalid authority isolation marker");
             const store_key_t authority{preimage ({authority_domain, kind, id})};
-            ids->insert (authority_from_store_key (authority).value);
+            const auto isolated = authority_from_store_key (authority).value;
+            ids->insert (isolated);
             auto ack = isolation_ack (marker, token);
             const auto observed = co_await _store.read (ack.key);
+            if (!attempt.active ())
+                co_return std::nullopt;
             if (const auto *found = std::get_if<store_found_t> (&observed)) {
                 if (parse_json (found->value.bytes) != parse_json (ack.bytes))
                     throw framework_exception_t (framework_error_kind_t::data_lost,
                                                  "Invalid authority isolation acknowledgment");
             } else {
-                pending_acknowledgments.push_back (std::move (ack));
+                pending_acknowledgments.emplace (isolated, std::move (ack));
             }
         }
-        const auto access = host_access ();
-        if (access && access->isolate)
-            co_await access->isolate (std::move (ids));
+        if (!attempt.active ())
+            co_return std::nullopt;
+        // Location runtime §3.5, step 3: the admission of every isolated ID closes before the
+        // lease write. An ID whose cleanup has not ended only puts off its acknowledgment.
+        const auto current_access = host_access ();
+        if (current_access && current_access->isolate) {
+            const auto unfinished = co_await current_access->isolate (std::move (ids), attempt);
+            if (!attempt.active ())
+                co_return std::nullopt;
+            for (const auto &id : unfinished)
+                pending_acknowledgments.erase (id);
+        }
 
+        if (!attempt.active ())
+            co_return std::nullopt;
         auto combined = batch;
         combined.conditions.push_back (scan.revision);
-        for (const auto &ack : pending_acknowledgments) {
+        for (const auto &[_, ack] : pending_acknowledgments) {
             combined.conditions.push_back (missing_condition (ack.key));
             combined.mutations.push_back (ack);
         }
         if (batch_fits (combined)) {
+            if (!attempt.active ())
+                co_return std::nullopt;
             batch = std::move (combined);
             co_return scan;
         }
@@ -2647,14 +2961,20 @@ provider_location_repository_t::acknowledge_isolation (const location_owner_toke
         auto unique_keys = std::size_t{1};
         auto encoded_bytes = location_write_bytes (scan.revision);
         bool conflicted = false;
-        for (const auto &ack : pending_acknowledgments) {
+        for (const auto &[_, ack] : pending_acknowledgments) {
             const auto ack_bytes = 2 * ack.key.value.size () + ack.bytes.size ();
             if (unique_keys == location_store_limits::write_keys
                 || encoded_bytes + ack_bytes > location_store_limits::write_bytes) {
                 if (!batch_fits (acknowledgments))
                     throw framework_exception_t (framework_error_kind_t::internal_failure,
                                                  "Authority isolation ACK batch is invalid");
-                auto written = co_await write_async (std::move (acknowledgments));
+                if (!attempt.active ())
+                    co_return std::nullopt;
+                auto written = co_await write_async (
+                  std::move (acknowledgments), nullptr, {}, "compare_exchange",
+                  std::chrono::steady_clock::time_point::max (), {}, attempt);
+                if (!attempt.active ())
+                    co_return std::nullopt;
                 if (std::holds_alternative<store_write_conflict_t> (written)) {
                     conflicted = true;
                     break;
@@ -2673,11 +2993,19 @@ provider_location_repository_t::acknowledge_isolation (const location_owner_toke
             if (!batch_fits (acknowledgments))
                 throw framework_exception_t (framework_error_kind_t::internal_failure,
                                              "Authority isolation ACK batch is invalid");
-            auto written = co_await write_async (std::move (acknowledgments));
+            if (!attempt.active ())
+                co_return std::nullopt;
+            auto written =
+              co_await write_async (std::move (acknowledgments), nullptr, {}, "compare_exchange",
+                                    std::chrono::steady_clock::time_point::max (), {}, attempt);
+            if (!attempt.active ())
+                co_return std::nullopt;
             conflicted = std::holds_alternative<store_write_conflict_t> (written);
         }
         if (conflicted)
             continue;
+        if (!attempt.active ())
+            co_return std::nullopt;
         batch.conditions.push_back (scan.revision);
         co_return scan;
     }
@@ -2713,15 +3041,8 @@ task_t<void> provider_location_repository_t::record_isolation_time (const store_
     (void) co_await write_async (std::move (update));
 }
 
-task_t<void> provider_location_repository_t::finish_isolations (const isolation_scan_t &scan,
-                                                                std::chrono::milliseconds lease_ttl)
+task_t<void> provider_location_repository_t::finish_isolations (const isolation_scan_t &scan)
 {
-    const auto access = host_access ();
-    const auto interval = access && access->renew_interval.count () > 0
-                            ? access->renew_interval
-                            : detail::default_owner_lease_renew_interval ();
-    const auto observed =
-      std::chrono::floor<std::chrono::milliseconds> (scan.started.time_since_epoch ());
     std::set<std::string> active;
     for (const auto &item : scan.markers) {
         if (_isolation_cleanup_stop.stop_requested ())
@@ -2754,10 +3075,8 @@ task_t<void> provider_location_repository_t::finish_isolations (const isolation_
                 throw framework_exception_t (framework_error_kind_t::data_lost,
                                              "DataLost: invalid authority isolation timestamp");
             }
-            if (observed - interval - lease_ttl
-                < std::chrono::milliseconds (when.get<std::int64_t> ()))
-                continue;
-            const auto removed = co_await await_result (release_isolated_authority (item));
+            const auto removed = co_await await_result (
+              release_isolated_authority (item, from_unix_ms (when.get<std::int64_t> ())));
             if (removed.value ())
                 active.erase (generation);
             else
@@ -2775,14 +3094,13 @@ task_t<void> provider_location_repository_t::finish_isolations (const isolation_
               + " error=" + error.what ());
         }
     }
-    retire_isolation_holders (active);
+    retire_isolation_waits (active);
 }
 
-void provider_location_repository_t::schedule_isolation_cleanup (
-  isolation_scan_t scan, std::chrono::milliseconds lease_ttl)
+void provider_location_repository_t::schedule_isolation_cleanup (isolation_scan_t scan)
 {
     if (scan.markers.empty ()) {
-        retire_isolation_holders ({});
+        retire_isolation_waits ({});
         return;
     }
     std::lock_guard lock (_isolation_cleanup_mutex);
@@ -2793,16 +3111,15 @@ void provider_location_repository_t::schedule_isolation_cleanup (
         _isolation_cleanup = {};
     }
     try {
-        _isolation_cleanup =
-          std::async (std::launch::async, [this, scan = std::move (scan), lease_ttl] {
-              try {
-                  finish_isolations (scan, lease_ttl).result ().value ();
-              }
-              catch (const std::exception &error) {
-                  _monitoring->diagnostics_logger.error (
-                    std::string ("Authority isolation cleanup failed error=") + error.what ());
-              }
-          });
+        _isolation_cleanup = std::async (std::launch::async, [this, scan = std::move (scan)] {
+            try {
+                finish_isolations (scan).result ().value ();
+            }
+            catch (const std::exception &error) {
+                _monitoring->diagnostics_logger.error (
+                  std::string ("Authority isolation cleanup failed error=") + error.what ());
+            }
+        });
     }
     catch (const std::exception &error) {
         _monitoring->diagnostics_logger.error (
@@ -2817,8 +3134,8 @@ void provider_location_repository_t::wait_isolation_cleanup ()
         _isolation_cleanup.wait ();
 }
 
-task_t<bool>
-provider_location_repository_t::release_isolated_authority (const store_scan_item_t &item)
+task_t<bool> provider_location_repository_t::release_isolated_authority (
+  const store_scan_item_t &item, std::chrono::system_clock::time_point isolated_at)
 {
     const auto marker = parse_canonical_record (item.value.bytes, "authority isolation");
     const auto &kind = marker.at ("kind").get_ref<const std::string &> ();
@@ -2842,7 +3159,7 @@ provider_location_repository_t::release_isolated_authority (const store_scan_ite
        version_condition (item.key, item.value.version),
        version_condition (authority, raw->value.version)},
       {store_delete_t{authority}, store_delete_t{item.key}, next_isolation_revision (revision)}};
-    if (!(co_await confirm_isolation_holders (marker, batch)))
+    if (!(co_await confirm_isolation_holders (marker, isolated_at, batch)))
         co_return false;
     if (!(co_await prepare_isolated_release (authority, *raw, batch)))
         co_return false;
@@ -2854,21 +3171,19 @@ provider_location_repository_t::release_isolated_authority (const store_scan_ite
     co_return std::holds_alternative<store_write_applied_t> (result);
 }
 
-task_t<bool>
-provider_location_repository_t::confirm_isolation_holders (const json_t &marker,
-                                                           store_write_request_t &batch)
+task_t<provider_location_repository_t::isolation_holders_t>
+provider_location_repository_t::read_isolation_holders (const json_t &marker)
 {
-    // No new generation may appear between the lease snapshot and the final CAS.
-    const auto counter = co_await _store.read (counter_key);
-    batch.conditions.push_back (condition_for (counter_key, counter));
-    const auto owners = co_await isolation_rows (preimage ({"owner-lease", ""}));
     const auto &kind = marker.at ("kind").get_ref<const std::string &> ();
     const auto &id = marker.at ("id").get_ref<const std::string &> ();
     const auto &generation = marker.at ("isolationGeneration").get_ref<const std::string &> ();
-    const auto acks =
+    isolation_holders_t holders;
+    const auto leases = co_await isolation_rows (preimage ({"owner-lease", ""}));
+    holders.store_now = leases.store_now;
+    auto acknowledgments =
       co_await isolation_rows (preimage ({"authority-isolation-ack", kind, id, generation, ""}));
-    holder_set_t confirmed;
-    for (const auto &ack : acks) {
+    holders.acknowledgments = std::move (acknowledgments.items);
+    for (const auto &ack : holders.acknowledgments) {
         const auto record =
           parse_canonical_record (ack.value.bytes, "authority isolation acknowledgment");
         const location_owner_token_t token{
@@ -2876,40 +3191,67 @@ provider_location_repository_t::confirm_isolation_holders (const json_t &marker,
           decode_authority_generation<std::int64_t> (record, "leaseGeneration")};
         const auto expected = isolation_ack (marker, token);
         if (ack.key.value != expected.key.value || record != parse_json (expected.bytes))
-            co_return false;
-        confirmed.emplace (token.owner_id, token.lease_generation);
+            throw framework_exception_t (framework_error_kind_t::data_lost,
+                                         "Invalid authority isolation acknowledgment");
+        holders.acknowledged.emplace (token.owner_id, token.lease_generation);
     }
-    holder_set_t missing;
-    for (const auto &owner : owners) {
-        const auto token = decode_owner_lease (store_found_t{owner.value}).token;
-        if (owner.key.value != key_owner (token.owner_id).value)
-            co_return false;
-        if (!confirmed.contains ({token.owner_id, token.lease_generation}))
-            missing.emplace (token.owner_id, token.lease_generation);
+    for (const auto &row : leases.items) {
+        const auto lease = decode_owner_lease (store_found_t{row.value});
+        if (row.key.value != key_owner (lease.token.owner_id).value)
+            throw framework_exception_t (framework_error_kind_t::data_lost,
+                                         "Location Store owner lease record is invalid");
+        const std::pair token{lease.token.owner_id, lease.token.lease_generation};
+        if (lease.lease_expires_at > holders.store_now && !holders.acknowledged.contains (token))
+            holders.live_unacknowledged.insert (token);
     }
-    const auto pending = pending_isolation_holders (generation, missing);
-    bool ready = true;
-    std::string last_owner;
-    for (const auto &[id, lease] : pending) {
-        if (confirmed.contains ({id, lease}))
-            continue;
-        const auto key = key_owner (id);
-        const auto exact = co_await _store.read (key);
-        const auto *found = std::get_if<store_found_t> (&exact);
-        if ((found && owner_generation (found->value.bytes) == lease)
-            || !authority_release_wait_elapsed ({id, lease}))
-            ready = false;
-        if (last_owner != id)
-            batch.conditions.push_back (condition_for (key, exact));
-        last_owner = id;
+    co_return holders;
+}
+
+// Location runtime §3.5, step 4. A lease that this host saw alive without an acknowledgment holds the
+// record until it acknowledges or its release wait (§6.1) ends. A host that never saw one goes on.
+task_t<bool> provider_location_repository_t::confirm_isolation_holders (
+  const json_t &marker,
+  std::chrono::system_clock::time_point isolated_at,
+  store_write_request_t &batch)
+{
+    const auto &generation = marker.at ("isolationGeneration").get_ref<const std::string &> ();
+    // No new generation may appear between the lease snapshot and the final CAS.
+    const auto counter = co_await _store.read (counter_key);
+    batch.conditions.push_back (condition_for (counter_key, counter));
+    const auto holders = co_await read_isolation_holders (marker);
+    bool held = false;
+    {
+        const std::lock_guard lock (_isolation_waits_mutex);
+        auto &seen = _isolation_waits[generation];
+        seen.insert (holders.live_unacknowledged.begin (), holders.live_unacknowledged.end ());
+        std::erase_if (seen,
+                       [&] (const auto &token) { return holders.acknowledged.contains (token); });
+        // Every ended token is observed in this pass, because its wait starts at the first one.
+        for (const auto &token : seen)
+            if (holders.live_unacknowledged.contains (token)
+                || !release_wait_elapsed ({token.first, token.second}, holders.store_now))
+                held = true;
     }
-    if (!ready)
+    // By this age every lease that was live at the isolation has renewed past the marker or expired.
+    if (held || holders.store_now < isolated_at + isolation_age ())
         co_return false;
-    for (const auto &ack : acks) {
+    for (const auto &ack : holders.acknowledgments) {
         batch.conditions.push_back (version_condition (ack.key, ack.value.version));
         batch.mutations.push_back (store_delete_t{ack.key});
     }
     co_return true;
+}
+
+void provider_location_repository_t::retire_isolation_waits (const std::set<std::string> &active)
+{
+    const std::lock_guard lock (_isolation_waits_mutex);
+    std::erase_if (_isolation_waits,
+                   [&] (const auto &item) { return !active.contains (item.first); });
+}
+
+void provider_location_repository_t::forget_isolation_waits ()
+{
+    retire_isolation_waits ({});
 }
 
 task_t<bool> provider_location_repository_t::prepare_isolated_release (const store_key_t &authority,
@@ -3194,9 +3536,8 @@ std ::uint64_t provider_location_repository_t::read_counter (const std::vector<s
 
 task_t<std ::uint64_t> provider_location_repository_t::generation_floor ()
 {
-    const auto cached = _generation_floor.load (std::memory_order_relaxed);
-    if (cached != 0)
-        co_return cached;
+    if (const auto joined = current_joined_store (); joined && joined->generation_floor != 0)
+        co_return joined->generation_floor;
     const auto row = co_await _store.read (generation_floor_key);
     const auto *found = std::get_if<store_found_t> (&row);
     co_return found ? read_counter (found->value.bytes, true) : std::uint64_t{1};
@@ -3205,8 +3546,8 @@ task_t<std ::uint64_t> provider_location_repository_t::generation_floor ()
 store_key_t provider_location_repository_t::generation_key (const store_key_t &authority,
                                                             generation_kind_t kind)
 {
-    const auto domain = kind == generation_kind_t::object ? "zlink:v12:object-counter"
-                                                          : "zlink:v12:authority-owner-counter";
+    const std::string domain (kind == generation_kind_t::object ? object_counter_prefix
+                                                                : authority_owner_counter_prefix);
     return {domain + authority.value.substr (authority_domain.size ())};
 }
 
@@ -3535,7 +3876,6 @@ task_t<location_write_result_t> provider_location_repository_t::update_descripto
   location_write_intent_t intent,
   std::function<bool (const json_t &)> immutable_fields_equal)
 {
-    const auto read_sequence = reclaim_read_sequence ();
     const bool mesh =
       record.at (location_record_fields::descriptor).contains (location_record_fields::meshName);
     const auto lease_key = key_owner (owner_id);
@@ -3556,7 +3896,6 @@ task_t<location_write_result_t> provider_location_repository_t::update_descripto
     // bound, skipped when the provider version isn't a plain integer.
     std::uint64_t generation = 1;
     store_condition_t row_condition;
-    location_owner_token_t observed_owner;
     if (const auto *found = std::get_if<store_found_t> (&current)) {
         auto stored =
           parse_canonical_record (found->value.bytes, location_record_fields::descriptor);
@@ -3570,7 +3909,6 @@ task_t<location_write_result_t> provider_location_repository_t::update_descripto
         }
         const auto stored_owner = record_owner_id (stored);
         const auto stored_lease = record_lease_generation (stored);
-        observed_owner = {stored_owner, stored_lease};
         const auto previous_owner = co_await _store.read (key_owner (stored_owner));
         const auto *previous_lease = std::get_if<store_found_t> (&previous_owner);
         const auto previous_owner_live =
@@ -3579,6 +3917,7 @@ task_t<location_write_result_t> provider_location_repository_t::update_descripto
                                   {stored_owner, stored_lease});
         if (intent == location_write_intent_t::new_claim
             || intent == location_write_intent_t::fixed_rid_new_claim
+            || intent == location_write_intent_t::rejoin
             || (intent == location_write_intent_t::renew && mesh)) {
             auto previous = stored;
             auto requested = record;
@@ -3590,22 +3929,23 @@ task_t<location_write_result_t> provider_location_repository_t::update_descripto
               .erase (location_record_fields::updatedAt);
             requested.at (location_record_fields::descriptor)
               .erase (location_record_fields::updatedAtEpochMs);
-            if (previous == requested) {
-                retain_reclaim_observation (row_key.value, std::nullopt, read_sequence);
+            if (previous == requested)
                 co_return location_write_result_t::stored (
                   static_cast<std::int64_t> (provider_generation_known ? provider_generation : 1),
                   found->value.store_now);
-            }
         }
         if ((intent == location_write_intent_t::new_claim
              || intent == location_write_intent_t::fixed_rid_new_claim)
-            && previous_owner_live) {
-            retain_reclaim_observation (row_key.value, std::nullopt, read_sequence);
+            && previous_owner_live)
             co_return location_write_result_t{location_write_status_t::rejected_conflict, 0, {}};
-        }
+        if (intent == location_write_intent_t::rejoin
+            && record_lifecycle_generation (stored) != lifecycle_generation)
+            co_return location_write_result_t{location_write_status_t::rejected_conflict, 0, {}};
+        // §6.1: this process replacing the owner of its own execution generation does not wait.
         if (intent == location_write_intent_t::fixed_rid_new_claim
-            && !reclaim_wait_elapsed (row_key.value, {stored_owner, stored_lease}, false,
-                                      read_sequence)) {
+            && record_lifecycle_generation (stored) != lifecycle_generation
+            && !release_wait_elapsed ({stored_owner, stored_lease},
+                                      store_now_of (previous_owner))) {
             const auto observed = co_await _store.read (row_key);
             if (!matches_store_version (observed, found->value.version))
                 co_return location_write_result_t{location_write_status_t::ignored_stale, 0, {}};
@@ -3628,11 +3968,6 @@ task_t<location_write_result_t> provider_location_repository_t::update_descripto
         generation = provider_generation_known ? provider_generation + 1 : 1;
         row_condition = version_condition (row_key, found->value.version);
     } else {
-        if (intent == location_write_intent_t::fixed_rid_new_claim) {
-            if (!reclaim_wait_elapsed (row_key.value, {}, false, read_sequence))
-                co_return location_write_result_t{location_write_status_t::waiting, 0, {}};
-        } else
-            retain_reclaim_observation (row_key.value, std::nullopt, read_sequence);
         if (intent == location_write_intent_t::renew)
             co_return location_write_result_t{location_write_status_t::ignored_stale, 0, {}};
         row_condition = missing_condition (row_key);
@@ -3642,26 +3977,19 @@ task_t<location_write_result_t> provider_location_repository_t::update_descripto
       {owner_condition ({owner_id, lease_generation}), std::move (row_condition)},
       {store_put_t{row_key, std::move (encoded), std::nullopt}}};
     auto result = co_await write_async (std::move (write_request));
-    if (const auto *applied = std::get_if<store_write_applied_t> (&result)) {
-        if (observed_owner.owner_id != owner_id
-            || observed_owner.lease_generation != lease_generation)
-            remove_reclaim_observation (row_key.value, observed_owner);
+    if (const auto *applied = std::get_if<store_write_applied_t> (&result))
         co_return location_write_result_t::stored (static_cast<std::int64_t> (generation),
                                                    applied->store_now);
-    }
     co_return location_write_result_t{location_write_status_t::ignored_stale, 0, {}};
 }
 
 task_t<location_write_status_t> provider_location_repository_t::remove_descriptor (
   store_key_t row_key, location_owner_token_t owner, std::chrono::steady_clock::time_point deadline)
 {
-    const auto read_sequence = reclaim_read_sequence ();
     auto current = co_await _store.read (row_key);
     const auto *found = std::get_if<store_found_t> (&current);
-    if (!found) {
-        remove_reclaim_observation (row_key.value, owner, read_sequence);
+    if (!found)
         co_return location_write_status_t::ignored_stale;
-    }
     const auto record =
       parse_canonical_record (found->value.bytes, location_record_fields::descriptor);
     if (record_owner_id (record) != owner.owner_id
@@ -3671,11 +3999,9 @@ task_t<location_write_status_t> provider_location_repository_t::remove_descripto
                                          {store_delete_t{row_key}}};
     auto result =
       co_await write_async (std::move (result_request), nullptr, {}, "compare_exchange", deadline);
-    if (std::holds_alternative<store_write_applied_t> (result)) {
-        remove_reclaim_observation (row_key.value, owner);
-        co_return location_write_status_t::stored;
-    }
-    co_return location_write_status_t::ignored_stale;
+    co_return std::holds_alternative<store_write_applied_t> (result)
+      ? location_write_status_t::stored
+      : location_write_status_t::ignored_stale;
 }
 
 // §2.4 generation fields are JSON strings; the descriptor sub-object's

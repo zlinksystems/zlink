@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/owner_lease_options.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
@@ -268,7 +269,8 @@ void configure (host_t &host,
 {
     auto &options = host.app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin = 1ms;
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (scenario.store);
     const bool relocates = static_cast<bool> (relocations);
     if (relocates)

@@ -25,6 +25,9 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     private readonly long _maxMessageSize;
     private readonly ZLinkApplicationJobQueue _applicationJobQueue;
     private readonly bool _ownsApplicationJobQueue;
+    private readonly object _startLock = new();
+    private bool _started;
+    private bool _stopRequested;
     private Task? _disposeTask;
     private Task? _receiveLoop;
 
@@ -136,6 +139,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
 
     internal async ValueTask RequestStopAsync()
     {
+        lock (_startLock)
+            _stopRequested = true;
         _stopSource.Cancel();
         _sessionIngress.RequestStop();
         _controlIngress.RequestStop();
@@ -273,11 +278,35 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         await Task.WhenAll(forcedCloses).ConfigureAwait(false);
     }
 
+    /// <summary>
+    ///     Creates the socket receive poller before loops start so startup fails fast if the
+    ///     backend cannot allocate it.
+    /// </summary>
+    internal void PrepareReceivePoller()
+    {
+        lock (_startLock)
+        {
+            if (_stopRequested)
+                return;
+            _receivePoller ??= Socket.CreateReceivePoller();
+        }
+    }
+
     public void Start()
     {
-        _receivePoller ??= Socket.CreateReceivePoller();
-        _receiveLoop = _taskRunner.Run($"stream-recv:{NodeName}", RunReceiveLoopUntilStopped);
-        _monitorOwner.Start(_taskRunner, $"stream-monitor:{NodeName}", RunMonitorLoopUntilStopped);
+        lock (_startLock)
+        {
+            if (_started || _stopRequested)
+                return;
+            _receivePoller ??= Socket.CreateReceivePoller();
+            _receiveLoop ??= _taskRunner.Run($"stream-recv:{NodeName}", RunReceiveLoopUntilStopped);
+            _monitorOwner.Start(
+                _taskRunner,
+                $"stream-monitor:{NodeName}",
+                RunMonitorLoopUntilStopped
+            );
+            _started = true;
+        }
     }
 
     private async ValueTask RunMonitorLoopUntilStopped(CancellationToken runtimeToken)

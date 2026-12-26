@@ -422,14 +422,50 @@ async function spotRouteClient() {
   await new Promise(() => {});
 }
 
+function createLocationStore(options, defaultRedisKeyPrefix) {
+  const etcdEndpoints = options['etcd-endpoints'];
+  if (etcdEndpoints !== undefined) {
+    const endpoints = etcdEndpoints
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    if (endpoints.length === 0) {
+      throw new Error('--etcd-endpoints must contain at least one endpoint');
+    }
+    const namespace = options['etcd-namespace'];
+    if (!namespace || !namespace.trim()) {
+      throw new Error('--etcd-namespace is required when --etcd-endpoints is set');
+    }
+    const { ZLinkEtcdLocationStore } = require(
+      path.join(nodeRoot, 'packages/framework-locations-etcd/dist')
+    );
+    return new ZLinkEtcdLocationStore({ endpoints, namespace });
+  }
+  const redisEndpoint = options['redis-endpoint'];
+  if (!redisEndpoint) {
+    throw new Error('--etcd-endpoints or --redis-endpoint is required');
+  }
+  const keyPrefix = options['redis-key-prefix'] ?? defaultRedisKeyPrefix;
+  if (!keyPrefix) {
+    throw new Error('--redis-key-prefix is required when --redis-endpoint is set');
+  }
+  const { ZLinkRedisLocationStore } = require(
+    path.join(nodeRoot, 'packages/framework-locations-redis/dist')
+  );
+  return new ZLinkRedisLocationStore({
+    url: `redis://${redisEndpoint}`,
+    keyPrefix: `${keyPrefix}:location`
+  });
+}
+
 /* Entry-spot actor relocation: two nodes (one of them this Node peer, the
- * other a peer-language host) share a Redis-backed Location/Relocation
- * Store, both register the SAME entry spot + actor factory, the source
- * creates an actor (entering the entry spot the same way JoinEntrySpot
- * does -- no admission roundtrip, spec 15:489), then triggers a whole-node
- * relocate() drain. With exactly one other eligible peer in the mesh the
- * destination is deterministic. A post-relocation probe request confirms
- * the actor answers on the target node (owner transition). */
+ * other a peer-language host) share an etcd/Redis-backed Location Store, both
+ * register the SAME entry spot + actor factory, the source creates an actor
+ * (entering the entry spot the same way JoinEntrySpot does -- no admission
+ * roundtrip, spec 15:489), then triggers a whole-node relocate() drain. With
+ * exactly one other eligible peer in the mesh the destination is
+ * deterministic. A post-relocation probe request confirms the actor answers on
+ * the target node (owner transition). */
 async function entrySpotRelocate() {
   const role = require_('role');
   if (role !== 'source' && role !== 'target') {
@@ -441,9 +477,6 @@ async function entrySpotRelocate() {
   const actorId = args['actor-id'] ?? 'cross-lang-relocation-actor';
   const actorType = 'cross-lang-relocation-actor-type';
   const payloadBytes = Number(args['payload-bytes'] ?? 100000);
-  const keyPrefix = args['redis-key-prefix'] ?? 'zlink-cross-relocation';
-
-  const locations = require(path.join(nodeRoot, 'packages/framework-locations-redis/dist'));
 
   function deterministicState(byteLength) {
     const state = new Uint8Array(byteLength);
@@ -543,10 +576,7 @@ async function entrySpotRelocate() {
       nestjs.ZLinkModule.forRootFactory({
         useFactory: () => {
           const builder = nestjs.zlinkFramework();
-          const store = new locations.ZLinkRedisLocationStore({
-            url: `redis://${require_('redis-endpoint')}`,
-            keyPrefix: `${keyPrefix}:location`
-          });
+          const store = createLocationStore(args, 'zlink-cross-relocation');
           builder.addLocationStore(store);
           const mesh = builder
             .addRouteMesh(meshName)
@@ -789,7 +819,14 @@ async function main() {
         nestjs,
         NestFactory,
         Module,
-        locations: require(path.join(nodeRoot, 'packages/framework-locations-redis/dist')),
+        locations: require(
+          path.join(
+            nodeRoot,
+            args['etcd-endpoints'] !== undefined
+              ? 'packages/framework-locations-etcd/dist'
+              : 'packages/framework-locations-redis/dist'
+          )
+        ),
         writeReady,
         waitForServing: (runtime) => waitForFrameworkServing(runtime, framework)
       });

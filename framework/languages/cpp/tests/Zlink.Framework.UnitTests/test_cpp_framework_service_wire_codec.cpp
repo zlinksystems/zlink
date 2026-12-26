@@ -1838,6 +1838,54 @@ int main (int argc, char **argv)
     assert (decoded_probe.probe_id == probe_id);
     assert (decoded_ack.kind == protocol::service_command_t::kLivenessAck);
     assert (decoded_ack.probe_id == decoded_probe.probe_id);
+    assert (!decoded_ack.store_time);
+    {
+        using namespace std::chrono_literals;
+        namespace framework = zlink::framework;
+        framework::store_id_t store_id;
+        for (std::size_t index = 0; index < store_id.bytes.size (); ++index)
+            store_id.bytes[index] = static_cast<std::byte> (0xf0 + index);
+        const std::chrono::system_clock::time_point epoch{};
+        const auto roundtrip = [] (std::span<const std::uint8_t> head) {
+            return protocol::service_liveness (read_ingress_head (head, false)).store_time;
+        };
+        const auto head = protocol::encode_liveness_ack (
+          1, framework::runtime::store_time_t{store_id, epoch + 300ms});
+        // LivenessAck{probe_id = 1, store_time = {store_id = f0..ff, store_time_ms = 300}}
+        assert (head == (std::vector<std::uint8_t>{0x32, 0x19, 0x08, 0x01, 0x12, 0x15, 0x0a,
+                                                   0x10, 0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5,
+                                                   0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc,
+                                                   0xfd, 0xfe, 0xff, 0x10, 0xac, 0x02}));
+        assert (roundtrip (head) == (framework::runtime::store_time_t{store_id, epoch + 300ms}));
+        // The wire carries milliseconds, and a time is never reported before it is reached.
+        assert (roundtrip (protocol::encode_liveness_ack (
+                  1, framework::runtime::store_time_t{store_id, epoch + 300ms + 999us}))
+                == (framework::runtime::store_time_t{store_id, epoch + 300ms}));
+        for (const auto absent : {0us, 999us, -1us})
+            assert (!roundtrip (protocol::encode_liveness_ack (
+              1, framework::runtime::store_time_t{store_id, epoch + absent})));
+        assert (protocol::encode_liveness_ack (probe_id, std::nullopt) == ack);
+
+        // Presence is all or none, the ID has 16 bytes and the time is not 0.
+        const auto malformed = [] (std::string id, std::uint64_t milliseconds) {
+            zlink::framework::service::v1::ServiceRecord record;
+            auto &value = *record.mutable_liveness_ack ();
+            value.set_probe_id (1);
+            value.mutable_store_time ()->set_store_id (std::move (id));
+            value.mutable_store_time ()->set_store_time_ms (milliseconds);
+            const auto bytes = record.SerializeAsString ();
+            return std::vector<std::uint8_t> (bytes.begin (), bytes.end ());
+        };
+        assert (roundtrip (malformed (std::string (16, 'i'), 1)));
+        for (const auto length : {0, 15, 17})
+            expect_wire_rejection (
+              [&] { return roundtrip (malformed (std::string (length, 'i'), 1)); }, "store-id");
+        expect_wire_rejection ([&] { return roundtrip (malformed (std::string (16, 'i'), 0)); },
+                               "nonzero-u64");
+        // system_clock cannot hold it, so it cannot be compared with a lease.
+        expect_wire_rejection (
+          [&] { return roundtrip (malformed (std::string (16, 'i'), std::uint64_t{INT64_MAX})); });
+    }
     std::size_t liveness_rejects = 0;
     for (const auto &row : liveness.at ("reject")) {
         if (row.at ("name") != "zeroProbeId" && row.at ("name") != "truncatedProbeId"

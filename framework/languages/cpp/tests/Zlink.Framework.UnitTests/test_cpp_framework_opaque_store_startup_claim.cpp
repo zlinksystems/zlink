@@ -132,13 +132,8 @@ class fixed_rid_startup_probe_t : public hosted_service_t
         std::unique_lock lock (mutex);
         return changed.wait_for (lock, 5s, [&] { return reads >= count; });
     }
-    bool wait_observed_or_ready ()
-    {
-        std::unique_lock lock (mutex);
-        return changed.wait_for (lock, 5s, [&] { return reads > 0 || ready; });
-    }
     bool owner_lease_healthy () { return runtime->owner_lease_healthy (); }
-    auto current_owner () { return runtime->current_owner_token (); }
+    auto current_owner () { return runtime->descriptor_publication_owner (); }
     unsigned read_count ()
     {
         const std::lock_guard lock (mutex);
@@ -160,6 +155,43 @@ class fixed_rid_startup_probe_t : public hosted_service_t
     std::unique_ptr<runtime_observation_t> observation;
 };
 
+// A host that ended without removing its descriptor. Its lease is gone, so only the release wait
+// (Location runtime §6.1) keeps a new process with the same fixed RID in Preparing.
+location_owner_token_t leave_ended_descriptor (location_repository_t &repository,
+                                               const std::string &mesh_name,
+                                               const std::string &rid,
+                                               const std::string &endpoint)
+{
+    const auto owner = std::get<owner_lease_claimed_t> (
+                         repository.claim_owner_lease ("ended-" + rid, 60s).result ().value ())
+                         .token;
+    auto descriptor = review_mesh_descriptor (owner);
+    descriptor.mesh_name = mesh_name;
+    descriptor.rid = zlink::routing_id_t::from (rid);
+    descriptor.endpoint = endpoint;
+    descriptor.security_identity = rid;
+    EXPECT_EQ (repository.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status,
+               location_write_status_t::stored);
+    repository.release_owner_lease (owner).result ().value ();
+    return owner;
+}
+
+void leave_ended_review_descriptor (location_repository_t &repository, unsigned index = 0)
+{
+    const auto name = "startup-review-" + std::to_string (index);
+    leave_ended_descriptor (repository, name, name, "inproc://" + name);
+}
+
+// The Store clock advances by the release wait, so the leases under test outlive it.
+void configure_waiting_leases (location_options_t &locations)
+{
+    locations.owner_lease_renew_interval = 10ms;
+    locations.owner_lease_ttl = 600s;
+}
+
 void configure_review_host (app_t &app,
                             const std::shared_ptr<startup_review_store_t> &store,
                             const std::shared_ptr<location_repository_t> &repository,
@@ -168,9 +200,7 @@ void configure_review_host (app_t &app,
     auto &options = app.add_zlink_framework ();
     options.add_location_store (store);
     options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
-    auto &locations = options.configure_locations ();
-    locations.owner_lease_renew_interval = 10ms;
-    locations.owner_lease_fencing_margin = 7ms;
+    configure_waiting_leases (options.configure_locations ());
     for (unsigned index = 0; index < meshes; ++index) {
         const auto name = "startup-review-" + std::to_string (index);
         auto mesh = options.add_route_mesh (name);
@@ -188,14 +218,22 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidCompetingStartupRejectsLoserAfter
     const auto verify = [] (unsigned mode) {
         SCOPED_TRACE (mode); // in-memory, provider, provider CAS loser
         auto store = std::make_shared<startup_review_store_t> ();
-        store->hold_claims = mode == 2;
+        task_completion_source_t<void> wait_observed;
         std::shared_ptr<location_repository_t> repository =
           mode ? std::static_pointer_cast<location_repository_t> (
                    std::make_shared<provider_location_repository_t> (*store))
                : std::static_pointer_cast<location_repository_t> (
                    std::make_shared<in_memory_location_repository_t> ());
+        std::array<std::shared_ptr<location_repository_t>, 2> repositories{
+          repository, mode ? std::static_pointer_cast<location_repository_t> (
+                               std::make_shared<provider_location_repository_t> (*store))
+                           : repository};
         location_reclaim_test_access_t clock;
-        clock.bind (*repository);
+        clock.bind (store->inner);
+        for (auto &repo : repositories)
+            clock.bind (*repo, [&] { wait_observed.complete (result_t<void>::success ()); });
+        leave_ended_review_descriptor (*repository);
+        store->hold_claims = mode == 2;
         auto first = app_t::create ();
         auto second = app_t::create ();
         std::array<app_t *, 2> apps{&first, &second};
@@ -223,7 +261,7 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidCompetingStartupRejectsLoserAfter
             }
         } stop{apps, *store, running};
         for (unsigned index = 0; index < apps.size (); ++index) {
-            configure_review_host (*apps[index], store, repository);
+            configure_review_host (*apps[index], store, repositories[index]);
             auto probe = std::make_unique<fixed_rid_startup_probe_t> ();
             probes[index] = probe.get ();
             probe->status_changed = [&, index] (auto state) {
@@ -246,7 +284,8 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidCompetingStartupRejectsLoserAfter
             ASSERT_TRUE (owner.has_value ());
             owners[index] = *owner;
         }
-        clock.advance (21ms);
+        ASSERT_TRUE (wait_observed.task ().result_for (5s).has_value ());
+        clock.advance (location_reclaim_test_access_t::default_wait);
         if (store->hold_claims) {
             ASSERT_TRUE (store->wait_held ());
             store->releases[0].complete (result_t<void>::success ());
@@ -273,7 +312,7 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidCompetingStartupRejectsLoserAfter
         EXPECT_EQ (exits[1 - winner], 1);
         EXPECT_EQ (apps[winner]->runtime_state (), framework_runtime_state_t::serving);
         const auto descriptors =
-          repository->list_mesh_nodes ("startup-review-0").result ().value ();
+          repository->list_mesh_nodes_core ("startup-review-0").result ().value ();
         ASSERT_EQ (descriptors.items.size (), 1u);
         EXPECT_EQ (descriptors.items.front ().owner_id, owners[winner].owner_id);
         EXPECT_EQ (descriptors.items.front ().lease_generation, owners[winner].lease_generation);
@@ -320,8 +359,16 @@ void verify_startup_failure_joins_shutdown (bool handoff_before_run_check)
 {
     auto store = std::make_shared<startup_review_store_t> ();
     auto repository = std::make_shared<provider_location_repository_t> (*store);
+    std::array<std::shared_ptr<location_repository_t>, 2> repositories{
+      std::make_shared<provider_location_repository_t> (*store),
+      std::make_shared<provider_location_repository_t> (*store)};
+    task_completion_source_t<void> wait_observed;
     location_reclaim_test_access_t clock;
-    clock.bind (*repository);
+    clock.bind (store->inner);
+    clock.bind (*repository, [&] { wait_observed.complete (result_t<void>::success ()); });
+    for (auto &repo : repositories)
+        clock.bind (*repo, [&] { wait_observed.complete (result_t<void>::success ()); });
+    leave_ended_review_descriptor (*repository);
     auto first = app_t::create ();
     auto second = app_t::create ();
     std::array<app_t *, 2> apps{&first, &second};
@@ -396,7 +443,7 @@ void verify_startup_failure_joins_shutdown (bool handoff_before_run_check)
         }
     };
     for (unsigned index = 0; index < apps.size (); ++index) {
-        configure_review_host (*apps[index], store, repository);
+        configure_review_host (*apps[index], store, repositories[index]);
         auto probe = std::make_unique<startup_shutdown_probe_t> ();
         probes[index] = probe.get ();
         probe->on_seal = [&] {
@@ -440,8 +487,9 @@ void verify_startup_failure_joins_shutdown (bool handoff_before_run_check)
         if (!handoff_before_run_check)
             probes[index]->start_release.complete (result_t<void>::success ());
     }
+    ASSERT_TRUE (wait_observed.task ().result_for (5s).has_value ());
     hold_mesh_reads.store (true);
-    clock.advance (21ms);
+    clock.advance (location_reclaim_test_access_t::default_wait);
     {
         std::unique_lock lock (mutex);
         ASSERT_TRUE (changed.wait_for (lock, 5s, [&] { return held_reads >= 2; }));
@@ -503,7 +551,8 @@ void verify_startup_failure_joins_shutdown (bool handoff_before_run_check)
     EXPECT_EQ (exits[loser], 1);
     EXPECT_EQ (apps[loser]->runtime_state (), framework_runtime_state_t::error);
     EXPECT_TRUE (stop_started);
-    const auto descriptors = repository->list_mesh_nodes ("startup-review-0").result ().value ();
+    const auto descriptors =
+      repository->list_mesh_nodes_core ("startup-review-0").result ().value ();
     ASSERT_EQ (descriptors.items.size (), 1u);
     EXPECT_EQ (descriptors.items.front ().owner_id, winner_owner->owner_id);
     EXPECT_EQ (descriptors.items.front ().lease_generation, winner_owner->lease_generation);
@@ -526,13 +575,16 @@ TEST (CppFrameworkOpaqueLocationStore, StartupPublicationFailureSurvivesShutdown
 TEST (CppFrameworkOpaqueLocationStore, LeaseLessStartupObservesAllFixedRidsOnFirstRecovery)
 {
     auto store = std::make_shared<startup_review_store_t> ();
-    store->unavailable = true;
     auto repository = std::make_shared<provider_location_repository_t> (*store);
+    location_reclaim_test_access_t clock;
+    clock.bind (store->inner);
+    for (unsigned index = 0; index < 2; ++index)
+        leave_ended_review_descriptor (*repository, index);
+    store->unavailable = true;
     auto app = app_t::create ();
     configure_review_host (app, store, repository, 2);
     auto probe = std::make_unique<fixed_rid_startup_probe_t> ();
     auto *view = probe.get ();
-    location_reclaim_test_access_t clock;
     clock.bind (*repository, [view] { view->clock_observed (); });
     app.add_hosted_service (std::move (probe));
     int exit_code = -1;
@@ -554,14 +606,14 @@ TEST (CppFrameworkOpaqueLocationStore, LeaseLessStartupObservesAllFixedRidsOnFir
     ASSERT_TRUE (view->wait_reads (2));
     EXPECT_EQ (location_reclaim_test_access_t::observations (*repository), 2u);
     EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::preparing);
-    clock.advance (20ms);
+    clock.advance (location_reclaim_test_access_t::default_wait - 1ms);
     const auto reads = view->read_count ();
     ASSERT_TRUE (view->wait_reads (reads + 2));
     EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::preparing);
     clock.advance (1ms);
     ASSERT_TRUE (view->wait_ready ());
     for (unsigned index = 0; index < 2; ++index)
-        EXPECT_EQ (repository->list_mesh_nodes ("startup-review-" + std::to_string (index))
+        EXPECT_EQ (repository->list_mesh_nodes_core ("startup-review-" + std::to_string (index))
                      .result ()
                      .value ()
                      .items.size (),
@@ -582,32 +634,15 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidStartupStaysPreparingWithoutClaim
                 std::make_shared<provider_location_repository_t> (*store))
             : std::static_pointer_cast<location_repository_t> (
                 std::make_shared<reclaim_count_memory_repository_t> (store->mesh_claims));
-        repository->configure_reclaim_margin (0ms);
+        location_reclaim_test_access_t clock;
+        clock.bind (store->inner);
+        const auto rid = zlink::routing_id_t::from ("fixed-restart-node");
+        const std::string endpoint = "inproc://fixed-restart-node";
         const auto owner =
-          std::get<owner_lease_claimed_t> (
-            repository->claim_owner_lease ("old-fixed-owner", 60s).result ().value ())
-            .token;
-        mesh_node_descriptor_t descriptor;
-        descriptor.mesh_name = "fixed-restart";
-        descriptor.rid = zlink::routing_id_t::from ("fixed-restart-node");
-        descriptor.lifecycle_generation = 1;
-        descriptor.descriptor_revision = 1;
-        descriptor.endpoint = "inproc://fixed-restart-node";
-        descriptor.security_identity = "fixed-restart-node";
-        descriptor.activation_concurrency.limit = 1;
-        descriptor.owner_id = owner.owner_id;
-        descriptor.lease_generation = owner.lease_generation;
-        descriptor.object_role = object_role_t::none;
-        descriptor.state = framework_runtime_state_t::serving;
-        ASSERT_EQ (repository->update_mesh_node (descriptor, location_write_intent_t::new_claim)
-                     .result ()
-                     .value ()
-                     .status,
-                   location_write_status_t::stored);
-        repository->release_owner_lease (owner).result ().value ();
+          leave_ended_descriptor (*repository, "fixed-restart", "fixed-restart-node", endpoint);
         const auto claims = store->mesh_claims.load ();
         const auto stored_owner = [&] {
-            const auto page = repository->list_mesh_nodes (descriptor.mesh_name).result ().value ();
+            const auto page = repository->list_mesh_nodes_core ("fixed-restart").result ().value ();
             EXPECT_EQ (page.items.size (), 1u);
             return page.items.empty () ? std::string{} : page.items.front ().owner_id;
         };
@@ -615,20 +650,15 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidStartupStaysPreparingWithoutClaim
         auto &options = app.add_zlink_framework ();
         options.add_location_store (store);
         options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
-        auto &locations = options.configure_locations ();
-        locations.owner_lease_renew_interval = 10ms;
-        locations.owner_lease_fencing_margin = 7ms;
+        configure_waiting_leases (options.configure_locations ());
         auto mesh = options.add_route_mesh ("fixed-restart");
         mesh.channel_name ("fixed-restart-channel").server ();
-        mesh.set_object_role (object_role_t::none)
-          .set_routing_id (descriptor.rid)
-          .listen (descriptor.endpoint);
+        mesh.set_object_role (object_role_t::none).set_routing_id (rid).listen (endpoint);
         app.advanced ().services ().add_factory<location_repository_t> (
           [repository] (service_provider_t &) { return repository; },
           service_lifetime_t::singleton);
         auto probe = std::make_unique<fixed_rid_startup_probe_t> ();
         auto *view = probe.get ();
-        location_reclaim_test_access_t clock;
         clock.bind (*repository, [view] { view->clock_observed (); });
         app.add_hosted_service (std::move (probe));
         int exit_code = -1;
@@ -648,7 +678,7 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidStartupStaysPreparingWithoutClaim
         EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::preparing);
         EXPECT_EQ (store->mesh_claims.load (), claims);
         EXPECT_EQ (stored_owner (), owner.owner_id);
-        clock.advance (20ms);
+        clock.advance (location_reclaim_test_access_t::default_wait - 1ms);
         // Two observations fence a renewal already in flight before the clock advance.
         const auto observed = view->read_count ();
         ASSERT_TRUE (view->wait_reads (observed + 2));
@@ -669,7 +699,7 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidStartupStaysPreparingWithoutClaim
     }
 }
 
-TEST (CppFrameworkOpaqueLocationStore, FixedRidNormalRestartWaitsWithMissingDescriptor)
+TEST (CppFrameworkOpaqueLocationStore, FixedRidNormalRestartServesWithoutReleaseWait)
 {
     for (const bool use_provider : {false, true}) {
         SCOPED_TRACE (use_provider ? "provider" : "in-memory");
@@ -680,15 +710,13 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidNormalRestartWaitsWithMissingDesc
                 std::make_shared<provider_location_repository_t> (*store))
             : std::static_pointer_cast<location_repository_t> (
                 std::make_shared<reclaim_count_memory_repository_t> (store->mesh_claims));
-        location_reclaim_test_access_t clock;
-        for (const bool restarting : {false, true}) {
+        for (unsigned run = 0; run < 2; ++run) {
+            SCOPED_TRACE (run);
             auto app = app_t::create ();
             auto &options = app.add_zlink_framework ();
             options.add_location_store (store);
             options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
-            auto &locations = options.configure_locations ();
-            locations.owner_lease_renew_interval = 10ms;
-            locations.owner_lease_fencing_margin = restarting ? 7ms : 1ms;
+            configure_waiting_leases (options.configure_locations ());
             auto mesh = options.add_route_mesh ("normal-restart");
             mesh.channel_name ("normal-restart-channel").server ();
             mesh.set_object_role (object_role_t::none)
@@ -699,8 +727,6 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidNormalRestartWaitsWithMissingDesc
               service_lifetime_t::singleton);
             auto probe = std::make_unique<fixed_rid_startup_probe_t> ();
             auto *view = probe.get ();
-            if (restarting)
-                clock.bind (*repository, [view] { view->clock_observed (); });
             app.add_hosted_service (std::move (probe));
             const auto claims = store->mesh_claims.load ();
             int exit_code = -1;
@@ -715,38 +741,21 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidNormalRestartWaitsWithMissingDesc
                 ~stop_on_exit_t () { app.request_stop (); }
             } stop{app};
             ASSERT_TRUE (view->wait_started ());
-            if (restarting) {
-                // Serving on the old implementation exposes the bypass without waiting
-                // for a clock callback that the buggy Missing path never makes.
-                const auto observed_or_ready = [&] { return view->wait_observed_or_ready (); };
-                ASSERT_TRUE (observed_or_ready ());
-                EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::preparing);
-                EXPECT_EQ (store->mesh_claims.load (), claims);
-                EXPECT_TRUE (
-                  repository->list_mesh_nodes ("normal-restart").result ().value ().items.empty ());
-                EXPECT_TRUE (view->owner_lease_healthy ());
-                clock.advance (20ms);
-                if (!app.is_ready ()) {
-                    const auto reads = view->read_count ();
-                    ASSERT_TRUE (view->wait_reads (reads + 2));
-                }
-                EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::preparing);
-                EXPECT_EQ (store->mesh_claims.load (), claims);
-                EXPECT_TRUE (
-                  repository->list_mesh_nodes ("normal-restart").result ().value ().items.empty ());
-                EXPECT_TRUE (view->owner_lease_healthy ());
-                clock.advance (1ms);
-            }
+            // A normal stop removed the descriptor and the lease, so nothing is left to wait for.
             ASSERT_TRUE (view->wait_ready ());
             EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::serving);
             EXPECT_EQ (
-              repository->list_mesh_nodes ("normal-restart").result ().value ().items.size (), 1u);
+              repository->list_mesh_nodes_core ("normal-restart").result ().value ().items.size (),
+              1u);
             EXPECT_EQ (store->mesh_claims.load (), claims + 1);
+            EXPECT_EQ (location_reclaim_test_access_t::observations (*repository), 0u);
             app.request_stop ();
             running.join ();
             EXPECT_EQ (exit_code, 0);
-            EXPECT_TRUE (
-              repository->list_mesh_nodes ("normal-restart").result ().value ().items.empty ());
+            EXPECT_TRUE (repository->list_mesh_nodes_core ("normal-restart")
+                           .result ()
+                           .value ()
+                           .items.empty ());
         }
     }
 }
@@ -834,7 +843,7 @@ TEST (CppFrameworkOpaqueLocationStore, AutomaticRidHostServesWithoutReclaimWait)
         EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::serving);
         EXPECT_EQ (store->mesh_claims.load (), 1u);
         EXPECT_EQ (location_reclaim_test_access_t::observations (*repository), 0u);
-        const auto descriptors = repository->list_mesh_nodes (mesh_name).result ().value ();
+        const auto descriptors = repository->list_mesh_nodes_core (mesh_name).result ().value ();
         ASSERT_EQ (descriptors.items.size (), 1u);
         const auto rid = descriptors.items.front ().rid.to_string ();
         const auto prefix = std::string (use_explicit_prefix ? automatic_prefix : mesh_name) + "-";
@@ -860,6 +869,9 @@ TEST (CppFrameworkOpaqueLocationStore, PreparingHostStopsBeforeFixedRidClaim)
                 std::make_shared<provider_location_repository_t> (*store))
             : std::static_pointer_cast<location_repository_t> (
                 std::make_shared<reclaim_count_memory_repository_t> (store->mesh_claims));
+        const auto owner = leave_ended_descriptor (
+          *repository, "preparing-stop", "preparing-stop-node", "inproc://preparing-stop");
+        const auto claims = store->mesh_claims.load ();
         auto app = app_t::create ();
         auto &options = app.add_zlink_framework ();
         options.add_location_store (store);
@@ -887,9 +899,11 @@ TEST (CppFrameworkOpaqueLocationStore, PreparingHostStopsBeforeFixedRidClaim)
         ASSERT_TRUE (view->wait_started ());
         ASSERT_TRUE (view->wait_reads (1));
         EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::preparing);
-        EXPECT_EQ (store->mesh_claims.load (), 0u);
-        EXPECT_TRUE (
-          repository->list_mesh_nodes ("preparing-stop").result ().value ().items.empty ());
+        EXPECT_EQ (store->mesh_claims.load (), claims);
+        const auto descriptors =
+          repository->list_mesh_nodes_core ("preparing-stop").result ().value ();
+        ASSERT_EQ (descriptors.items.size (), 1u);
+        EXPECT_EQ (descriptors.items.front ().owner_id, owner.owner_id);
         app.request_stop ();
         running.join ();
         EXPECT_EQ (exit_code, 0);

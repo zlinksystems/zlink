@@ -511,13 +511,10 @@ void zlink::session_base_t::finish_termination (bool force_, bool pipe_drained_)
     if (_engine) {
         if (_pending || is_terminating ())
             return;
-        if (!is_active_transport_pair () || !options.transport_pair_state->can_reconnect ()) {
-            terminate ();
-            return;
-        }
-        // The connect intent outlives this connection, so this session has to
-        // dial again. The output left in the engine gets the linger period, as
-        // it does when a session terminates.
+        // The output left in the engine gets the linger period that the socket
+        // has now, as it does when the socket closes. An accepted and a
+        // connecting session follow the same rule. The session goes on once
+        // the engine has ended.
         const int linger = _socket->linger ();
         if (linger == 0)
             finish_termination (true);
@@ -824,6 +821,9 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
     }
     //  Engine is dead. Let's forget about it.
     _engine = NULL;
+    // The pipe had ended and only its output was left, so there is nothing to
+    // connect again for.
+    const bool pipe_ended = !_pipe && _socket_pipe;
     if (!_pipe)
         release_socket_pipe ();
     if (_pending && !_pipe) {
@@ -884,7 +884,7 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
         case i_engine::peer_eof:
             [[fallthrough]];
         case i_engine::connection_error:
-            if (_active) {
+            if (_active && !pipe_ended) {
                 reconnect ();
                 break;
             }

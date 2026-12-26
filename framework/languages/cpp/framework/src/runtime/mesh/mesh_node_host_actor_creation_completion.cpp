@@ -137,6 +137,16 @@ creation_interruption (std::chrono::system_clock::time_point deadline, std::exce
     return std::nullopt;
 }
 
+std::optional<framework_error_kind_t>
+creation_interruption (const object_creation_t &attempt,
+                       std::chrono::system_clock::time_point deadline,
+                       std::exception_ptr failure)
+{
+    if (attempt.discarded ())
+        return framework_error_kind_t::unavailable;
+    return creation_interruption (deadline, std::move (failure));
+}
+
 /* The Location Store reservation record keeps the Application's creation
  * intent (requestContentReference/requestSha256/requestEncodedSize) and the
  * Framework's Actor authority payload in two separate slots.  Both the
@@ -147,6 +157,7 @@ creation_interruption (std::chrono::system_clock::time_point deadline, std::exce
 task_t<object_complete_creation_result_t>
 complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
                          std::shared_ptr<location_repository_t> store,
+                         object_creation_t attempt,
                          object_complete_creation_request_t request,
                          std::string stable_type)
 {
@@ -158,6 +169,9 @@ complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
           {stateful::object_kind_t::actor, key.global_id, fence.object_generation,
            fence.authority_owner_generation, fence.target.mesh_name,
            std::string (fence.target.node_rid.value ())});
+    if (attempt.discarded ())
+        throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
+                                                       "Actor creation was discarded");
     auto result = co_await store->complete_creation (std::move (request));
     bool ready = false;
     if (const auto *completed = std::get_if<object_creation_completed_result_t> (&result))
@@ -380,21 +394,22 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
   object_creation_key_t reserve_key,
   object_reservation_fence_t fence,
   creation_operation_identity_t operation,
-  std::chrono::system_clock::time_point operation_deadline)
+  std::chrono::system_clock::time_point operation_deadline,
+  object_creation_t attempt)
 {
     const auto deadline =
       std::chrono::steady_clock::now () + (operation_deadline - std::chrono::system_clock::now ());
-    const auto joined = co_await observe_until (std::move (joining), deadline);
+    const auto joined = co_await observe_until (std::move (joining), deadline, attempt.stop ());
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
-          operation_deadline, joined.exception ())) {
-        (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+          attempt, operation_deadline, joined.exception ())) {
+        co_await attempt.release (_location_store, reserve_key, fence);
         co_return result_t<actor_create_result_t>::failure (*interrupted,
                                                             "Actor creation was interrupted");
     }
     if (!joined) {
         if (joined.error ()
             && detail::error_origin (*joined.error ()) == detail::error_origin_t::framework) {
-            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+            co_await attempt.release (_location_store, reserve_key, fence);
             co_return detail::propagate_failure<actor_create_result_t> (
               joined, "Actor creation could not reach Entry Spot completion");
         }
@@ -404,9 +419,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         const auto published = co_await await_result (_location_store->complete_creation (
           {reserve_key, fence, object_creation_failed_t{failed_publication}}));
         if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
-              operation_deadline, published.exception ());
+              attempt, operation_deadline, published.exception ());
             !published && interrupted) {
-            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+            co_await attempt.release (_location_store, reserve_key, fence);
             co_return detail::propagate_failure<actor_create_result_t> (
               published, "Actor failure publication was interrupted");
         }
@@ -440,15 +455,22 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         if (target.rid == local->native_node ().status ().routing_id ())
             owner = local->native_node ().shared_from_this ();
     const auto completed = co_await await_result (
-      complete_actor_creation (std::move (owner), _location_store,
+      complete_actor_creation (std::move (owner), _location_store, attempt,
                                {reserve_key, fence, std::move (completion)}, stable_type));
     if (!completed) {
-        if (mesh_node_host_service_detail::creation_interruption (operation_deadline,
-                                                                  completed.exception ()))
-            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
+        const auto interrupted = mesh_node_host_service_detail::creation_interruption (
+          attempt, operation_deadline, completed.exception ());
+        if (interrupted)
+            co_await attempt.release (_location_store, reserve_key, fence);
+        if (interrupted == framework_error_kind_t::unavailable)
+            co_return result_t<actor_create_result_t>::failure (*interrupted,
+                                                                "Actor creation was discarded");
         co_return detail::propagate_failure<actor_create_result_t> (
           completed, "Actor creation completion failed");
     }
+    // The Store already holds the result, so the operation keeps it. The object never opens.
+    if (attempt.discarded ())
+        co_await attempt.clean_up (reserve_key, fence);
     if (const auto *done = std::get_if<object_creation_completed_result_t> (&completed.value ())) {
         if (accepted
             && (!done->ready

@@ -1,5 +1,5 @@
 import { BOUNDS, COMMANDS } from '../protocol/generated/service_wire_validator.generated';
-import { awaitWithAbort } from '../abort';
+import { awaitWithAbort, isAbortError } from '../abort';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -696,7 +696,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       routingIdsEqual(value.rid, input.target.targetNodeRid)
     );
     if (target === undefined) {
-      throw new Error(
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
         `Actor '${input.state.actorId}' Join target '${String(input.target.targetNodeRid)}' is not live.`
       );
     }
@@ -704,7 +705,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       input.target.targetNodeGeneration !== undefined &&
       target.lifecycleGeneration !== input.target.targetNodeGeneration
     ) {
-      throw new Error(
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
         `Actor '${input.state.actorId}' Join target generation changed after admission.`
       );
     }
@@ -815,8 +817,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     this.targetStages.clear();
     this.terminalTargets.clear();
+    const stoppedAssemblyError = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ShuttingDown,
+      'Relocation runtime stopped.'
+    );
     for (const pending of this.targetAssemblies.values()) {
-      pending.assembly.fail('Relocation runtime stopped.');
+      pending.assembly.fail(stoppedAssemblyError);
     }
     this.targetAssemblies.clear();
     this.targetReadyFailures.clear();
@@ -860,14 +866,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
   /** Host shutdown waits for the existing attempt terminal before releasing its lease. */
   async drainTargetAttempts(): Promise<void> {
-    this.targetPreparationStop.abort(
-      new ZLinkFrameworkException(
-        ZLinkFrameworkErrorKind.ShuttingDown,
-        'Relocation target is shutting down.'
-      )
+    const shuttingDownError = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ShuttingDown,
+      'Relocation target is shutting down.'
     );
+    this.targetPreparationStop.abort(shuttingDownError);
     for (const pending of this.targetAssemblies.values()) {
-      pending.assembly.fail('Relocation target is shutting down.');
+      pending.assembly.fail(shuttingDownError);
     }
     await Promise.allSettled(
       [...this.targetPrepareOperations.values()].map((value) => value.promise)
@@ -8460,7 +8465,7 @@ function wireIdText(value: { readonly high: bigint; readonly low: bigint }): str
 export class ServiceRelocationDataLostError extends Error {}
 
 /** The local source lifecycle ended a pending relocation operation. */
-class ServiceRelocationRuntimeStoppedError extends Error {
+export class ServiceRelocationRuntimeStoppedError extends Error {
   constructor() {
     super('Relocation runtime stopped.');
     this.name = 'AbortError';
@@ -8471,6 +8476,9 @@ class ServiceRelocationRuntimeStoppedError extends Error {
 export function relocationFailedFailureCode(error: unknown): number {
   if (error instanceof ServiceRelocationDataLostError) {
     return frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.DataLost);
+  }
+  if (error instanceof ServiceRelocationRuntimeStoppedError || isAbortError(error)) {
+    return frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.ShuttingDown);
   }
   if (!(error instanceof ZLinkFrameworkException)) {
     return frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.InternalFailure);

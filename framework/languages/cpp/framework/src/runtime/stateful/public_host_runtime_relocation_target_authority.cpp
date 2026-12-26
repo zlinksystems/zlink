@@ -282,7 +282,10 @@ task_t<bool> public_host_runtime_t::finish_relocation_target (
             co_return false;
     }
     catch (const framework_exception_t &error) {
-        if (!detail::is_transient_error (error.kind ()))
+        // Closed Location admission is ShuttingDown and may reopen (Location runtime §5), so it
+        // leaves this step to the next poll like an unavailable Store.
+        if (!detail::is_transient_error (error.kind ())
+            && error.kind () != framework_error_kind_t::shutting_down)
             throw;
         co_return false;
     }

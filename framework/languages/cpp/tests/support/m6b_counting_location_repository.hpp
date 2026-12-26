@@ -19,7 +19,7 @@ class counting_location_repository_t final
   public:
     counting_location_repository_t ()
     {
-        configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        configure_release_wait (std::chrono::milliseconds::zero ());
     }
 
     zlink::framework::task_t<zlink::framework::object_reserve_result_t>
@@ -37,6 +37,23 @@ class counting_location_repository_t final
         authority_reads.fetch_add (1, std::memory_order_relaxed);
         return in_memory_location_repository_t::read_authority_core (std::move (key), cancellation);
     }
+
+    zlink::framework::task_t<std::optional<zlink::framework::creation_terminal_record_t>>
+    read_creation_terminal (zlink::framework::creation_operation_identity_t operation,
+                            std::stop_token cancellation = {}) override
+    {
+        if (fail_next_creation_terminal_read.exchange (false, std::memory_order_acq_rel))
+            return zlink::framework::task_t<
+              std::optional<zlink::framework::creation_terminal_record_t>> (
+              zlink::framework::
+                result_t<std::optional<zlink::framework::creation_terminal_record_t>>::failure (
+                  zlink::framework::framework_error_kind_t::unavailable,
+                  "injected creation terminal read failure"));
+        return in_memory_location_repository_t::read_creation_terminal (std::move (operation),
+                                                                        cancellation);
+    }
+
+    std::atomic_bool fail_next_creation_terminal_read{false};
 
     zlink::framework::task_t<
       zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t>>

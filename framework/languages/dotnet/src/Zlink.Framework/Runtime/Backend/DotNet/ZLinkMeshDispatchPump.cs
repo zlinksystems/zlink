@@ -73,25 +73,43 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         RoutingId sourceNodeRid,
         ulong sourceNodeGeneration
     ) =>
-        _requestSources.TryGetValue((sourceNodeRid, sourceNodeGeneration), out var source)
+        Volatile.Read(ref _requestSourceAcceptance) is { UsesRememberedPeerOwners: true } acceptance
+            ? acceptance.TryGetRemembered(sourceNodeRid, sourceNodeGeneration)
+        : _requestSources.TryGetValue((sourceNodeRid, sourceNodeGeneration), out var source)
             ? source
-            : null;
+        : null;
+
+    internal bool HasRequestSourceAcceptance =>
+        Volatile.Read(ref _requestSourceAcceptance) is not null;
 
     internal void SetRequestSourceAcceptance(IZLinkBackendRequestSourceAcceptance acceptance) =>
         Volatile.Write(ref _requestSourceAcceptance, acceptance);
 
-    // Location runtime §9.3: the first accepting owner reads the source owner values once.
-    // The polled descriptors answer first; a sender they do not contain is read from the
-    // Store once and kept with them, so later requests do not read the Store again.
+    // Location runtime §4.1 and §9.3: the first accepting owner uses the remembered verified
+    // source owner values without reading the Store, or validates the peer once when absent.
     internal async ValueTask<ZLinkServiceWireCodec.RequestSourceFence?> AcceptRequestSourceAsync(
         RoutingId sourceNodeRid,
         ulong sourceNodeGeneration,
         CancellationToken cancellationToken
     )
     {
-        var polled = ResolveRequestSourceFence(sourceNodeRid, sourceNodeGeneration);
         if (Volatile.Read(ref _requestSourceAcceptance) is not { } acceptance)
-            return polled;
+            return _requestSources.TryGetValue(
+                (sourceNodeRid, sourceNodeGeneration),
+                out var source
+            )
+                ? source
+                : null;
+        if (acceptance.UsesRememberedPeerOwners)
+            return await acceptance
+                .AcceptAsync(null, sourceNodeRid, sourceNodeGeneration, cancellationToken)
+                .ConfigureAwait(false);
+        var polled = _requestSources.TryGetValue(
+            (sourceNodeRid, sourceNodeGeneration),
+            out var cached
+        )
+            ? cached
+            : (ZLinkServiceWireCodec.RequestSourceFence?)null;
         var accepted = await acceptance
             .AcceptAsync(polled, sourceNodeRid, sourceNodeGeneration, cancellationToken)
             .ConfigureAwait(false);

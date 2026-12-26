@@ -59,6 +59,12 @@ class observing_actor_creation_store_t final : public zlink::framework::location
             on_read (key);
         if (key.value.starts_with (std::string ("creation-terminal") + '\0')) {
             terminal_reads.fetch_add (1, std::memory_order_acq_rel);
+            if (fail_terminal_reads.load (std::memory_order_acquire)) {
+                return zlink::framework::task_t<zlink::framework::store_read_result_t> (
+                  zlink::framework::result_t<zlink::framework::store_read_result_t>::failure (
+                    zlink::framework::framework_error_kind_t::unavailable,
+                    "injected creation terminal read failure"));
+            }
             if (hide_terminal_reads.load (std::memory_order_acquire)) {
                 return zlink::framework::task_t<zlink::framework::store_read_result_t> (
                   zlink::framework::result_t<zlink::framework::store_read_result_t>::success (
@@ -128,6 +134,7 @@ class observing_actor_creation_store_t final : public zlink::framework::location
     std::atomic_int descriptor_conflicts{0};
     std::atomic_size_t terminal_reads{0};
     std::optional<std::vector<std::byte>> terminal_override;
+    std::atomic_bool fail_terminal_reads{false};
     std::atomic_bool hide_terminal_reads{false};
     std::atomic_bool force_terminal_write_conflict{false};
     std::mutex terminal_mutex;

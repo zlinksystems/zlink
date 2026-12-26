@@ -110,6 +110,9 @@ struct raw_client_server_server_options_t
     const dispatch_options_t *dispatch_options = nullptr;
     // Wakes the thread that polls transport_poller; by default the timer of the port does.
     std::function<void ()> wake_receiver;
+    // Exact local inbound cap for the Server ROUTER socket; unset or 0 leaves Core unlimited.
+    // Kept separate from the 32-bit wire descriptor field so values above UINT32_MAX do not wrap.
+    std::optional<std::int64_t> max_message_bytes;
 };
 
 class raw_client_server_server_t

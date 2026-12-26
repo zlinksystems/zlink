@@ -2,6 +2,7 @@
 #include <zlink/json.hpp>
 
 #include <zlink/framework.hpp>
+#include "../support/owner_lease_options.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/fanout/fanout_location_runtime.hpp"
@@ -182,7 +183,7 @@ class held_lease_repository_t final : public runtime::in_memory_location_reposit
         co_return result;
     }
     task_t<location_page_t<mesh_node_descriptor_t>>
-    list_mesh_nodes_core (std::string mesh_name, location_page_request_t page) override
+    list_mesh_nodes_core (std::string mesh_name, location_page_request_t page = {}) override
     {
         if (hold_discovery.exchange (false)) {
             discovery_requested.set_value ();
@@ -282,7 +283,8 @@ void configure (app_t &app, const std::shared_ptr<held_lease_repository_t> &stor
 {
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     // Use the repository port so claim rejection and pending responses are controlled
     // directly; the production Location runtime and descriptor publishers run unchanged.
     app.advanced ().services ().add_factory<location_repository_t> (
@@ -356,7 +358,7 @@ TEST (ZLinkFrameworkStartupLease, PreparingUntilServingDescriptorIsStored)
     auto *runtime = runtime_future.get ();
     EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
     EXPECT_FALSE (app.is_ready ());
-    EXPECT_TRUE (store->list_mesh_nodes ("startup-lease").result ().value ().items.empty ());
+    EXPECT_TRUE (store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
     const auto blocked =
       app.relocate ({.mode = relocation_mode_t::planned_maintenance}).result ().value ();
     EXPECT_EQ (relocation_outcome_t::blocked, blocked.outcome);
@@ -393,7 +395,7 @@ TEST (ZLinkFrameworkStartupLease, PreparingUntilServingDescriptorIsStored)
     const auto published_claims = store->fanout_claims.load ();
     EXPECT_TRUE (fanout_runtime->republish_after_store_recovery ().result ().value ());
     EXPECT_EQ (published_claims, store->fanout_claims.load ());
-    const auto descriptors = store->list_mesh_nodes ("startup-lease").result ().value ();
+    const auto descriptors = store->list_mesh_nodes_core ("startup-lease").result ().value ();
     EXPECT_EQ (1u, descriptors.items.size ());
     if (!descriptors.items.empty ()) {
         EXPECT_EQ (framework_runtime_state_t::serving, descriptors.items.front ().state);
@@ -443,7 +445,7 @@ TEST (ZLinkFrameworkStartupLease, ProviderErrorStartsPreparingAndStopsWithoutLea
     EXPECT_EQ (-1, host.exit_code.load ());
     EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
     EXPECT_FALSE (app.is_ready ());
-    EXPECT_TRUE (store->list_mesh_nodes ("startup-lease").result ().value ().items.empty ());
+    EXPECT_TRUE (store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
 }
 
 TEST (ZLinkFrameworkStartupLease, DefinitiveClaimRejectionFailsStartup)
@@ -458,7 +460,8 @@ TEST (ZLinkFrameworkStartupLease, DefinitiveClaimRejectionFailsStartup)
         EXPECT_NE (0, app.run (1, argv));
         EXPECT_EQ (framework_runtime_state_t::error, app.runtime_state ());
         EXPECT_FALSE (app.is_ready ());
-        EXPECT_TRUE (store->list_mesh_nodes ("startup-lease").result ().value ().items.empty ());
+        EXPECT_TRUE (
+          store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
     }
 }
 } // namespace
@@ -555,14 +558,14 @@ TEST (ZLinkFrameworkStartupLease, PlacementWeightChangeInsideReleaseWaitIsPublis
     started.wait ();
     ASSERT_EQ (-1, host.exit_code.load ());
     EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
-    EXPECT_TRUE (store->list_mesh_nodes ("startup-lease").result ().value ().items.empty ());
+    EXPECT_TRUE (store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
     auto services = app.advanced ().services ().build_provider ();
     auto &options = services.get_required<route_mesh_runtime_options_t> ();
 
     EXPECT_NO_THROW (options.mesh ("startup-lease").placement_weight (77));
 
     EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
-    EXPECT_TRUE (store->list_mesh_nodes ("startup-lease").result ().value ().items.empty ());
+    EXPECT_TRUE (store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
     std::promise<void> serving;
     auto ready = serving.get_future ();
     std::once_flag observed;
@@ -573,7 +576,7 @@ TEST (ZLinkFrameworkStartupLease, PlacementWeightChangeInsideReleaseWaitIsPublis
     store->waiting_mesh_writes.store (0);
     ready.wait ();
     EXPECT_TRUE (app.is_ready ());
-    const auto published = store->list_mesh_nodes ("startup-lease").result ().value ();
+    const auto published = store->list_mesh_nodes_core ("startup-lease").result ().value ();
     ASSERT_EQ (1u, published.items.size ());
     EXPECT_EQ (77, published.items.front ().placement_weight);
 
@@ -581,7 +584,7 @@ TEST (ZLinkFrameworkStartupLease, PlacementWeightChangeInsideReleaseWaitIsPublis
     EXPECT_NO_THROW (options.mesh ("startup-lease").placement_weight (55));
     int stored_weight = 0;
     for (int attempt = 0; attempt < 500 && stored_weight != 55; ++attempt) {
-        const auto rows = store->list_mesh_nodes ("startup-lease").result ().value ();
+        const auto rows = store->list_mesh_nodes_core ("startup-lease").result ().value ();
         stored_weight = rows.items.empty () ? 0 : rows.items.front ().placement_weight;
         if (stored_weight != 55)
             std::this_thread::sleep_for (std::chrono::milliseconds (10));
@@ -617,7 +620,7 @@ TEST (ZLinkFrameworkStartupLease, PlacementWeightChangeDuringInFlightPublication
 
     int stored_weight = 0;
     for (int attempt = 0; attempt < 500 && stored_weight != 66; ++attempt) {
-        const auto rows = store->list_mesh_nodes ("startup-lease").result ().value ();
+        const auto rows = store->list_mesh_nodes_core ("startup-lease").result ().value ();
         stored_weight = rows.items.empty () ? 0 : rows.items.front ().placement_weight;
         if (stored_weight != 66)
             std::this_thread::sleep_for (std::chrono::milliseconds (10));
@@ -646,6 +649,7 @@ TEST_P (ChannelWeightPublication, PublishesBeforeNextDiscoveryOrRenewal)
     framework.configure_locations ().polling_interval = 10s;
     framework.configure_locations ().owner_lease_renew_interval = 10s;
     framework.configure_locations ().owner_lease_renew_timeout = 5s;
+    framework.configure_locations ().owner_isolation_timeout = 70s;
     framework.add_route_mesh ("startup-lease")
       .listen ("tcp://127.0.0.1:0")
       .set_automatic_routing_id_prefix ("weight-test")
@@ -681,7 +685,7 @@ TEST_P (ChannelWeightPublication, PublishesBeforeNextDiscoveryOrRenewal)
     if (change_during_publication)
         store->release_renew_write.complete (result_t<void>::success ());
     ASSERT_EQ (std::future_status::ready, new_weight.wait_for (2s));
-    const auto rows = store->list_mesh_nodes ("startup-lease").result ().value ();
+    const auto rows = store->list_mesh_nodes_core ("startup-lease").result ().value ();
     ASSERT_EQ (1u, rows.items.size ());
     EXPECT_EQ (77, rows.items.front ().channel_weights.at ("profile"));
 }
@@ -776,6 +780,16 @@ TEST (ZLinkFrameworkStartupLease, UnansweredPublicationStartsPreparingAndRecover
         store->hold_renewals = true;
         auto app = app_t::create ();
         configure (app, store);
+        auto &locations = app.add_zlink_framework ().configure_locations ();
+        // Drive renewal explicitly below so background renewal does not race into advance_to.
+        locations.owner_lease_renew_interval = std::chrono::hours (1);
+        locations.owner_lease_ttl =
+          locations.owner_lease_renew_interval * 2 + locations.owner_lease_renew_timeout;
+        locations.owner_isolation_timeout = locations.owner_lease_ttl
+                                            + locations.owner_lease_renew_interval
+                                            + std::chrono::seconds (30);
+        locations.owner_lease_fencing_margin = std::chrono::milliseconds (
+          (locations.owner_isolation_timeout->count () + 2'000'000 + 1998) / 1999);
         std::future<void> requested;
         task_completion_source_t<void> *release = nullptr;
         std::atomic_int *attempts = nullptr;
@@ -820,7 +834,13 @@ TEST (ZLinkFrameworkStartupLease, UnansweredPublicationStartsPreparingAndRecover
         auto *runtime = location.get ();
         EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
         EXPECT_FALSE (app.is_ready ());
-        EXPECT_TRUE (runtime->owner_lease_usable ());
+        EXPECT_TRUE (runtime->descriptor_publication_owner ().has_value ());
+        EXPECT_TRUE (runtime->owner_lease_renewed_at ().has_value ());
+        // All three kinds time out initial publication through descriptor_write_confirmed(),
+        // which marks owner_lease_healthy() false while leaving the claimed owner lease valid.
+        EXPECT_FALSE (runtime->owner_lease_healthy ());
+        EXPECT_EQ (runtime->last_error (), "Location descriptor publication timed out");
+        EXPECT_FALSE (runtime->owner_lease_usable ());
         EXPECT_EQ (1, attempts->load ());
         std::promise<void> serving;
         auto ready = serving.get_future ();
@@ -835,6 +855,7 @@ TEST (ZLinkFrameworkStartupLease, UnansweredPublicationStartsPreparingAndRecover
         runtime->renew_owner_lease_once ();
         ready.wait ();
         EXPECT_TRUE (app.is_ready ());
+        EXPECT_TRUE (runtime->owner_lease_usable ());
         EXPECT_GE (attempts->load (), 2);
     }
 }

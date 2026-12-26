@@ -187,7 +187,7 @@ static void verify_activation_failure_terminal (bool local,
                    std::make_shared<rt::provider_location_repository_t> (*opaque))
                : std::static_pointer_cast<fw::location_repository_t> (
                    std::make_shared<rt::in_memory_location_repository_t> ());
-    store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store->configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = std::get<fw::owner_lease_claimed_t> (
                          store->claim_owner_lease ("terminal-owner", 60s).result ().value ())
                          .token;

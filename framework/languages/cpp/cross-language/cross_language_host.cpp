@@ -1380,13 +1380,15 @@ class outage_control_t
                     g_outage_store->unavailable.store (true);
                     wait ([&] { return g_outage_store->failure_observed.load (); });
                     wait ([&] {
-                        return _location.observation_status_task ()
-                          .result ()
-                          .value ()
-                          .store_outage_cutoff.has_value ();
+                        return !_location.observation_status_task ()
+                                  .result ()
+                                  .value ()
+                                  .owner_lease_healthy;
                     });
+                    // The runtime has no cutoff any more; this only limits the scenario.
                     g_outage_store->set_cutoff (
-                      *_location.observation_status_task ().result ().value ().store_outage_cutoff);
+                      std::chrono::steady_clock::now () + g_outage_store->profile.duration ("ttlMs")
+                      + 2 * g_outage_store->profile.duration ("fencingMarginMs"));
                 } else if (command == "expired") {
                     wait ([&] {
                         const auto lease =
@@ -1444,7 +1446,7 @@ class outage_control_t
                            "Preserve confirmations missing");
                     wait ([&] {
                         const auto status = _location.observation_status_task ().result ().value ();
-                        return status.owner_lease_healthy && !status.store_outage_observed_at;
+                        return status.owner_lease_healthy && status.execution_open;
                     });
                     const auto reply = probe ("outage-resumed");
                     check (reply && reply.value ().node_rid == g_user_spot_node_rid,
@@ -2192,7 +2194,6 @@ void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool ta
         locations.owner_lease_ttl = profile.duration ("ttlMs");
         locations.owner_lease_renew_timeout = profile.duration ("renewTimeoutMs");
         locations.store_failure_grace = profile.duration ("storeFailureGraceMs");
-        locations.store_outage_retention = true;
         fw::detail::validate_location_options (locations);
     } else {
         options.add_location_store (location);
