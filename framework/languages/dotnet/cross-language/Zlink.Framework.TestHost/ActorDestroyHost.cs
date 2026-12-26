@@ -25,8 +25,6 @@ internal static class ActorDestroyHost
         var nodeRid = RoutingId.From(Required(options.NodeRid, "node-rid"));
         _ = Required(options.PeerRid, "peer-rid");
         var bindEndpoint = Required(options.BindEndpoint, "bind-endpoint");
-        var redisEndpoint = Required(options.RedisEndpoint, "redis-endpoint");
-        var prefix = Required(options.RedisKeyPrefix, "redis-key-prefix");
         var actorId = Required(options.ActorId, "actor-id");
         var eventPath = Required(options.EventFilePath, "event-file");
         var runId = Required(options.ActorDestroyRunId, "actor-destroy-run-id");
@@ -36,11 +34,7 @@ internal static class ActorDestroyHost
         var owner = options.Mode == "actor-destroy-owner";
         var events = new ActorDestroyEvents(sink, runId, options.ActorDestroyScenario, owner);
         var store = new ActorDestroyStore(
-            new ZLinkRedisLocationStore(redis =>
-            {
-                redis.ConnectionString = redisEndpoint;
-                redis.KeyPrefix = $"{prefix}:location";
-            }),
+            options.CreateLocationStore(missingError: "Actor destroy requires --redis-endpoint."),
             events,
             actorId,
             meshName

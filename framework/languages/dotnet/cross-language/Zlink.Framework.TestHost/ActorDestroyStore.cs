@@ -3,7 +3,7 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
 
 internal sealed class ActorDestroyStore(
-    ZLinkRedisLocationStore inner,
+    IZLinkLocationStore inner,
     ActorDestroyEvents events,
     string actorId,
     string meshName
@@ -390,7 +390,8 @@ internal sealed class ActorDestroyStore(
 
     private static string Flag(bool value) => value ? "true" : "false";
 
-    public ValueTask DisposeAsync() => inner.DisposeAsync();
+    public ValueTask DisposeAsync() =>
+        inner is IAsyncDisposable disposable ? disposable.DisposeAsync() : ValueTask.CompletedTask;
 
     private sealed class Hold
     {
