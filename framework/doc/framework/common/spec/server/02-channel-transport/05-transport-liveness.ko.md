@@ -400,6 +400,24 @@ Runtime이 stateful workload를 옮기는 `Relocate`나 `Shutdown`이 새 applic
 종료할 때는 connection을 닫기 전에 liveness timer, transport monitor
 subscription과 pending callback을 끝낸다.
 
+<a id="mesh-close-linger"></a>
+**닫기 전에 보낸 message.** 정상 `Shutdown`이 RouteMesh의 `ROUTER` socket을 닫을 때는 Core가 그 전에 수락한 reply와 통지를
+상대가 받을 시간을 준다. Framework는 socket의 linger를 다음 값으로 두어 이 기다림을 Core에 맡긴다. 따로 기다리거나 다시
+보내지 않는다.
+
+| 때 | RouteMesh `ROUTER` socket의 linger |
+|---|---|
+| Socket을 만들 때부터 실행하는 동안 | 0 |
+| 정상 `Shutdown`이 socket을 닫기 직전 | 1초와 남은 [deadline](../00-foundation/02-glossary.ko.md#drain-deadline) 중 짧은 쪽 |
+| Deadline이 지났거나, 강제로 종료하거나, 시작에 실패함 | 0 |
+
+- 정상 `Shutdown`은 peer마다 연결을 따로 끊지 않는다. Peer의 논리 상태를 정리한 뒤 socket을 닫는다.
+- Socket마다 닫기 직전에 같은 host deadline까지 남은 시간을 다시 계산한다.
+- 이 시간은 전달을 보장하지 않는다. 상대가 그 안에 받지 않으면 남은 message는 버려질 수 있다.
+- 1초로 제한하는 까닭은 응답하지 않는 상대가 host의 종료를 오래 붙잡지 못하게 하기 위해서다.
+- ClientServer Server의 socket은 [ClientServer channel §6](03-client-server-channel.ko.md#6-drain)을,
+  STREAM socket은 [STREAM session §4.1](../04-session/01-stream-session.ko.md#close-linger)을 따른다.
+
 ## 8. Liveness 판정은 authority를 바꾸지 않는다
 
 공개 동작은
@@ -511,6 +529,10 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
 - Reply, timeout, cancellation, disconnect와 shutdown이 경쟁해도 request 결과를 한 번만
   완료한다. 재제출은 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)를 확인한다.
 - `Relocate`·`Shutdown` 뒤 liveness timer, subscription과 callback이 남지 않는다.
+- Deadline이 1초 이상 남은 정상 `Shutdown`에서, 연결을 유지하며 계속 읽는 RouteMesh 상대는 host가 socket을 닫기 직전에 보낸 reply와
+  Session disconnect 통지를 각각 한 번 받는다.
+- 응답하지 않는 상대에게 보낼 message가 남아 있어도 정상 `Shutdown`은 deadline 안에 `Stopped/None`으로 끝난다.
+- 강제로 종료할 때는 RouteMesh socket이 남은 message를 기다리지 않는다.
 - C++·.NET·JVM·Node.js가 같은 고정 시간과 관찰 결과를 제공한다.
 
 ---

@@ -448,6 +448,28 @@ can be kept up to the deadline. This connection isn't included in new target sel
 When terminating, the liveness timer, transport monitor subscription, and
 pending callback are finished before the connection is closed.
 
+<a id="mesh-close-linger"></a>
+**Messages sent before the close.** When a normal `Shutdown` closes a RouteMesh `ROUTER` socket, it gives
+the peers time to receive the replies and notifications that Core accepted before the close. The framework
+leaves this wait to Core by setting the linger of the socket to the following value. It doesn't wait or
+resend on its own.
+
+| When | Linger of the RouteMesh `ROUTER` socket |
+|---|---|
+| From socket creation, while the host runs | 0 |
+| Just before a normal `Shutdown` closes the socket | The shorter of 1 second and the remaining [deadline](../00-foundation/02-glossary.en.md#drain-deadline) |
+| The deadline has passed, the stop is forced, or startup failed | 0 |
+
+- A normal `Shutdown` doesn't disconnect the peers one by one. It cleans up the logical state of the peers
+  and then closes the socket.
+- It computes the time left until the same host deadline again for each socket, just before it closes that
+  socket.
+- This time doesn't guarantee delivery. If a peer doesn't receive within it, the remaining messages can be
+  discarded.
+- The limit is 1 second so that a peer that doesn't respond can't hold the stop of the host for long.
+- The socket of a ClientServer Server follows [ClientServer channel §6](03-client-server-channel.en.md#6-drain),
+  and the STREAM socket follows [STREAM session §4.1](../04-session/01-stream-session.en.md#close-linger).
+
 ## 8. A Liveness Determination Does Not Change Authority
 
 The public behavior is defined by
@@ -576,6 +598,12 @@ contract test.
   completes exactly once. Verify resubmission against
   [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).
 - No liveness timer, subscription, or callback remains after `Relocate`/`Shutdown`.
+- In a normal `Shutdown` with at least 1 second left until the deadline, a RouteMesh peer that keeps its
+  connection and keeps reading receives each reply and Session disconnect notification that the host sent
+  just before it closed the socket exactly once.
+- A normal `Shutdown` ends with `Stopped/None` within the deadline even when messages remain for a peer that
+  doesn't respond.
+- In a forced stop, the RouteMesh socket doesn't wait for the remaining messages.
 - C++/.NET/JVM/Node.js provide the same fixed times and observed results.
 
 ---
