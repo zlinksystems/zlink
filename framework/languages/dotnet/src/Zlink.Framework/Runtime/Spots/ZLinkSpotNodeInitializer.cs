@@ -26,6 +26,9 @@ internal sealed class ZLinkSpotNodeInitializer(
             var node = state.Context.CreateSpotNode(meshName);
             var nodeRoutingId = PrepareNodeRoutingId(spotNodeRegistration);
             node.SetRoutingId(nodeRoutingId);
+            node.SetDefaultRequestTimeout(
+                spotNodeRegistration.DefaultRequestTimeout ?? registration.DefaultRequestTimeout
+            );
             // Spec 27 §4: infrastructure relays on this node follow the live
             // diagnostics level when deciding whether to keep inbound flow
             // fields on re-encoded envelopes.
