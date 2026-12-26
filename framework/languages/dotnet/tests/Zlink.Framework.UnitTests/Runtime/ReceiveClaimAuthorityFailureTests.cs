@@ -75,6 +75,7 @@ public sealed class ReceiveClaimAuthorityFailureTests
         using var body = Message.From("body");
         await using var pump = new ZLinkMeshDispatchPump(node, new ZLinkMeshCompletionTable());
         pump.SetNodeRouteHandler((_, _) => ValueTask.CompletedTask, runner);
+        pump.RegisterSpot("owner");
         var record = InvalidRecord(MeshRecordKind.SpotSend, "sender", (ulong)long.MaxValue + 1);
         source.FillBatch = batch => batch.Add(record, [header, body], owner);
         pump.EnsureStarted();

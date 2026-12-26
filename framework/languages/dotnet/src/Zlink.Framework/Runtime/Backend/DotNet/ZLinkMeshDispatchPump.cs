@@ -6,6 +6,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet;
@@ -264,7 +265,11 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         foreach (var completion in pending)
             await failures.CaptureAsync(() => new ValueTask(completion)).ConfigureAwait(false);
         while (state.Routes.TryDequeue(out var route))
+        {
+            if (state.DispatchHandler is null && state.Target is { } target)
+                failures.Capture(() => RejectUnpublishedRoute(target, route));
             failures.Capture(route.Dispose);
+        }
         while (state.Subscriptions.TryDequeue(out var subscription))
             failures.Capture(subscription.Dispose);
         while (state.ActorJoins.TryDequeue(out var join))
@@ -273,6 +278,33 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             failures.Capture(() => lifecycle.ApplicationJobAdmission?.Dispose());
         failures.ThrowIfAny();
     }
+
+    private static void RejectUnpublishedRoute(
+        ZLinkManagedSpot target,
+        ZLinkBackendRouteReceived route
+    )
+    {
+        if (!route.CanReply)
+        {
+            if (route.SourceNodeRid is { } source)
+                target.ReportDiscardedSend(source);
+            return;
+        }
+        var failure = UnavailableSpot();
+        if (route.TryReplyTerminal(failure.Result, (uint)failure.FailureCode, out var result))
+            ZLinkSpotReplySubmitter.EnsureSubmitted(result);
+    }
+
+    private static (
+        RequestResult Result,
+        Protocol.ServiceWireV1.FrameworkErrorCode FailureCode
+    ) UnavailableSpot() =>
+        ZLinkRequestFailureMapper.TargetFailureReply(
+            new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                "The target Spot is no longer available."
+            )
+        );
 
     public void SetDispatchHandler(
         string spotId,
@@ -659,15 +691,10 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                         ownerSpotId,
                         readyRecord.Actor,
                         ref nodeRoutes,
-                        pending,
-                        ref routeDispatch
+                        pending
                     );
-                    if (deferred is not null)
-                    {
-                        var enqueued = await deferred.ConfigureAwait(false);
-                        if (enqueued is not null)
-                            routeDispatch = enqueued;
-                    }
+                    if (await deferred.ConfigureAwait(false) is { } enqueued)
+                        routeDispatch = enqueued;
 
                     // A malformed or unsupported record may not transfer its
                     // owner. Return both the payload owner and its permit in
@@ -726,8 +753,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 or MeshRecordKind.ActorSend
                 or MeshRecordKind.ActorRequest;
 
-    // Only staged handoff and registration misses can suspend dispatch.
-    private Task<SpotDispatchState?>? DispatchRecord(
+    private ValueTask<SpotDispatchState?> DispatchRecord(
         MeshReceiveBatch batch,
         int index,
         in MeshReceiveRecord record,
@@ -735,21 +761,20 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         string ownerSpotId,
         ActorRef ownerActor,
         ref List<ZLinkBackendRouteReceived>? nodeRoutes,
-        List<Task> pending,
-        ref SpotDispatchState? routeDispatch
+        List<Task> pending
     )
     {
         switch (record.Kind)
         {
             case MeshRecordKind.Completion:
                 ResolveCompletion(batch, index, record);
-                return null;
+                return default;
             case MeshRecordKind.NodeSend:
             case MeshRecordKind.NodeRequest:
             case MeshRecordKind.ChannelSend:
             case MeshRecordKind.ChannelRequest:
                 EnqueueNodeRoute(batch, index, record, ref nodeRoutes);
-                return null;
+                return default;
             case MeshRecordKind.SpotSend:
             case MeshRecordKind.SpotRequest:
             case MeshRecordKind.SpotMulticast:
@@ -758,144 +783,110 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             case MeshRecordKind.ActorRequest:
                 var spotId = string.IsNullOrEmpty(ownerSpotId) ? record.SourceSpotId : ownerSpotId;
                 var key = ZLinkSpotId.FromBoundary(spotId, nameof(ownerSpotId));
-                if (
-                    record.SpotTargetAdmission?.TargetSpot is not null
-                    || !_spots.TryGetValue(key, out var state)
-                )
-                    return DispatchUnregisteredOrStagedAsync(
-                        key,
-                        batch,
-                        index,
-                        record,
-                        requestSource,
-                        ownerActor,
-                        pending
-                    );
-                DispatchSpotRecord(
-                    state,
+                if (record.Kind is MeshRecordKind.SpotSend or MeshRecordKind.SpotRequest)
+                    return DispatchSpotRouteAsync(key, batch, index, requestSource);
+                return DispatchSpotRecordAsync(
+                    key,
                     batch,
                     index,
-                    record,
                     requestSource,
                     ownerActor,
-                    pending,
-                    ref routeDispatch
+                    pending
                 );
-                return null;
             default:
-                return null;
+                return default;
         }
     }
 
-    private async Task<SpotDispatchState?> DispatchUnregisteredOrStagedAsync(
+    private async ValueTask<SpotDispatchState?> DispatchSpotRouteAsync(
         ZLinkSpotId key,
         MeshReceiveBatch batch,
         int index,
-        MeshReceiveRecord record,
+        ZLinkServiceWireCodec.RequestSourceFence? requestSource
+    )
+    {
+        // Ownership moves to the admitted Spot in the same turn that checks its registration.
+        var state = await _lane
+            .RunAsync(
+                static work =>
+                {
+                    var record = work.Batch[work.Index];
+                    if (
+                        !work.Pump._spots.TryGetValue(work.Key, out var current)
+                        || record.TargetSpot is { } expected
+                            && (!expected.IsActive || !ReferenceEquals(current.Target, expected))
+                    )
+                        return null;
+                    EnqueueRoute(current, work.Batch, work.Index, record, work.Source);
+                    return current;
+                },
+                (Pump: this, Key: key, Batch: batch, Index: index, Source: requestSource)
+            )
+            .ConfigureAwait(false);
+        var record = batch[index];
+        if (state is not null)
+            record.SpotTargetAdmission?.Admission?.Complete();
+        else
+        {
+            try
+            {
+                if (record.SpotTargetAdmission?.Reject is { } reject)
+                    reject(null);
+                else if (record.Kind == MeshRecordKind.SpotRequest)
+                {
+                    var failure = UnavailableSpot();
+                    ZLinkSpotReplySubmitter.EnsureSubmitted(
+                        record.ReplyTerminal(failure.Result, (uint)failure.FailureCode)
+                    );
+                }
+                else
+                    record.TargetSpot?.ReportDiscardedSend(record.SourceNodeRid);
+            }
+            finally
+            {
+                batch.TakePayloadOwner(index)?.Dispose();
+            }
+        }
+        return state;
+    }
+
+    private async ValueTask<SpotDispatchState?> DispatchSpotRecordAsync(
+        ZLinkSpotId key,
+        MeshReceiveBatch batch,
+        int index,
         ZLinkServiceWireCodec.RequestSourceFence? requestSource,
         ActorRef ownerActor,
         List<Task> pending
     )
     {
-        if (record.SpotTargetAdmission?.TargetSpot is { } expected)
-        {
-            var enqueued = await EnqueueStagedRouteAsync(
-                    key,
-                    expected,
-                    batch,
-                    index,
-                    record,
-                    requestSource
+        if (!_spots.TryGetValue(key, out var state))
+            state = await _lane
+                .RunAsync(
+                    static work => work.Pump.RegisterSpotOnLane(work.Key, target: null),
+                    (Pump: this, Key: key)
                 )
                 .ConfigureAwait(false);
-            if (enqueued is null)
-            {
-                record.SpotTargetAdmission.Reject?.Invoke(null);
-                batch.TakePayloadOwner(index)?.Dispose();
-            }
-            else
-                record.SpotTargetAdmission.Admission?.Complete();
-            return enqueued;
-        }
-
-        var state = await _lane
-            .RunAsync(() => RegisterSpotOnLane(key, target: null))
-            .ConfigureAwait(false);
-        SpotDispatchState? routeDispatch = null;
-        DispatchSpotRecord(
-            state,
-            batch,
-            index,
-            record,
-            requestSource,
-            ownerActor,
-            pending,
-            ref routeDispatch
-        );
-        return routeDispatch;
-    }
-
-    private void DispatchSpotRecord(
-        SpotDispatchState state,
-        MeshReceiveBatch batch,
-        int index,
-        in MeshReceiveRecord record,
-        ZLinkServiceWireCodec.RequestSourceFence? requestSource,
-        ActorRef ownerActor,
-        List<Task> pending,
-        ref SpotDispatchState? routeDispatch
-    )
-    {
-        if (record.Kind is MeshRecordKind.SpotSend or MeshRecordKind.SpotRequest)
-        {
-            EnqueueRoute(state, batch, index, record, requestSource);
-            routeDispatch = state;
-            record.SpotTargetAdmission?.Admission?.Complete();
-            return;
-        }
-        record.SpotTargetAdmission?.Admission?.Complete();
+        var record = batch[index];
         switch (record.Kind)
         {
             case MeshRecordKind.SpotMulticast:
                 EnqueueSubscribe(batch, index, record, state, pending);
-                return;
+                break;
             case MeshRecordKind.SpotControl:
                 EnqueueSpotControl(batch, index, record, state, pending);
-                return;
+                break;
             case MeshRecordKind.ActorSend:
             case MeshRecordKind.ActorRequest:
                 EnqueueActor(batch, index, record, requestSource, state, ownerActor, pending);
-                return;
+                break;
         }
+        return null;
     }
 
     private void ResolveCompletion(MeshReceiveBatch batch, int index, MeshReceiveRecord record)
     {
         var parts = record.PartCount > 0 ? batch.RetainMessage(index) : Array.Empty<Message>();
         _completions.Complete(record, parts);
-    }
-
-    private ValueTask<SpotDispatchState?> EnqueueStagedRouteAsync(
-        ZLinkSpotId key,
-        ZLinkManagedSpot expectedTarget,
-        MeshReceiveBatch batch,
-        int index,
-        MeshReceiveRecord record,
-        ZLinkServiceWireCodec.RequestSourceFence? requestSource
-    )
-    {
-        // The confirmed target and the transfer of payload ownership share the registration turn.
-        return _lane.RunAsync(() =>
-        {
-            if (
-                !expectedTarget.IsActive
-                || !_spots.TryGetValue(key, out var state)
-                || !ReferenceEquals(state.Target, expectedTarget)
-            )
-                return null;
-            EnqueueRoute(state, batch, index, record, requestSource);
-            return state;
-        });
     }
 
     internal static void EnqueueRoute(
