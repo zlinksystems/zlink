@@ -70,7 +70,9 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     task_t<zlink::submit_result_t>
     submit_local_node_send (std::shared_ptr<detail::mesh_node_runtime_t> node,
                             std::vector<zlink::message_t> parts);
+    void begin_drain (std::chrono::steady_clock::time_point deadline) noexcept override;
     void seal_application_dispatch () noexcept override;
+    void force_close_sessions () noexcept override;
     bool wait_for_accepted_callbacks_until (
       std::chrono::steady_clock::time_point deadline) noexcept override;
     bool publish_descriptor_state (framework_runtime_state_t state) noexcept override;
@@ -195,6 +197,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     mutable std::mutex _dispatch_gate_mutex;
     std::condition_variable _dispatch_gate_changed;
     std::uint64_t _active_direct_dispatch = 0;
+    std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
+    bool _linger_disabled = false;
     detail::completion_dispatcher_borrow_t _completion_dispatcher{};
     std::shared_ptr<offload_executor_t> _application_dispatch;
     std::shared_ptr<application_job_queue_t> _application_jobs;

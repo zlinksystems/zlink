@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -37,6 +38,29 @@ struct raw_mesh_node_owner_test_access_t
         std::lock_guard lock (owner._lifecycle_mutex);
         return owner._next_reply_route_id;
     }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    static std::chrono::milliseconds router_linger (raw_mesh_node_owner_t &owner)
+    {
+        std::lock_guard lifecycle_lock (owner._lifecycle_mutex);
+        if (!owner._router || !owner._router->valid ())
+            return std::chrono::milliseconds (-1);
+        std::lock_guard socket_lock (*owner._socket_mutex);
+        return owner._router->options ().linger ();
+    }
+
+    static void set_before_router_close (raw_mesh_node_owner_t &owner,
+                                         std::function<void (const zlink::router_socket_t &)> hook)
+    {
+        std::lock_guard lock (owner._lifecycle_mutex);
+        owner._before_router_close = std::move (hook);
+    }
+
+    static std::size_t peer_disconnect_calls (const raw_mesh_node_owner_t &owner) noexcept
+    {
+        return owner._peer_disconnect_calls.load (std::memory_order_acquire);
+    }
+#endif
 
     static task_t<zlink::submit_result_t> push (raw_mesh_node_owner_t &source,
                                                 const std::vector<std::uint8_t> &target,

@@ -640,7 +640,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     public_host_runtime_t &operator= (const public_host_runtime_t &) = delete;
 
     void start ();
-    void close () noexcept;
+    void disable_shutdown_linger () noexcept;
+    void close (std::optional<std::chrono::steady_clock::time_point> shutdown_deadline =
+                  std::nullopt) noexcept;
 
     /* Flow-capture provider (flow-correlation §4): gates whether the host's
      * internal decode paths validate/materialize wire flow fields as flow

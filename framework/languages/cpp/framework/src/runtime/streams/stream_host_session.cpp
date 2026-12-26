@@ -699,7 +699,8 @@ task_t<void> stream_host_service_t::listener_t::retire_actor_session_bindings (
             } else {
                 remote_retirements.emplace_back (
                   binding, _mesh_node->retire_application_actor_session (
-                             binding, session_rid, session_binding_retirement_timeout));
+                             binding, session_rid, session_binding_retirement_timeout,
+                             reason == detail::bound_session_stop_reason_t::shutdown));
                 continue;
             }
             if (actor_gateway.trace_bound_session_send_stage_enabled ()) {

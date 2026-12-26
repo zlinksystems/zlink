@@ -537,7 +537,7 @@ void configure_app_actor_gateway (
       });
     actor_gateway_runtime.offload_session_relay ();
     actor_gateway_runtime.on_disconnect (
-      [weak_mesh_nodes, request_timeout] (
+      [weak_mesh_nodes, request_timeout, draining = _state->draining] (
         const actor_ref_t &actor,
         const std::optional<runtime::stateful::stream_binding_t> &binding) -> task_t<void> {
           if (!binding)
@@ -551,7 +551,15 @@ void configure_app_actor_gateway (
               throw framework_exception_t (framework_error_kind_t::not_found,
                                            "Actor disconnect RouteMesh was not found");
           const auto owner = detail::lock_runtime_owner (*mesh);
-          co_await owner->notify_application_actor_disconnected (actor, *binding, request_timeout);
+          bool accept_only = false;
+          if (draining && draining->load (std::memory_order_acquire)) {
+              const auto local_rid = co_await owner->routing_id_async ();
+              accept_only = !local_rid || binding->actor.node_id != local_rid->to_string ()
+                            || binding->target_node_generation
+                                 != owner->native_node ().status ().lifecycle_generation ();
+          }
+          co_await owner->notify_application_actor_disconnected (actor, *binding, request_timeout,
+                                                                 accept_only);
           co_return;
       });
     application_mesh->configure_bound_session_operations (runtime::host::bound_session_operations_t{

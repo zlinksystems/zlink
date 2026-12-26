@@ -11,6 +11,7 @@
 #include "runtime/mesh/raw_mesh_node_internal.hpp"
 #include "runtime/disconnect_rid.hpp"
 #include "runtime/mesh/receive_path_probe.hpp"
+#include "runtime/shutdown_linger.hpp"
 #include <zlink/framework/contracts/configuration/mesh_node.hpp>
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
@@ -640,11 +641,30 @@ void raw_mesh_node_owner_t::send_descriptor_update_on_lane (
     }
 }
 
-void raw_mesh_node_owner_t::close ()
+void raw_mesh_node_owner_t::disable_shutdown_linger () noexcept
 {
+    _linger_disabled.store (true, std::memory_order_release);
+    try {
+        std::lock_guard lifecycle_lock (_lifecycle_mutex);
+        if (_router && _router->valid ()) {
+            std::lock_guard socket_lock (*_socket_mutex);
+            if (_router && _router->valid ())
+                _router->options ().linger (std::chrono::milliseconds (0));
+        }
+    }
+    catch (...) {
+    }
+}
+
+void raw_mesh_node_owner_t::close (
+  std::optional<std::chrono::steady_clock::time_point> shutdown_deadline)
+{
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::function<void (const zlink::router_socket_t &)> before_router_close;
+#endif
     auto [resources, operations, owned_context] =
       _lane
-        .run ([this] {
+        .run ([&] {
             std::shared_ptr<foundation::operation_registry_t> operations;
             // Only the owner that created the Core context ends it. A context
             // passed in stays with its creator.
@@ -658,6 +678,9 @@ void raw_mesh_node_owner_t::close ()
                 operations = _operations;
             }
             std::lock_guard lifecycle_lock (_lifecycle_mutex);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            before_router_close = _before_router_close;
+#endif
             return std::tuple{
               std::tuple{std::move (_port), std::move (_ingress_poller), std::move (_router)},
               std::move (operations), std::move (owned_context)};
@@ -671,6 +694,23 @@ void raw_mesh_node_owner_t::close ()
     try {
         auto &[port, poller, router] = resources;
         runtime_failure_collector_t::close_resources (port);
+        if (router && router->valid ()) {
+            try {
+                std::lock_guard socket_lock (*_socket_mutex);
+                if (router && router->valid ()) {
+                    const auto effective_deadline =
+                      _linger_disabled.load (std::memory_order_acquire) ? std::nullopt
+                                                                        : shutdown_deadline;
+                    apply_shutdown_linger (*router, effective_deadline, std::chrono::seconds (1));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                    if (before_router_close)
+                        before_router_close (*router);
+#endif
+                }
+            }
+            catch (...) {
+            }
+        }
         runtime_failure_collector_t::close_resources (poller, router);
     }
     catch (const std::exception &) {

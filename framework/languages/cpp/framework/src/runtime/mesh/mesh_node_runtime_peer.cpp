@@ -298,7 +298,19 @@ void mesh_node_runtime_t::cancel_pending_dispatch_waits () noexcept
     spot_node_runtime_t (_state->spot_state).cancel_dispatch_waits ();
 }
 
-void mesh_node_runtime_t::stop ()
+void mesh_node_runtime_t::disable_shutdown_linger () noexcept
+{
+    std::shared_ptr<host::public_host_runtime_t> node;
+    {
+        std::lock_guard lock (_peer_callback_gate->mutex);
+        node = _node;
+    }
+    if (node)
+        node->disable_shutdown_linger ();
+}
+
+void mesh_node_runtime_t::stop (
+  std::optional<std::chrono::steady_clock::time_point> shutdown_deadline)
 {
     // Stop timer producers before draining their serial/worker consumers, and
     // keep application instances alive until every admitted callback settles.
@@ -340,7 +352,7 @@ void mesh_node_runtime_t::stop ()
     for (auto &[_, spot] : _spots)
         (void) spot.close ();
     _spots.clear ();
-    _node->close ();
+    _node->close (shutdown_deadline);
     spot_runtime.detach_native_node ();
     spot_runtime.release_native_handles ();
     std::shared_ptr<host::public_host_runtime_t> retired_node;
