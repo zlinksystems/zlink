@@ -1556,7 +1556,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             CancellationToken.None
         );
 
-        Assert.Equal(ZLinkDrainExecutionDisposition.ForceStop, result.Disposition);
+        Assert.Equal(ZLinkDrainExecutionDisposition.RelocationError, result.Disposition);
         Assert.Equal(ZLinkDrainForceReason.TeardownFailed, result.ForceReason);
         Assert.Equal<ulong>(1, result.CommittedUnitCount);
         Assert.DoesNotContain("restore-serving", probe.Events);

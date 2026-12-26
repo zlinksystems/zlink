@@ -56,6 +56,7 @@ internal enum ZLinkDrainExecutionDisposition
     Completed = 0,
     Blocked = 1,
     ForceStop = 2,
+    RelocationError = 3,
 }
 
 internal readonly record struct ZLinkDrainExecutionResult
@@ -95,6 +96,11 @@ internal readonly record struct ZLinkDrainExecutionResult
         ZLinkDrainForceReason reason,
         ulong committedUnitCount = 0
     ) => new(ZLinkDrainExecutionDisposition.ForceStop, null, reason, committedUnitCount);
+
+    internal static ZLinkDrainExecutionResult RelocationError(
+        ZLinkDrainForceReason reason,
+        ulong committedUnitCount = 0
+    ) => new(ZLinkDrainExecutionDisposition.RelocationError, null, reason, committedUnitCount);
 }
 
 internal sealed class ZLinkDrainBlockedException(ZLinkFrameworkRelocationReason reason)
@@ -437,8 +443,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                 ZLinkDrainExecutionDisposition.Blocked => new DrainBlocked(
                     executionResult.BlockedReason ?? ZLinkFrameworkRelocationReason.RelocationFailed
                 ),
-                ZLinkDrainExecutionDisposition.ForceStop
-                    when intent == ZLinkFrameworkLifecycleIntent.Relocate => new RelocationErrored(
+                ZLinkDrainExecutionDisposition.RelocationError => new RelocationErrored(
                     executionResult.ForceReason ?? ZLinkDrainForceReason.RelocationFailed,
                     executionResult.HasCommitted,
                     executionResult.CommittedUnitCount

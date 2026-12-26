@@ -296,7 +296,7 @@ public sealed partial class EntrySpotActorDispatchTests
             )
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.Equal(ZLinkDrainExecutionDisposition.ForceStop, execution.Disposition);
+        Assert.Equal(ZLinkDrainExecutionDisposition.RelocationError, execution.Disposition);
         Assert.Equal(ZLinkDrainForceReason.RelocationFailed, execution.ForceReason);
         Assert.Equal<ulong>(1, execution.CommittedUnitCount);
         Assert.False(reopened);

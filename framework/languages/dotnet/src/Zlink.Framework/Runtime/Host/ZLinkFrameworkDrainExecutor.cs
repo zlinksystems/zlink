@@ -339,7 +339,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                     if (workloads.TerminalReason is not null || workloads.AuthorityError)
                     {
                         if (workloads.AuthorityError)
-                            return Result(ZLinkDrainForceReason.RelocationFailed);
+                            return RelocationErrorResult(ZLinkDrainForceReason.RelocationFailed);
                         if (
                             workloads.CommitKnowledge == ZLinkRelocationCommitKnowledge.NotCommitted
                             && committedUnitCount == 0
@@ -349,7 +349,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                                     relocationFence
                                 )
                                 .ConfigureAwait(false);
-                        return Result(
+                        return RelocationErrorResult(
                             workloads.CommitKnowledge != ZLinkRelocationCommitKnowledge.Unknown
                             && workloads.SourceTerminalized
                                 ? ZLinkDrainForceReason.RelocationFailed
@@ -377,7 +377,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                                     relocationFence
                                 )
                                 .ConfigureAwait(false);
-                        return Result(ZLinkDrainForceReason.DeadlineExceeded);
+                        return RelocationErrorResult(ZLinkDrainForceReason.DeadlineExceeded);
                     }
                 }
 
@@ -494,13 +494,16 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                         relocationFence
                     )
                     .ConfigureAwait(false)
-                : Result(ZLinkDrainForceReason.DeadlineExceeded);
+                : RelocationErrorResult(ZLinkDrainForceReason.DeadlineExceeded);
         }
 
         ZLinkDrainExecutionResult Result(ZLinkDrainForceReason? reason) =>
             reason is { } forceReason
                 ? ZLinkDrainExecutionResult.ForceStop(forceReason, committedUnitCount)
                 : ZLinkDrainExecutionResult.Completed(committedUnitCount);
+
+        ZLinkDrainExecutionResult RelocationErrorResult(ZLinkDrainForceReason reason) =>
+            ZLinkDrainExecutionResult.RelocationError(reason, committedUnitCount);
 
         ZLinkDrainExecutionResult ShutdownBlocked() =>
             ZLinkDrainExecutionResult.Blocked(
@@ -509,7 +512,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             );
 
         ZLinkDrainExecutionResult RelocationFailureResult(ZLinkDrainForceReason reason) =>
-            ShutdownRequested() ? ShutdownBlocked() : Result(reason);
+            ShutdownRequested() ? ShutdownBlocked() : RelocationErrorResult(reason);
 
         bool ShutdownRequested() => ShutdownDeadline is not null;
     }

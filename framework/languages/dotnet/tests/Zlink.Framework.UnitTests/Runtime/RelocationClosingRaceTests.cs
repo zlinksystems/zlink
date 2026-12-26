@@ -767,7 +767,7 @@ public sealed class RelocationClosingRaceTests
             .AsTask()
             .WaitAsync(Wait);
 
-        Assert.Equal(ZLinkDrainExecutionDisposition.ForceStop, result.Disposition);
+        Assert.Equal(ZLinkDrainExecutionDisposition.RelocationError, result.Disposition);
         Assert.Equal(ZLinkDrainForceReason.DeadlineExceeded, result.ForceReason);
         Assert.Equal(1UL, result.CommittedUnitCount);
         Assert.False(reopened);

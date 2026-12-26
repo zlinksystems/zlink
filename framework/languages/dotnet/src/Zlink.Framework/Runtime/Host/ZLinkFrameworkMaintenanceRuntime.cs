@@ -505,6 +505,27 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
 
         if (result is DrainBlocked blocked)
             return CompleteBlocked(mode, targetApplicationVersion, blocked.Reason, metricStarted);
+        if (result is ForceStopped forced)
+        {
+            return RunState(() =>
+            {
+                if (_shutdownOperation is not null || shutdownCancellation.IsCancellationRequested)
+                    return CompleteBlockedUnderLock(
+                        mode,
+                        targetApplicationVersion,
+                        ZLinkFrameworkRelocationReason.ShutdownRequested,
+                        metricStarted,
+                        restoreServing: false
+                    );
+                return CompleteForceStoppedRelocationUnderLock(
+                    mode,
+                    targetApplicationVersion,
+                    ZLinkFrameworkRelocationReason.RelocationFailed,
+                    metricStarted,
+                    MapTerminationReason(forced.Reason)
+                );
+            });
+        }
         if (result is not Drained)
         {
             var shutdownRequested = RunState(() =>
@@ -630,9 +651,7 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
             ),
             ForceStopped forced => new ZLinkFrameworkTerminationResult(
                 ZLinkFrameworkTerminationOutcome.ForceStopped,
-                forced.Reason == ZLinkDrainForceReason.DeadlineExceeded
-                    ? ZLinkFrameworkTerminationReason.DeadlineExceeded
-                    : ZLinkFrameworkTerminationReason.TeardownFailed
+                MapTerminationReason(forced.Reason)
             ),
             _ => new ZLinkFrameworkTerminationResult(
                 ZLinkFrameworkTerminationOutcome.ForceStopped,
@@ -680,27 +699,45 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         ZLinkFrameworkRelocationMode mode,
         long targetApplicationVersion,
         ZLinkFrameworkRelocationReason reason,
-        ZLinkRuntimeMetrics.ZLinkHostMetricOperation metricStarted
+        ZLinkRuntimeMetrics.ZLinkHostMetricOperation metricStarted,
+        ZLinkFrameworkTerminationReason terminationReason =
+            ZLinkFrameworkTerminationReason.TeardownFailed
+    ) =>
+        RunState(() =>
+            CompleteForceStoppedRelocationUnderLock(
+                mode,
+                targetApplicationVersion,
+                reason,
+                metricStarted,
+                terminationReason
+            )
+        );
+
+    private ZLinkFrameworkRelocationResult CompleteForceStoppedRelocationUnderLock(
+        ZLinkFrameworkRelocationMode mode,
+        long targetApplicationVersion,
+        ZLinkFrameworkRelocationReason reason,
+        ZLinkRuntimeMetrics.ZLinkHostMetricOperation metricStarted,
+        ZLinkFrameworkTerminationReason terminationReason
     )
     {
-        return RunState(() =>
-        {
-            var result = Blocked(mode, targetApplicationVersion, reason);
-            _relocationResult = result;
-            _terminationResult = new ZLinkFrameworkTerminationResult(
-                ZLinkFrameworkTerminationOutcome.ForceStopped,
-                ZLinkFrameworkTerminationReason.TeardownFailed
-            );
-            _deadline = null;
-            _activeMode = null;
-            _activeTargetVersion = null;
-            _relocationOperation = null;
-            _relocationOriginState = null;
-            TransitionUnderLock(ZLinkFrameworkRuntimeState.Stopped);
-            LogRelocationChanged(result);
-            RecordRelocationCompletion(metricStarted, result);
-            return result;
-        });
+        var result = Blocked(mode, targetApplicationVersion, reason);
+        var termination = new ZLinkFrameworkTerminationResult(
+            ZLinkFrameworkTerminationOutcome.ForceStopped,
+            terminationReason
+        );
+        _relocationResult = result;
+        _terminationResult = termination;
+        _deadline = null;
+        _activeMode = null;
+        _activeTargetVersion = null;
+        _relocationOperation = null;
+        _relocationOriginState = null;
+        TransitionUnderLock(ZLinkFrameworkRuntimeState.Stopped);
+        LogRelocationChanged(result);
+        LogTerminationChanged(termination);
+        RecordRelocationCompletion(metricStarted, result);
+        return result;
     }
 
     private ZLinkFrameworkRelocationResult CompleteBlocked(
@@ -709,37 +746,58 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         ZLinkFrameworkRelocationReason reason,
         ZLinkRuntimeMetrics.ZLinkHostMetricOperation metricStarted,
         bool restoreServing = true
+    ) =>
+        RunState(() =>
+            CompleteBlockedUnderLock(
+                mode,
+                targetApplicationVersion,
+                reason,
+                metricStarted,
+                restoreServing
+            )
+        );
+
+    private ZLinkFrameworkRelocationResult CompleteBlockedUnderLock(
+        ZLinkFrameworkRelocationMode mode,
+        long targetApplicationVersion,
+        ZLinkFrameworkRelocationReason reason,
+        ZLinkRuntimeMetrics.ZLinkHostMetricOperation metricStarted,
+        bool restoreServing
     )
     {
-        return RunState(() =>
+        var result = Blocked(mode, targetApplicationVersion, reason);
+        var originState = _relocationOriginState ?? ZLinkFrameworkRuntimeState.Serving;
+        if (reason == ZLinkFrameworkRelocationReason.ShutdownRequested)
+            _relocationResult = result;
+        if (_shutdownOperation is null)
+            _deadline = null;
+        _activeMode = null;
+        _activeTargetVersion = null;
+        _relocationOperation = null;
+        _relocationOriginState = null;
+        if (
+            restoreServing
+            && reason != ZLinkFrameworkRelocationReason.ShutdownRequested
+            && _hostLifecycle.State == ZLinkFrameworkRuntimeState.Relocating
+        )
+            TransitionUnderLock(originState);
+        else
+            PublishUnderLock();
+        LogRelocationChanged(result);
+        if (reason != ZLinkFrameworkRelocationReason.ShutdownRequested)
         {
-            var result = Blocked(mode, targetApplicationVersion, reason);
-            var originState = _relocationOriginState ?? ZLinkFrameworkRuntimeState.Serving;
-            if (reason == ZLinkFrameworkRelocationReason.ShutdownRequested)
-                _relocationResult = result;
-            if (_shutdownOperation is null)
-                _deadline = null;
-            _activeMode = null;
-            _activeTargetVersion = null;
-            _relocationOperation = null;
-            _relocationOriginState = null;
-            if (
-                restoreServing
-                && reason != ZLinkFrameworkRelocationReason.ShutdownRequested
-                && _hostLifecycle.State == ZLinkFrameworkRuntimeState.Relocating
-            )
-                TransitionUnderLock(originState);
-            else
-                PublishUnderLock();
-            LogRelocationChanged(result);
-            if (reason != ZLinkFrameworkRelocationReason.ShutdownRequested)
-            {
-                PublishUnderLock(result);
-            }
-            RecordRelocationCompletion(metricStarted, result);
-            return result;
-        });
+            PublishUnderLock(result);
+        }
+        RecordRelocationCompletion(metricStarted, result);
+        return result;
     }
+
+    private static ZLinkFrameworkTerminationReason MapTerminationReason(
+        ZLinkDrainForceReason reason
+    ) =>
+        reason == ZLinkDrainForceReason.DeadlineExceeded
+            ? ZLinkFrameworkTerminationReason.DeadlineExceeded
+            : ZLinkFrameworkTerminationReason.TeardownFailed;
 
     private (long EffectiveTargetVersion, TimeSpan Timeout) Validate(
         ZLinkFrameworkRelocationOptions options
