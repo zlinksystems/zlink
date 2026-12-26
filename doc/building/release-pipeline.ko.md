@@ -128,7 +128,7 @@ gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publ
 ```
 
 `framework-release.yml`과 `release-dotnet.yml`은 `publish_registry=true`를 주지 않으면 아무것도 게시하지 않는다.
-C++는 이 실행에서도 전체 시험이 돌고, 네 플랫폼을 모두 만들면 그 파일로 예제까지 돌린다. 태그 push는 언제나 게시한다.
+C++는 이 실행에서도 전체 시험이 실행되고, 네 플랫폼을 모두 만들면 그 파일로 예제까지 실행한다. 태그 push는 언제나 게시한다.
 게시하지 않는 실행(`publish_registry=false` 또는 일일 `schedule`)에서 .NET·Node·JVM Framework는 현재 커밋의
 binding을 직접 빌드해 사용한다. 레지스트리(nuget.org, npm, Maven Central)의 공개 binding은 게시하는 실행에서만
 기다려 사용한다.
@@ -183,8 +183,7 @@ binding을 직접 빌드해 사용한다. 레지스트리(nuget.org, npm, Maven 
 ## 5. 레지스트리 전파와 재시도
 
 게시 직후 레지스트리는 metadata를 먼저 보이고 실제 파일은 몇 분 뒤에 제공한다(npm tarball 약 3분,
-nuget flatcontainer는 validation 뒤). 게시 전 binding 대기 단계는 pin된 binding 버전의
-tarball/nupkg가 HTTP 200이 될 때까지 60초 간격으로 최대 45분 기다린다. 게시 후 tutorial 대기 단계는
+nuget flatcontainer는 validation 뒤). 게시 전 binding 대기 단계는 언어별로 다르다: npm(`framework-release.yml`)과 NuGet(`release-dotnet.yml`)은 pin된 binding tarball/nupkg가 제공될 때까지 60초 간격으로 최대 45회 기다리고, Java(`scripts/ci/java-published-binding.sh`)는 POM·module·JAR 전체에 걸쳐 공유 카운터로 실패 사이 60초 간격 최대 10회 시도(대기 최대 9회)한다. 게시 후 tutorial 대기 단계는
 모두 30초 간격으로 확인한다: `wait-tutorial-node`는 npm tarball 최대 45분 뒤 engine-server NuGet 최대 30분,
 `wait-tutorial-java`·`wait-tutorial-dotnet`·`wait-tutorial-cpp`는 최대 30분 기다린다. nuget.org와
 Framework의 npm 게시는 이미 있는 버전을 건너뛰므로, 일부 패키지만 실패했을 때 같은 버전으로
@@ -237,11 +236,11 @@ Conan pin은 커밋된 lockfile의 recipe revision과 플랫폼 파일의 packag
 
 ## 8. CI(검증) 워크플로우
 
-배포와 별개로 도는 검증이다. 대부분의 검증은 요청할 때(`workflow_dispatch`) 실행되고, 일부는 출시 workflow도 호출한다.
+배포와 별개로 실행되는 검증이다. 대부분의 검증은 요청할 때(`workflow_dispatch`) 실행되고, 일부는 출시 workflow도 호출한다.
 `framework-release.yml`과 `release-dotnet.yml`을 포함해 `bindings-pr-check.yml`, `build.yml`,
 `framework-cpp-terminators.yml`, `framework-templates.yml`, `pr-verify.yml`은 `cron: '0 18 * * *'`(매일 03:00 KST)로
 `main`에서 자동 실행된다. `examples-smoke.yml`은 상단 주석과 달리 실제 `on:` 블록에 `schedule:`이 없다.
-`pr-verify.yml`은 요청할 때와 main에 push될 때 돈다. `framework-cpp-terminators.yml`은 main으로 가는 PR에서 C++ 공개 헤더나 호출 종결자 목록 등 그 파일의 `paths`에 적힌 것이 하나라도 바뀌면 돈다.
+`pr-verify.yml`은 수동 실행(`workflow_dispatch`)과 일일 예약(`schedule`)으로만 실행된다. `framework-cpp-terminators.yml`은 main으로 가는 PR에서 C++ 공개 헤더나 호출 종결자 목록 등 그 파일의 `paths`에 적힌 것이 하나라도 바뀌면 실행된다.
 돌리려면 `gh workflow run <파일> --ref <브랜치>`로 띄운다. 병합은 사람이 결과를 판정한 뒤에 한다(merge queue나 자동 병합은 없다). framework CI는 공개된 binding 패키지와
 Core 릴리스 아카이브만 사용한다(C++ 시험과 PR Verify의 Java 시험은 checkout한 Core와 binding을 빌드해 쓴다). e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·
 TicTacToe·ZoneWorld)은 평소의 CI에서 실행하지 않는다. 언어에 따라 CI가 컴파일까지는 한다(예: Java·Kotlin). C++는 게시하기 전에 7개를 모두
@@ -258,15 +257,15 @@ TicTacToe·ZoneWorld)은 평소의 CI에서 실행하지 않는다. 언어에 �
 | `build.yml` | Core 빌드·검증(릴리스 겸용) | 4 플랫폼 |
 | `framework-tutorial.yml` | tutorial·quickstart를 **publish된 패키지로, publish 뒤에** 검증한다. `framework-release.yml`·`release-dotnet.yml`이 registry index(npm tarball은 30초 간격 최대 45분 + engine-server NuGet 30초 간격 최대 30분, Maven Central pom·nuget flatcontainer·GitHub Release asset은 30초 간격 최대 30분)를 확인한 뒤 `workflow_call(language)`로 호출한다. C++는 태그 push에서만 호출한다. PR·main push로는 돌지 않는다 — 게시 전 API를 쓰는 변경은 릴리스 전까지 실패할 수밖에 없다(#997). 그 밖에는 수동 실행 | ubuntu-24.04 4언어 |
 | `framework-templates.yml` | 장르 템플릿 빌드와 Docker e2e. 요청할 때 `source=public`(게시 뒤 확인, §6)이나 `source=local`(이 커밋의 package)을 고른다 | ubuntu-24.04 5언어 |
-| `examples-smoke.yml` | 내보낸 examples tree를 checkout 없는 job에서 README 명령만으로 빌드·실행(quickstart, tutorial 기동·검증, 샘플. C++는 샘플 7개 모두). 게시 전에 `framework-release.yml`(`examples-node`, `examples-java`, `examples-cpp`)과 `release-dotnet.yml`(`examples-dotnet`)이 네 언어 모두 호출하고, `examples-mirror.yml`이 push 전에 게시된 패키지로 호출한다. 요청하면 고른 태그로도 돈다 | ubuntu-24.04 5언어, windows-2022는 dotnet·java·kotlin, windows-2025는 cpp |
+| `examples-smoke.yml` | 내보낸 examples tree를 checkout 없는 job에서 README 명령만으로 빌드·실행(quickstart, tutorial 기동·검증, 샘플. C++는 샘플 7개 모두). 게시 전에 `framework-release.yml`(`examples-node`, `examples-java`, `examples-cpp`)과 `release-dotnet.yml`(`examples-dotnet`)이 네 언어 모두 호출하고, `examples-mirror.yml`이 push 전에 게시된 패키지로 호출한다. 요청하면 고른 태그로도 실행된다 | ubuntu-24.04 5언어, windows-2025는 dotnet·node·java·kotlin·cpp, windows-2022는 엔진 서버 빌드 전용 |
 | `docs.yml` | 문서 사이트 빌드·배포 | ubuntu |
 
 `framework-java.yml`은 시험을 플랫폼마다 여러 job(묶음)에 나눠 돌린다. 플랫폼마다 어떤 묶음이 있고 무엇을 도는지는 `scripts/ci/framework-java-test.sh`의 `layout`이 정하고, `Compare Linux and Windows Java results` job이 묶음의 결과를 합쳐, 결과가 없는 시험 작업이나 두 묶음에서 돈 시험 클래스가 있으면 실패한다. 묶음마다 올리는 `framework-java-results-<platform>-<group>` artifact는 각 Java 모듈의 `build/test-events/<task>.log`(시험별 STARTED·ENDED와 결과)와 `build/jvm-crashes/<task>/hs_err_pid*.log`(JVM crash 보고서)를 시험 실패 시에도 수집한다.
 
 `pr-verify.yml`은 PR의 base(PR이 없으면 main)와 견줘 바뀐 파일을 쓰는 job만 돌린다. CI와 릴리스 script의 시험은
 늘 돈다. job마다 쓰는 파일은 `scripts/ci/pr_verify_select.py`가 정하고, 고른 것과 건너뛴 것을 까닭과 함께 실행의 요약에 적는다. main에서 띄우거나, `full`을 켜거나, 바뀐 파일을 알 수
-없으면 모든 job이 돈다. `pr-verify.yml` 자체가 바뀌어도 모두 돈다. main에 push되면 저절로 돌고, 브랜치와 PR은
-요청할 때만 돈다. Core의 컴파일 결과는 main에서 돈 실행만 cache에 저장한다.
+없으면 모든 job이 실행된다. `pr-verify.yml` 자체가 바뀌어도 모두 실행된다. 수동 실행(`workflow_dispatch`)과 일일 예약(`schedule`)으로만 실행되며, 브랜치와 PR은
+요청할 때만 실행된다. Core의 컴파일 결과는 main에서 실행된 것만 cache에 저장한다.
 Node와 .NET의 job은 checkout한 binding 소스로 빌드하고 Core library를 쓰지 않는다. 시험은 `framework-node.yml`과 `framework-dotnet.yml`이 돌린다.
 
 네 언어의 워크플로(`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`, `framework-node.yml`)는

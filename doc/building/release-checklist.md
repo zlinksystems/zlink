@@ -62,9 +62,9 @@ The release order for every language is always **Core → that binding → that 
   The default `--check` omits this check, so run it separately.
 - [ ] **Verify the Location server image is public**:
   ```bash
-  bash scripts/location-server/image-digest.sh "ghcr.io/zlinksystems/zlink-location:${V}"
+  bash scripts/location-server/image-digest.sh "$(cat framework/languages/java/location-server-image.txt)"
   ```
-  If the server changed or the image is not published, run `location-server-release.yml` before releasing the Framework. For the first publish of the package, an organization owner makes it public in package settings and reruns the failed `check-public` job.
+  The Location server version is managed separately via `framework/location-server/VERSION` and can differ from `framework/languages/java/VERSION`, so read the actual pin from `location-server-image.txt` instead of `${V}`. If the server changed or the image is not published, run `location-server-release.yml` before releasing the Framework. For the first publish of the package, an organization owner makes it public in package settings and reruns the failed `check-public` job.
   ```bash
   gh workflow run location-server-release.yml --ref <release_branch> -f publish_registry=true
   ```
@@ -87,7 +87,7 @@ The release order for every language is always **Core → that binding → that 
   - `framework/languages/unity/com.zlink.stream-connector.webgl/package.json` (`version`)
   - `plugins/network-sync/connector/unity/com.zlink.network-sync/package.json` (`version`)
   - `framework/languages/java/gradle/libs.versions.toml` (`zlinkBindings`)
-  - `framework/languages/cpp/CMakeLists.txt` (`ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION`, Core version)
+  - `framework/languages/cpp/CMakeLists.txt` (`ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION`, `ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION`)
   - `framework/languages/cpp/packaging/conan/conanfile.py` (`zlink-cpp` version)
 - [ ] **Create Korean and English release notes** under `doc/building/release-notes/`:
   - `framework-cpp-<A.B.C>.ko.md`, `framework-cpp-<A.B.C>.md`
@@ -123,7 +123,7 @@ The release order for every language is always **Core → that binding → that 
   - `framework/node` must pass `check_unity_webgl_package`.
   - `framework/cpp` should be verified after committing the updated recipes.
 - [ ] **Verify npm Trusted Publishing prerequisites**:
-  Confirm every package listed in `NODE_PACKAGES` in `framework-release.yml` returns HTTP `200` on npm and has `framework-release.yml` registered as a Trusted Publisher. For a new package, publish the first version manually and complete a Trusted Publishing release within 2 days so the registration does not expire.
+  Confirm every package listed in `NODE_PACKAGES` in `framework-release.yml` returns HTTP `200` on npm and has `framework-release.yml` registered as a Trusted Publisher. For a new package, publish the first version manually and complete a Trusted Publishing release within 2 days so the registration does not expire (this is an npm registry policy caution, not a check enforced by the local workflow; see [pipeline §4](./release-pipeline.md#4-how-each-channel-works)).
   ```bash
   for p in \
     stream-wire \
@@ -157,11 +157,12 @@ Both `framework-release.yml` and `release-dotnet.yml` run daily non-publishing b
   gh run list --workflow=framework-release.yml --limit 5
   gh run list --workflow=release-dotnet.yml --limit 5
   ```
-- [ ] **Run manual non-publishing verification when needed** (`publish_registry=false`):
+- [ ] **Run manual non-publishing verification when needed** (`publish_registry=false` on the target release ref):
   ```bash
-  gh workflow run framework-release.yml --ref main -f target=all -f publish_registry=false -f cpp_platform=all
+  RELEASE_REF=<release_ref>   # e.g. main or release/0.37.0
+  gh workflow run framework-release.yml --ref "${RELEASE_REF}" -f target=all -f publish_registry=false -f cpp_platform=all
   # Run only after framework/languages/dotnet/VERSION matches the target version
-  gh workflow run release-dotnet.yml --ref main -f target=framework -f version="${V}" -f publish_registry=false
+  gh workflow run release-dotnet.yml --ref "${RELEASE_REF}" -f target=framework -f version="${V}" -f publish_registry=false
   ```
 - [ ] **Required jobs to verify**:
   - `framework-release.yml`: `resolve`, `build-node-native`, `test-node`, `build-node`, `check-node-native`, `examples-node`, `test-java`, `build-java-udp-issuer`, `build-java`, `check-java-native`, `examples-java`, `test-cpp`, `source-scan-cpp`, `source-cpp`, `prebuilt-cpp`, `examples-cpp`, `packages-cpp`, `release-result`
@@ -173,10 +174,10 @@ Both `framework-release.yml` and `release-dotnet.yml` run daily non-publishing b
   - If C++ source files changed, rerun `bash scripts/dev/release-check.sh --write framework cpp "${V}"` and commit the updated recipe hashes.
 - [ ] **Verify final non-publishing runs**:
   ```bash
-  gh run view <run_id> --json conclusion,jobs \
-    -q '{conclusion: .conclusion, failed: [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | {name, conclusion}]}'
+  gh run view <run_id> --json headSha,conclusion,jobs \
+    -q '{headSha: .headSha, conclusion: .conclusion, failed: [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | {name, conclusion}]}'
   ```
-  Confirm `Judge the release result` (`release-result`) reports `success` in both workflows.
+  Confirm `headSha` matches `RELEASE_SHA` and `Judge the release result` (`release-result`) reports `success` in both workflows.
 - [ ] **Obtain release approval**: record the final non-publishing results, target commit SHA (`RELEASE_SHA`), registry pre-checks, and any remaining issues, then obtain approval before creating or pushing tags.
 
 ---
@@ -199,7 +200,10 @@ Once `RELEASE_SHA` is finalized and approved, create and push one tag at a time.
   gh run list --workflow=release-dotnet.yml --limit 3
   gh run watch <run_id>
   ```
-- [ ] Expected path: `check-mirror-access`, `test-dotnet`, `build-framework-dotnet-windows-binding`, `build-framework-dotnet`, `examples-dotnet` → `publish-framework-dotnet` → `release-network-sync-unity` → `wait-tutorial-dotnet` (every 30s, up to 30 min) → `tutorial-dotnet` → `mirror-dotnet` → `release-result`
+- [ ] Expected path: `check-mirror-access`, `test-dotnet`, `build-framework-dotnet-windows-binding`, `build-framework-dotnet`, `examples-dotnet` → after `publish-framework-dotnet`, the following two branches run in **parallel** and are both checked by `release-result`:
+  - Branch 1 (tag push only): `release-network-sync-unity`
+  - Branch 2: `wait-tutorial-dotnet` (every 30s, up to 30 min) → `tutorial-dotnet` → `mirror-dotnet`
+  - Because the tutorial and mirror can succeed even if Unity attachment fails, confirm both branches report `success` in `release-result`.
 - [ ] Confirm `release-result` reports `success`. (`.snupkg` upload retries up to 15 times at 60s intervals and warns without failing the release.)
 
 ### 4.2 Node (`framework-node/v<A.B.C>`)
@@ -214,7 +218,10 @@ Once `RELEASE_SHA` is finalized and approved, create and push one tag at a time.
   gh run list --workflow=framework-release.yml --limit 3
   gh run watch <run_id>
   ```
-- [ ] Expected path: `resolve` (includes npm package existence check) → `check-mirror-access`, `build-node-native`, `test-node`, `build-node`, `check-node-native`, `examples-node` → `publish-node` → `release-unity` (attaches `com.zlink.stream-connector.webgl-*.tgz`) → `wait-tutorial-node` (npm every 30s up to 45 min, then engine-server NuGet every 30s up to 30 min) → `tutorial-node` → `mirror-node` → `release-result`
+- [ ] Expected path: `resolve` (includes npm package existence check) → `check-mirror-access`, `build-node-native`, `test-node`, `build-node`, `check-node-native`, `examples-node` → `publish-node`; after `publish-node`, the following two branches run in **parallel** and are both checked by `release-result`:
+  - Branch 1 (tag push only): `release-unity` (attaches `com.zlink.stream-connector.webgl-*.tgz`)
+  - Branch 2: `wait-tutorial-node` (npm every 30s up to 45 min, then engine-server NuGet every 30s up to 30 min) → `tutorial-node` → `mirror-node`
+  - Because the tutorial and mirror can succeed even if Unity attachment fails, confirm both branches report `success` in `release-result`.
 - [ ] Confirm `release-result` reports `success`.
 
 ### 4.3 Java and Kotlin (`framework-java/v<A.B.C>`)
@@ -249,7 +256,7 @@ Once `RELEASE_SHA` is finalized and approved, create and push one tag at a time.
 
 ### 4.5 Rerunning after a partial failure
 
-- `.NET` nuget.org and `Node` npm skip versions that already exist. Re-dispatching the same version with `publish_registry=true` publishes only missing packages.
+- `.NET` nuget.org and `Node` npm skip versions that already exist. Re-dispatching the same version with `publish_registry=true` publishes only missing packages. However, a `publish_registry=true` dispatch skips the tag-push-only Unity UPM attachment jobs (`release-network-sync-unity`, `release-unity`); if Unity UPM attachment failed, rerun the failed job in that existing **tag push run** instead.
 - `C++` GitHub Release uploads use `overwrite_files: true`, so rerunning the failed job replaces matching files.
 - `Java` Maven Central uploads every `artifact_ids` entry in one bundle; fix the failure cause before rerunning.
 
@@ -333,14 +340,17 @@ done
 ```bash
 gh release view "framework-cpp/v${V}" --json assets -q '.assets[].name'
 
-tmp=$(mktemp -d)
-gh release download "framework-cpp/v${V}" --dir "$tmp" --pattern "zlink-framework-cpp-${V}*.tar.gz*"
-(cd "$tmp" && \
-  sha256sum -c "zlink-framework-cpp-${V}.tar.gz.sha256" && \
+(
+  set -euo pipefail
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  gh release download "framework-cpp/v${V}" --dir "$tmp" --pattern "zlink-framework-cpp-${V}*.tar.gz*"
+  cd "$tmp"
+  sha256sum -c "zlink-framework-cpp-${V}.tar.gz.sha256"
   for p in linux-x64 linux-arm64 macos-arm64 windows-x64; do
     sha256sum -c "zlink-framework-cpp-${V}-${p}.tar.gz.sha256"
-  done)
-rm -rf "$tmp"
+  done
+)
 ```
 
 - [ ] Confirm `zlink-framework-cpp-<A.B.C>.tar.gz` and `.sha256` exist and pass checksum verification
@@ -356,10 +366,9 @@ for repo in \
   zlink-java-examples \
   zlink-kotlin-examples \
   zlink-node-examples; do
-  printf "%-30s " "$repo"
-  curl -sIL -o /dev/null -w "%{http_code} " "https://github.com/zlinksystems/${repo}/releases/tag/v${V}"
-  git ls-remote "https://github.com/zlinksystems/${repo}.git" "refs/heads/main" "refs/tags/v${V}" | tr '\n' ' '
-  echo
+  echo "=== ${repo} ==="
+  git ls-remote --exit-code "https://github.com/zlinksystems/${repo}.git" "refs/heads/main" || exit 1
+  git ls-remote --exit-code "https://github.com/zlinksystems/${repo}.git" "refs/tags/v${V}" || exit 1
 done
 
 for repo in \
@@ -369,14 +378,14 @@ for repo in \
   zlink-godot-examples \
   zlink-axmol-examples \
   zlink-cocos-creator-examples; do
-  printf "%-30s " "$repo"
-  git ls-remote "https://github.com/zlinksystems/${repo}.git" "refs/heads/main" "refs/tags/v${V}" | tr '\n' ' '
-  echo
+  echo "=== ${repo} ==="
+  git ls-remote --exit-code "https://github.com/zlinksystems/${repo}.git" "refs/heads/main" || exit 1
+  git ls-remote --exit-code "https://github.com/zlinksystems/${repo}.git" "refs/tags/v${V}" || exit 1
 done
 ```
 
-- [ ] Confirm every language mirror has an updated `main`, tag `v<A.B.C>`, and HTTP `200` on its release URL
-- [ ] Confirm every game engine mirror has an updated `main` and tag `v<A.B.C>`
+- [ ] Confirm every language mirror has `refs/heads/main` and `refs/tags/v<A.B.C>` (exit code 0) and matching returned SHAs
+- [ ] Confirm every game engine mirror has `refs/heads/main` and `refs/tags/v<A.B.C>` (exit code 0) and matching returned SHAs
 
 ### 5.6 Template e2e verification
 

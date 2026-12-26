@@ -178,8 +178,7 @@ binding from the registry (nuget.org, npm, Maven Central).
 ## 5. Registry propagation and retries
 
 Right after a publish, registries show metadata before serving the file (npm tarball about 3 minutes,
-nuget flat container after validation). Before publishing, the workflows wait for the pinned binding
-tarball/nupkg to return HTTP 200 every 60 seconds for up to 45 minutes. After publishing, the tutorial wait
+nuget flat container after validation). Before publishing, binding waits differ by language: npm (`framework-release.yml`) and NuGet (`release-dotnet.yml`) poll every 60 seconds for up to 45 attempts, while Java (`scripts/ci/java-published-binding.sh`) uses a shared counter across POM, module, and JAR files for up to 10 attempts with 60 seconds between failures (at most 9 waits). After publishing, the tutorial wait
 jobs poll every 30 seconds: `wait-tutorial-node` waits up to 45 minutes for npm tarballs and then up to
 30 minutes for engine-server NuGet packages; `wait-tutorial-java`, `wait-tutorial-dotnet`, and
 `wait-tutorial-cpp` wait up to 30 minutes. nuget.org and the
@@ -238,7 +237,7 @@ Verification runs separately from releases. Most verification workflows run on r
 release workflows also call some of them. `framework-release.yml`, `release-dotnet.yml`, `bindings-pr-check.yml`,
 `build.yml`, `framework-cpp-terminators.yml`, `framework-templates.yml`, and `pr-verify.yml` run on `main` via
 `schedule` (`cron: '0 18 * * *'`, 03:00 KST daily). Unlike its header comment, `examples-smoke.yml` has no
-`schedule:` trigger in its `on:` block. `pr-verify.yml` runs on request and on a push to main.
+`schedule:` trigger in its `on:` block. `pr-verify.yml` runs only on manual dispatch (`workflow_dispatch`) and daily schedule (`schedule`).
 `framework-cpp-terminators.yml` runs on a PR to main that changes anything listed in its `paths`, such as the C++ public headers or the terminator inventory. Start one with `gh workflow run <file> --ref <branch>`. A person decides to merge after reviewing the results; there is no merge queue or automatic merge. Framework CI
 uses only the published binding packages and Core release archives (the C++ tests and the Java tests of PR Verify build
 and use the Core and bindings of the checkout), and includes only the `cross-language` e2e. The seven
@@ -258,7 +257,7 @@ before it publishes ([§4](#4-how-each-channel-works)). For the other languages 
 | `build.yml` | Core build and verification (also the release workflow) | 4 platforms |
 | `framework-tutorial.yml` | verifies the tutorial and quickstart **with the published packages, after publish**: `framework-release.yml` and `release-dotnet.yml` call it with `workflow_call(language)` once the registry serves the version (npm tarballs every 30s up to 45 min plus engine-server NuGet every 30s up to 30 min; Maven Central pom, nuget flatcontainer, and GitHub Release asset every 30s up to 30 min). For C++ they call it only on a tag push. PRs and main pushes do not run it — a change that uses an unpublished API cannot pass before its release (#997); otherwise run it by hand | ubuntu-24.04, four languages |
 | `framework-templates.yml` | genre template builds and Docker e2e. A request chooses `source=public` (post-release check, §6) or `source=local` (packages built from the commit) | ubuntu-24.04, five languages |
-| `examples-smoke.yml` | builds and runs the exported examples trees in jobs with no checkout, from the README commands alone (quickstart, tutorial start and verify, samples; all seven for C++); called before publish for all four languages by `framework-release.yml` (`examples-node`, `examples-java`, `examples-cpp`) and `release-dotnet.yml` (`examples-dotnet`), and by `examples-mirror.yml` before the push, on the published packages; and on request for a chosen tag | ubuntu-24.04 for all five languages; windows-2022 for dotnet, java and kotlin; windows-2025 for cpp |
+| `examples-smoke.yml` | builds and runs the exported examples trees in jobs with no checkout, from the README commands alone (quickstart, tutorial start and verify, samples; all seven for C++); called before publish for all four languages by `framework-release.yml` (`examples-node`, `examples-java`, `examples-cpp`) and `release-dotnet.yml` (`examples-dotnet`), and by `examples-mirror.yml` before the push, on the published packages; and on request for a chosen tag | ubuntu-24.04 for all five languages; windows-2025 for dotnet, node, java, kotlin, and cpp; windows-2022 for engine server build only |
 | `docs.yml` | documentation site build and deploy | ubuntu |
 
 `framework-java.yml` splits the tests of each platform over several jobs (groups). `layout` in `scripts/ci/framework-java-test.sh` defines the groups of each platform and what each one runs, and the `Compare Linux and Windows Java results` job merges the results of the groups and fails when a test task has no results or a test class ran in two groups. The `framework-java-results-<platform>-<group>` artifact of each group collects each Java module's `build/test-events/<task>.log` (per-test STARTED, ENDED and result) and `build/jvm-crashes/<task>/hs_err_pid*.log` (JVM crash reports), including when tests fail.
@@ -267,7 +266,7 @@ before it publishes ([§4](#4-how-each-channel-works)). For the other languages 
 use a changed file. The tests of the CI and release scripts always run. `scripts/ci/pr_verify_select.py` defines the files each job uses, and the run summary lists the selected and
 skipped jobs with the reason. Every job runs when the workflow is started on main, when `full` is on, or when
 the changed files cannot be determined, and also when `pr-verify.yml` itself
-changed. It starts by itself on a push to main; a branch or a PR runs only on request. Only a run on main saves
+changed. It runs only on manual dispatch (`workflow_dispatch`) and daily schedule (`schedule`); a branch or a PR runs only on request. Only a run on main saves
 the compiled Core outputs to the cache. The Node and .NET jobs build with the binding sources of the checkout and use no
 Core library; `framework-node.yml` and `framework-dotnet.yml` run the tests.
 

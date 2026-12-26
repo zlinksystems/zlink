@@ -62,9 +62,9 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
   기본 `--check`에는 포함되지 않으므로 별도로 확인한다.
 - [ ] **Location 서버 이미지 공개 확인**:
   ```bash
-  bash scripts/location-server/image-digest.sh "ghcr.io/zlinksystems/zlink-location:${V}"
+  bash scripts/location-server/image-digest.sh "$(cat framework/languages/java/location-server-image.txt)"
   ```
-  서버가 변경되었거나 이미지가 미공개이면 Framework 게시 전에 `location-server-release.yml`을 먼저 실행한다. 처음 게시하는 package는 조직 소유자가 공개로 전환한 뒤 실패한 `check-public` job을 재실행한다.
+  Location 서버 버전은 `framework/location-server/VERSION` 기준으로 별도 관리되며 `framework/languages/java/VERSION`과 다를 수 있으므로 `${V}` 대신 `location-server-image.txt`에 기록된 실제 pin을 읽는다. 서버가 변경되었거나 이미지가 미공개이면 Framework 게시 전에 `location-server-release.yml`을 먼저 실행한다. 처음 게시하는 package는 조직 소유자가 공개로 전환한 뒤 실패한 `check-public` job을 재실행한다.
   ```bash
   gh workflow run location-server-release.yml --ref <출시_브랜치> -f publish_registry=true
   ```
@@ -87,7 +87,7 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
   - `framework/languages/unity/com.zlink.stream-connector.webgl/package.json` (`version`)
   - `plugins/network-sync/connector/unity/com.zlink.network-sync/package.json` (`version`)
   - `framework/languages/java/gradle/libs.versions.toml` (`zlinkBindings`)
-  - `framework/languages/cpp/CMakeLists.txt` (`ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION`, Core 버전)
+  - `framework/languages/cpp/CMakeLists.txt` (`ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION`, `ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION`)
   - `framework/languages/cpp/packaging/conan/conanfile.py` (`zlink-cpp` 버전)
 - [ ] **릴리스 노트 한·영 파일 생성** (`doc/building/release-notes/`):
   - `framework-cpp-<A.B.C>.ko.md`, `framework-cpp-<A.B.C>.md`
@@ -123,7 +123,7 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
   - `framework/node`는 `check_unity_webgl_package`까지 통과해야 한다.
   - `framework/cpp`는 레시피 커밋 이후에 통과를 확인한다.
 - [ ] **npm Trusted Publishing 사전 확인**:
-  `framework-release.yml`의 `NODE_PACKAGES` 목록에 있는 모든 패키지가 npm에 HTTP `200`으로 존재하고 `framework-release.yml`이 Trusted Publisher로 등록되어 있는지 확인한다. 신규 패키지는 첫 판을 수동으로 게시하고 Trusted Publisher를 등록한 뒤 2일 안에 릴리스 게시에 성공해야 만료되지 않는다.
+  `framework-release.yml`의 `NODE_PACKAGES` 목록에 있는 모든 패키지가 npm에 HTTP `200`으로 존재하고 `framework-release.yml`이 Trusted Publisher로 등록되어 있는지 확인한다. 신규 패키지는 첫 판을 수동으로 게시하고 Trusted Publisher를 등록한 뒤 2일 안에 릴리스 게시에 성공해야 만료되지 않는다(로컬 워크플로우가 판정하는 항목이 아닌 npm 레지스트리 정책 주의사항이다. [빌드·배포 파이프라인 §4](./release-pipeline.ko.md#4-채널별-동작-방식) 참고).
   ```bash
   for p in \
     stream-wire \
@@ -157,11 +157,12 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
   gh run list --workflow=framework-release.yml --limit 5
   gh run list --workflow=release-dotnet.yml --limit 5
   ```
-- [ ] **수동 비게시 전체 검증** (필요 시 `publish_registry=false`로 실행):
+- [ ] **수동 비게시 전체 검증** (필요 시 출시 대상 ref에서 `publish_registry=false`로 실행):
   ```bash
-  gh workflow run framework-release.yml --ref main -f target=all -f publish_registry=false -f cpp_platform=all
+  RELEASE_REF=<출시_ref>   # 예: main 또는 release/0.37.0
+  gh workflow run framework-release.yml --ref "${RELEASE_REF}" -f target=all -f publish_registry=false -f cpp_platform=all
   # framework/languages/dotnet/VERSION을 목표 버전으로 올린 뒤에만 실행
-  gh workflow run release-dotnet.yml --ref main -f target=framework -f version="${V}" -f publish_registry=false
+  gh workflow run release-dotnet.yml --ref "${RELEASE_REF}" -f target=framework -f version="${V}" -f publish_registry=false
   ```
 - [ ] **확인 대상 job**:
   - `framework-release.yml`: `resolve`, `build-node-native`, `test-node`, `build-node`, `check-node-native`, `examples-node`, `test-java`, `build-java-udp-issuer`, `build-java`, `check-java-native`, `examples-java`, `test-cpp`, `source-scan-cpp`, `source-cpp`, `prebuilt-cpp`, `examples-cpp`, `packages-cpp`, `release-result`
@@ -173,10 +174,10 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
   - C++ 소스 파일이 바뀌었다면 `bash scripts/dev/release-check.sh --write framework cpp "${V}"`로 레시피 해시를 다시 맞추고 커밋한다.
 - [ ] **최종 비게시 검증 통과 확인**:
   ```bash
-  gh run view <run_id> --json conclusion,jobs \
-    -q '{conclusion: .conclusion, failed: [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | {name, conclusion}]}'
+  gh run view <run_id> --json headSha,conclusion,jobs \
+    -q '{headSha: .headSha, conclusion: .conclusion, failed: [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | {name, conclusion}]}'
   ```
-  두 워크플로우 모두 `Judge the release result`(`release-result`)가 `success`인지 확인한다.
+  두 워크플로우 모두 `headSha`가 `RELEASE_SHA`와 일치하고, `Judge the release result`(`release-result`)가 `success`인지 확인한다.
 - [ ] **출시 승인 확보**: 최종 비게시 검증 결과, 출시 커밋 SHA(`RELEASE_SHA`), 레지스트리 사전 점검 결과, 잔여 이슈를 정리하고 출시 승인을 받는다. 승인 전에는 태그를 생성하거나 push하지 않는다.
 
 ---
@@ -199,7 +200,10 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
   gh run list --workflow=release-dotnet.yml --limit 3
   gh run watch <run_id>
   ```
-- [ ] 통과 확인 경로: `check-mirror-access`, `test-dotnet`, `build-framework-dotnet-windows-binding`, `build-framework-dotnet`, `examples-dotnet` → `publish-framework-dotnet` → `release-network-sync-unity` → `wait-tutorial-dotnet` (30초 간격 최대 30분) → `tutorial-dotnet` → `mirror-dotnet` → `release-result`
+- [ ] 통과 확인 경로: `check-mirror-access`, `test-dotnet`, `build-framework-dotnet-windows-binding`, `build-framework-dotnet`, `examples-dotnet` → `publish-framework-dotnet` 이후 다음 두 분기가 **병렬**로 실행되고 `release-result`에서 함께 확인된다:
+  - 분기 1 (태그 push 전용): `release-network-sync-unity`
+  - 분기 2: `wait-tutorial-dotnet` (30초 간격 최대 30분) → `tutorial-dotnet` → `mirror-dotnet`
+  - Unity 첨부가 실패해도 tutorial과 미러는 성공할 수 있으므로 반드시 `release-result`에서 두 분기 모두 `success`인지 확인한다.
 - [ ] `release-result`가 `success`인지 확인한다. (`.snupkg`는 60초 간격 최대 15회 재시도 후 경고로 끝날 수 있으며 게시 자체를 차단하지 않는다.)
 
 ### 4.2 Node (`framework-node/v<A.B.C>`)
@@ -214,7 +218,10 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
   gh run list --workflow=framework-release.yml --limit 3
   gh run watch <run_id>
   ```
-- [ ] 통과 확인 경로: `resolve` (npm 패키지 존재 확인 포함) → `check-mirror-access`, `build-node-native`, `test-node`, `build-node`, `check-node-native`, `examples-node` → `publish-node` → `release-unity` (`com.zlink.stream-connector.webgl-*.tgz` 첨부) → `wait-tutorial-node` (npm 30초 간격 최대 45분 + engine-server NuGet 30초 간격 최대 30분) → `tutorial-node` → `mirror-node` → `release-result`
+- [ ] 통과 확인 경로: `resolve` (npm 패키지 존재 확인 포함) → `check-mirror-access`, `build-node-native`, `test-node`, `build-node`, `check-node-native`, `examples-node` → `publish-node` 이후 다음 두 분기가 **병렬**로 실행되고 `release-result`에서 함께 확인된다:
+  - 분기 1 (태그 push 전용): `release-unity` (`com.zlink.stream-connector.webgl-*.tgz` 첨부)
+  - 분기 2: `wait-tutorial-node` (npm 30초 간격 최대 45분 + engine-server NuGet 30초 간격 최대 30분) → `tutorial-node` → `mirror-node`
+  - Unity 첨부가 실패해도 tutorial과 미러는 성공할 수 있으므로 반드시 `release-result`에서 두 분기 모두 `success`인지 확인한다.
 - [ ] `release-result`가 `success`인지 확인한다.
 
 ### 4.3 Java·Kotlin (`framework-java/v<A.B.C>`)
@@ -249,7 +256,7 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
 
 ### 4.5 부분 실패 시 재실행
 
-- `.NET` nuget.org와 `Node` npm은 이미 게시된 버전을 건너뛴다. 같은 버전으로 `publish_registry=true` dispatch하면 남은 패키지만 게시한다.
+- `.NET` nuget.org와 `Node` npm은 이미 게시된 버전을 건너뛴다. 같은 버전으로 `publish_registry=true` dispatch하면 남은 패키지만 게시한다. 다만 `publish_registry=true` dispatch는 태그 push 전용 Unity UPM 첨부 job(`release-network-sync-unity`, `release-unity`)을 건너뛰므로, Unity UPM 첨부가 실패한 경우에는 해당 **태그 실행**에서 실패한 job을 재실행한다.
 - `C++` GitHub Release는 `overwrite_files: true`이므로 실패한 job만 재실행하면 같은 파일을 덮어쓴다.
 - `Java` Maven Central은 전체 `artifact_ids`를 단일 bundle로 업로드하므로 실패 원인을 해결한 뒤 재실행한다.
 
@@ -333,14 +340,17 @@ done
 ```bash
 gh release view "framework-cpp/v${V}" --json assets -q '.assets[].name'
 
-tmp=$(mktemp -d)
-gh release download "framework-cpp/v${V}" --dir "$tmp" --pattern "zlink-framework-cpp-${V}*.tar.gz*"
-(cd "$tmp" && \
-  sha256sum -c "zlink-framework-cpp-${V}.tar.gz.sha256" && \
+(
+  set -euo pipefail
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  gh release download "framework-cpp/v${V}" --dir "$tmp" --pattern "zlink-framework-cpp-${V}*.tar.gz*"
+  cd "$tmp"
+  sha256sum -c "zlink-framework-cpp-${V}.tar.gz.sha256"
   for p in linux-x64 linux-arm64 macos-arm64 windows-x64; do
     sha256sum -c "zlink-framework-cpp-${V}-${p}.tar.gz.sha256"
-  done)
-rm -rf "$tmp"
+  done
+)
 ```
 
 - [ ] `zlink-framework-cpp-<A.B.C>.tar.gz` 및 `.sha256` 존재·해시 일치
@@ -356,10 +366,9 @@ for repo in \
   zlink-java-examples \
   zlink-kotlin-examples \
   zlink-node-examples; do
-  printf "%-30s " "$repo"
-  curl -sIL -o /dev/null -w "%{http_code} " "https://github.com/zlinksystems/${repo}/releases/tag/v${V}"
-  git ls-remote "https://github.com/zlinksystems/${repo}.git" "refs/heads/main" "refs/tags/v${V}" | tr '\n' ' '
-  echo
+  echo "=== ${repo} ==="
+  git ls-remote --exit-code "https://github.com/zlinksystems/${repo}.git" "refs/heads/main" || exit 1
+  git ls-remote --exit-code "https://github.com/zlinksystems/${repo}.git" "refs/tags/v${V}" || exit 1
 done
 
 for repo in \
@@ -369,14 +378,14 @@ for repo in \
   zlink-godot-examples \
   zlink-axmol-examples \
   zlink-cocos-creator-examples; do
-  printf "%-30s " "$repo"
-  git ls-remote "https://github.com/zlinksystems/${repo}.git" "refs/heads/main" "refs/tags/v${V}" | tr '\n' ' '
-  echo
+  echo "=== ${repo} ==="
+  git ls-remote --exit-code "https://github.com/zlinksystems/${repo}.git" "refs/heads/main" || exit 1
+  git ls-remote --exit-code "https://github.com/zlinksystems/${repo}.git" "refs/tags/v${V}" || exit 1
 done
 ```
 
-- [ ] 언어 미러 저장소의 `main` 갱신, `v<A.B.C>` 태그 및 release URL HTTP `200` 확인
-- [ ] 게임 엔진 미러 저장소의 `main` 갱신 및 `v<A.B.C>` 태그 생성 확인
+- [ ] 언어 미러 저장소의 `refs/heads/main` 및 `refs/tags/v<A.B.C>` 존재(종료 코드 0)와 반환된 SHA 일치 확인
+- [ ] 게임 엔진 미러 저장소의 `refs/heads/main` 및 `refs/tags/v<A.B.C>` 존재(종료 코드 0)와 반환된 SHA 일치 확인
 
 ### 5.6 템플릿 e2e 확인
 
