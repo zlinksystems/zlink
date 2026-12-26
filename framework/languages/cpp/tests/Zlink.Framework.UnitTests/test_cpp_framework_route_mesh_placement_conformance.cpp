@@ -594,8 +594,7 @@ bool discovery_transitions (const nlohmann::json &scenarios)
         return false;
     }
     const auto initial_scan_deadline = std::chrono::steady_clock::now () + operation_timeout;
-    while (store->scans.load () == 0
-           && std::chrono::steady_clock::now () < initial_scan_deadline)
+    while (store->scans.load () == 0 && std::chrono::steady_clock::now () < initial_scan_deadline)
         std::this_thread::yield ();
     if (store->scans.load () == 0) {
         stop_host (host);

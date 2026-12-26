@@ -85,6 +85,11 @@ TEST (ClientServerSingleDealer, StoreServerDrainPublishesRouterWeightZeroAndPres
                         .listener_status (fw::listener_kind_t::client_server, "drain-weight")
                         .endpoint;
 
+    // Finish startup fencing before the raw DEALER connections used below. CONNECTION_READY and
+    // the initial peer-weight notification are separate Core events.
+    ASSERT_TRUE (wait_for_server_weight (ep_a, 100u));
+    ASSERT_TRUE (wait_for_server_weight (ep_b, 100u));
+
     // Observe Store Server A directly from a raw Core DEALER to prove ZLINK_ROUTER_OPT_WEIGHT=0
     // travels on the Core wire without Store polling or kUpdate.
     zlink::context_t raw_ctx;
@@ -94,15 +99,9 @@ TEST (ClientServerSingleDealer, StoreServerDrainPublishesRouterWeightZeroAndPres
                                                 | zlink::monitor_event::peer_weight_changed);
     fw::test::completion_poller_driver_t completions (raw_dealer);
     raw_dealer.connect (ep_a);
-    std::optional<std::uint64_t> startup_weight;
-    ASSERT_TRUE (wait_for_monitor_connection_ready (raw_monitor, &startup_weight));
-    if (startup_weight.has_value () && *startup_weight == 0u)
-        ASSERT_TRUE (wait_for_monitor_weight (raw_monitor, 100u, 3s));
+    ASSERT_TRUE (wait_for_monitor (raw_monitor, zlink::monitor_event::connection_ready));
     raw_dealer.connect (ep_b);
-    startup_weight.reset ();
-    ASSERT_TRUE (wait_for_monitor_connection_ready (raw_monitor, &startup_weight));
-    if (startup_weight.has_value () && *startup_weight == 0u)
-        ASSERT_TRUE (wait_for_monitor_weight (raw_monitor, 100u, 3s));
+    ASSERT_TRUE (wait_for_monitor (raw_monitor, zlink::monitor_event::connection_ready));
 
     // Also attach a Framework automatic Client to verify draining descriptor does not disconnect.
     auto client = fw::app_t::create ();
@@ -367,13 +366,10 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
     dealer.options ().linger (0ms);
     auto mon = dealer.monitor_open (zlink::monitor_event::connection_ready
                                     | zlink::monitor_event::peer_weight_changed);
+    ASSERT_TRUE (wait_for_server_weight (ep, 100u))
+      << "server did not restore its startup weight before Store outage";
     dealer.connect (ep);
-    std::optional<std::uint64_t> startup_weight;
-    ASSERT_TRUE (wait_for_monitor_connection_ready (mon, &startup_weight));
-    if (startup_weight.has_value () && *startup_weight == 0u) {
-        ASSERT_TRUE (wait_for_monitor_weight (mon, 100u, 3s))
-          << "server did not restore its startup weight before Store outage";
-    }
+    ASSERT_TRUE (wait_for_monitor (mon, zlink::monitor_event::connection_ready));
 
     // Inject Store outage so owner lease expires past fencing deadline.
     store->fail_writes.store (true, std::memory_order_release);
@@ -1015,13 +1011,10 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsWeightZeroEvenWhileStoreCallH
     dealer.options ().linger (0ms);
     auto mon = dealer.monitor_open (zlink::monitor_event::connection_ready
                                     | zlink::monitor_event::peer_weight_changed);
+    ASSERT_TRUE (wait_for_server_weight (ep, 100u))
+      << "server did not restore its startup weight before Store hang";
     dealer.connect (ep);
-    std::optional<std::uint64_t> startup_weight;
-    ASSERT_TRUE (wait_for_monitor_connection_ready (mon, &startup_weight));
-    if (startup_weight.has_value () && *startup_weight == 0u) {
-        ASSERT_TRUE (wait_for_monitor_weight (mon, 100u, 3s))
-          << "server did not restore its startup weight before Store hang";
-    }
+    ASSERT_TRUE (wait_for_monitor (mon, zlink::monitor_event::connection_ready));
 
     // Hang ALL Store operations indefinitely (reconcile/publish will never finish).
     struct release_store_guard_t

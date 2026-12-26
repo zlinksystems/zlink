@@ -308,40 +308,6 @@ inline bool wait_for_monitor (zlink::socket_monitor_t &monitor,
     return false;
 }
 
-inline bool
-wait_for_monitor_connection_ready (zlink::socket_monitor_t &monitor,
-                                   std::optional<std::uint64_t> *peer_weight_out = nullptr,
-                                   std::chrono::milliseconds timeout = 5s)
-{
-    zlink::poller_t poller;
-    poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
-    const auto deadline = std::chrono::steady_clock::now () + timeout;
-    bool connection_ready = false;
-    std::optional<std::uint64_t> peer_weight;
-    while (!connection_ready && std::chrono::steady_clock::now () < deadline) {
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
-          std::max (std::chrono::steady_clock::duration::zero (),
-                    deadline - std::chrono::steady_clock::now ()));
-        zlink::poll_event_t ev;
-        if (poller.wait (&ev, 1, remaining) != 1)
-            continue;
-        // Drain all events already queued after CONNECTION_READY too; Core may publish the
-        // initial fenced weight immediately after the ready event.
-        for (;;) {
-            const auto event = monitor.recv (zlink::recv_flags_t::dontwait);
-            if (!event)
-                break;
-            if (event->event == zlink::monitor_event::peer_weight_changed)
-                peer_weight = event->value;
-            else if (event->event == zlink::monitor_event::connection_ready)
-                connection_ready = true;
-        }
-    }
-    if (peer_weight_out)
-        *peer_weight_out = peer_weight;
-    return connection_ready;
-}
-
 inline bool wait_for_monitor_weight (zlink::socket_monitor_t &monitor,
                                      std::uint64_t expected,
                                      std::chrono::milliseconds timeout = 5s)
@@ -357,6 +323,21 @@ inline bool wait_for_monitor_weight (zlink::socket_monitor_t &monitor,
             return true;
     }
     return false;
+}
+
+inline bool wait_for_server_weight (const std::string &endpoint,
+                                    std::uint64_t expected,
+                                    std::chrono::milliseconds timeout = 5s)
+{
+    zlink::context_t context;
+    zlink::dealer_socket_t probe (context);
+    probe.options ().linger (0ms);
+    auto monitor = probe.monitor_open (zlink::monitor_event::peer_weight_changed);
+    probe.connect (endpoint);
+    const bool observed = wait_for_monitor_weight (monitor, expected, timeout);
+    monitor.close ();
+    probe.close ();
+    return observed;
 }
 
 
