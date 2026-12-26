@@ -56,6 +56,8 @@ class force_stop_service_t final : public fw::hosted_service_t,
         return fw::task_t<void> (fw::result_t<void>::success ());
     }
 
+    void stop () noexcept override {}
+
     bool wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point) noexcept override
     {
         // First call forces teardown_failed while time still remains until the deadline;
