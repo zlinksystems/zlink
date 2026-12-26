@@ -234,10 +234,11 @@ async function runExtraSubscriber(opsEndpoint: string): Promise<void> {
   try {
     await ops.connect();
     await watch(ops);
-    await ops
+    const announced = await ops
       .request(new AnnounceWorldReq('extra-node-ready'))
       .packetName(PacketNames.announceWorldReq)
       .submit<AnnounceWorldRes>();
+    console.log(`d2 announcementId=${announced.announcementId}`);
     console.log('scenario ZW-D2 published');
   } finally {
     await closeAll(ops);

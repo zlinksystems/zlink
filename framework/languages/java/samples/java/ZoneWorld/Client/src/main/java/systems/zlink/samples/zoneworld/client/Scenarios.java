@@ -457,6 +457,7 @@ final class Scenarios {
                                 ops.connector,
                                 new Messages.AnnounceWorldReq("maintenance in 10 minutes"),
                                 Messages.AnnounceWorldRes.class);
+                System.out.println("d1 announcementId=" + published.announcementId());
                 for (CompletionStage<ZLinkStreamMessage<Messages.WorldAnnounceNotify>> wait : waits)
                     ensure(
                             published
