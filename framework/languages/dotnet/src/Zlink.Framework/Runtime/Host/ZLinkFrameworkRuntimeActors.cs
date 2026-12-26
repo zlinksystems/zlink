@@ -1011,39 +1011,10 @@ internal sealed partial class ZLinkFrameworkRuntime
             authorityCommitted = true;
             admission?.Release();
             var reply = ZLinkRemoteActorJoinPackets.CreateJoinReply(true, actorRef);
-            var completionRequest = CreateCanonicalRoutedActorCompletion(
-                request,
-                spotId,
-                durable.Recovery
-            );
-            try
-            {
-                await CompleteTransferredActorTargetLifecycleAsync(
-                        target,
-                        actorState,
-                        request.HandoffId,
-                        reply,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            }
-            catch (Exception lifecycleFailure)
-            {
-                await CompleteFailedCommittedActorHandoffAsync(
-                        actorState,
-                        request,
-                        spotId,
-                        reply,
-                        completionRequest,
-                        lifecycleFailure,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                return reply;
-            }
             await _actorHandoffAdmissions
                 .RecordJoinOutcomeAsync(request, spotId, reply, Registration.DefaultRequestTimeout)
                 .ConfigureAwait(false);
+            actorState.Handoff.CompleteJoinPreparation(request.HandoffId, reply);
             return reply;
         }
         catch (Exception commitFailure)
@@ -1171,7 +1142,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorRelocationRecoveryRecord recovery,
         (string SpotId, ulong ObjectGeneration)? previousMembership,
         ulong committedAuthorityOwnerGeneration,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool ownsCompletion = false
     )
     {
         var target = ResolveActorHandoffTarget(spotId);
@@ -1194,6 +1166,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                 )
                 .ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception lifecycleFailure)
         {
             await CompleteFailedCommittedActorHandoffAsync(
@@ -1203,19 +1179,21 @@ internal sealed partial class ZLinkFrameworkRuntime
                     reply,
                     completion,
                     lifecycleFailure,
-                    cancellationToken
+                    ShutdownToken,
+                    ownsCompletion
                 )
                 .ConfigureAwait(false);
             return false;
         }
-        await SubmitCanonicalSourceMembershipLeaveAsync(
-                actorRef.NodeRid,
-                request,
-                previousMembership,
-                committedAuthorityOwnerGeneration,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        if (actorState.Handoff.TryBeginSourceMembershipLeave(request.HandoffId))
+            await SubmitCanonicalSourceMembershipLeaveAsync(
+                    actorRef.NodeRid,
+                    request,
+                    previousMembership,
+                    committedAuthorityOwnerGeneration,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
         await _actorHandoffAdmissions
             .RecordJoinOutcomeAsync(request, spotId, reply, Registration.DefaultRequestTimeout)
             .ConfigureAwait(false);
@@ -1304,6 +1282,17 @@ internal sealed partial class ZLinkFrameworkRuntime
 
         try
         {
+            if (actorState.Handoff.IsTargetFailed(request.HandoffId))
+            {
+                await _actorHandoffAdmissions
+                    .RecordCompletionAsync(completion, spotId)
+                    .ConfigureAwait(false);
+                await _actorHandoffAdmissions
+                    .CompleteAsync(request.HandoffId)
+                    .ConfigureAwait(false);
+                normalizationCompleted();
+                return;
+            }
             if (actorState.Handoff.IsTargetDispatchOpen(request.HandoffId))
             {
                 await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
@@ -1642,6 +1631,16 @@ internal sealed partial class ZLinkFrameworkRuntime
 
         try
         {
+            if (actorState.Handoff.IsTargetFailed(request.HandoffId))
+            {
+                await _actorHandoffAdmissions
+                    .RecordCompletionAsync(request, spotId)
+                    .ConfigureAwait(false);
+                await _actorHandoffAdmissions
+                    .CompleteAsync(request.HandoffId)
+                    .ConfigureAwait(false);
+                return;
+            }
             var target = ResolveActorHandoffTarget(spotId);
             var actorRef =
                 actorState.NativeActorRef
@@ -1800,6 +1799,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                                 )
                                 .ConfigureAwait(false);
                         }
+                        catch (OperationCanceledException)
+                            when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
                         catch (Exception lifecycleFailure)
                         {
                             // Authority has already moved. A target lifecycle failure is
@@ -1809,21 +1813,27 @@ internal sealed partial class ZLinkFrameworkRuntime
                                 request.HandoffId,
                                 ZLinkRemoteActorJoinPackets.CreateJoinReply(true, actorRef)
                             );
-                            await DeliverFailedTransferredActorJoinAsync(
-                                    actorState,
-                                    request,
-                                    lifecycleFailure,
-                                    cancellationToken
-                                )
-                                .ConfigureAwait(false);
-                            if (ownsRecordedCompletion)
+                            try
                             {
-                                await _actorHandoffAdmissions
-                                    .RecordCompletionAsync(request, spotId)
+                                await DeliverFailedTransferredActorJoinAsync(
+                                        actorState,
+                                        request,
+                                        lifecycleFailure,
+                                        ShutdownToken
+                                    )
                                     .ConfigureAwait(false);
-                                await _actorHandoffAdmissions
-                                    .CompleteAsync(request.HandoffId)
-                                    .ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                if (ownsRecordedCompletion)
+                                {
+                                    await _actorHandoffAdmissions
+                                        .RecordCompletionAsync(request, spotId)
+                                        .ConfigureAwait(false);
+                                    await _actorHandoffAdmissions
+                                        .CompleteAsync(request.HandoffId)
+                                        .ConfigureAwait(false);
+                                }
                             }
                             lifecycleCompleted = false;
                             return;
@@ -2079,17 +2089,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             return await CommitCompletedSessionRouteAsync(actorState, handoffId, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (ZLinkFrameworkException exception)
-            when (exception.Kind == ZLinkFrameworkErrorKind.InvalidOperation)
-        {
-            // The session owner fenced this commit against a replaced binding
-            // identity: a late commit must never apply, so the route is
-            // terminal for this handoff.
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"relocation_session_route_fenced actor={actorState.ActorId} handoff={handoffId}"
-            );
-            return false;
-        }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
@@ -2129,44 +2128,55 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        if (!actorState.TryGetCommittedRelocationSessionRoute(handoffId, out var pending))
-            return false;
-
-        var route = pending.Route;
-        var meshName =
-            route.MeshName
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{actorState.ActorId}' session route has no Mesh."
-            );
-        var sessionOwnerNode = route.NodeRid!.Value;
-        var command44 = actorState.CreateRelocationSessionRoute(handoffId);
-        var acceptedTarget =
-            pending.TargetActor
-            ?? throw new InvalidOperationException(
-                "A committed session route requires a target Actor proof."
-            );
-        var acceptedTargetMesh =
-            pending.TargetMeshName
-            ?? throw new InvalidOperationException(
-                "A committed session route requires a target Mesh proof."
-            );
-        await RouteSessionRelocationAsync(
-                meshName,
-                sessionOwnerNode,
-                command44,
-                cancellationToken,
-                new ZLinkSessionRelocationAuthenticatedRoute(
-                    acceptedTarget.NodeRid,
-                    pending.TargetNodeGeneration,
-                    acceptedTargetMesh.Value,
-                    pending.TargetAuthorityOwnerGeneration,
-                    pending.TargetOwnerLeaseGeneration
-                )
+        cancellationToken.ThrowIfCancellationRequested();
+        if (
+            !actorState.TryBeginRelocationSessionRouteSubmission(
+                handoffId,
+                out var pending,
+                out var command44
             )
-            .ConfigureAwait(false);
-        actorState.CompleteRelocationSessionRoute(handoffId);
-        return true;
+        )
+            return false;
+        try
+        {
+            var route = pending.Route;
+            var meshName =
+                route.MeshName
+                ?? throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.NotFound,
+                    $"Actor '{actorState.ActorId}' session route has no Mesh."
+                );
+            var sessionOwnerNode = route.NodeRid!.Value;
+            var acceptedTarget =
+                pending.TargetActor
+                ?? throw new InvalidOperationException(
+                    "A committed session route requires a target Actor proof."
+                );
+            var acceptedTargetMesh =
+                pending.TargetMeshName
+                ?? throw new InvalidOperationException(
+                    "A committed session route requires a target Mesh proof."
+                );
+            await RouteSessionRelocationAsync(
+                    meshName,
+                    sessionOwnerNode,
+                    command44,
+                    cancellationToken,
+                    new ZLinkSessionRelocationAuthenticatedRoute(
+                        acceptedTarget.NodeRid,
+                        pending.TargetNodeGeneration,
+                        acceptedTargetMesh.Value,
+                        pending.TargetAuthorityOwnerGeneration,
+                        pending.TargetOwnerLeaseGeneration
+                    )
+                )
+                .ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            actorState.CompleteRelocationSessionRoute(handoffId);
+        }
     }
 
     private async ValueTask RollbackPreparedTransferredActorAsync(
@@ -3101,21 +3111,25 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkRemoteActorJoinReply reply,
         ZLinkRemoteActorHandoffCompletionRequest completionRequest,
         Exception lifecycleFailure,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool ownsCompletion = false
     )
     {
         var ownsFailure = actorState.Handoff.FailJoinedNotification(request.HandoffId, reply);
         await _actorHandoffAdmissions
             .RecordJoinOutcomeAsync(request, spotId, reply, Registration.DefaultRequestTimeout)
             .ConfigureAwait(false);
-        if (!ownsFailure)
+        if (!ownsFailure && !ownsCompletion)
             return;
 
-        var ownsCompletion = await _actorHandoffAdmissions
-            .TryBeginCompletionAsync(completionRequest, spotId)
-            .ConfigureAwait(false);
         if (!ownsCompletion)
-            return;
+        {
+            ownsCompletion = await _actorHandoffAdmissions
+                .TryBeginCompletionAsync(completionRequest, spotId)
+                .ConfigureAwait(false);
+            if (!ownsCompletion)
+                return;
+        }
         try
         {
             await DeliverFailedTransferredActorJoinAsync(

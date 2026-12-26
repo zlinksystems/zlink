@@ -1677,34 +1677,16 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         && stage.RemoteJoinRecovery is { } remoteJoinRecovery
                     )
                     {
-                        var lifecycleCompleted = true;
-                        await CompleteDirectRemoteJoinTargetAsync(
+                        await CompleteDirectRemoteJoinTargetWithLifecycleAsync(
                                 key,
                                 lease.Slot,
                                 stage,
                                 remoteJoinRequest,
                                 remoteJoinRecovery,
                                 cutoverToken,
-                                RecordDispatchOpened,
-                                async () =>
-                                {
-                                    lifecycleCompleted = await runtime
-                                        .CompleteCanonicalRoutedActorJoinLifecycleAsync(
-                                            remoteJoinRecovery.TargetSpotId,
-                                            stage.ActorState,
-                                            remoteJoinRequest,
-                                            remoteJoinRecovery,
-                                            stage.PreviousMembership,
-                                            stage.TargetAuthorityOwnerGeneration,
-                                            cutoverToken
-                                        )
-                                        .ConfigureAwait(false);
-                                    return lifecycleCompleted;
-                                }
+                                RecordDispatchOpened
                             )
                             .ConfigureAwait(false);
-                        if (!lifecycleCompleted)
-                            RemoveTargetStage(key, lease.Slot, stage);
                     }
                     else
                     {
@@ -2495,6 +2477,47 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
 
     // Direct transfer carries its accepted journal on command 52. The target
     // publishes captured request results through the Relocation Store.
+    private async ValueTask CompleteDirectRemoteJoinTargetWithLifecycleAsync(
+        AttemptKey key,
+        AttemptSlot slot,
+        TargetStage stage,
+        ZLinkRemoteActorJoinRequest request,
+        ZLinkActorRelocationRecoveryRecord recovery,
+        CancellationToken cancellationToken,
+        Action dispatchOpened
+    )
+    {
+        var lifecycleCompleted = true;
+        await CompleteDirectRemoteJoinTargetAsync(
+                key,
+                slot,
+                stage,
+                request,
+                recovery,
+                cancellationToken,
+                dispatchOpened,
+                async () =>
+                {
+                    lifecycleCompleted = await runtime
+                        .CompleteCanonicalRoutedActorJoinLifecycleAsync(
+                            recovery.TargetSpotId,
+                            stage.ActorState,
+                            request,
+                            recovery,
+                            stage.PreviousMembership,
+                            stage.TargetAuthorityOwnerGeneration,
+                            cancellationToken,
+                            ownsCompletion: true
+                        )
+                        .ConfigureAwait(false);
+                    return lifecycleCompleted;
+                }
+            )
+            .ConfigureAwait(false);
+        if (!lifecycleCompleted)
+            RemoveTargetStage(key, slot, stage);
+    }
+
     private async ValueTask CompleteDirectRemoteJoinTargetAsync(
         AttemptKey key,
         AttemptSlot slot,
@@ -2787,7 +2810,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         stage.RemoteJoinRequest is { } request
                         && stage.RemoteJoinRecovery is { } recovery
                     )
-                        await CompleteDirectRemoteJoinTargetAsync(
+                        await CompleteDirectRemoteJoinTargetWithLifecycleAsync(
                                 key,
                                 lease.Slot,
                                 stage,

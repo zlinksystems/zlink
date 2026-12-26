@@ -41,6 +41,8 @@ internal sealed class ZLinkActorHandoffState(
     private bool _deferredJoinAwaitingTarget;
     private TaskCompletionSource<ZLinkRemoteActorJoinReply>? _preparation;
     private bool _joinedNotificationInFlight;
+    private bool _joinedNotificationCompleted;
+    private bool _sourceMembershipLeaveSubmitted;
     private TaskCompletionSource? _sourceCompletion;
     private Action? _releaseSourceMembershipNotice;
     private DurablePrefix? _canonicalMaintenanceDrain;
@@ -199,7 +201,7 @@ internal sealed class ZLinkActorHandoffState(
                         _handoffId = null;
                         _joinRequest = null;
                         _preparation = null;
-                        _joinedNotificationInFlight = false;
+                        ResetJoinedNotificationFlagsLocked();
                         _targetCompletion = null;
                         _targetReplayCompletion = null;
                         _canonicalMaintenanceDrain = null;
@@ -226,7 +228,7 @@ internal sealed class ZLinkActorHandoffState(
                 _handoffId = null;
                 _joinRequest = null;
                 _preparation = null;
-                _joinedNotificationInFlight = false;
+                ResetJoinedNotificationFlagsLocked();
                 _targetReplayCompletion = null;
                 _canonicalMaintenanceDrain = null;
                 _canonicalMaintenanceReplayReservations.Clear();
@@ -784,7 +786,7 @@ internal sealed class ZLinkActorHandoffState(
                 _preparation = new TaskCompletionSource<ZLinkRemoteActorJoinReply>(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
-                _joinedNotificationInFlight = false;
+                ResetJoinedNotificationFlagsLocked();
                 _targetCompletion = new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
@@ -879,7 +881,7 @@ internal sealed class ZLinkActorHandoffState(
                 _handoffId = handoffId;
                 _joinRequest = null;
                 _preparation = null;
-                _joinedNotificationInFlight = false;
+                ResetJoinedNotificationFlagsLocked();
                 _targetCompletion = new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
@@ -942,7 +944,7 @@ internal sealed class ZLinkActorHandoffState(
                         $"Actor '{actorId}' handoff preparation can only be set for an importing handoff."
                     );
                 _preparation = preparation;
-                _joinedNotificationInFlight = false;
+                ResetJoinedNotificationFlagsLocked();
             })
         );
     }
@@ -1031,8 +1033,9 @@ internal sealed class ZLinkActorHandoffState(
                     );
                 if (_targetPhase == ZLinkActorTargetHandoffPhase.NotifyingJoined)
                 {
+                    _joinedNotificationCompleted = true;
                     _targetPhase = ZLinkActorTargetHandoffPhase.Prepared;
-                    _preparation!.TrySetResult(reply);
+                    _preparation?.TrySetResult(reply);
                     return;
                 }
                 if (
@@ -1041,7 +1044,8 @@ internal sealed class ZLinkActorHandoffState(
                 )
                 {
                     _joinedNotificationInFlight = false;
-                    _preparation!.TrySetResult(reply);
+                    _joinedNotificationCompleted = true;
+                    _preparation?.TrySetResult(reply);
                     return;
                 }
                 throw new InvalidOperationException(
@@ -1049,6 +1053,77 @@ internal sealed class ZLinkActorHandoffState(
                 );
             })
         );
+    }
+
+    internal void CompleteJoinPreparation(string handoffId, ZLinkRemoteActorJoinReply reply)
+    {
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+            {
+                if (
+                    !string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
+                    || _targetPhase
+                        is not (
+                            ZLinkActorTargetHandoffPhase.AuthorityCommitted
+                            or ZLinkActorTargetHandoffPhase.NotifyingJoined
+                            or ZLinkActorTargetHandoffPhase.Prepared
+                            or ZLinkActorTargetHandoffPhase.Replaying
+                            or ZLinkActorTargetHandoffPhase.AdmissionOpenDraining
+                            or ZLinkActorTargetHandoffPhase.Completed
+                        )
+                )
+                    return;
+                _preparation?.TrySetResult(reply);
+            })
+        );
+    }
+
+    internal bool TryBeginSourceMembershipLeave(string handoffId)
+    {
+        return AwaitStateLane(
+            _lane.RunAsync(() =>
+            {
+                if (
+                    !string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
+                    || _sourceMembershipLeaveSubmitted
+                    || _targetPhase == ZLinkActorTargetHandoffPhase.Failed
+                )
+                    return false;
+                _sourceMembershipLeaveSubmitted = true;
+                return true;
+            })
+        );
+    }
+
+    internal bool IsTargetFailed(string handoffId)
+    {
+        return AwaitStateLane(
+            _lane.RunAsync(() =>
+                string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
+                && _targetPhase == ZLinkActorTargetHandoffPhase.Failed
+            )
+        );
+    }
+
+    internal bool IsImportedReplayPrepared(string handoffId)
+    {
+        return AwaitStateLane(
+            _lane.RunAsync(() =>
+                string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
+                && _sourceTrailingImported
+                && _targetPhase
+                    is ZLinkActorTargetHandoffPhase.Replaying
+                        or ZLinkActorTargetHandoffPhase.AdmissionOpenDraining
+                        or ZLinkActorTargetHandoffPhase.Completed
+            )
+        );
+    }
+
+    private void ResetJoinedNotificationFlagsLocked()
+    {
+        _joinedNotificationInFlight = false;
+        _joinedNotificationCompleted = false;
+        _sourceMembershipLeaveSubmitted = false;
     }
 
     public Task<ZLinkRemoteActorJoinReply> WaitForPreparationAsync(
@@ -1135,7 +1210,7 @@ internal sealed class ZLinkActorHandoffState(
                 if (
                     _targetPhase == ZLinkActorTargetHandoffPhase.Replaying
                     && !_joinedNotificationInFlight
-                    && _preparation is { Task.IsCompleted: false }
+                    && !_joinedNotificationCompleted
                 )
                 {
                     _joinedNotificationInFlight = true;
@@ -1151,12 +1226,7 @@ internal sealed class ZLinkActorHandoffState(
         return AwaitStateLane(
             _lane.RunAsync(() =>
                 string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
-                && _preparation is not { Task.IsCompleted: false }
-                && _targetPhase
-                    is ZLinkActorTargetHandoffPhase.Prepared
-                        or ZLinkActorTargetHandoffPhase.Replaying
-                        or ZLinkActorTargetHandoffPhase.AdmissionOpenDraining
-                        or ZLinkActorTargetHandoffPhase.Completed
+                && _joinedNotificationCompleted
             )
         );
     }
@@ -1201,15 +1271,15 @@ internal sealed class ZLinkActorHandoffState(
                         )
                     && !(
                         _targetPhase == ZLinkActorTargetHandoffPhase.Replaying
-                        && _preparation is { Task.IsCompleted: false }
+                        && !_joinedNotificationCompleted
                     )
                 )
                     throw new InvalidOperationException(
                         $"Actor '{actorId}' handoff joined notification cannot become terminally failed."
                     );
-                _joinedNotificationInFlight = false;
+                ResetJoinedNotificationFlagsLocked();
                 _targetPhase = ZLinkActorTargetHandoffPhase.Failed;
-                _preparation!.TrySetResult(reply);
+                _preparation?.TrySetResult(reply);
                 _targetCompletion?.TrySetException(
                     new InvalidOperationException(
                         $"Actor '{actorId}' target handoff '{handoffId}' failed."
@@ -1321,7 +1391,7 @@ internal sealed class ZLinkActorHandoffState(
         _joinRequest = null;
         _targetPhase = ZLinkActorTargetHandoffPhase.RolledBack;
         _preparation = null;
-        _joinedNotificationInFlight = false;
+        ResetJoinedNotificationFlagsLocked();
         _targetCompletion = null;
         _targetReplayCompletion = null;
         _canonicalMaintenanceDrain = null;
@@ -2442,7 +2512,7 @@ internal sealed class ZLinkActorHandoffState(
                 _handoffId = null;
                 _joinRequest = null;
                 _preparation = null;
-                _joinedNotificationInFlight = false;
+                ResetJoinedNotificationFlagsLocked();
                 _targetCompletion?.TrySetException(
                     new InvalidOperationException($"Actor '{actorId}' target handoff was reset.")
                 );
@@ -2485,7 +2555,7 @@ internal sealed class ZLinkActorHandoffState(
                 _handoffId = null;
                 _joinRequest = null;
                 _preparation = null;
-                _joinedNotificationInFlight = false;
+                ResetJoinedNotificationFlagsLocked();
                 _targetCompletion?.TrySetException(failure);
                 _targetCompletion = null;
                 _targetReplayCompletion?.TrySetException(failure);
