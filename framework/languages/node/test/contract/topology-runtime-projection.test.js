@@ -1135,11 +1135,22 @@ test('Shared shutdown keeps the first absolute deadline', async () => {
     return { kind: 'drained' };
   };
   const first = host.shutdown({ deadlineMs: 50 });
-  const joined = host.shutdown({ deadlineMs: 30_000 });
+  let joined;
   try {
-    assert.equal(host.status.deadline?.getTime(), observedDeadline?.getTime());
+    assert.ok(observedDeadline instanceof Date);
+    const firstDeadlineMs = observedDeadline.getTime();
+    assert.ok(Number.isFinite(firstDeadlineMs));
+    const beforeJoin = host.status.deadline;
+    assert.ok(beforeJoin instanceof Date);
+    assert.equal(beforeJoin.getTime(), firstDeadlineMs);
+    assert.notEqual(beforeJoin, observedDeadline);
+    joined = host.shutdown({ deadlineMs: 30_000 });
+    const afterJoin = host.status.deadline;
+    assert.ok(afterJoin instanceof Date);
+    assert.equal(afterJoin.getTime(), firstDeadlineMs);
+    assert.notEqual(afterJoin, observedDeadline);
   } finally {
-    finishShutdown();
+    finishShutdown?.();
   }
   assert.equal(await first, await joined);
 });

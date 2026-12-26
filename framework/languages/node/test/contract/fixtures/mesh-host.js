@@ -1,5 +1,8 @@
 const { ZLinkFrameworkRuntimeHost } = require('../../../packages/framework/dist/internal');
 const { ZLinkRuntimeAdmissionGate } = require('../../../packages/framework/dist/runtime/admission');
+const {
+  ZLinkFrameworkInternalErrorKind
+} = require('../../../packages/framework/dist/runtime/framework-errors-internal');
 
 // The test owns its injected MeshNode collaborator. Host fields remain private.
 function createMeshHost(options, internalOptions) {
@@ -11,13 +14,21 @@ function createMeshHost(options, internalOptions) {
   return { host, meshRuntime };
 }
 
-// For placement tests that call public Spot APIs on an injected MeshNode without host.start().
+// For placement tests that call public Spot/Actor APIs on an injected MeshNode without host.start().
+// Those tests never start a location runtime (so ownerAdmissionOpen() stays false) and only need
+// the unstarted InvalidOperation refusal suppressed while keeping shutdown refusals intact.
 function createStartedMeshHost(options, internalOptions) {
   return createMeshHost(options, {
     ...internalOptions,
     createAdmissionGate() {
       const gate = new ZLinkRuntimeAdmissionGate(() => true);
-      gate.setRuntimeRefusal = () => {};
+      const setRuntimeRefusal = gate.setRuntimeRefusal.bind(gate);
+      gate.setRuntimeRefusal = (provider) => {
+        setRuntimeRefusal(() => {
+          const refusal = provider();
+          return refusal === ZLinkFrameworkInternalErrorKind.InvalidOperation ? undefined : refusal;
+        });
+      };
       return gate;
     }
   });
