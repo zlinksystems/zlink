@@ -254,7 +254,8 @@ bool spot_route_internal_dispatcher_t::dispatch_request_async (
               request.packet_name_value, zlink::message_t::from (request.payload), services,
               *_serializers, std::move (metadata), follow_target ? &*follow_target : nullptr,
               std::function<void ()>{}, std::function<void ()>{}, received.source_node_rid,
-              inbound_operation, inbound_reply_route_id, header.deadline);
+              inbound_operation, inbound_reply_route_id, header.deadline, {}, 0, {}, {},
+              spot_handler_registry_t::actor_queue_dispatch_t::acquire, std::nullopt, false);
             detail::observe_task_completion (
               relayed, [runtime, actor_gateway = std::move (actor_gateway), actor_ref,
                         serializers = _serializers, completion = std::move (completion)] (

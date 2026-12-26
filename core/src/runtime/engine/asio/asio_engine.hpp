@@ -62,6 +62,7 @@ class asio_engine_t : public i_engine
     void terminate () ZLINK_OVERRIDE;
     bool has_pending_output () const ZLINK_OVERRIDE;
     bool restart_input () ZLINK_OVERRIDE;
+    void stop_input () ZLINK_OVERRIDE;
     void restart_output () ZLINK_OVERRIDE;
     const endpoint_uri_pair_t &get_endpoint () const ZLINK_OVERRIDE;
 

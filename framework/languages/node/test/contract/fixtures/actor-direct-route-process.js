@@ -17,8 +17,7 @@ const {
 } = require('../../../packages/framework/dist/internal');
 const n = require('@zlink-systems/nestjs');
 const {
-  ZLinkRedisLocationStore,
-  ZLinkRedisRelocationStore
+  ZLinkRedisLocationStore
 } = require('@zlink-systems/framework-locations-redis');
 const role = process.env.ZLINK_TEST_ROLE;
 const meshName = process.env.ZLINK_TEST_MESH;
@@ -150,12 +149,6 @@ async function start() {
     new ZLinkRedisLocationStore({
       url: testRedisUrl,
       keyPrefix: process.env.ZLINK_TEST_REDIS_PREFIX
-    })
-  );
-  b.addRelocationStore(
-    new ZLinkRedisRelocationStore({
-      url: testRedisUrl,
-      keyPrefix: process.env.ZLINK_TEST_REDIS_PREFIX + 'blobs:'
     })
   );
   const mesh = b

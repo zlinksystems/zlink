@@ -63,6 +63,7 @@
         <Compile Include="Runtime/ActorRemoteDestroyAcceptanceTests.cs"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
+        <Compile Include="Runtime/LocationStoreOnlyRelocationTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMarkerTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
         <Compile Include="Runtime/BoundSessionRelayPushOrderTests.cs"/>
@@ -494,13 +495,14 @@
         <Compile Include="Runtime/SpotTargetForceStopDrainTests.cs"/>
         <Compile Include="Runtime/SpotRouteRecreateTests.cs"/>
         <Compile Include="Runtime/SpotCloseInLeave4432Tests.cs"/>
+        <Compile Include="Runtime/SpotContextCloseTurnSerializationTests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.Closing.cs"/>
+        <Compile Include="Runtime/SpotCloseConformanceTests.IdleClosing.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.JoinFailures.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.Shutdown.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.SuccessorAdmission.cs"/>
         <Compile Include="Runtime/SpotCloseAdmissionSealTests.cs"/>
-        <Compile Include="Runtime/RelocationTreeParallelIoTests.cs"/>
         <Compile Include="Runtime/StandaloneActorRelocationRuntimeTests.cs"/>
         <Compile Include="Runtime/StandaloneActorRelocationPrecommitTests.cs"/>
         <Compile Include="Runtime/StandaloneActorRelocationPrecommitTests.StopDeadline.cs"/>
@@ -508,7 +510,6 @@
         <Compile Include="Runtime/AuthorityAggregateRelocationTests.cs"/>
         <Compile Include="Runtime/CanonicalActorAcceptedJournalTests.cs"/>
         <Compile Include="Runtime/CanonicalAuthorityAggregateGenerationTests.cs"/>
-        <Compile Include="Runtime/RelocationRuntimeTests.Publication.cs"/>
         <Compile Include="Runtime/RelocationRuntimeTests.AbortedTargetReconciliation.cs"/>
         <Compile Include="Runtime/RelocationRuntimeTests.StagedAuthority.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.PreparedRestore.cs"/>

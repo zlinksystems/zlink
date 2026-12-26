@@ -66,6 +66,10 @@ class ws_transport_t : public i_asio_transport
     {
         return ws_transport_common_internal::read_message_binary (_connection);
     }
+    bool last_read_eof () const ZLINK_OVERRIDE
+    {
+        return ws_transport_common_internal::last_read_eof (_connection);
+    }
 
     void async_write_some (const unsigned char *buffer,
                            std::size_t buffer_size,
@@ -105,13 +109,14 @@ class ws_transport_t : public i_asio_transport
     {
         explicit connection_generation_t (
           ws_transport_common_internal::socket_t &&socket_) :
-            stream (std::move (socket_)), handshake_complete (false)
+            stream (std::move (socket_)), handshake_complete (false), read_eof (false)
         {
         }
 
         ws_stream_t stream;
         asio_transport_read_opcode_state_t read_message_state;
         bool handshake_complete;
+        bool read_eof;
     };
 
     std::string _path;

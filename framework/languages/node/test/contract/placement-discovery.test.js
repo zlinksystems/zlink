@@ -5,7 +5,7 @@ const test = require('node:test');
 const { repeatCount } = require('../helpers/repeat-count');
 const { setImmediate: boundary } = require('node:timers/promises');
 const framework = require('../../packages/framework/dist/internal');
-const { createMeshHost } = require('./fixtures/mesh-host');
+const { createStartedMeshHost } = require('./fixtures/mesh-host');
 const {
   createSpotNodeLocationAutoConnectContext
 } = require('../../packages/framework/dist/runtime/spots/spot-node-autoconnect');
@@ -19,6 +19,7 @@ function descriptor(kind, state = 0) {
     rid: 'node-a',
     lifecycleGeneration: 1n,
     descriptorRevision: 1n,
+    endpoint: 'tcp://127.0.0.1:4100',
     state,
     objectRole: 'server',
     placementWeight: 100,
@@ -41,17 +42,29 @@ async function fixture(t, kind, initial, timeoutMs = 1000) {
   let lists = 0;
   const reservations = [];
   const runtime = {
-    async listLiveMeshNodes() {
+    hasStoreTimeReached: () => false
+  };
+  const discoveryStore = {
+    async listMeshNodes() {
       lists++;
-      return rows;
+      return { items: rows };
     },
-    async remainingOwnerTokenLeaseMs() {
-      return live ? 30000 : 0;
+    async readOwnerLease(ownerId) {
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(live ? 31_000 : 1_000),
+        storeNow: new Date(1_000)
+      };
     }
   };
-  const discovery = createSpotNodeLocationAutoConnectContext(runtime, {}, {});
+  const discovery = createSpotNodeLocationAutoConnectContext(
+    runtime,
+    { locationStore: discoveryStore, ownerLeaseStore: discoveryStore },
+    {}
+  );
   await discovery.requestSources.observeLiveDescriptors('play', rows);
-  const { host, meshRuntime } = createMeshHost({
+  const { host, meshRuntime } = createStartedMeshHost({
     registration: framework.createFrameworkRegistration({
       locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
       spotNodes: {

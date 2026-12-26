@@ -133,56 +133,6 @@ public sealed class GeneratedRelocationCodecConformanceTests
         Assert.False(rejected.Completed.IsCompleted);
     }
 
-    [Fact]
-    public async Task DurableTree_WritesProtobufEnvelopeAndRejectsV1Manifest()
-    {
-        var logicalStream = ReadLogicalGolden();
-        var inventory = Enumerable.Range(0, 32).Select(static value => (byte)value).ToArray();
-        var chunk = ReadCanonicalDurableGolden("relocation-data-chunk-v2");
-        var manifest = ReadCanonicalDurableGolden("relocation-manifest-v2");
-
-        var writer = new GoldenTreeStore();
-        var envelope = ZLinkRelocationEnvelopeCodec.DecodeOwned(
-            logicalStream,
-            inventory,
-            LogicalGoldenManifest
-        );
-        _ = await ZLinkRelocationTreeStore.PutAsync(
-            writer,
-            envelope with
-            {
-                Participants = [envelope.Participants[0]],
-            },
-            TimeSpan.FromHours(24),
-            CancellationToken.None
-        );
-        Assert.Equal(chunk, writer.Payloads["chunk-0"]);
-        Assert.Equal(manifest, writer.Payloads["manifest"]);
-
-        var reader = new GoldenTreeStore();
-        reader.Seed("chunk-0", chunk);
-        reader.Seed("manifest", manifest);
-        var decoded = await ZLinkRelocationTreeStore.ReadAsync(
-            reader,
-            "manifest",
-            ReferenceCrc32C(manifest),
-            CancellationToken.None
-        );
-        Assert.Equal(logicalStream, decoded.Envelope.CanonicalLogicalStream.ToArray());
-        Assert.Equal(inventory, decoded.Envelope.InventoryDigest.ToArray());
-
-        var legacy = new GoldenTreeStore();
-        var oldManifest = ReadGolden("relocation-manifest-v1", "encodedHex");
-        legacy.Seed("manifest", oldManifest);
-        var failure = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
-            ZLinkRelocationTreeStore
-                .ReadAsync(legacy, "manifest", ReferenceCrc32C(oldManifest), CancellationToken.None)
-                .AsTask()
-        );
-        Assert.IsType<InvalidDataException>(failure.InnerException);
-        Assert.Contains("formatVersion", failure.InnerException.Message, StringComparison.Ordinal);
-    }
-
     internal static uint ReferenceCrc32C(ReadOnlySpan<byte> bytes)
     {
         const uint polynomial = 0x82f63b78;

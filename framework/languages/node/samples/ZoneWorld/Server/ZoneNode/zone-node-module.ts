@@ -6,7 +6,6 @@ import {
 import type { ZoneWorldConfiguration } from '../Configuration/configuration';
 import {
   createZoneWorldLocationStore,
-  createZoneWorldRelocationStore,
   zoneWorldLocationOptions
 } from '../Configuration/location-store';
 import { ZoneWorldNames } from '../../Shared/spec';
@@ -42,7 +41,6 @@ function createZoneNodeModule(includeZoneRuntime = true) {
           if (node === undefined) throw new Error('ZoneNode configuration is required.');
           const builder = zlinkFramework();
           builder.addLocationStore(createZoneWorldLocationStore(config.shared));
-          builder.addRelocationStore(createZoneWorldRelocationStore(config.shared));
           zoneWorldLocationOptions(builder.configureLocations());
           // --8<-- [start:doc-monitoring-flow]
           builder.configureDispatch().messageFlow('normal');

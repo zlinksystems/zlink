@@ -20,7 +20,6 @@ const nest = require('../../packages/nestjs/dist');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const { createFakeRelocationHost } = require('./helpers/fake-relocation-host');
 
 class Join {
@@ -85,7 +84,6 @@ for (const executionMode of [
       const nonce = randomUUID().slice(0, 8);
       const mesh = `reloc-admit-${modeName.toLowerCase()}-${nonce}`;
       const provider = new ZLinkInMemoryProviderLocationStore();
-      const relocationStore = new MemoryRelocationStore();
       const apps = [];
       const leaveCalls = [];
       const joinCompletions = [];
@@ -210,8 +208,7 @@ for (const executionMode of [
 
         const builder = nest
           .zlinkFramework()
-          .addLocationStore(provider)
-          .addRelocationStore(relocationStore);
+          .addLocationStore(provider);
         builder
           .configureLocations()
           .pollingIntervalMs(20)
@@ -423,7 +420,6 @@ test(
     const nonce = randomUUID().slice(0, 8);
     const mesh = `reloc-wait-${nonce}`;
     const provider = new ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     const apps = [];
     const joinEntered = deferred();
     const releaseJoin = deferred();
@@ -493,8 +489,7 @@ test(
 
       const builder = nest
         .zlinkFramework()
-        .addLocationStore(provider)
-        .addRelocationStore(relocationStore);
+        .addLocationStore(provider);
       builder
         .configureLocations()
         .pollingIntervalMs(20)
@@ -660,7 +655,6 @@ async function queryHostStoreState(host, mesh) {
 async function startHeldJoinPair(t, nonce) {
   const mesh = `reloc-wait-${nonce}`;
   const provider = new ZLinkInMemoryProviderLocationStore();
-  const relocationStore = new MemoryRelocationStore();
   const apps = [];
   const joinEntered = deferred();
   const releaseJoin = deferred();
@@ -726,8 +720,7 @@ async function startHeldJoinPair(t, nonce) {
 
     const builder = nest
       .zlinkFramework()
-      .addLocationStore(provider)
-      .addRelocationStore(relocationStore);
+      .addLocationStore(provider);
     builder
       .configureLocations()
       .pollingIntervalMs(20)
@@ -1029,7 +1022,6 @@ test(
     const nonce = randomUUID().slice(0, 8);
     const mesh = `reloc-target-wait-${nonce}`;
     const provider = new ZLinkInMemoryProviderLocationStore();
-    const relocationStore = new MemoryRelocationStore();
     const apps = [];
     const clients = [];
     const leaveCalls = [];
@@ -1146,8 +1138,7 @@ test(
 
       const builder = nest
         .zlinkFramework()
-        .addLocationStore(provider)
-        .addRelocationStore(relocationStore);
+        .addLocationStore(provider);
       builder
         .configureLocations()
         .pollingIntervalMs(20)

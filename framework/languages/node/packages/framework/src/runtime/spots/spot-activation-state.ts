@@ -9,8 +9,7 @@ import {
   ZLinkSpotRelocationReadyOutcome,
   ZLinkUserSpotExecutionMode
 } from '../../contracts';
-import type { ZLinkSpotRelocationReadyCall } from '../../contracts';
-import { ZLinkConfigurationException } from '../configuration';
+import type { ZLinkFrameworkException, ZLinkSpotRelocationReadyCall } from '../../contracts';
 import { createAbortError } from '../abort';
 import type { ZLinkBackendSpot } from '../backend/contracts';
 import type { ZLinkSpotActorHandlerRegistryRuntime } from '../actors';
@@ -57,6 +56,23 @@ export interface ZLinkSpotActivationOptions {
 export interface ZLinkSpotRelocationCapture {
   readonly seal: ZLinkExecutionBarrierSeal;
   readonly timers: readonly ZLinkTimerRelocationState[];
+}
+
+export function invalidRelocationReadyOperation(message: string): ZLinkFrameworkException {
+  return createInternalFrameworkException(
+    ZLinkFrameworkInternalErrorKind.InvalidOperation,
+    message
+  );
+}
+
+export function createUnavailableRelocationReadyCall(
+  message: string
+): ZLinkSpotRelocationReadyCall {
+  return {
+    defer() {
+      throw invalidRelocationReadyOperation(message);
+    }
+  };
 }
 
 export class ZLinkSpotActivation {
@@ -141,23 +157,23 @@ export class ZLinkSpotActivation {
     return {
       defer: () => {
         if (
+          this.domain.kind !== 'user' ||
+          this.executionMode !== ZLinkUserSpotExecutionMode.SpotWide ||
           this.relocationCoordinationMode !==
-          ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
+            ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
         ) {
-          throw new ZLinkConfigurationException(
-            'relocationReady().defer() requires ApplicationSignaled relocation readiness.'
+          throw invalidRelocationReadyOperation(
+            'relocationReady().defer() requires a SpotWide User Spot with ApplicationSignaled relocation readiness.'
           );
         }
         const segment = this.serial.currentSegment;
         if (segment === undefined) {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.InvalidOperation,
+          throw invalidRelocationReadyOperation(
             'relocationReady().defer() requires the current Spot handler turn.'
           );
         }
         if (this.relocationReadyDeferredSegment === segment || this.relocationBoundaryConsumed) {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.InvalidOperation,
+          throw invalidRelocationReadyOperation(
             'relocationReady().defer() was already called for this boundary.'
           );
         }
@@ -190,10 +206,7 @@ export class ZLinkSpotActivation {
     try {
       this.serial.currentTurn?.ensureFrameworkOperationAllowed();
     } catch (error) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.InvalidOperation,
-        error instanceof Error ? error.message : String(error)
-      );
+      throw invalidRelocationReadyOperation(error instanceof Error ? error.message : String(error));
     }
   }
 

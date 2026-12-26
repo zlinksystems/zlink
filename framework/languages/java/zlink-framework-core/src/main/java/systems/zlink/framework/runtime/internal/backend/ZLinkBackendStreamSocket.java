@@ -350,4 +350,28 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("exact Actor request is unavailable"));
     }
+
+    /**
+     * Sends an internal request to the supplied exact Actor identity, completing {@code
+     * requestAdmission} when the transport accepts the request.
+     */
+    default CompletionStage<List<Message>> requestExactActor(
+            ZLinkBackendActorRef actor,
+            ZLinkStreamHeader header,
+            List<Message> parts,
+            Duration timeout,
+            CompletableFuture<Void> requestAdmission) {
+        CompletionStage<List<Message>> reply = requestExactActor(actor, header, parts, timeout);
+        if (requestAdmission != null) {
+            reply.whenComplete(
+                    (ignored, failure) -> {
+                        if (failure == null) {
+                            requestAdmission.complete(null);
+                        } else {
+                            requestAdmission.completeExceptionally(failure);
+                        }
+                    });
+        }
+        return reply;
+    }
 }

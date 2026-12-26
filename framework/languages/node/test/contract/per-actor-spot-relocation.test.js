@@ -12,7 +12,6 @@ const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 
 const timeout = 60_000;
@@ -48,7 +47,6 @@ async function until(read, label, timeoutMs = 15_000) {
 function relocationHosts(t, executionMode = PerActor) {
   const mesh = `per-actor-${randomUUID()}`;
   const locationStore = new ZLinkInMemoryProviderLocationStore();
-  const relocationStore = new MemoryRelocationStore();
   const running = new Map();
   const reads = [];
   const closings = [];
@@ -229,8 +227,7 @@ function relocationHosts(t, executionMode = PerActor) {
     async start(host, { actorType = 'player' } = {}) {
       const builder = nest
         .zlinkFramework()
-        .addLocationStore(storeOf(host))
-        .addRelocationStore(relocationStore);
+        .addLocationStore(storeOf(host));
       builder
         .configureLocations()
         .pollingIntervalMs(20)

@@ -40,7 +40,6 @@ test('deferred Join Accepted completion is process-local and runs its callback o
   const storeCalls = [];
   const runtime = new ZLinkActorTransferRuntime({
     authorityStore: () => touchedStore(storeCalls, 'authorityStore'),
-    relocationStore: () => touchedStore(storeCalls, 'relocationStore'),
     actorManager: () => ({ getState: () => undefined })
   });
   const actorRef = {

@@ -2,7 +2,6 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist/opaque-store');
-const { ZLinkRedisRelocationStore } = require('../../packages/framework-locations-redis/dist/relocation-store');
 
 test('Store providers round 1.5 ms retention up to 2 ms', async () => {
   const now = new Date(1000);
@@ -29,22 +28,5 @@ test('Store providers round 1.5 ms retention up to 2 ms', async () => {
     });
   } finally {
     await location.dispose();
-  }
-
-  const relocationClient = {
-    isReady: true,
-    async sendCommand(args) {
-      assert.equal(args[5], '2');
-      return ['stored', '1000', '1002'];
-    }
-  };
-  const relocation = new ZLinkRedisRelocationStore({ client: relocationClient, keyPrefix: 'rounding' });
-  try {
-    assert.equal(
-      (await relocation.put({ value: 'fractional' }, Uint8Array.of(1), 1.5)).expiresAt.getTime(),
-      1002
-    );
-  } finally {
-    await relocation.dispose();
   }
 });

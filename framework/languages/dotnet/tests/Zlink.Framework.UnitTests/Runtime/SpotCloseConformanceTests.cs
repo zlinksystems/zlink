@@ -370,13 +370,12 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         host.State.OnInstanceInitializing = current => context = current;
         var spotId = $"close-join-before-commit-{Guid.NewGuid():N}";
         var initial = await host.RequestInstanceAsync(spotId);
-        var activation = await host
-            .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
-            .Catalog.TryGetInstanceActivationAsync(
-                spotId,
-                SpotCloseHost.InstanceType,
-                initial.Generation
-            );
+        var catalog = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Catalog;
+        var activation = await catalog.TryGetInstanceActivationAsync(
+            spotId,
+            SpotCloseHost.InstanceType,
+            initial.Generation
+        );
         Assert.NotNull(activation);
         Assert.NotNull(context);
         await LifecycleLaneIsFreeAsync(activation);
@@ -385,7 +384,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         );
         ZLinkSerialExecutionQueue? gate = null;
         host.Store.HoldNextPutFor = spotId;
-        host.State.OnInstanceHandler = async _ =>
+        host.State.OnInstanceHandler = _ =>
         {
             gate = ZLinkSerialTurn.Current!.ExecutionGate!;
             gate.GateOperation = operation =>
@@ -398,15 +397,18 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                     ownerYielded.TrySetResult();
             };
             host.State.ContextCloseTask = context.CloseAsync().AsTask();
-            if (joinAfterOwnerYields)
-                await ownerYielded.Task;
-            host.State.JoinedContextCloseTask = context.CloseAsync().AsTask();
+            if (!joinAfterOwnerYields)
+                host.State.JoinedContextCloseTask = context.CloseAsync().AsTask();
+            return Task.CompletedTask;
         };
         try
         {
             await host.RequestInstanceAsync(spotId, "close-twice");
             await ownerYielded.Task.WaitAsync(Wait);
-            // The request reply confirms both Close submissions while the owner is still in the lane.
+            if (joinAfterOwnerYields)
+                host.State.JoinedContextCloseTask = catalog
+                    .CloseFromContextAsync(activation, CancellationToken.None)
+                    .AsTask();
             // Put remains held, so the owner cannot commit before this observation.
             var observed = (
                 Pending: gate!.LifecyclePendingCount,
@@ -1128,7 +1130,8 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         try
         {
             await host.SendInstanceAsync(spotId, "ready-send-released");
-            await ObserveOwnerAcceptanceAsync(closing).WaitAsync(Wait);
+            using var observeDeadline = new CancellationTokenSource(Wait);
+            await ObserveOwnerAcceptanceAsync(closing, observeDeadline.Token);
             host.Runtime.DrainAdmission.BeginDrain(
                 hostMode == "Draining" ? ZLinkDrainOwner.Shutdown : ZLinkDrainOwner.Relocation
             );
@@ -1203,7 +1206,8 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         var pending = host.RequestInstanceAsync(spotId, "ready-request-released");
         try
         {
-            await ObserveOwnerAcceptanceAsync(closing).WaitAsync(Wait);
+            using var observeDeadline = new CancellationTokenSource(Wait);
+            await ObserveOwnerAcceptanceAsync(closing, observeDeadline.Token);
             host.Runtime.DrainAdmission.BeginDrain(
                 hostMode == "Draining" ? ZLinkDrainOwner.Shutdown : ZLinkDrainOwner.Relocation
             );
@@ -2398,11 +2402,12 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
     private static async Task<SpotCloseHost> StartPeerAsync(
         SpotCloseHost host,
         bool registerInstanceFactory = true,
-        bool actorRelocationEnabled = false
+        bool actorRelocationEnabled = false,
+        SpotCloseFaultStore? sharedStore = null
     )
     {
         var source = await SpotCloseHost.StartAsync(
-            host.Store,
+            sharedStore ?? host.Store,
             registerInstanceFactory,
             actorRelocationEnabled: actorRelocationEnabled
         );
@@ -2682,7 +2687,8 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                     authority.ObjectGeneration
                 );
             Assert.NotNull(closing);
-            await ObserveOwnerAcceptanceAsync(closing).WaitAsync(Wait);
+            using var observeDeadline = new CancellationTokenSource(Wait);
+            await ObserveOwnerAcceptanceAsync(closing, observeDeadline.Token);
             host.State.ReleaseOnClosing.TrySetResult();
             var reply = await pending.WaitAsync(Wait);
             Assert.NotEqual(first.Generation, reply.Generation);
@@ -2732,7 +2738,8 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         try
         {
             await host.SendInstanceAsync(spotId, "ready-send");
-            await ObserveOwnerAcceptanceAsync(closing).WaitAsync(Wait);
+            using var observeDeadline = new CancellationTokenSource(Wait);
+            await ObserveOwnerAcceptanceAsync(closing, observeDeadline.Token);
             host.State.ReleaseOnClosing.TrySetResult();
             Assert.True(await host.State.ContextCloseTask!.WaitAsync(Wait));
             await host
@@ -2748,10 +2755,16 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         }
     }
 
-    private static async Task ObserveOwnerAcceptanceAsync(ZLinkSpotActivation closing)
+    private static async Task ObserveOwnerAcceptanceAsync(
+        ZLinkSpotActivation closing,
+        CancellationToken cancellationToken
+    )
     {
         while (!closing.HasPendingCreationIntent)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             await Task.Yield();
+        }
     }
 
     private static async Task<SpotCloseObservation> RunScenarioAsync(string name, JsonElement given)
@@ -3169,6 +3182,7 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         bool relocateInstances = false,
         Action<IZLinkCodecRegistryBuilder>? configureCodecs = null,
         Action<ZLinkLocationOptions>? configureLocations = null,
+        TimeSpan? instanceSpotIdleTimeout = null,
         Action<IServiceCollection>? configureServices = null
     )
     {
@@ -3204,12 +3218,15 @@ internal sealed class SpotCloseHost : IAsyncDisposable
                     .Client();
                 return;
             }
-            var server = options
+            var meshBuilder = options
                 .AddRouteMesh(MeshName)
                 .Listen("tcp://127.0.0.1:0")
                 .SetRoutingIdPrefix("spot-close")
                 .SetActorLimit(actorLimit)
-                .SetSpotLimit(spotLimit)
+                .SetSpotLimit(spotLimit);
+            if (instanceSpotIdleTimeout is { } idleTimeout)
+                meshBuilder.SetInstanceSpotIdleTimeout(idleTimeout);
+            var server = meshBuilder
                 .Objects()
                 .Server()
                 .AddEntrySpot<SpotCloseEntrySpot>()
@@ -3437,6 +3454,7 @@ internal sealed class SpotCloseProbeState
     internal Func<ulong, Task>? OnReinitialize { get; set; }
     internal Action<IZLinkInstanceSpotContext>? OnInstanceInitializing { get; set; }
     internal Action<ulong>? OnInstanceClosing { get; set; }
+    internal Action<ZLinkSpotClosingContext>? OnInstanceClosingContext { get; set; }
     internal Func<CancellationToken, Task>? OnInstanceHandler { get; set; }
     internal ConcurrentQueue<string>? BranchOrder { get; set; }
     internal string? StoredMarker { get; set; }
@@ -3504,6 +3522,7 @@ internal sealed class SpotCloseInstance : IZLinkInstanceSpot
     )
     {
         State.OnInstanceClosing?.Invoke(Context.ObjectGeneration);
+        State.OnInstanceClosingContext?.Invoke(context);
         State.RecordOnClosing();
         State.OnClosingEntered.TrySetResult();
         if (State.HoldOnClosing)
@@ -3816,14 +3835,17 @@ internal sealed class SpotCloseProbeHandler
 // Provider-level Location Store that injects a lost Closing CAS.
 internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLocationStore
 {
+    internal IZLinkLocationStore Inner => inner;
     internal string? HoldNextPutFor { get; set; }
     internal bool HoldAfterPut { get; set; }
+    internal bool OnlyInstanceReadyToClosingPut { get; set; }
     internal RoutingId? HoldAfterAggregateCommitForOwner { get; set; }
     internal TaskCompletionSource PutHeld { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource ReleasePut { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal string? ConflictPutsFor { get; set; }
+    internal string? ConflictDeletesFor { get; set; }
     internal string? ThrowAuthorityMutationFor { get; set; }
     internal bool ThrowAuthorityDelete { get; set; }
     internal string? ObserveMissingPlacementFor { get; set; }
@@ -3841,6 +3863,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     internal int MissingPlacementCalls => Volatile.Read(ref _missingPlacementCalls);
 
     internal Func<ZLinkStoreKey, Task>? BeforeRead { get; set; }
+    internal Func<ZLinkStoreKey, ZLinkStoreReadResult, Task>? AfterRead { get; set; }
     internal Func<ZLinkStoreScanPage, ValueTask<ZLinkStoreScanPage>>? FilterScanPage { get; set; }
 
     public async ValueTask<ZLinkStoreReadResult> ReadAsync(
@@ -3850,7 +3873,10 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     {
         if (BeforeRead is { } beforeRead)
             await beforeRead(key);
-        return await inner.ReadAsync(key, cancellationToken);
+        var result = await inner.ReadAsync(key, cancellationToken);
+        if (AfterRead is { } afterRead)
+            await afterRead(key, result);
+        return result;
     }
 
     public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
@@ -3882,10 +3908,10 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
         if (
             !HoldAfterPut
             && HoldNextPutFor is { } target
-            && request.Mutations.Any(mutation =>
-                mutation is ZLinkStoreMutation.Put put
-                && put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
-                && put.Key.Value.EndsWith("\0" + target, StringComparison.Ordinal)
+            && FindAuthorityPut(request, target) is { } heldPut
+            && (
+                !OnlyInstanceReadyToClosingPut
+                || await IsInstanceReadyToClosingPutAsync(heldPut, cancellationToken)
             )
         )
         {
@@ -3916,31 +3942,60 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
             Interlocked.Increment(ref _missingPlacementCalls);
         if (
             ConflictPutsFor is { } conflict
-            && request.Mutations.Any(mutation =>
-                mutation is ZLinkStoreMutation.Put put && put.Key.Value.Contains(conflict)
+            && FindAuthorityPut(request, conflict) is { } conflictPut
+            && (
+                !OnlyInstanceReadyToClosingPut
+                || await IsInstanceReadyToClosingPutAsync(conflictPut, cancellationToken)
             )
         )
         {
             ConflictPutsFor = null;
-            var put = request
-                .Mutations.OfType<ZLinkStoreMutation.Put>()
-                .Single(put =>
-                    put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
-                    && put.Key.Value.EndsWith("\0" + conflict, StringComparison.Ordinal)
-                );
             var current = Assert.IsType<ZLinkStoreReadResult.Found>(
-                await inner.ReadAsync(put.Key, cancellationToken)
+                await inner.ReadAsync(conflictPut.Key, cancellationToken)
             );
             var rewritten = Assert.IsType<ZLinkStoreWriteResult.Applied>(
                 await inner.WriteAsync(
                     new ZLinkStoreWriteRequest(
                         [],
-                        [new ZLinkStoreMutation.Put(put.Key, current.Value.Bytes, null)]
+                        [new ZLinkStoreMutation.Put(conflictPut.Key, current.Value.Bytes, null)]
                     ),
                     cancellationToken
                 )
             );
-            Assert.NotEqual(current.Value.Version, rewritten.PutVersions[put.Key]);
+            Assert.NotEqual(current.Value.Version, rewritten.PutVersions[conflictPut.Key]);
+            return Assert.IsType<ZLinkStoreWriteResult.Conflict>(
+                await inner.WriteAsync(request, cancellationToken)
+            );
+        }
+        if (
+            ConflictDeletesFor is { } conflictDelete
+            && request.Mutations.Any(mutation =>
+                mutation is ZLinkStoreMutation.Delete delete
+                && delete.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                && delete.Key.Value.EndsWith("\0" + conflictDelete, StringComparison.Ordinal)
+            )
+        )
+        {
+            ConflictDeletesFor = null;
+            var delete = request
+                .Mutations.OfType<ZLinkStoreMutation.Delete>()
+                .Single(mutation =>
+                    mutation.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                    && mutation.Key.Value.EndsWith("\0" + conflictDelete, StringComparison.Ordinal)
+                );
+            var current = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await inner.ReadAsync(delete.Key, cancellationToken)
+            );
+            var rewritten = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                await inner.WriteAsync(
+                    new ZLinkStoreWriteRequest(
+                        [],
+                        [new ZLinkStoreMutation.Put(delete.Key, current.Value.Bytes, null)]
+                    ),
+                    cancellationToken
+                )
+            );
+            Assert.NotEqual(current.Value.Version, rewritten.PutVersions[delete.Key]);
             return Assert.IsType<ZLinkStoreWriteResult.Conflict>(
                 await inner.WriteAsync(request, cancellationToken)
             );
@@ -3988,6 +4043,40 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
             OnAuthorityReleased?.Invoke();
         return written;
     }
+
+    internal static bool IsInstanceAuthorityState(
+        ReadOnlyMemory<byte> bytes,
+        ZLinkInstanceSpotAuthorityState expected
+    )
+    {
+        using var document = JsonDocument.Parse(bytes);
+        return document.RootElement.TryGetProperty("payload", out var payloadElement)
+            && payloadElement.ValueKind == JsonValueKind.String
+            && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                Convert.FromBase64String(payloadElement.GetString()!),
+                out var payload
+            )
+            && payload.State == expected;
+    }
+
+    private static ZLinkStoreMutation.Put? FindAuthorityPut(
+        ZLinkStoreWriteRequest request,
+        string spotId
+    ) =>
+        request
+            .Mutations.OfType<ZLinkStoreMutation.Put>()
+            .FirstOrDefault(put =>
+                put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                && put.Key.Value.EndsWith("\0" + spotId, StringComparison.Ordinal)
+            );
+
+    private async ValueTask<bool> IsInstanceReadyToClosingPutAsync(
+        ZLinkStoreMutation.Put put,
+        CancellationToken cancellationToken
+    ) =>
+        IsInstanceAuthorityState(put.Bytes, ZLinkInstanceSpotAuthorityState.Closing)
+        && await inner.ReadAsync(put.Key, cancellationToken) is ZLinkStoreReadResult.Found current
+        && IsInstanceAuthorityState(current.Value.Bytes, ZLinkInstanceSpotAuthorityState.Ready);
 
     // The provider authority record is JSON whose payload field is base64;
     // any string field that decodes as an Instance authority payload is it.

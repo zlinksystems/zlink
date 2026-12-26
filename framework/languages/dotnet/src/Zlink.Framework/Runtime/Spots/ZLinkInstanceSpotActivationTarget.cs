@@ -606,21 +606,30 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         if (owned is null)
             arrival.StartDeadline();
         var requestSource = await arrival.SourceAsync().ConfigureAwait(false);
-        if (
-            owned is not null
-            && await FindReadyAsync(operation, owned, snapshot!).ConfigureAwait(false) is { } spot
-        )
+        if (owned is not null)
         {
-            await arrival.TakeAsync().ConfigureAwait(false);
-            await AdmitAsync(
-                    arrival,
-                    spot,
-                    requestSource,
-                    snapshot!.AuthorityOwnerGeneration,
-                    checked((ulong)snapshot.OwnerLeaseGeneration)
+            if (await FindReadyAsync(operation, owned, snapshot!).ConfigureAwait(false) is { } spot)
+            {
+                await arrival.TakeAsync().ConfigureAwait(false);
+                await AdmitAsync(
+                        arrival,
+                        spot,
+                        requestSource,
+                        snapshot!.AuthorityOwnerGeneration,
+                        checked((ulong)snapshot.OwnerLeaseGeneration)
+                    )
+                    .ConfigureAwait(false);
+                return null;
+            }
+            if (owned.State == ZLinkInstanceSpotAuthorityState.Closing)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Instance Spot '{operation.Target.TargetSpotId}' is closing.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
                 )
-                .ConfigureAwait(false);
-            return null;
+                {
+                    FrameworkFailureCode = (int)Pb.FrameworkErrorCode.SpotMoving,
+                };
         }
 
         arrival.StartDeadline();

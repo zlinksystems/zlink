@@ -48,7 +48,7 @@ npm install
 | Package | Version source | Why |
 |---|---|---|
 | `@zlink-systems/framework` | `package.json` | Framework runtime |
-| `@zlink-systems/framework-locations-redis` | `package.json` | Location Store and Relocation Store for the Spot stage |
+| `@zlink-systems/framework-locations-redis` | `package.json` | Location Store for the Spot stage |
 | `@zlink-systems/nestjs` | `package.json` | NestJS integration |
 | `@nestjs/common`/`@nestjs/core` | `package.json` | NestJS dependency injection |
 | `reflect-metadata` | `package.json` | Decorator metadata |
@@ -214,7 +214,7 @@ to npm `build`. Stop with the ■ Stop button.
 | `server listening` takes 20-45 seconds to appear | The project sits on a WSL 9p mount such as `/mnt/d`; module loading alone takes this long there. Moving it to a Linux filesystem (e.g. `~/`) cuts this down |
 
 To clear tutorial data from Redis, stop any earlier instance of this tutorial before clearing its
-Location and Relocation Store records. Run the command for your shell before the [Run](#run) block, then omit
+Location Store records. Run the command for your shell before the [Run](#run) block, then omit
 only its `docker run` line. These commands delete only keys under this tutorial's
 `zlink-tutorial-node:` prefix; they require `redis-cli` connected to the Redis on 6379. Clearing
 these keys does not shorten the Fixed RID restart delay.
@@ -431,9 +431,7 @@ the second gets back the room's own answer. The room held state between the two 
 
 Things worth knowing on the Node side:
 
-- **The moment you register one Spot, you need both a Location Store and a Relocation Store.**
-  Registration itself is the condition, so even with relocation turned off, a Relocation Store is
-  required.
+- **The moment you register one Spot, you need a Location Store.**
 - **The calling client differs from channels.** Channel calls use `ZLINK_ROUTE_CLIENT`, Spot
   calls use `ZLINK_SPOT_OUTBOUND`, and creating a room uses `ZLINK_SPOT_MANAGER` — matching
   .NET's `IZLinkSpotClient`/`IZLinkSpotManager` respectively.
@@ -777,7 +775,7 @@ marked by `--8<--` markers in the source. Marker names match the .NET tutorial.
 | `fanout-call` | `Client/main.ts` |
 | `spot-contracts` | `Shared/contracts.ts` |
 | `spot-class` / `spot-handlers` | `Server/Spots/game-room.ts` |
-| `location-store` / `relocation-store` | `Server/main.ts` |
+| `location-store` | `Server/main.ts` |
 | `object-server` / `spot-register` | `Server/main.ts` |
 | `location-store-client` / `spot-client-register` | `Client/main.ts` |
 | `spot-create-call` / `spot-message-call` | `Client/main.ts` |
@@ -840,7 +838,7 @@ Same idea, different names and locations.
 |---|---|---|
 | How a Fanout subscriber finds the publisher | The Location Store provides it. Using a manual `Connect` alongside it is rejected | Given the endpoint directly with `enableSubscriber('tcp://127.0.0.1:7712')`. This is why it runs without a Store at all. Calling `enableSubscriber()` with no argument is the Store-backed form, and mixing the two on one channel blocks startup |
 | `PeerConnections.Connect(RoutingId, endpoint)` | Without it, a direct-node call is rejected as not knowing its target | **Not rejected.** Confirmed by swapping this tutorial's compiled output to `connect('tcp://127.0.0.1:7701')` without a routing id and running it — both the channel call and the direct-node call still got 200. On Node, giving a routing id is closer to recording "this node lives at this endpoint" |
-| Location Store / Relocation Store registration | Present on both Server and Client (because of Spot/Actor) | Same. Once the Spot stage arrives, the Server registers both and the Client registers the Location Store |
+| Location Store registration | Present on both Server and Client (because of Spot/Actor) | Same. Once the Spot stage arrives, both Server and Client register the Location Store |
 | `Objects().Server()` / `Objects().Client()` | Present on both Server and Client | Same. Not calling it means "no role", so this call was absent before the Spot stage |
 | Fanout publisher identity | Optional | **Required once a Location Store is registered.** The Store keeps one row per publisher, so either `setRoutingIdPrefix(...)` or `routingId(...)` is needed. Without one, startup is blocked by `channel 'broadcast' publisher must select a fixed routing id or an automatic routing id prefix.` This line was absent at the stage before the Store existed |
 | Server's HTTP | Opens the one `weight-runtime` endpoint on 5081 | Opens the same one endpoint on 5481. Only the port differs, because the client uses 5480 |

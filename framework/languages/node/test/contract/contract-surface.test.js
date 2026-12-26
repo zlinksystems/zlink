@@ -248,19 +248,12 @@ test('inbound dispatch keeps Core HWM and application job queue as independent o
   assert.match(inboundDispatch, /applicationJobQueueResumeThresholdPercent\(value: number\): this/);
 });
 
-test('location and relocation stores have separate public registration surfaces', () => {
+test('location store has its public registration surface', () => {
   const declarations = readTree(declarationsRoot);
   const frameworkOptions = declarationBody(declarations, 'ZLinkFrameworkOptions');
-  const relocationStore = declarationBody(declarations, 'ZLinkRelocationStore');
 
   assert.equal(frameworkOptions.includes('addLocationStore'), true);
-  assert.equal(frameworkOptions.includes('addRelocationStore'), true);
-  assert.equal(relocationStore.includes('put('), true);
-  assert.equal(relocationStore.includes('read('), true);
-  assert.equal(relocationStore.includes('renew('), true);
-  assert.equal(relocationStore.includes('delete('), true);
-  assert.equal(relocationStore.includes('putRelocation'), false);
-  assert.equal(relocationStore.includes('getRelocation'), false);
+  assert.equal(frameworkOptions.includes('addRelocationStore'), false);
   assert.equal(frameworkOptions.includes('addRedis'), false);
   assert.equal(frameworkOptions.includes('addStores'), false);
 });
@@ -395,25 +388,22 @@ test('runtime topology and supporting exact names are declared by their producti
   }
   assert.match(nestDeclarations, /\binterface ZLinkNestMeshChannelClientBuilder\b/);
   assert.match(nestDeclarations, /\binterface ZLinkNestMeshChannelServerBuilder\b/);
-  assert.match(redisDeclarations, /\bclass ZLinkRedisRelocationStore\b/);
-  assert.match(redisDeclarations, /\binterface ZLinkRedisRelocationOptions\b/);
+  assert.doesNotMatch(frameworkDeclarations, /\b(?:interface|type) ZLinkRelocationStore\b/);
+  assert.doesNotMatch(redisDeclarations, /\bclass ZLinkRedisRelocationStore\b/);
+  assert.doesNotMatch(redisDeclarations, /\binterface ZLinkRedisRelocationOptions\b/);
 });
 
-test('Redis Location and relocation capabilities remain separate public classes', () => {
+test('Redis Location Store does not implement removed relocation store surface', () => {
   const declarations = readTree(
     path.join(workspaceRoot, 'packages', 'framework-locations-redis', 'dist')
   );
   const locationHeader = declarations.match(
     /export declare class ZLinkRedisLocationStore implements[\s\S]*? \{/
   );
-  const relocationHeader = declarations.match(
-    /export declare class ZLinkRedisRelocationStore implements[^\{]+ \{/
-  );
 
   assert.ok(locationHeader);
-  assert.ok(relocationHeader);
   assert.equal(locationHeader[0].includes('ZLinkRelocationStore'), false);
-  assert.equal(relocationHeader[0].includes('ZLinkRelocationStore'), true);
+  assert.equal(declarations.includes('ZLinkRedisRelocationStore'), false);
 });
 
 test('diagnostics options do not expose inert native diagnostics configuration', () => {
