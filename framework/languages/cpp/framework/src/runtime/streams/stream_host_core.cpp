@@ -32,6 +32,7 @@ namespace
 // How long a closed connection may still deliver what Core accepted before the close
 // (01-stream-session.ko.md#close-linger). A shutdown only shortens it.
 constexpr auto stream_linger = std::chrono::milliseconds (1000);
+constexpr std::uint64_t k_stream_monitor_hwm_bytes = 128ULL * 1024ULL * 1024ULL;
 
 detail::backend::binding_completion_observer_t
 observe_core_reply_admission (zlink::async_result_t<void> pending,
@@ -403,7 +404,8 @@ void stream_host_service_t::listener_t::run_core_stream ()
               *options.protocol_id, options.spot_address);
         }
         _core_monitor = std::make_unique<zlink::socket_monitor_t> (_core_socket->monitor_open (
-          zlink::monitor_event::disconnected | zlink::monitor_event::connection_ready));
+          zlink::monitor_event::disconnected | zlink::monitor_event::connection_ready,
+          zlink::byte_count_t::bytes (k_stream_monitor_hwm_bytes)));
         _core_socket->bind (_endpoint);
         _bound_endpoint = _core_socket->options ().last_endpoint ();
         const bool started = start_ingress ();
