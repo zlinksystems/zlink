@@ -81,7 +81,7 @@ export class ZLinkRoutedSpotPacketDispatch {
     message: unknown,
     context: ZLinkRoutedSpotPacketContext
   ): Promise<void> {
-    await this.dispatch(spotId, packetName, () => message, context, false);
+    await this.dispatch(spotId, packetName, () => message, context);
   }
 
   async sendEncoded(
@@ -90,33 +90,41 @@ export class ZLinkRoutedSpotPacketDispatch {
     decodePayload: (messageType?: Type) => unknown,
     context: ZLinkRoutedSpotPacketContext
   ): Promise<void> {
-    await this.dispatch(spotId, packetName, decodePayload, context, false);
+    await this.dispatch(spotId, packetName, decodePayload, context);
   }
 
-  async request<TReply>(
+  request<TReply>(
     spotId: RoutingId,
     packetName: string | undefined,
     request: unknown,
     context: ZLinkRoutedSpotPacketContext
   ): Promise<TReply> {
-    return (await this.dispatch(spotId, packetName, () => request, context, true)) as TReply;
+    return this.requestEncoded<TReply>(spotId, packetName, () => request, context);
   }
 
-  async requestEncoded<TReply, TPrepared = TReply>(
+  requestEncoded<TReply, TPrepared = TReply>(
     spotId: RoutingId,
     packetName: string | undefined,
     decodePayload: (messageType?: Type) => unknown,
     context: ZLinkRoutedSpotPacketContext,
-    prepareReply?: (response: TReply) => TPrepared
+    prepareReply?: (response: TReply) => TPrepared,
+    sendReply?: (reply: TPrepared) => void
   ): Promise<TPrepared> {
-    return (await this.dispatch(
-      spotId,
-      packetName,
-      decodePayload,
-      context,
-      true,
-      prepareReply as ((response: unknown) => unknown) | undefined
-    )) as TPrepared;
+    // The serial turn retains the application claim through any shared-gate
+    // completion. The caller only waits for submission of the encoded reply.
+    return new Promise<TPrepared>((resolve, reject) => {
+      void this.dispatch(
+        spotId,
+        packetName,
+        decodePayload,
+        context,
+        (reply) => {
+          sendReply?.(reply as TPrepared);
+          resolve(reply as TPrepared);
+        },
+        prepareReply as ((response: unknown) => unknown) | undefined
+      ).catch(reject);
+    });
   }
 
   private async dispatch(
@@ -124,9 +132,10 @@ export class ZLinkRoutedSpotPacketDispatch {
     packetName: string | undefined,
     decodePayload: (messageType?: Type) => unknown,
     context: ZLinkRoutedSpotPacketContext,
-    returnResponse: boolean,
+    sendReply?: (reply: unknown) => void,
     prepareReply?: (response: unknown) => unknown
-  ): Promise<unknown> {
+  ): Promise<void> {
+    const returnResponse = sendReply !== undefined;
     const receivedAt = new Date();
     const activation =
       context.relocationAdmission?.activation ?? this.options.resolveActivation(spotId);
@@ -153,8 +162,6 @@ export class ZLinkRoutedSpotPacketDispatch {
       throw new ZLinkConfigurationException(`SPOT route handler not found: ${packetName}`);
     }
 
-    let response: unknown;
-    let preparedReply: unknown;
     let detached = false;
     let resolveFirstHandlerTurn: (() => void) | undefined;
     let rejectFirstHandlerTurn: ((error: unknown) => void) | undefined;
@@ -214,6 +221,9 @@ export class ZLinkRoutedSpotPacketDispatch {
                       (registration.packetName ?? registration.handlerType.name) ===
                         (packetName ?? '')
                   );
+          if (returnResponse && currentRegistrations.length === 0) {
+            throw new ZLinkConfigurationException(`SPOT route handler not found: ${packetName}`);
+          }
           // Decode only after the Spot has acquired both application admission
           // and its execution authority.
           const payload = decodePayload(
@@ -243,15 +253,17 @@ export class ZLinkRoutedSpotPacketDispatch {
             resolveFirstHandlerTurn?.();
             resolveFirstHandlerTurn = undefined;
             releaseApplicationJobPermitBeforeHandler();
+            const reply = index === currentRegistrations.length - 1 ? sendReply : undefined;
+            let prepared: unknown;
             await runSpotHandlerWithDeferredJoins(
               current.spot,
               () => handler.handle(current.spot, payload, handlerContext),
               (result) => {
-                response = result;
-                if (prepareReply !== undefined && index === currentRegistrations.length - 1) {
-                  preparedReply = prepareReply(result);
+                if (reply !== undefined) {
+                  prepared = prepareReply === undefined ? result : prepareReply(result);
                 }
-              }
+              },
+              () => reply?.(prepared)
             );
           }
         } catch (error) {
@@ -334,7 +346,6 @@ export class ZLinkRoutedSpotPacketDispatch {
     } finally {
       if (!detached) applicationClaim?.close();
     }
-    return returnResponse ? (prepareReply === undefined ? response : preparedReply) : undefined;
   }
 
   private reportFailure(

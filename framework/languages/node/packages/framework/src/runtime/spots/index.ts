@@ -2133,6 +2133,7 @@ export class DefaultZLinkSpotManager {
       flowOrigin: inboundFlow?.flowOrigin,
       messageSize: envelope.payload.byteLength
     });
+    const replyState = { submitted: false };
     try {
       const dispatch = () =>
         runWithFlow(inboundFlow, async () => {
@@ -2147,13 +2148,17 @@ export class DefaultZLinkSpotManager {
               `Unsupported MeshNode Spot record kind '${record.kind}'.`
             );
           }
-          const response = await this.routedSpotPackets.requestEncoded<
-            unknown,
-            ReturnType<typeof encodeChannelReplyParts>
-          >(spotId, packetName, decodePayload, context, (reply) =>
-            encodeChannelReplyParts(envelope.header, reply, codecs)
+          await this.routedSpotPackets.requestEncoded(
+            spotId,
+            packetName,
+            decodePayload,
+            context,
+            (reply) => encodeChannelReplyParts(envelope.header, reply, codecs),
+            (encoded) => {
+              replyState.submitted = true;
+              requireMeshSpotReply(record.reply(encoded));
+            }
           );
-          requireMeshSpotReply(record.reply(response));
         });
       await (admit === undefined
         ? dispatch()
@@ -2182,6 +2187,7 @@ export class DefaultZLinkSpotManager {
               : undefined
           ));
     } catch (error) {
+      if (replyState.submitted) throw error;
       if (record.kind !== ReceiveKind.SpotRequest) {
         // The confirmation or the serial turn already reported this send.
         if (relocationAdmission !== undefined) return;

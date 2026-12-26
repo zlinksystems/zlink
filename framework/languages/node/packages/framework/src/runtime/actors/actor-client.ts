@@ -49,6 +49,7 @@ import {
   requireZLinkYieldTurn,
   type ZLinkSpotSerialTurn
 } from '../execution';
+import { holdsDeferredJoinBarrier } from './actor-join-deferred-scope';
 import { remainingActorRequestTimeout, waitActorReply } from './actor-request-deadline';
 import type { ZLinkInternalActorTransportDeliveryGate } from './actor-transport-delivery-gate';
 import {
@@ -740,10 +741,12 @@ class DefaultZLinkActorRequestCall implements ZLinkActorRequestCall {
 
   private rejectSelfActorRequest(): void {
     const current = currentZLinkActorExecution();
-    if (current?.actorId !== this.targetActorId) return;
+    if (current?.actorId !== this.targetActorId && !holdsDeferredJoinBarrier(this.targetActorId)) {
+      return;
+    }
     throw createInternalFrameworkException(
       ZLinkFrameworkInternalErrorKind.InvalidOperation,
-      `Actor '${this.targetActorId}' cannot request itself while retaining its Actor FIFO claim.`
+      `The handler holds the Actor FIFO claim or Join barrier for '${this.targetActorId}'.`
     );
   }
 }

@@ -97,9 +97,11 @@ function actorHarness(events, completionResult = { accepted: true }, options = {
   return { actor, context, state };
 }
 
-function spotRequest(spot, handle) {
+async function spotRequest(spot, handle) {
+  let terminal;
   class Move {
     handle(target) {
+      terminal = activation.serial.currentTurn.completion;
       return handle(target);
     }
   }
@@ -112,7 +114,10 @@ function spotRequest(spot, handle) {
     }
   };
   const dispatch = new ZLinkRoutedSpotPacketDispatch({ resolveActivation: () => activation });
-  return dispatch.request('source', 'Move', {}, { channelName: 'game' });
+  const reply = await dispatch.request('source', 'Move', {}, { channelName: 'game' });
+  // These scope tests also assert the state after the shared turn has settled.
+  await terminal;
+  return reply;
 }
 
 for (const kind of ['User', 'Entry']) {
@@ -241,9 +246,9 @@ for (const kind of ['User', 'Entry']) {
       }
       assert.deepEqual(events, [
         'returned',
+        ...(surface === 'direct request' ? ['reply'] : []),
         'join',
-        'completion:accepted:7',
-        ...(surface === 'direct request' ? ['reply'] : [])
+        'completion:accepted:7'
       ]);
       assert.equal(state.hasPendingMembershipTransition, false);
     });

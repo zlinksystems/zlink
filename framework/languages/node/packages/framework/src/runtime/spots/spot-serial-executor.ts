@@ -10,6 +10,7 @@ import {
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
 import { ZLinkActorSerialExecutor } from '../actors';
+import { runOutsideZLinkSpotSerialTurn } from '../execution';
 import type {
   ZLinkActorHandoffDispatch,
   ZLinkActorHandoffPrefixAdmission,
@@ -172,6 +173,26 @@ export class ZLinkSpotSerialExecutor {
       capture === undefined ? undefined : () => capture(serial),
       preparation
     );
+  }
+
+  reserveDeferredJoin(
+    actorId: string,
+    execute: () => Promise<void>,
+    onFailure: (error: unknown) => void
+  ): ((active: boolean) => void) | undefined {
+    if (this.executionMode === ZLinkUserSpotExecutionMode.SpotWide) return undefined;
+
+    let release!: (active: boolean) => void;
+    const activation = new Promise<boolean>((resolve) => {
+      release = resolve;
+    });
+    // A separate Actor FIFO may reach this position before or after the Spot
+    // handler seals. It must never resume the registering Spot's turn.
+    const barrier = this.actorExecutor(actorId).execute(async () => {
+      if (await activation) await runOutsideZLinkSpotSerialTurn(execute);
+    });
+    void barrier.catch(onFailure);
+    return release;
   }
 
   executeTimer<T>(

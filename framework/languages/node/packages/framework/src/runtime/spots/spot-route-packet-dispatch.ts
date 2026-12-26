@@ -152,8 +152,8 @@ export class ZLinkSpotRoutePacketDispatch {
       correlationId: envelope.header.correlationId ?? undefined,
       receivedAt
     };
+    let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
     try {
-      let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
       const applicationClaim = this.options.claimApplicationWork?.();
       try {
         await runWithFlow(inboundFlow, () =>
@@ -188,6 +188,11 @@ export class ZLinkSpotRoutePacketDispatch {
                       this.channelCodecs()
                     );
                   }
+                },
+                () => {
+                  if (reply !== undefined) {
+                    submitRouteReply(appendRouteReplyParts(received.reply(), reply));
+                  }
                 }
               );
             }
@@ -195,9 +200,6 @@ export class ZLinkSpotRoutePacketDispatch {
         );
       } finally {
         applicationClaim?.close();
-      }
-      if (reply !== undefined) {
-        submitRouteReply(appendRouteReplyParts(received.reply(), reply));
       }
       return true;
     } catch (error) {
@@ -217,6 +219,7 @@ export class ZLinkSpotRoutePacketDispatch {
         },
         error
       );
+      if (reply !== undefined) throw error;
       if (replyable) {
         // D5: only a decode failure created by the framework's own payload
         // decoding carries the framework-origin marker; application handler
@@ -280,8 +283,8 @@ export class ZLinkSpotRoutePacketDispatch {
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
       undefined
     );
+    let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
     try {
-      let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
       await runWithFlow(inboundFlow, () =>
         this.options.serial.execute(async () => {
           const spot = this.options.getTarget();
@@ -310,14 +313,16 @@ export class ZLinkSpotRoutePacketDispatch {
                 if (replyable && index === registrations.length - 1) {
                   reply = encodeChannelReplyParts(envelope, response, this.channelCodecs());
                 }
+              },
+              () => {
+                if (reply !== undefined) {
+                  submitRouteReply(appendRouteReplyParts(received.reply(), reply));
+                }
               }
             );
           }
         })
       );
-      if (reply !== undefined) {
-        submitRouteReply(appendRouteReplyParts(received.reply(), reply));
-      }
     } catch (error) {
       reportSpotPacketFailure(
         this.options.dispatchErrors,
@@ -335,6 +340,7 @@ export class ZLinkSpotRoutePacketDispatch {
         },
         error
       );
+      if (reply !== undefined) throw error;
       if (replyable) {
         submitRouteReply(
           appendRouteReplyParts(received.reply(), encodeChannelErrorReplyParts(envelope, error))

@@ -5,14 +5,22 @@ import type {
   ZLinkSpot
 } from '../../contracts';
 import { FrameworkContextField } from '../framework-context';
+import type { ZLinkSpotSerialExecutor } from '../spots/spot-serial-executor';
 import {
   createInternalFrameworkException,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
 
+export const RESERVE_ACTOR_JOIN = Symbol('zlink.reserve-actor-join');
+
+type SpotJoinOwner = {
+  readonly [RESERVE_ACTOR_JOIN]?: ZLinkSpotSerialExecutor['reserveDeferredJoin'];
+};
+
 interface DeferredActorJoin {
-  /** Starts target admission after the handler terminal, before reply admission. */
-  readonly prepare?: () => Promise<void> | void;
+  readonly actorId: string;
+  readonly reportFailure: (error: unknown) => void;
+  readonly prepare?: (source: 'actor' | 'spot') => Promise<void> | void;
   readonly execute: () => Promise<void>;
   readonly discard: () => Promise<void> | void;
 }
@@ -20,11 +28,12 @@ interface DeferredActorJoin {
 class ActorJoinRegistrationScope {
   private readonly intents: DeferredActorJoin[] = [];
   private open = true;
-  private prepared = false;
 
-  // Ledger 2.3: a deferred join runs in registration order right after the
-  // handler terminal and before the next queued turn, matching the C++ serial
-  // queue's deferred-after-active list.
+  constructor(private readonly spot?: SpotJoinOwner) {}
+
+  holdsBarrier(actorId: string): boolean {
+    return this.open && this.intents.some((intent) => intent.actorId === actorId);
+  }
 
   ensureOpen(): void {
     if (!this.open) {
@@ -34,37 +43,46 @@ class ActorJoinRegistrationScope {
 
   register(intent: DeferredActorJoin): void {
     this.ensureOpen();
-    this.intents.push(intent);
+    const release = this.spot?.[RESERVE_ACTOR_JOIN]?.(
+      intent.actorId,
+      () => actorJoinScope.exit(intent.execute).catch(intent.reportFailure),
+      (error) => {
+        intent.reportFailure(error);
+        discardWithoutWaiting(intent);
+      }
+    );
+    if (release === undefined) {
+      this.intents.push(intent);
+      return;
+    }
+
+    // The Actor mailbox owns completion and shutdown drain from registration onwards.
+    this.intents.push({
+      ...intent,
+      execute: async () => release(true),
+      discard: () => {
+        release(false);
+        return intent.discard();
+      }
+    });
   }
 
   sealAfterHandlerTerminal(): void {
     this.open = false;
   }
 
-  prepareSealedJoins(): Promise<void> {
-    return this.prepareSealedJoinsCore();
-  }
-
-  private async prepareSealedJoinsCore(): Promise<void> {
-    if (this.prepared) {
-      return;
-    }
-    this.prepared = true;
-    for (let index = 0; index < this.intents.length; index++) {
-      await this.intents[index]!.prepare?.();
-    }
+  async prepareSealedJoins(): Promise<void> {
+    const source = this.spot === undefined ? 'actor' : 'spot';
+    for (let i = 0; i < this.intents.length; i++) await this.intents[i]!.prepare?.(source);
   }
 
   async activateSealedJoins(): Promise<void> {
-    if (this.intents.length === 0) {
-      return;
-    }
-    await this.prepareSealedJoinsCore();
-    for (const intent of this.intents) {
+    for (let i = 0; i < this.intents.length; i++) {
+      const intent = this.intents[i]!;
       try {
         await intent.execute();
-      } catch {
-        // A callback failure cannot replace the reply or strand another Actor's barrier.
+      } catch (error) {
+        intent.reportFailure(error);
       }
     }
   }
@@ -83,6 +101,10 @@ function currentScope(): ActorJoinRegistrationScope {
     throw closedScopeError();
   }
   return scope;
+}
+
+export function holdsDeferredJoinBarrier(actorId: string): boolean {
+  return actorJoinScope.getStore()?.holdsBarrier(actorId) === true;
 }
 
 export function ensureActorJoinScope(): void {
@@ -109,15 +131,22 @@ function closedScopeError(): ZLinkFrameworkException {
 export async function runSpotHandlerWithDeferredJoins<T>(
   spot: ZLinkSpot | ZLinkEntrySpot | ZLinkInstanceSpot,
   handler: () => Promise<T> | T,
-  prepareReply?: (result: T) => Promise<void> | void
+  prepareReply?: (result: T) => Promise<void> | void,
+  sendReply?: () => void
 ): Promise<void> {
   const { context } = spot;
   if ('leaveActor' in context || 'destroyActor' in context) {
-    await runActorHandlerWithDeferredJoins(handler, () => undefined, prepareReply);
+    await runHandlerWithDeferredJoins(
+      new ActorJoinRegistrationScope(context as SpotJoinOwner),
+      handler,
+      () => sendReply?.(),
+      prepareReply
+    );
     return;
   }
   const result = await handler();
   await prepareReply?.(result);
+  sendReply?.();
 }
 
 export function runActorHandlerWithDeferredJoins<T>(
@@ -135,79 +164,48 @@ export function runActorHandlerWithDeferredJoins<T, TResult = T>(
   afterHandler?: (result: T) => Promise<TResult> | TResult,
   beforeJoins?: (result: T) => Promise<void> | void
 ): Promise<TResult> {
-  const scope = new ActorJoinRegistrationScope();
-  let joinsPrepared = false;
-  let replyPrepared = false;
-  let result: T | undefined;
-  let handlerFailed = false;
-  let handlerError: unknown;
+  return runHandlerWithDeferredJoins(
+    new ActorJoinRegistrationScope(),
+    handler,
+    afterHandler,
+    beforeJoins
+  );
+}
+
+async function runHandlerWithDeferredJoins<T, TResult>(
+  scope: ActorJoinRegistrationScope,
+  handler: () => Promise<T> | T,
+  afterHandler?: (result: T) => Promise<TResult> | TResult,
+  beforeJoins?: (result: T) => Promise<void> | void
+): Promise<TResult> {
+  let result: T;
   try {
     const value = actorJoinScope.run(scope, handler);
     const then = readThenMethod<T>(value);
-    if (then !== undefined) {
-      return finishHandler(assimilateThenable(value, then), scope, afterHandler, beforeJoins);
-    }
-    result = value as T;
+    result =
+      then === undefined
+        ? (value as T)
+        : await actorJoinScope.run(scope, () => assimilateThenable(value, then));
     scope.sealAfterHandlerTerminal();
+    await beforeJoins?.(result);
+    await scope.prepareSealedJoins();
   } catch (error) {
-    scope.sealAfterHandlerTerminal();
-    handlerFailed = true;
-    handlerError = error;
+    await scope.discard();
+    throw error;
   }
 
-  return finish(result as T, handlerFailed, handlerError);
-
-  async function finishHandler(
-    value: PromiseLike<T>,
-    handlerScope: ActorJoinRegistrationScope,
-    after: ((result: T) => Promise<TResult> | TResult) | undefined,
-    before: ((result: T) => Promise<void> | void) | undefined
-  ): Promise<TResult> {
-    let handlerResult: T;
-    try {
-      handlerResult = await value;
-    } catch (error) {
-      handlerScope.sealAfterHandlerTerminal();
-      return await finish(undefined as T, true, error, after, before);
-    }
-    handlerScope.sealAfterHandlerTerminal();
-    return finish(handlerResult, false, undefined, after, before);
+  // Without a separate encoder the Actor terminal still owns encoding failure.
+  // Once encoding succeeded, even a rejected transport submission activates Join.
+  let reply: TResult;
+  try {
+    reply = (afterHandler === undefined ? result : await afterHandler(result)) as TResult;
+  } catch (error) {
+    if (beforeJoins === undefined) await scope.discard();
+    else await scope.activateSealedJoins();
+    throw error;
   }
-
-  async function finish(
-    handlerResult: T,
-    failed: boolean,
-    error: unknown,
-    after = afterHandler,
-    before = beforeJoins
-  ): Promise<TResult> {
-    try {
-      if (failed) throw error;
-      await before?.(handlerResult);
-      replyPrepared = before !== undefined;
-      await scope.prepareSealedJoins();
-      joinsPrepared = true;
-      let afterResult!: TResult;
-      let afterError: unknown;
-      let afterFailed = false;
-      try {
-        afterResult = (after === undefined ? handlerResult : await after(handlerResult)) as TResult;
-      } catch (afterFailure) {
-        afterError = afterFailure;
-        afterFailed = true;
-      }
-      if (afterFailed && !replyPrepared) {
-        await scope.discard();
-        throw afterError;
-      }
-      await scope.activateSealedJoins();
-      if (afterFailed) throw afterError;
-      return afterResult;
-    } catch (finishError) {
-      if (!joinsPrepared) await scope.discard();
-      throw finishError;
-    }
-  }
+  await scope.activateSealedJoins();
+  return reply;
 }
 
 type ThenMethod<T> = (
