@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "../support/actor_gateway_cases.hpp"
 #include "../support/actor_gateway_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -62,7 +63,8 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
     const auto node_rid = zlink::routing_id_t::from (node_id);
     app.add_zlink_framework ([&] (zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (
           std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
         options.add_route_mesh ("bound-session-lifetime-mesh")

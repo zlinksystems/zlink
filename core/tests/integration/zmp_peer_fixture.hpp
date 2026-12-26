@@ -556,10 +556,11 @@ void assert_raw_stream_rejected (const std::vector<unsigned char> &stream_)
     bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
     fd_t raw = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
     TEST_ASSERT_NOT_EQUAL (retired_fd, raw);
+    set_recv_timeout (raw, 100);
     TEST_ASSERT_TRUE (send_basic_handshake (raw, test_zmp_wire::socket_pair));
     TEST_ASSERT_TRUE (send_all (raw, &stream_[0], stream_.size ()));
     shutdown_raw_send (raw);
-    TEST_ASSERT_TRUE (wait_for_raw_close (raw));
+    TEST_ASSERT_TRUE (wait_for_raw_close (raw, true));
     assert_pair_has_no_raw_payload (server);
     close (raw);
     test_context_socket_close (server);

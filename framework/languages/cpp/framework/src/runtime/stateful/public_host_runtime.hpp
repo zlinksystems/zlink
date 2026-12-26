@@ -11,6 +11,7 @@
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include <runtime/locations/location_repository.hpp>
+#include "runtime/locations/object_creation.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
@@ -640,7 +641,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     public_host_runtime_t &operator= (const public_host_runtime_t &) = delete;
 
     void start ();
-    void close () noexcept;
+    void disable_shutdown_linger () noexcept;
+    void close (std::optional<std::chrono::steady_clock::time_point> shutdown_deadline =
+                  std::nullopt) noexcept;
 
     /* Flow-capture provider (flow-correlation §4): gates whether the host's
      * internal decode paths validate/materialize wire flow fields as flow
@@ -675,6 +678,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                           const std::string &endpoint) noexcept;
     node_status_t status () const;
     std::size_t pending_operation_count () const noexcept;
+    std::size_t pending_drain_operation_count () const noexcept;
     task_t<void> seal_relocation_targets ();
     task_t<bool> await_previous_relocation_target (protocol::relocation_id_t relocation,
                                                    std::uint64_t attempt_generation,
@@ -693,8 +697,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::function<std::chrono::steady_clock::time_point ()> clock,
       std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
         stateful::object_ref_t)> observer,
-      std::function<std::optional<location_owner_token_t> (
-        const runtime::serial_execution_queue_t &)> bound_owner = {});
+      std::function<object_creation_t ()> begin_creation = {});
     task_t<std::function<task_t<void> (std::optional<authority_snapshot_t>)>>
     prepare_store_ready (stateful::object_ref_t object);
     task_t<stateful::stateful_error_t>
@@ -1227,8 +1230,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::unique_ptr<stateful::raw_stateful_dispatch_t> _stateful_dispatch;
     // The lease observation of this node; local publication reads its source original from it.
     std::function<std::shared_ptr<const location_owner_token_t> ()> _local_lease_observation;
-    std::function<std::optional<location_owner_token_t> (const runtime::serial_execution_queue_t &)>
-      _bound_execution_owner;
     stateful::stateful_object_runtime_t _objects;
     stateful::stream_session_registry_t _sessions;
     std::unique_ptr<stateful::maintenance_runtime_t> _maintenance;
@@ -1390,6 +1391,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::shared_ptr<task_completion_source_t<void>> terminal;
         /* The cutover_timeout Warning was recorded (once per attempt). */
         bool cutover_warned = false;
+        bool requires_join_dispatch_open = false;
+        bool join_dispatch_opened = false;
+        bool ready_fences_confirmed = false;
+        bool spot_restore_dispatched = false;
         /* Pre-boundary relay records in receive order, each kept as its own
          * accepted record (no content deduplication). A retransmitted batch
          * arrives whole right before its cutover, so the cutover's declared
@@ -1613,6 +1618,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
       stateful::object_ref_t)>
       _store_ready_observer;
+    std::function<object_creation_t ()> _begin_creation;
 };
 
 zlink::submit_result_t reply (const reply_token_t &token,

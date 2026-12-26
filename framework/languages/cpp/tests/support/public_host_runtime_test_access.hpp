@@ -384,6 +384,15 @@ struct public_host_runtime_test_access_t
 
     using key_t = public_host_runtime_t::relocation_attempt_key_t;
 
+    // The Store step that ends a committed target attempt.
+    static result_t<bool> finish_relocation_target (public_host_runtime_t &host,
+                                                    stateful::object_ref_t target)
+    {
+        public_host_runtime_t::relocation_target_attempt_t attempt;
+        attempt.targets.push_back (std::move (target));
+        return host.finish_relocation_target (key_t{}, attempt, true).result ();
+    }
+
     static void insert_unscheduled_target_attempt (public_host_runtime_t &host, const key_t &key);
 
     static void publish_relocation_bound (public_host_runtime_t &host);

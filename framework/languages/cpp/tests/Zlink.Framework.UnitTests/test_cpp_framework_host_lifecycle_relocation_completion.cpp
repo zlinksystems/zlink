@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "host_lifecycle_tests.hpp"
 
 #include <zlink/json.hpp>
@@ -160,7 +161,8 @@ void configure_relocation_app (
         options.configure_dispatch ().message_flow (
           zlink::framework::message_flow_log_mode_t::normal);
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (location_store);
         options.add_relocation_store (relocation_store);
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
@@ -765,7 +767,7 @@ bool verify_relocation_closed_admission_is_store_unavailable ()
     const bool peers_ready = wait_until (
       [&] {
           const auto listed =
-            source_repository.list_mesh_nodes (host_relocation_mesh_name).result ();
+            source_repository.list_mesh_nodes_core (host_relocation_mesh_name).result ();
           return listed && listed.value ().items.size () >= 2;
       },
       ready_timeout);

@@ -5,14 +5,18 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.*;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -49,8 +53,9 @@ final class InstanceSpotUnansweredReadTest {
     @Test
     void closeEndsTheSpotsWhileReadyMessagesWaitForTheirReads() throws Exception {
         closingSpots = new CountDownLatch(2);
-        var delegate = new ZLinkInMemoryLocationStore();
-        var store = new HeldReadStore(delegate, "ready-" + UUID.randomUUID());
+        var store = new ZLinkInMemoryLocationStore();
+        var spotId = "ready-" + UUID.randomUUID();
+        var reads = new HeldPeerReads();
         var targetOptions = options(store);
         targetOptions
                 .addRouteMesh("held-read")
@@ -58,33 +63,39 @@ final class InstanceSpotUnansweredReadTest {
                 .objects()
                 .server()
                 .addInstanceSpotFactory("room", Room.class, factory -> factory.disableRelocation());
-        var sourceOptions = options(delegate);
+        var sourceOptions = options(store);
         sourceOptions.addRouteMesh("held-read").listen("tcp://127.0.0.1:0").objects().client();
-        try (var target = ZLinkFrameworkRuntimeTestAccess.start(targetOptions);
+        try (var target =
+                        ZLinkFrameworkRuntimeTestAccess.startHost(
+                                targetOptions,
+                                ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                                        new ZLinkJavaBackendAdapterFactory(), reads::wrap));
                 var source = ZLinkFrameworkRuntimeTestAccess.start(sourceOptions)) {
             try {
                 awaitPeer(source);
-                assertEquals(new Answer("held"), ask(source, store.spotId, "held"));
+                assertEquals(new Answer("held"), ask(source, spotId, "held"));
                 assertEquals(
                         new Answer("other"), ask(source, "other-" + UUID.randomUUID(), "other"));
 
-                store.targetReads = true;
+                reads.hold = true;
                 for (int message = 0; message < 3; message++)
                     source.route()
-                            .sendToSpot(store.spotId, new Tell("waits"))
+                            .sendToSpot(spotId, new Tell("waits"))
                             .instanceSpot("room")
                             .submit()
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS);
-                assertTrue(store.reads.await(5, TimeUnit.SECONDS), "every message reads the Store");
+                assertTrue(
+                        reads.entered.await(5, TimeUnit.SECONDS),
+                        "every message reads the peer authority");
 
                 var closed = CompletableFuture.runAsync(target::close);
                 assertTrue(closingSpots.await(5, TimeUnit.SECONDS), "host close waited");
-                assertFalse(store.answer.isDone());
-                store.answer.complete(null);
+                assertFalse(reads.answer.isDone());
+                reads.answer.complete(null);
                 closed.get(10, TimeUnit.SECONDS);
             } finally {
-                store.answer.complete(null);
+                reads.answer.complete(null);
             }
         }
     }
@@ -212,10 +223,46 @@ final class InstanceSpotUnansweredReadTest {
         }
     }
 
+    /** Holds the peer authority reads that the target starts for incoming Ready Spot messages. */
+    private static final class HeldPeerReads {
+        private final CountDownLatch entered = new CountDownLatch(3);
+        private final CompletableFuture<Void> answer = new CompletableFuture<>();
+        private volatile boolean hold;
+
+        ZLinkInternalMeshNode wrap(ZLinkInternalMeshNode node) {
+            return (ZLinkInternalMeshNode)
+                    Proxy.newProxyInstance(
+                            ZLinkInternalMeshNode.class.getClassLoader(),
+                            new Class<?>[] {ZLinkInternalMeshNode.class},
+                            (proxy, method, arguments) -> {
+                                if (method.getName().equals("setPeerAuthorityResolver")) {
+                                    var resolver =
+                                            (ZLinkInternalMeshNode.PeerAuthorityResolver)
+                                                    arguments[0];
+                                    ZLinkInternalMeshNode.PeerAuthorityResolver holding =
+                                            (mesh, rid, generation) -> {
+                                                if (!hold)
+                                                    return resolver.resolve(mesh, rid, generation);
+                                                entered.countDown();
+                                                return answer.thenCompose(
+                                                        ignored ->
+                                                                resolver.resolve(
+                                                                        mesh, rid, generation));
+                                            };
+                                    arguments[0] = holding;
+                                }
+                                try {
+                                    return method.invoke(node, arguments);
+                                } catch (InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            });
+        }
+    }
+
     /** Holds the read of one Spot ID that its target starts after the sender resolved it. */
     private static final class HeldReadStore implements ZLinkLocationStore {
         private final ZLinkInMemoryLocationStore delegate;
-        private final CountDownLatch reads = new CountDownLatch(3);
         private final CompletableFuture<Void> entered = new CompletableFuture<>();
         private final CompletableFuture<Void> answer = new CompletableFuture<>();
         private final String spotId;
@@ -231,7 +278,6 @@ final class InstanceSpotUnansweredReadTest {
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
             if (key.value().equals("authority\0spot\0" + spotId) && targetReads) {
                 entered.complete(null);
-                reads.countDown();
                 return answer.thenCompose(ignored -> delegate.read(key, cancellation));
             }
             return delegate.read(key, cancellation);

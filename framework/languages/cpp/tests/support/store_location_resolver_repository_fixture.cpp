@@ -36,7 +36,7 @@ void seed_mesh_node (in_memory_location_repository_t &store,
                      std::string endpoint,
                      zlink::framework::framework_runtime_state_t state)
 {
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claim =
       store.claim_owner_lease (owner_id, std::chrono::seconds (30)).result ().value ();
     const auto *claimed = std::get_if<zlink::framework::owner_lease_claimed_t> (&claim);

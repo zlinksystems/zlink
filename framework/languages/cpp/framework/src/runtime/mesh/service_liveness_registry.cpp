@@ -89,32 +89,72 @@ bool service_liveness_registry_t::disconnect_owned (
     return true;
 }
 
-bool service_liveness_registry_t::acknowledge (const std::vector<std::uint8_t> &node_routing_id,
-                                               std::span<const std::uint8_t> connection_id,
-                                               std::uint64_t probe_id,
-                                               clock_t::time_point now)
+std::optional<std::uint64_t>
+service_liveness_registry_t::acknowledge (const std::vector<std::uint8_t> &node_routing_id,
+                                          std::span<const std::uint8_t> connection_id,
+                                          std::uint64_t probe_id,
+                                          clock_t::time_point now)
 {
     return _lane
       .run ([&] { return acknowledge_owned (node_routing_id, connection_id, probe_id, now); })
       .get ();
 }
 
-bool service_liveness_registry_t::acknowledge_owned (
-  const std::vector<std::uint8_t> &node_routing_id,
-  std::span<const std::uint8_t> connection_id,
-  std::uint64_t probe_id,
-  clock_t::time_point now)
+std::optional<std::uint64_t>
+service_liveness_registry_t::acknowledge_owned (const std::vector<std::uint8_t> &node_routing_id,
+                                                std::span<const std::uint8_t> connection_id,
+                                                std::uint64_t probe_id,
+                                                clock_t::time_point now)
 {
     const auto found = _peers.find (node_routing_id);
     if (found == _peers.end ()
         || !std::equal (found->second->connection_id.begin (), found->second->connection_id.end (),
                         connection_id.begin (), connection_id.end ()))
-        return false;
+        return std::nullopt;
     found->second->record_received (now);
     if (!found->second->outstanding_probe || *found->second->outstanding_probe != probe_id)
-        return false;
+        return std::nullopt;
     found->second->outstanding_probe.reset ();
-    return true;
+    return std::exchange (found->second->confirmation, 0);
+}
+
+std::optional<service_probe_t>
+service_liveness_registry_t::confirm (const std::vector<std::uint8_t> &node_routing_id,
+                                      std::span<const std::uint8_t> connection_id,
+                                      std::uint64_t confirmation,
+                                      clock_t::time_point now)
+{
+    return _lane
+      .run ([&] { return confirm_owned (node_routing_id, connection_id, confirmation, now); })
+      .get ();
+}
+
+std::optional<service_probe_t>
+service_liveness_registry_t::confirm_owned (const std::vector<std::uint8_t> &node_routing_id,
+                                            std::span<const std::uint8_t> connection_id,
+                                            std::uint64_t confirmation,
+                                            clock_t::time_point now)
+{
+    const auto found = _peers.find (node_routing_id);
+    if (found == _peers.end ())
+        return std::nullopt;
+    auto &peer = *found->second;
+    if (!std::ranges::equal (peer.connection_id, connection_id)
+        || (peer.outstanding_probe && peer.confirmation >= confirmation))
+        return std::nullopt;
+    peer.outstanding_probe = take_probe_id_owned ();
+    peer.confirmation = confirmation;
+    peer.next_probe = now + _probe_interval;
+    publish_next_due_owned ();
+    return service_probe_t{node_routing_id, peer.connection_id, *peer.outstanding_probe};
+}
+
+// The wire has no probe ID 0.
+std::uint64_t service_liveness_registry_t::take_probe_id_owned () noexcept
+{
+    if (_next_probe_id == 0)
+        _next_probe_id = 1;
+    return _next_probe_id++;
 }
 
 std::optional<service_probe_t>
@@ -296,12 +336,8 @@ service_liveness_tick_t service_liveness_registry_t::tick_owned (clock_t::time_p
             continue;
         }
         if (entry->second->next_probe <= now) {
-            if (!entry->second->outstanding_probe) {
-                if (_next_probe_id == 0) {
-                    _next_probe_id = 1;
-                }
-                entry->second->outstanding_probe = _next_probe_id++;
-            }
+            if (!entry->second->outstanding_probe)
+                entry->second->outstanding_probe = take_probe_id_owned ();
             result.probes.push_back (service_probe_t{entry->first, entry->second->connection_id,
                                                      *entry->second->outstanding_probe});
             do {

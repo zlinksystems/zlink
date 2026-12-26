@@ -153,6 +153,10 @@ Give only the id received at creation. The Framework finds which node it is on r
 --8<-- "framework/languages/java/tutorial/java/Client/src/main/java/systems/zlink/tutorial/client/ClientApplication.java:spot-send-call"
 ```
 
+When messages to the same Spot must be accepted in the order you send them, wait for the previous send to succeed
+before you send the next one. If you send them back to back without waiting, their order can change while the Framework finds the Spot.
+The same applies to an Actor.
+
 When you need an answer, send a request. The target may be moving, so give a timeout alongside it.
 
 ```java

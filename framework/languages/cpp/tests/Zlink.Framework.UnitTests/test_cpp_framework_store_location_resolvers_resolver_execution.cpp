@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/owner_lease_options.hpp"
 #include "../support/spot_authority_fixture.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
@@ -263,6 +264,11 @@ class yielding_user_spot_client_t final : public zlink::framework::hosted_servic
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &services) override
     {
         namespace fw = zlink::framework;
+        const auto &locations = services.get_required<fw::runtime::location_runtime_t> ();
+        const auto ready_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+        while (!locations.owner_lease_usable ()
+               && std::chrono::steady_clock::now () < ready_deadline)
+            std::this_thread::yield ();
         auto &manager = services.get_required<fw::spot_manager_t> ();
         fw::runtime::install_host_context_hooks ();
         std::promise<void> probe;
@@ -310,7 +316,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     app.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
         options.handler_coroutine_workers (2);
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         options.add_route_mesh ("yielding-spot-mesh")
           .set_object_role (fw::object_role_t::server)
@@ -363,7 +370,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
 
     fw::runtime::in_memory_location_store_t provider;
     fw::runtime::provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claim = repository.claim_owner_lease ("owner-1", 30s).result ().value ();
     const auto *claimed = std::get_if<fw::owner_lease_claimed_t> (&claim);
     ASSERT_NE (claimed, nullptr);

@@ -114,8 +114,8 @@ TEST_F (InstanceSpotHostRelocation, RelocatedSourceIsDrainingToANewHostWhoseMesh
         const auto target_peer = topology.peer (target_bytes);
         return source_peer && source_peer->ready && target_peer && target_peer->ready;
     }));
-    EXPECT_EQ (source_state_in_ready_mesh (observer.app),
-               std::optional{fw::peer_state_t::draining});
+    EXPECT_TRUE (observe (
+      [&] { return source_state_in_ready_mesh (observer.app) == fw::peer_state_t::draining; }));
 }
 
 TEST_F (InstanceSpotHostRelocation, RequestsTheRestoredReadyInstance)

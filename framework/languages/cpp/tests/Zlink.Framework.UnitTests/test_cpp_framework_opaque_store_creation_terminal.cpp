@@ -58,12 +58,13 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
 {
     creation_terminal_failure_store_t store;
     provider_location_repository_t repository (store);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     location_reclaim_test_access_t clock;
     clock.bind (repository);
+    clock.bind (store.inner);
     const auto owner =
       std::get<owner_lease_claimed_t> (
-        repository.claim_owner_lease ("release-conflict-owner", 60s).result ().value ())
+        repository.claim_owner_lease ("release-conflict-owner", 600s).result ().value ())
         .token;
     mesh_node_descriptor_t descriptor;
     descriptor.mesh_name = "release-conflict";
@@ -108,14 +109,14 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
       .node_generation = 1});
     ASSERT_TRUE (std::holds_alternative<object_committed_t> (
       repository.commit ({request.key, reserved.fence, ready}).result ().value ()));
-    repository.configure_reclaim_margin (5s);
+    repository.configure_release_wait (35s);
     const auto key = spot_authority_key (request.key.global_id);
     const auto before =
       std::get<authority_snapshot_t> (repository.read_authority (key).result ().value ());
     ASSERT_TRUE (std::holds_alternative<owner_lease_released_t> (
       repository.release_owner_lease (owner).result ().value ()));
     const auto successor = std::get<owner_lease_claimed_t> (
-                             repository.claim_owner_lease (owner.owner_id, 60s).result ().value ())
+                             repository.claim_owner_lease (owner.owner_id, 600s).result ().value ())
                              .token;
     ASSERT_NE (successor.lease_generation, owner.lease_generation);
     ASSERT_EQ (capacity_record (store, descriptor).at ("active").at ("spots"), 1);
@@ -125,11 +126,11 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
     ASSERT_FALSE (waiting);
     EXPECT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
     EXPECT_EQ (store.creation_writes.size (), writes_before_wait);
-    clock.advance (15s);
+    clock.advance (35s);
     store.conflicting_capacity_key = capacity_key (descriptor, "spots", "active");
     store.fault = creation_terminal_failure_store_t::fault_t::capacity_conflict_once;
     const auto writes_before = store.creation_writes.size ();
-    request.operation_deadline = std::chrono::system_clock::now () + 5s;
+    request.operation_deadline = std::chrono::system_clock::now () + 5min;
     const auto released =
       repository.release_ended_reservation (key, before.store_version, {}, request).result ();
     ASSERT_TRUE (released);
@@ -147,7 +148,7 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
   protected:
     void SetUp () override
     {
-        repository.configure_reclaim_margin (0ms);
+        repository.configure_release_wait (0ms);
         const auto lease = repository.claim_owner_lease ("terminal-owner", 30s).result ().value ();
         const auto *owner = std::get_if<owner_lease_claimed_t> (&lease);
         ASSERT_NE (owner, nullptr);
@@ -287,7 +288,7 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
         EXPECT_EQ (raw_terminal->value.bytes, publication.terminal_envelope);
         ASSERT_TRUE (raw_terminal->value.expires_at);
         provider_location_repository_t reopened (provider);
-        reopened.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        reopened.configure_release_wait (std::chrono::milliseconds::zero ());
         const auto stored =
           reopened.read_creation_terminal (publication.operation).result ().value ();
         ASSERT_TRUE (stored);

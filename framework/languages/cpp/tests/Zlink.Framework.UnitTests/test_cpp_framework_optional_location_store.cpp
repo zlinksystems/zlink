@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/owner_lease_options.hpp"
 #include <zlink/framework.hpp>
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -60,7 +61,7 @@ bool verify_none (bool registered)
             options.configure_locations ().owner_lease_renew_interval =
               std::chrono::milliseconds (10);
             options.configure_locations ().owner_lease_fencing_margin =
-              std::chrono::milliseconds (1);
+              zlink::framework::test::short_owner_lease_fencing_margin;
             options.add_location_store (std::make_shared<runtime::in_memory_location_store_t> ());
         }
         auto mesh = options.add_route_mesh ("optional-store")

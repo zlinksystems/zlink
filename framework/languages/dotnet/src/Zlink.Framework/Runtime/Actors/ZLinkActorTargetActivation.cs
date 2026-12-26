@@ -12,8 +12,8 @@ internal static class ZLinkActorTargetActivation
     {
         await clearPublication().ConfigureAwait(false);
         await normalizePrefix().ConfigureAwait(false);
-        await completeJoin().ConfigureAwait(false);
         await publishSessionRoute().ConfigureAwait(false);
+        await completeJoin().ConfigureAwait(false);
         await openAdmission().ConfigureAwait(false);
     }
 }

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include <zlink/Contracts/Core/byte_count.hpp>
 #include <zlink/Contracts/Eventing/monitor.hpp>
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 #include <array>
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -32,11 +34,52 @@ struct raw_mesh_node_owner_test_access_t
         return owner._router->monitor_open (zlink::monitor_event::connection_ready);
     }
 
+    static std::size_t router_send_hwm_bytes (raw_mesh_node_owner_t &owner)
+    {
+        std::lock_guard lifecycle_lock (owner._lifecycle_mutex);
+        if (!owner._router || !owner._router->valid ())
+            return 0;
+        std::lock_guard socket_lock (*owner._socket_mutex);
+        return owner._router->options ().send_hwm ().bytes ();
+    }
+
+    static void set_router_send_hwm (raw_mesh_node_owner_t &owner, zlink::byte_count_t hwm)
+    {
+        std::lock_guard lifecycle_lock (owner._lifecycle_mutex);
+        if (!owner._router || !owner._router->valid ())
+            return;
+        std::lock_guard socket_lock (*owner._socket_mutex);
+        owner._router->options ().send_hwm (hwm);
+    }
+
     static std::uint64_t next_reply_route_id (raw_mesh_node_owner_t &owner)
     {
         std::lock_guard lock (owner._lifecycle_mutex);
         return owner._next_reply_route_id;
     }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    static std::chrono::milliseconds router_linger (raw_mesh_node_owner_t &owner)
+    {
+        std::lock_guard lifecycle_lock (owner._lifecycle_mutex);
+        if (!owner._router || !owner._router->valid ())
+            return std::chrono::milliseconds (-1);
+        std::lock_guard socket_lock (*owner._socket_mutex);
+        return owner._router->options ().linger ();
+    }
+
+    static void set_before_router_close (raw_mesh_node_owner_t &owner,
+                                         std::function<void (zlink::router_socket_t &)> hook)
+    {
+        std::lock_guard lock (owner._lifecycle_mutex);
+        owner._before_router_close = std::move (hook);
+    }
+
+    static std::size_t peer_disconnect_calls (const raw_mesh_node_owner_t &owner) noexcept
+    {
+        return owner._peer_disconnect_calls.load (std::memory_order_acquire);
+    }
+#endif
 
     static task_t<zlink::submit_result_t> push (raw_mesh_node_owner_t &source,
                                                 const std::vector<std::uint8_t> &target,

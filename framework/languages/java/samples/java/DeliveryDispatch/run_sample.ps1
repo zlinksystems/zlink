@@ -18,10 +18,47 @@ $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Proce
 $LocationContainer = $null
 $CleanedUp = $false
 
+function Print-Logs {
+    param([int]$Status)
+    if ($Status -eq 0) { return }
+    Get-ChildItem -Path $LogDir -Filter "*.log" -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+        [Console]::Error.WriteLine("===== $($_.FullName) =====")
+        Get-Content -Path $_.FullName -Tail 200 -ErrorAction SilentlyContinue | ForEach-Object {
+            [Console]::Error.WriteLine($_)
+        }
+    }
+}
+
 function Cleanup {
-    for ($i = $Processes.Count - 1; $i -ge 0; $i--) { Stop-ZlinkSampleProcessTree -Process $Processes[$i] }
-    if ($LocationContainer) { Remove-ZlinkSampleLocation $LocationContainer }
+    param([int]$Status)
+    $script:CleanedUp = $true
+    $cleanupError = $null
+    for ($i = $Processes.Count - 1; $i -ge 0; $i--) {
+        try {
+            Stop-ZlinkSampleProcessTree -Process $Processes[$i]
+        } catch {
+            if ($null -eq $cleanupError) { $cleanupError = $_ }
+        }
+    }
+    if ($LocationContainer) {
+        try {
+            Remove-ZlinkSampleLocation $LocationContainer
+        } catch {
+            if ($null -eq $cleanupError) { $cleanupError = $_ }
+        }
+    }
+    $effectiveStatus = if ($Status -ne 0 -or $null -ne $cleanupError) { 1 } else { 0 }
+    if ($effectiveStatus -ne 0) {
+        Print-Logs $effectiveStatus
+        Write-ZlinkSampleFrameworkFailureEvidence $LogDir
+    }
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ConfigDir
+    if ($null -ne $cleanupError) {
+        if ($Status -eq 0) {
+            throw $cleanupError
+        }
+        [Console]::Error.WriteLine("Cleanup error: $($cleanupError.Exception.Message)")
+    }
 }
 
 function Split-Endpoint {
@@ -175,10 +212,10 @@ try {
     Wait-LogCount "stale decision" @($dispatchLog) "deliverydispatch-dispatch stale-decision-ignored delivery=delivery-reassign courier=courier-a attempt=1" 1
     Wait-LogCount "candidates exhausted" @($dispatchLog) "deliverydispatch-dispatch failed delivery=delivery-exhausted reason=candidates-exhausted" 1
 
-    Cleanup | Out-Null
+    Cleanup 0 | Out-Null
     $CleanedUp = $true
     $Status = 0
     Write-Output "deliverydispatch-placement=completed"
 } finally {
-    if (-not $CleanedUp) { Cleanup | Out-Null }
+    if (-not $CleanedUp) { Cleanup $Status | Out-Null }
 }

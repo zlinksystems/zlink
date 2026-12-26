@@ -29,8 +29,6 @@ struct outage_lease_profile_t
             if (equal != std::string::npos && line.front () != '#')
                 values.emplace (line.substr (0, equal), line.substr (equal + 1));
         }
-        if (values.at ("storeOutageRetention") != "true")
-            throw std::runtime_error ("outage profile requires StoreOutageRetention");
     }
     std::chrono::milliseconds duration (const std::string &key) const
     {

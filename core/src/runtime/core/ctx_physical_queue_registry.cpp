@@ -952,8 +952,7 @@ bool zlink::ctx_physical_queue_registry_t::extend_application_plan (
     if (!context_ || !policies_ || policy_count_ == 0
         || policy_count_ > extension_capacity)
         return false;
-    if (!context_->enabled || context_->aggregate_overflow
-        || context_->budget_insufficient || !context_->aggregate_hwm_valid
+    if (!context_->enabled || context_->aggregate_overflow || !context_->aggregate_hwm_valid
         || context_->unlimited_manual_queue_count != 0
         || std::all_of (context_->application_auto_counts.begin (),
                         context_->application_auto_counts.end (),
@@ -1016,8 +1015,10 @@ bool zlink::ctx_physical_queue_registry_t::extend_application_plan (
         if (overflow)
             return false;
 
+        //  A shortfall leaves every automatic target at its role minimum, which
+        //  the role counts still give exactly. Only an overflow loses the sum.
         const auto_hwm_distribution_t distribution = auto_hwm_distribute (&plan);
-        if (plan.budget_insufficient)
+        if (plan.aggregate_overflow)
             return false;
 
         //  Every registry entry weighs one, so all of the assignable remainder

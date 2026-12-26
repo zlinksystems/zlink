@@ -38,20 +38,21 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
   const object_creation_key_t &reserve_key,
   const object_reservation_fence_t &fence,
   const creation_operation_identity_t &operation,
-  std::chrono::system_clock::time_point operation_deadline)
+  std::chrono::system_clock::time_point operation_deadline,
+  object_creation_t attempt)
 {
-    const auto abort = [&] { return _location_store->abort ({reserve_key, fence}); };
+    const auto abort = [&] { return attempt.release (_location_store, reserve_key, fence); };
     const auto cancel = [] (framework_error_kind_t kind) {
         return result_t<actor_create_result_t>::failure (kind, "Actor creation was interrupted");
     };
     if (const auto interrupted =
-          mesh_node_host_service_detail::creation_interruption (operation_deadline)) {
+          mesh_node_host_service_detail::creation_interruption (attempt, operation_deadline)) {
         (void) co_await await_result (abort ());
         co_return cancel (*interrupted);
     }
     const auto reading = co_await await_result (_location_store->read_creation_request (pending));
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
-          operation_deadline, reading.exception ())) {
+          attempt, operation_deadline, reading.exception ())) {
         (void) co_await await_result (abort ());
         co_return cancel (*interrupted);
     }
@@ -72,7 +73,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     if (!request) {
         const auto published = co_await await_result (failed ());
         if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
-              operation_deadline, published.exception ());
+              attempt, operation_deadline, published.exception ());
             !published && interrupted) {
             (void) co_await await_result (abort ());
             co_return cancel (*interrupted);
@@ -93,7 +94,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
         admission_error = error;
     }
     if (const auto interrupted =
-          mesh_node_host_service_detail::creation_interruption (operation_deadline)) {
+          mesh_node_host_service_detail::creation_interruption (attempt, operation_deadline)) {
         (void) co_await await_result (abort ());
         co_return cancel (*interrupted);
     }
@@ -105,7 +106,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
       stable_type, std::string (actor_id.value ()), fence.object_generation,
       fence.authority_owner_generation));
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
-          operation_deadline, created.exception ())) {
+          attempt, operation_deadline, created.exception ())) {
         (void) co_await await_result (abort ());
         if (created)
             node->settle_application_actor_creation (created.value (), false);
@@ -134,8 +135,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
       request->content_type));
     if (!submitted || !submitted.value ()) {
         const auto failure = submitted ? submitted.value ().exception () : submitted.exception ();
-        const auto interrupted =
-          mesh_node_host_service_detail::creation_interruption (operation_deadline, failure);
+        const auto interrupted = mesh_node_host_service_detail::creation_interruption (
+          attempt, operation_deadline, failure);
         (void) co_await await_result (abort ());
         node->settle_application_actor_creation (created.value (), false);
         if (interrupted)
@@ -148,18 +149,19 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     }
     auto creation = complete_local_actor_creation (
       joining->task (), target, created.value (), std::move (actor_id), std::move (stable_type),
-      reserve_key, fence, operation, operation_deadline);
+      reserve_key, fence, operation, operation_deadline, attempt);
     auto published = std::make_shared<task_completion_source_t<actor_create_result_t>> ();
     auto terminal = published->task ();
     detail::observe_task_completion (
-      creation, [node, actor = created.value (), published,
+      creation, [node, attempt, actor = created.value (), published,
                  activation_admission = std::move (activation_admission)] (
                   const result_t<actor_create_result_t> &result) mutable {
           // complete_creation has published the Ready/Created terminal.
           // Publish the creation completion before opening Actor ingress.
           activation_admission.reset ();
-          const bool ready =
-            result && !std::holds_alternative<actor_create_rejected_t> (result.value ());
+          const bool ready = result
+                             && !std::holds_alternative<actor_create_rejected_t> (result.value ())
+                             && !attempt.discarded ();
           if (!ready)
               node->settle_application_actor_creation (actor, false);
           published->complete (result);

@@ -18,22 +18,23 @@ internal static class LoginAdmissionQueue
     {
         services.AddZLinkFramework(framework =>
         {
-            var endpoint = Require(options.RedisEndpoint, "--redis-endpoint");
-            var prefix = Require(options.RedisKeyPrefix, "--redis-key-prefix");
             framework.AddLocationStore(
-                new ZLinkRedisLocationStore(store =>
-                {
-                    store.ConnectionString = endpoint;
-                    store.KeyPrefix = $"{prefix}:location";
-                })
+                options.CreateLocationStore(
+                    missingError: "Missing required option --redis-endpoint."
+                )
             );
-            framework.AddRelocationStore(
-                new ZLinkRedisRelocationStore(store =>
-                {
-                    store.ConnectionString = endpoint;
-                    store.KeyPrefix = $"{prefix}:relocation";
-                })
-            );
+            if (options.EtcdEndpoints is null)
+            {
+                var endpoint = Require(options.RedisEndpoint, "--redis-endpoint");
+                var prefix = Require(options.RedisKeyPrefix, "--redis-key-prefix");
+                framework.AddRelocationStore(
+                    new ZLinkRedisRelocationStore(store =>
+                    {
+                        store.ConnectionString = endpoint;
+                        store.KeyPrefix = $"{prefix}:relocation";
+                    })
+                );
+            }
 
             var role = Role;
             var objects = framework

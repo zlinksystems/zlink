@@ -97,6 +97,232 @@ void test_used_ticket_can_admit_until_expiry ()
     if (admit (first, 3) != 0)
         throw std::runtime_error ("used-ticket: permit granted after expiry");
 }
+
+struct queue_client_t
+{
+    explicit queue_client_t (std::optional<std::int32_t> limit) :
+        state (std::make_shared<ticket_signer_t> (signing_key, std::nullopt), limit, epoch)
+    {
+    }
+
+    static connection_t on (const std::string &node, const std::string &session)
+    {
+        return connection ({{"node", node}, {"sessionRid", session}});
+    }
+
+    void require (bool value, const char *what) const
+    {
+        if (!value)
+            throw std::runtime_error (what);
+    }
+
+    // The position in the reply, or 0 for a ticket.
+    std::int32_t enqueue (const connection_t &identity)
+    {
+        const auto reply = state.enqueue (identity, now);
+        require (reply.delivery.session == session_of (identity), "enqueue: wrong session");
+        const auto *position = std::get_if<position_t> (&reply.delivery.value);
+        return position ? position->position : 0;
+    }
+
+    bool admit (const connection_t &identity)
+    {
+        return state.admit ({identity, {"owner", 1}, epoch, ++seq}, now) != 0;
+    }
+
+    // Reports a node and returns "session:position" for each delivery, with position 0 for a ticket.
+    std::vector<std::string> report (const std::string &node,
+                                     std::int32_t free,
+                                     std::vector<session_t> used = {},
+                                     std::vector<session_t> ended = {})
+    {
+        node_report_t report{.node = node_of (on (node, "")),
+                             .limit = free,
+                             .used = std::move (used),
+                             .ended = std::move (ended)};
+        (void) state.accept_report (report, now);
+        std::vector<std::string> result;
+        for (const auto &delivery : state.finish_report (report.node, now).deliveries) {
+            const auto *position = std::get_if<position_t> (&delivery.value);
+            result.push_back (text (delivery.session.rid) + ":"
+                              + std::to_string (position ? position->position : 0));
+        }
+        return result;
+    }
+
+    void advance (std::chrono::milliseconds time)
+    {
+        now.steady += time;
+        now.unix_ms += static_cast<std::uint64_t> (time.count ());
+    }
+
+    static constexpr std::uint64_t epoch = 42;
+    queue_state_t state;
+    queue_time_t now{std::chrono::steady_clock::time_point (10s), 1'700'000'000'000};
+    std::uint64_t seq = 0;
+};
+
+using deliveries_t = std::vector<std::string>;
+
+void test_global_budget_goes_to_the_oldest_waiter_of_any_node ()
+{
+    queue_client_t queue (2);
+    const auto a1 = queue.on ("a", "a1"), b1 = queue.on ("b", "b1"), a2 = queue.on ("a", "a2"),
+               c1 = queue.on ("c", "c1"), b2 = queue.on ("b", "b2");
+    std::int32_t position = 0;
+    for (const auto &identity : {a1, b1, a2, c1, b2})
+        queue.require (queue.enqueue (identity) == ++position, "fifo: position");
+
+    // Only b has reported, so it takes the global budget although a1 is older.
+    queue.require (queue.report ("b", 1) == deliveries_t{"b1:0", "b2:4"}, "fifo: node b");
+    // One global place is left: a1 before a2, and c1 waits behind a2.
+    queue.require (queue.report ("a", 5) == deliveries_t{"a1:0", "a2:1"}, "fifo: node a");
+    queue.require (queue.report ("c", 5) == deliveries_t{"c1:2"}, "fifo: node c");
+    // Both a and c have a node budget; the place that a1 leaves goes to the older a2.
+    queue.require (queue.report ("a", 5, {session_of (a1)}) == deliveries_t{"a2:0"},
+                   "fifo: a2 before c1");
+    queue.require (queue.report ("b", 5, {session_of (b1)}) == deliveries_t{"b2:1"},
+                   "fifo: c1 before b2");
+    queue.require (queue.report ("c", 5) == deliveries_t{"c1:0"}, "fifo: ticket of c1");
+}
+
+void test_each_ticket_expires_at_its_own_time ()
+{
+    queue_client_t queue (std::nullopt);
+    const auto first = queue.on ("a", "first"), second = queue.on ("a", "second"),
+               third = queue.on ("a", "third");
+    (void) queue.report ("a", 1);
+    queue.require (queue.enqueue (first) == 0, "expiry: first ticket");
+    queue.advance (1s);
+    // The wall clock may step back between two tickets.
+    queue.now.unix_ms -= 5'000;
+    (void) queue.report ("a", 1);
+    queue.require (queue.enqueue (second) == 0 && queue.enqueue (third) == 1,
+                   "expiry: second ticket");
+    queue.advance (std::chrono::milliseconds (ticket_lifetime_ms - 1));
+    queue.require (queue.enqueue (second) == 0 && queue.enqueue (third) == 1,
+                   "expiry: ticket still valid");
+    queue.advance (1ms);
+    queue.require (queue.enqueue (third) == 1 && queue.enqueue (second) == 2,
+                   "expiry: second waits behind third");
+    queue.require (queue.enqueue (first) == 0, "expiry: first ticket is still valid");
+    queue.advance (4s);
+    queue.require (queue.enqueue (first) == 3, "expiry: first waits last");
+}
+
+void test_denied_waiter_returns_to_the_front_of_its_node ()
+{
+    queue_client_t queue (3);
+    const auto a1 = queue.on ("a", "a1"), a2 = queue.on ("a", "a2"), a3 = queue.on ("a", "a3"),
+               b1 = queue.on ("b", "b1"), b2 = queue.on ("b", "b2");
+    (void) queue.report ("a", 2);
+    queue.require (queue.enqueue (a1) == 0 && queue.enqueue (b1) == 1 && queue.enqueue (a2) == 0
+                     && queue.enqueue (b2) == 2 && queue.enqueue (a3) == 3,
+                   "denied: initial order");
+    // a1 is used and keeps its place in front of b1. It fills the limit, so a2 is denied.
+    queue.require (queue.admit (a1) && queue.admit (a1) && queue.admit (a1), "denied: permits");
+    (void) queue.report ("a", 0, {session_of (a1)});
+    queue.require (!queue.admit (a2), "denied: a2 got a permit");
+    queue.require (queue.enqueue (a2) == 2 && queue.enqueue (b1) == 1 && queue.enqueue (b2) == 3
+                     && queue.enqueue (a3) == 4,
+                   "denied: a2 stays behind b1");
+    queue.require (!queue.admit (a2), "denied: the old ticket of a2 is still valid");
+    // The first queued waiter of node a is a1 itself again, so it stays in front of b1.
+    queue.require (!queue.admit (a1), "denied: a1 got a permit");
+    queue.require (queue.enqueue (a1) == 1 && queue.enqueue (b1) == 2 && queue.enqueue (a2) == 3,
+                   "denied: a1 is in front of b1");
+
+    queue.state.owner_lease_ended ({"owner", 1});
+    queue.require (queue.report ("a", 2) == deliveries_t{"a1:0", "a2:0", "a3:3"},
+                   "denied: node a gets its tickets in order");
+}
+
+void test_denied_waiter_moves_in_front_of_a_waiter_with_a_ticket ()
+{
+    queue_client_t queue (3);
+    const auto b1 = queue.on ("b", "b1"), a1 = queue.on ("a", "a1"), b2 = queue.on ("b", "b2"),
+               a2 = queue.on ("a", "a2");
+    (void) queue.report ("a", 3);
+    queue.require (queue.enqueue (b1) == 1 && queue.enqueue (a1) == 0 && queue.enqueue (b2) == 2
+                     && queue.enqueue (a2) == 0,
+                   "denied: initial tickets");
+    (void) queue.report ("a", 0);
+    queue.require (queue.admit (a1) && queue.admit (a1) && queue.admit (a1), "denied: permits");
+    queue.require (!queue.admit (a2) && queue.enqueue (a2) == 2 && queue.enqueue (b2) == 3,
+                   "denied: a2 is in front of a1");
+    queue.require (!queue.admit (a1) && queue.enqueue (a1) == 2 && queue.enqueue (a2) == 3
+                     && queue.enqueue (b2) == 4 && queue.enqueue (b1) == 1,
+                   "denied: a1 is in front of a2");
+}
+
+void test_repeated_enqueue_keeps_the_place ()
+{
+    queue_client_t queue (1);
+    const std::vector waiting{queue.on ("a", "a1"), queue.on ("b", "b1"), queue.on ("a", "a2"),
+                              queue.on ("b", "b2")};
+    for (int round = 0; round < 3; ++round)
+        for (std::size_t index = 0; index < waiting.size (); ++index)
+            queue.require (queue.enqueue (waiting[index]) == static_cast<std::int32_t> (index + 1),
+                           "repeated: position");
+    (void) queue.report ("a", 1);
+    const auto ticket = queue.state.enqueue (waiting[0], queue.now).delivery.value;
+    queue.require (std::holds_alternative<issued_ticket_t> (ticket)
+                     && queue.state.enqueue (waiting[0], queue.now).delivery.value == ticket,
+                   "repeated: same ticket");
+    queue.require (queue.enqueue (waiting[3]) == 3 && queue.enqueue (waiting[1]) == 1,
+                   "repeated: position without the ticket holder");
+    (void) queue.report ("b", 0, {}, {session_of (waiting[1])});
+    queue.require (queue.enqueue (waiting[1]) == 3, "repeated: a new waiter goes last");
+}
+
+void test_many_waiters_keep_fifo_and_enqueue_stays_cheap ()
+{
+    constexpr std::int32_t count = 40'000;
+    constexpr std::int32_t tickets = 100;
+    const std::string nodes[] = {"a", "b", "c"};
+    queue_client_t queue (tickets);
+    for (const auto &node : nodes)
+        (void) queue.report (node, tickets);
+    std::vector<connection_t> waiting;
+    for (std::int32_t index = 0; index < count; ++index)
+        waiting.push_back (queue.on (nodes[index % 3], std::to_string (index)));
+
+    const auto begin = std::chrono::steady_clock::now ();
+    for (std::int32_t index = 0; index < count; ++index)
+        queue.require (queue.enqueue (waiting[index]) == std::max (0, index + 1 - tickets),
+                       "many: position");
+    const std::chrono::duration<double, std::milli> elapsed =
+      std::chrono::steady_clock::now () - begin;
+    std::cout << "many-waiters enqueue ms=" << elapsed.count () << '\n';
+
+    // Without a node budget no ticket is issued while the waiters below are removed.
+    for (const auto &node : nodes)
+        (void) queue.report (node, 0);
+    // The first round of tickets is used and every fifth waiting session ends.
+    std::map<std::string, std::vector<session_t>> used, ended;
+    std::vector<std::int32_t> left;
+    for (std::int32_t index = 0; index < count; ++index) {
+        auto &node = nodes[index % 3];
+        if (index < tickets)
+            used[node].push_back (session_of (waiting[index]));
+        else if (index % 5 == 0)
+            ended[node].push_back (session_of (waiting[index]));
+        else
+            left.push_back (index);
+    }
+    for (const auto &node : nodes)
+        (void) queue.report (node, 0, used[node], ended[node]);
+    std::map<std::string, deliveries_t> expected;
+    for (std::size_t rank = 0; rank < left.size (); ++rank)
+        expected[nodes[left[rank] % 3]].push_back (std::to_string (left[rank]) + ":"
+                                                   + std::to_string (rank + 1));
+    queue.advance (6s);
+    for (const auto &node : nodes)
+        queue.require (queue.report (node, 0) == expected[node], "many: order after removal");
+    for (const auto rank : {std::size_t{0}, left.size () / 2, left.size () - 1})
+        queue.require (queue.enqueue (waiting[left[rank]]) == static_cast<std::int32_t> (rank + 1),
+                       "many: position after removal");
+}
 } // namespace
 
 struct queue_fixture_t
@@ -109,7 +335,7 @@ struct queue_fixture_t
         now{std::chrono::steady_clock::time_point (10s), 1'700'000'000'000}
     {
         for (const auto &row : given.value ("waiting", json_t::array ())) {
-            auto &waiter = wait (connection (row));
+            const auto waiter = wait (connection (row));
             if (row.is_object () && row.value ("ticket", false))
                 seed_ticket (waiter, now.unix_ms + ticket_lifetime_ms);
         }
@@ -161,7 +387,8 @@ struct queue_fixture_t
 
     auto queued_waiters () const
     {
-        return state._waiters | std::views::filter (&queue_state_t::waiter_t::is_queued);
+        return state._waiters | std::views::values
+               | std::views::filter (&queue_state_t::waiter_t::is_queued);
     }
 
     void run ()
@@ -222,7 +449,7 @@ struct queue_fixture_t
                   == expect.at ("budget"));
             } else if (action == "issue") {
                 if (given.contains ("invalidatedTickets"))
-                    state._reports.emplace (node_of (state._waiters.front ().connection),
+                    state._reports.emplace (node_of (state._waiters.begin ()->second.connection),
                                             queue_state_t::report_state_t{now.steady, 1});
                 state.expire (now);
                 state.issue (now);
@@ -306,21 +533,18 @@ struct queue_fixture_t
         return state.finish_report (report.node, now, ended);
     }
 
-    queue_state_t::waiter_t &wait (connection_t identity)
+    queue_state_t::waiters_t::iterator wait (connection_t identity)
     {
-        auto found =
-          std::ranges::find (state._waiters, identity, &queue_state_t::waiter_t::connection);
-        if (found != state._waiters.end ())
-            return *found;
-        return state._waiters.emplace_back (
-          queue_state_t::waiter_t{.connection = std::move (identity)});
+        const auto found = state.find (identity);
+        return found != state._waiters.end () ? found : state.add (std::move (identity));
     }
 
-    void seed_ticket (queue_state_t::waiter_t &waiter, std::uint64_t expires)
+    void seed_ticket (queue_state_t::waiters_t::iterator place, std::uint64_t expires)
     {
-        waiter.expiration = expires;
-        waiter.ticket = issued_ticket_t{signer->issue (waiter.connection, state._epoch, expires),
-                                        static_cast<std::int32_t> (ticket_lifetime_ms)};
+        state.set_ticket (place,
+                          {signer->issue (place->second.connection, state._epoch, expires),
+                           static_cast<std::int32_t> (ticket_lifetime_ms)},
+                          expires);
     }
 
     json_t sessions (bool ticketed) const
@@ -360,8 +584,22 @@ int main (int argc, char **argv)
             queue_fixture_t (scenario).run ();
             std::cout << "PASS " << scenario.at ("name").get<std::string> () << '\n';
         }
-        test_used_ticket_can_admit_until_expiry ();
-        std::cout << "PASS used-ticket-can-admit-until-expiry\n";
+        const std::pair<const char *, void (*) ()> tests[] = {
+          {"used-ticket-can-admit-until-expiry", test_used_ticket_can_admit_until_expiry},
+          {"global-budget-goes-to-the-oldest-waiter-of-any-node",
+           test_global_budget_goes_to_the_oldest_waiter_of_any_node},
+          {"each-ticket-expires-at-its-own-time", test_each_ticket_expires_at_its_own_time},
+          {"denied-waiter-returns-to-the-front-of-its-node",
+           test_denied_waiter_returns_to_the_front_of_its_node},
+          {"denied-waiter-moves-in-front-of-a-waiter-with-a-ticket",
+           test_denied_waiter_moves_in_front_of_a_waiter_with_a_ticket},
+          {"repeated-enqueue-keeps-the-place", test_repeated_enqueue_keeps_the_place},
+          {"many-waiters-keep-fifo-and-enqueue-stays-cheap",
+           test_many_waiters_keep_fifo_and_enqueue_stays_cheap}};
+        for (const auto &[name, test] : tests) {
+            test ();
+            std::cout << "PASS " << name << '\n';
+        }
     }
     catch (const std::exception &error) {
         std::cerr << "FAIL " << error.what () << '\n';

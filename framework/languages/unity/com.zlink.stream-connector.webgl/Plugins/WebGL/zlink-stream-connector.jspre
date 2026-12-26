@@ -1033,16 +1033,47 @@ var ZlinkStreamConnectorBundle = (() => {
     const candidate = value;
     return typeof candidate.fields === "object" && typeof candidate.ctor === "function" && typeof candidate.encode === "function" && typeof candidate.decode === "function";
   }
-  function rejectProtobufEncode(type) {
+  function rejectProtobufEncode(type, codec = "framework-json-v1") {
     if (type === void 0) return;
     throw new TypeError(
-      `framework-json-v1 does not accept Protobuf message '${protobufMessageName(type)}'. If it is inside another value, send it as the message itself. If it is the whole value, send it with the Protobuf codec.`
+      `${codec} does not accept Protobuf message '${protobufMessageName(type)}'. If it is inside another value, send it as the message itself. If it is the whole value, send it with the Protobuf codec.`
     );
   }
-  function rejectProtobufDecode(type) {
+  function rejectProtobufAt(value, codec = "framework-json-v1", types = protobufMessageTypes) {
+    if (value === null || typeof value !== "object") return;
+    const constructor = value.constructor;
+    if (constructor === Object || constructor === Array) return;
+    rejectProtobufEncode(types.ofValue(value), codec);
+    if (value instanceof Map || value instanceof Set) {
+      rejectProtobufInside(value, codec, types);
+    }
+  }
+  function rejectProtobufInside(value, codec = "framework-json-v1", types = protobufMessageTypes, seen = /* @__PURE__ */ new Set()) {
+    if (value === null || typeof value !== "object" || ArrayBuffer.isView(value)) return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    if (value instanceof Map) {
+      for (const [key, item] of value) {
+        rejectProtobufInsideItem(key, codec, types, seen);
+        rejectProtobufInsideItem(item, codec, types, seen);
+      }
+    } else if (value instanceof Set) {
+      for (const item of value) {
+        rejectProtobufInsideItem(item, codec, types, seen);
+      }
+    }
+    for (const item of Object.values(value)) {
+      rejectProtobufInsideItem(item, codec, types, seen);
+    }
+  }
+  function rejectProtobufInsideItem(item, codec, types, seen) {
+    rejectProtobufEncode(types.ofValue(item), codec);
+    rejectProtobufInside(item, codec, types, seen);
+  }
+  function rejectProtobufDecode(type, codec = "framework-json-v1", format = "JSON") {
     if (type === void 0) return;
     throw new TypeError(
-      `framework-json-v1 cannot decode Protobuf message '${protobufMessageName(type)}'. The payload or reply arrived as JSON; its sender must send the message itself with the Protobuf codec.`
+      `${codec} cannot decode Protobuf message '${protobufMessageName(type)}'. The payload or reply arrived as ${format}; its sender must send the message itself with the Protobuf codec.`
     );
   }
   function protobufMessageName(type) {
@@ -1052,6 +1083,7 @@ var ZlinkStreamConnectorBundle = (() => {
   }
 
   // packages/stream-wire/src/internal/framework-json-v1.ts
+  var FRAMEWORK_JSON_V1_PROFILE = "framework-json-v1";
   var SIGNED_64_MIN = -(1n << 63n);
   var UNSIGNED_64_MAX = (1n << 64n) - 1n;
   var booleanValueOf = Boolean.prototype.valueOf;
@@ -1234,7 +1266,7 @@ var ZlinkStreamConnectorBundle = (() => {
       throw new TypeError("framework-json-v1 does not implicitly encode Date values.");
     }
     if (typeof source === "object" && source !== null) {
-      rejectProtobufEncode(policy.protobufTypes.ofValue(source));
+      rejectProtobufAt(source, FRAMEWORK_JSON_V1_PROFILE, policy.protobufTypes);
       if (typeof source.toJSON === "function") {
         throw new TypeError("framework-json-v1 does not implicitly invoke custom toJSON methods.");
       }

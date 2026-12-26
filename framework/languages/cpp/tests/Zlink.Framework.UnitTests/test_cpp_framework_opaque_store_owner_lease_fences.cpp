@@ -154,7 +154,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, DescriptorCommitAcceptsConcurrentLease
 {
     renew_before_conditional_commit_store_t store;
     provider_location_repository_t repository (store);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claimed = repository.claim_owner_lease (store.owner_id, 30s).result ().value ();
     const auto *owner = std::get_if<owner_lease_claimed_t> (&claimed);
     ASSERT_NE (owner, nullptr);
@@ -188,7 +188,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, StaleReservationReclaimRechecksNewLeas
     renew_before_conditional_commit_store_t store;
     store.owner_id = "reclaim-source";
     provider_location_repository_t repository (store);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto source_claim = repository.claim_owner_lease (store.owner_id, 30s).result ().value ();
     const auto target_claim =
       repository.claim_owner_lease ("reclaim-target", 30s).result ().value ();
@@ -263,11 +263,12 @@ TEST (CppFrameworkOpaqueLocationStore, MeshNewClaimUsesStoredOwnerLeaseExactRead
 {
     in_memory_location_store_t provider;
     provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     location_reclaim_test_access_t clock;
     clock.bind (repository);
+    clock.bind (provider);
     const auto expired_claim =
-      repository.claim_owner_lease ("expired-descriptor-owner", 30s).result ().value ();
+      repository.claim_owner_lease ("expired-descriptor-owner", 600s).result ().value ();
     const auto *expired_owner = std::get_if<owner_lease_claimed_t> (&expired_claim);
     ASSERT_NE (expired_owner, nullptr);
 
@@ -275,7 +276,8 @@ TEST (CppFrameworkOpaqueLocationStore, MeshNewClaimUsesStoredOwnerLeaseExactRead
         mesh_node_descriptor_t value;
         value.mesh_name = "descriptor-fence";
         value.rid = zlink::routing_id_t::from (std::move (rid));
-        value.lifecycle_generation = 1;
+        // Each owner is another execution, so replacing it waits for the release (§6.1).
+        value.lifecycle_generation = static_cast<std::uint64_t> (owner.lease_generation);
         value.descriptor_revision = 1;
         value.endpoint = "tcp://127.0.0.1:7001";
         value.owner_id = owner.owner_id;
@@ -291,7 +293,7 @@ TEST (CppFrameworkOpaqueLocationStore, MeshNewClaimUsesStoredOwnerLeaseExactRead
                  .value ()
                  .status,
                location_write_status_t::stored);
-    repository.configure_reclaim_margin (5s);
+    repository.configure_release_wait (35s);
     ASSERT_NE (std::get_if<owner_lease_released_t> (
                  &repository.release_owner_lease (expired_owner->token).result ().value ()),
                nullptr);
@@ -299,7 +301,7 @@ TEST (CppFrameworkOpaqueLocationStore, MeshNewClaimUsesStoredOwnerLeaseExactRead
       repository.read_owner_lease (expired_owner->token.owner_id).result ().value ()));
 
     const auto successor_claim =
-      repository.claim_owner_lease ("successor-descriptor-owner", 30s).result ().value ();
+      repository.claim_owner_lease ("successor-descriptor-owner", 600s).result ().value ();
     const auto *successor = std::get_if<owner_lease_claimed_t> (&successor_claim);
     ASSERT_NE (successor, nullptr);
     ASSERT_GT (successor->token.lease_generation, expired_owner->token.lease_generation);
@@ -309,7 +311,7 @@ TEST (CppFrameworkOpaqueLocationStore, MeshNewClaimUsesStoredOwnerLeaseExactRead
                            .result ();
     ASSERT_TRUE (waiting);
     EXPECT_EQ (waiting.value ().status, location_write_status_t::waiting);
-    clock.advance (15s - 1ms);
+    clock.advance (35s - 1ms);
     const auto before_boundary = repository
                                    .update_mesh_node (descriptor ("expired", successor->token),
                                                       location_write_intent_t::fixed_rid_new_claim)
@@ -325,7 +327,7 @@ TEST (CppFrameworkOpaqueLocationStore, MeshNewClaimUsesStoredOwnerLeaseExactRead
                  .status,
                location_write_status_t::stored);
 
-    repository.configure_reclaim_margin (0ms);
+    repository.configure_release_wait (0ms);
     const auto live_claim =
       repository.claim_owner_lease ("live-descriptor-owner", 30s).result ().value ();
     const auto *live_owner = std::get_if<owner_lease_claimed_t> (&live_claim);
@@ -354,7 +356,7 @@ TEST (CppFrameworkOpaqueLocationStore, ExpiredOwnerLeaseReclaimsReservedAuthorit
 {
     in_memory_location_store_t provider;
     provider_location_repository_t source (provider);
-    source.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    source.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto source_claim = source.claim_owner_lease ("expired-source", 30s).result ().value ();
     const auto target_claim = source.claim_owner_lease ("expired-target", 30s).result ().value ();
     const auto *source_owner = std::get_if<owner_lease_claimed_t> (&source_claim);
@@ -399,7 +401,7 @@ TEST (CppFrameworkOpaqueLocationStore, ExpiredOwnerLeaseReclaimsReservedAuthorit
     owner_lease_time_store_t expired (provider, source_owner->token.owner_id,
                                       owner_lease_time_store_t::lease_view_t::expired);
     provider_location_repository_t replacement (expired);
-    replacement.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    replacement.configure_release_wait (std::chrono::milliseconds::zero ());
     for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
         const auto stable_type = kind == placement_object_kind_t::actor ? "player" : "room";
         object_reserve_request_t request;
@@ -437,7 +439,7 @@ TEST (CppFrameworkOpaqueLocationStore, LiveOwnerLeaseProtectsReservedAuthority)
 {
     in_memory_location_store_t provider;
     provider_location_repository_t source (provider);
-    source.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    source.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto source_claim = source.claim_owner_lease ("live-source", 30s).result ().value ();
     const auto target_claim = source.claim_owner_lease ("live-target", 30s).result ().value ();
     const auto *source_owner = std::get_if<owner_lease_claimed_t> (&source_claim);
@@ -482,7 +484,7 @@ TEST (CppFrameworkOpaqueLocationStore, LiveOwnerLeaseProtectsReservedAuthority)
     owner_lease_time_store_t live (provider, source_owner->token.owner_id,
                                    owner_lease_time_store_t::lease_view_t::live);
     provider_location_repository_t replacement (live);
-    replacement.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    replacement.configure_release_wait (std::chrono::milliseconds::zero ());
     request.target = {"live-mesh", node_rid_t::from_string ("live-target-node"), 1,
                       target_owner->token};
     EXPECT_TRUE (std::holds_alternative<object_reserve_conflict_t> (
@@ -497,7 +499,7 @@ TEST (CppFrameworkOpaqueLocationStore, MissingOwnerLeaseExpiryFailsClosedDuringR
 {
     in_memory_location_store_t provider;
     provider_location_repository_t source (provider);
-    source.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    source.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claim = source.claim_owner_lease ("corrupt-owner", 30s).result ().value ();
     const auto *owner = std::get_if<owner_lease_claimed_t> (&claim);
     ASSERT_NE (owner, nullptr);
@@ -533,7 +535,7 @@ TEST (CppFrameworkOpaqueLocationStore, MissingOwnerLeaseExpiryFailsClosedDuringR
     owner_lease_time_store_t corrupt (provider, owner->token.owner_id,
                                       owner_lease_time_store_t::lease_view_t::missing_expiry);
     provider_location_repository_t reopened (corrupt);
-    reopened.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    reopened.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto failure = reopened.reserve (request).result ();
     ASSERT_FALSE (failure);
     EXPECT_EQ (failure.error_kind (), framework_error_kind_t::internal_failure);

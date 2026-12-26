@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "client_server_single_dealer_test_support.hpp"
 #include "runtime/client_server/server_owner_registry.hpp"
 
@@ -334,10 +335,10 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
     auto srv = fw::app_t::create ();
     srv.add_zlink_framework ([store, state] (fw::zlink_framework_options_t &options) {
         auto &loc = options.configure_locations ();
-        loc.owner_lease_ttl = 600ms;
+        loc.owner_lease_ttl = zlink::framework::test::short_owner_lease_fencing_margin + 500ms;
         loc.owner_lease_renew_interval = 100ms;
         loc.owner_lease_renew_timeout = 120ms;
-        loc.owner_lease_fencing_margin = 100ms;
+        loc.owner_lease_fencing_margin = zlink::framework::test::short_owner_lease_fencing_margin;
         loc.polling_interval = 100ms;
         options.add_location_store (store);
         options.services ().add_factory<tagged_server_state_t> (
@@ -976,10 +977,10 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsWeightZeroEvenWhileStoreCallH
     auto app = fw::app_t::create ();
     app.add_zlink_framework ([store, state] (fw::zlink_framework_options_t &options) {
         auto &loc = options.configure_locations ();
-        loc.owner_lease_ttl = 600ms;
+        loc.owner_lease_ttl = zlink::framework::test::short_owner_lease_fencing_margin + 500ms;
         loc.owner_lease_renew_interval = 100ms;
         loc.owner_lease_renew_timeout = 120ms;
-        loc.owner_lease_fencing_margin = 100ms;
+        loc.owner_lease_fencing_margin = zlink::framework::test::short_owner_lease_fencing_margin;
         loc.polling_interval = 50ms;
         options.add_location_store (store);
         options.services ().add_factory<tagged_server_state_t> (

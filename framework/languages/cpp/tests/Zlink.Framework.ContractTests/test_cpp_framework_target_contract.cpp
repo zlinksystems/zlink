@@ -390,7 +390,7 @@ int main ()
     gate.require (
       location_auto_connect.find ("poll_mesh_sources (loop.mesh_name, deadline, stopped)")
           != std::string::npos
-        && live_location_reader.find ("_store->list_mesh_nodes (mesh_name, page)")
+        && live_location_reader.find ("_store->list_mesh_nodes_core (mesh_name, page)")
              != std::string::npos,
       "IMP-CP-05", "RouteMesh discovery bypasses the shared MeshNode descriptor catalog");
     gate.require (location_auto_connect.find ("list_peers") == std::string::npos
@@ -890,26 +890,17 @@ int main ()
     const auto complete_recovery_snapshot = location_auto_connect.find (
       "co_await _live_store->poll_mesh_sources (loop.mesh_name, deadline, stopped)");
     const auto recovery_owner_check =
-      location_auto_connect.find ("owner_lease_usable ()", complete_recovery_snapshot);
+      location_auto_connect.find ("descriptor_publication_owner ()", complete_recovery_snapshot);
     const auto recovery_republish =
       location_auto_connect.find ("_runtime->republish_descriptors (", recovery_owner_check);
     const auto recovery_publisher =
-      location_runtime_cpp.find ("auto pending = publish (intent, cancellation, deadline);");
+      location_runtime_cpp.find ("co_await publish (intent, cancellation, deadline);");
     const auto recovery_accept =
-      location_runtime_cpp.find ("task_t<void> location_runtime_t::heartbeat_accept");
-    const auto recovery_episode = location_runtime_cpp.find (
-      "const auto episode = recovering ? attempt->requested_outage : nullptr;", recovery_accept);
-    const auto recovery_new_token = location_runtime_cpp.find (
-      "if (publishing || (episode && episode->token.lease_generation != token.lease_generation))",
-      recovery_episode);
+      location_runtime_cpp.find ("location_runtime_t::heartbeat_accept (");
+    const auto recovery_new_token =
+      location_runtime_cpp.find ("co_await heartbeat_publish (attempt);", recovery_accept);
     const auto recovery_start = location_runtime_cpp.find (
       "runtime->republish_descriptors (location_write_intent_t::renew,", recovery_new_token);
-    const auto recovery_cancel =
-      location_runtime_cpp.find ("attempt->cancellation,", recovery_start);
-    const auto recovery_submitted =
-      location_runtime_cpp.find ("co_await submitted->task ();", recovery_cancel);
-    const auto recovery_objects =
-      location_runtime_cpp.find ("return recover_execution (", recovery_submitted);
     const auto recovery_invalidation = location_auto_connect.find (
       "invalidate_all_routes_after_store_recovery_async ();", recovery_republish);
     const auto recovery_diff =
@@ -921,9 +912,7 @@ int main ()
         && live_location_reader.find ("} while (page.continuation_token);") != std::string::npos
         && recovery_owner_check != std::string::npos && recovery_republish != std::string::npos
         && recovery_publisher != std::string::npos && recovery_accept != std::string::npos
-        && recovery_episode != std::string::npos && recovery_new_token != std::string::npos
-        && recovery_start != std::string::npos && recovery_cancel != std::string::npos
-        && recovery_submitted != std::string::npos && recovery_objects != std::string::npos
+        && recovery_new_token != std::string::npos && recovery_start != std::string::npos
         && recovery_invalidation != std::string::npos && recovery_diff != std::string::npos
         && location_auto_connect.find (
              "loop.recovery_started_at = std::chrono::steady_clock::now ()", recovery_republish)

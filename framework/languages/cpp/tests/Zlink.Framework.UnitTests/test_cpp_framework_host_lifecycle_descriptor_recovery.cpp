@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/host_lifecycle_degraded_object_spot.hpp"
 #include "host_lifecycle_tests.hpp"
 
@@ -80,16 +81,18 @@ class degraded_location_host_probe_t final : public zlink::framework::hosted_ser
             preparing_without_lease =
               !_app.is_ready ()
               && _app.runtime_state () == zlink::framework::framework_runtime_state_t::preparing;
-            descriptor_blocked =
-              locations.list_mesh_nodes ("degraded-location-host").result ().value ().items.empty ()
-              && locations.list_client_servers ("degraded-client-server")
-                   .result ()
-                   .value ()
-                   .items.empty ()
-              && locations.list_fanout_publishers ("degraded-fanout")
-                   .result ()
-                   .value ()
-                   .items.empty ();
+            descriptor_blocked = locations.list_mesh_nodes_core ("degraded-location-host")
+                                   .result ()
+                                   .value ()
+                                   .items.empty ()
+                                 && locations.list_client_servers ("degraded-client-server")
+                                      .result ()
+                                      .value ()
+                                      .items.empty ()
+                                 && locations.list_fanout_publishers ("degraded-fanout")
+                                      .result ()
+                                      .value ()
+                                      .items.empty ();
 
             const auto blocked_create =
               manager
@@ -115,7 +118,7 @@ class degraded_location_host_probe_t final : public zlink::framework::hosted_ser
             const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
             while (std::chrono::steady_clock::now () < deadline) {
                 const auto mesh =
-                  locations.list_mesh_nodes ("degraded-location-host").result ().value ();
+                  locations.list_mesh_nodes_core ("degraded-location-host").result ().value ();
                 const auto client_server =
                   locations.list_client_servers ("degraded-client-server").result ().value ();
                 const auto fanout =
@@ -212,7 +215,7 @@ bool verify_degraded_host_republishes_descriptor_after_owner_claim ()
     locations.owner_lease_renew_interval = std::chrono::milliseconds (10);
     locations.owner_lease_renew_timeout = renew_timeout;
     locations.owner_lease_ttl = std::chrono::seconds (3);
-    locations.owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    locations.owner_lease_fencing_margin = zlink::framework::test::short_owner_lease_fencing_margin;
     locations.polling_interval = std::chrono::milliseconds (5);
     auto degraded_mesh = options.add_route_mesh ("degraded-location-host");
     degraded_mesh.channel_name ("degraded-object-channel").server ();

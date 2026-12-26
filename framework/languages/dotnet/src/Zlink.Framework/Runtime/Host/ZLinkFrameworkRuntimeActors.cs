@@ -837,7 +837,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         (string SpotId, ulong ObjectGeneration)? previousMembership,
         ulong committedAuthorityOwnerGeneration,
         CancellationToken cancellationToken,
-        ZLinkAuthoritySnapshot committedAuthority
+        ZLinkAuthoritySnapshot committedAuthority,
+        bool ownsCompletion = false
     )
     {
         var target = ResolveActorHandoffTarget(spotId);
@@ -872,6 +873,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                 )
                 .ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception lifecycleFailure)
         {
             await CompleteFailedCommittedActorHandoffAsync(
@@ -881,19 +886,21 @@ internal sealed partial class ZLinkFrameworkRuntime
                     reply,
                     completion,
                     lifecycleFailure,
-                    cancellationToken
+                    ShutdownToken,
+                    ownsCompletion
                 )
                 .ConfigureAwait(false);
             return false;
         }
-        await SubmitCanonicalSourceMembershipLeaveAsync(
-                actorRef.NodeRid,
-                request,
-                previousMembership,
-                committedAuthorityOwnerGeneration,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        if (actorState.Handoff.TryBeginSourceMembershipLeave(request.HandoffId))
+            await SubmitCanonicalSourceMembershipLeaveAsync(
+                    actorRef.NodeRid,
+                    request,
+                    previousMembership,
+                    committedAuthorityOwnerGeneration,
+                    ShutdownToken
+                )
+                .ConfigureAwait(false);
         await _actorHandoffAdmissions
             .RecordJoinOutcomeAsync(request, spotId, reply, Registration.DefaultRequestTimeout)
             .ConfigureAwait(false);
@@ -954,10 +961,26 @@ internal sealed partial class ZLinkFrameworkRuntime
         Func<ValueTask> releasePublication,
         CancellationToken cancellationToken,
         Action dispatchOpened,
-        Action normalizationCompleted
+        Action normalizationCompleted,
+        Func<ValueTask<bool>>? completeTargetLifecycle = null,
+        bool hasAcceptedRequests = false
     )
     {
         var completion = CreateCanonicalRoutedActorCompletion(request, spotId, recovery);
+        var stagedActorRef =
+            actorState.NativeActorRef
+            ?? throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NotFound,
+                $"Actor '{request.ActorId}' has no staged transferred reference."
+            );
+        await _actorHandoffAdmissions
+            .RecordJoinOutcomeAsync(
+                request,
+                spotId,
+                ZLinkRemoteActorJoinPackets.CreateJoinReply(true, stagedActorRef),
+                Registration.DefaultRequestTimeout
+            )
+            .ConfigureAwait(false);
         if (
             await _actorHandoffAdmissions
                 .TryStartCompletionAsync(completion, spotId)
@@ -967,6 +990,17 @@ internal sealed partial class ZLinkFrameworkRuntime
 
         try
         {
+            if (actorState.Handoff.IsTargetFailed(request.HandoffId))
+            {
+                await _actorHandoffAdmissions
+                    .RecordCompletionAsync(completion, spotId)
+                    .ConfigureAwait(false);
+                await _actorHandoffAdmissions
+                    .CompleteAsync(request.HandoffId)
+                    .ConfigureAwait(false);
+                normalizationCompleted();
+                return;
+            }
             if (actorState.Handoff.IsTargetDispatchOpen(request.HandoffId))
             {
                 await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
@@ -980,15 +1014,15 @@ internal sealed partial class ZLinkFrameworkRuntime
             // (Import/AppendPreparedImport) and there is no trailing
             // completion batch in the direct protocol.
             //
-            // Ordering (spec 15 §4.2 step 7 / spec 52 §4.3): the Actor's public Join
-            // completion callback is part of the target lifecycle and runs
-            // BEFORE application dispatch becomes runnable — the replay below
-            // is what admits saved/relayed/temporary work into handlers, so
-            // the completion terminal must precede it, mirroring the
-            // store-based recovery path. Callback traffic issued before the
-            // session route commit is held by the session seal and released
-            // when the route update lands (spec 15 §4.2 step 8).
+            // Ordering (spec 03-spot-actor/05-spot-actor-membership §4.2 steps 7-8):
+            // once authority CAS commits, queue merge and regular-route switch
+            // finish with dispatch still closed, command 44 sessionRelocationRoute
+            // is sent one-way before lifecycle callbacks, and only then do target
+            // OnJoinedActor, source actorLeft, Join completion Accepted, and target
+            // dispatch opening run.
             _ = ResolveActorHandoffTarget(spotId);
+            var lifecycleCompleted = true;
+            var normalizedBeforeJoinCompletion = false;
             await ZLinkActorTargetActivation
                 .CompleteAsync(
                     static () => ValueTask.CompletedTask,
@@ -1000,6 +1034,27 @@ internal sealed partial class ZLinkFrameworkRuntime
                     },
                     async () =>
                     {
+                        if (
+                            completeTargetLifecycle is not null
+                            && !await completeTargetLifecycle().ConfigureAwait(false)
+                        )
+                        {
+                            lifecycleCompleted = false;
+                            return;
+                        }
+                        // Spec 03-spot-actor/05-spot-actor-membership §4.2 step 7:
+                        // normalize to steady before Join completion (Accepted) when
+                        // there are no accepted requests; otherwise normalize when
+                        // dispatch opens without blocking Accepted or dispatch open.
+                        if (!hasAcceptedRequests)
+                        {
+                            await RetryPostCommitNormalizationAsync(
+                                    releasePublication,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                            normalizedBeforeJoinCompletion = true;
+                        }
                         if (recovery.CompletionRequested)
                         {
                             var actor =
@@ -1049,12 +1104,29 @@ internal sealed partial class ZLinkFrameworkRuntime
                         ),
                     async () =>
                     {
+                        if (!lifecycleCompleted)
+                            return;
                         actorState.Handoff.OpenTransferredActorDispatch(request.HandoffId);
                         dispatchOpened();
-                        await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
+                        if (normalizedBeforeJoinCompletion)
+                            await CompleteHandoffAsync().ConfigureAwait(false);
+                        else
+                            await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
                     }
                 )
                 .ConfigureAwait(false);
+
+            async ValueTask CompleteHandoffAsync()
+            {
+                await _actorHandoffAdmissions
+                    .RecordCompletionAsync(completion, spotId)
+                    .ConfigureAwait(false);
+                await _actorHandoffAdmissions
+                    .CompleteAsync(request.HandoffId)
+                    .ConfigureAwait(false);
+                actorState.Handoff.Complete(request.HandoffId);
+                normalizationCompleted();
+            }
 
             ValueTask ScheduleNormalizationAndCompletionAsync()
             {
@@ -1067,14 +1139,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                             {
                                 await RetryPostCommitNormalizationAsync(releasePublication, token)
                                     .ConfigureAwait(false);
-                                await _actorHandoffAdmissions
-                                    .RecordCompletionAsync(completion, spotId)
-                                    .ConfigureAwait(false);
-                                await _actorHandoffAdmissions
-                                    .CompleteAsync(request.HandoffId)
-                                    .ConfigureAwait(false);
-                                actorState.Handoff.Complete(request.HandoffId);
-                                normalizationCompleted();
+                                await CompleteHandoffAsync().ConfigureAwait(false);
                             }
                             catch
                             {
@@ -1206,6 +1271,11 @@ internal sealed partial class ZLinkFrameworkRuntime
             request.BoundSessionAcceptedHighWater,
             request.BoundSessionSessionOwnerId,
             request.BoundSessionSessionOwnerLeaseGeneration,
+            request.RelocationCoordinatorOwnerId,
+            request.RelocationCoordinatorLeaseGeneration,
+            request.RelocationCoordinatorNodeRid,
+            request.RelocationCoordinatorNodeGeneration,
+            request.RelocationCoordinatorExpectedAuthorityStoreVersion,
             CompletionRequested: recovery.CompletionRequested
         );
 
@@ -1326,29 +1396,45 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        //  이미 다른 경로가 끝냈으면 commit이 null이라 그대로 no-op이다.
-        var commit = await CommitSessionRouteAsync(actorState, handoffId, cancellationToken)
+        //  이미 다른 경로가 끝냈으면 commit이 false라 그대로 no-op이다.
+        var commit = await CommitSessionRouteBestEffortAsync(
+                actorState,
+                handoffId,
+                cancellationToken
+            )
             .ConfigureAwait(false);
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
             $"relocation_session_route commit={(commit ? "present" : "none")} actor={actorState.ActorId} handoff={handoffId}"
         );
     }
 
-    private async ValueTask<bool> CommitSessionRouteAsync(
+    private async ValueTask<bool> CommitSessionRouteBestEffortAsync(
         ZLinkActorRuntimeState actorState,
         string handoffId,
         CancellationToken cancellationToken
     )
     {
-        var commit = await CommitCompletedSessionRouteAsync(
-                actorState,
-                handoffId,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        if (!commit)
+        // Post-commit Session route delivery must not roll back committed ownership
+        // or block callbacks and dispatch opening: if command 44 cannot be sent,
+        // the Session owner settles on seal timeout while the target remains owner
+        // and opens dispatch.
+        try
+        {
+            return await CommitCompletedSessionRouteAsync(actorState, handoffId, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception failure)
+        {
+            ErrorSink.ReportRuntimeTaskException(
+                $"relocation-session-route:{actorState.ActorId}:{handoffId}",
+                failure
+            );
             return false;
-        return true;
+        }
     }
 
     private static async ValueTask<Exception?> ObserveSessionRouteCommitTaskAsync(
@@ -1376,44 +1462,55 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        if (!actorState.TryGetCommittedRelocationSessionRoute(handoffId, out var pending))
-            return false;
-
-        var route = pending.Route;
-        var meshName =
-            route.MeshName
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{actorState.ActorId}' session route has no Mesh."
-            );
-        var sessionOwnerNode = route.NodeRid!.Value;
-        var command44 = actorState.CreateRelocationSessionRoute(handoffId);
-        var acceptedTarget =
-            pending.TargetActor
-            ?? throw new InvalidOperationException(
-                "A committed session route requires a target Actor proof."
-            );
-        var acceptedTargetMesh =
-            pending.TargetMeshName
-            ?? throw new InvalidOperationException(
-                "A committed session route requires a target Mesh proof."
-            );
-        await RouteSessionRelocationAsync(
-                meshName,
-                sessionOwnerNode,
-                command44,
-                cancellationToken,
-                new ZLinkSessionRelocationAuthenticatedRoute(
-                    acceptedTarget.NodeRid,
-                    pending.TargetNodeGeneration,
-                    acceptedTargetMesh.Value,
-                    pending.TargetAuthorityOwnerGeneration,
-                    pending.TargetOwnerLeaseGeneration
-                )
+        cancellationToken.ThrowIfCancellationRequested();
+        if (
+            !actorState.TryBeginRelocationSessionRouteSubmission(
+                handoffId,
+                out var pending,
+                out var command44
             )
-            .ConfigureAwait(false);
-        actorState.CompleteRelocationSessionRoute(handoffId);
-        return true;
+        )
+            return false;
+        try
+        {
+            var route = pending.Route;
+            var meshName =
+                route.MeshName
+                ?? throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.NotFound,
+                    $"Actor '{actorState.ActorId}' session route has no Mesh."
+                );
+            var sessionOwnerNode = route.NodeRid!.Value;
+            var acceptedTarget =
+                pending.TargetActor
+                ?? throw new InvalidOperationException(
+                    "A committed session route requires a target Actor proof."
+                );
+            var acceptedTargetMesh =
+                pending.TargetMeshName
+                ?? throw new InvalidOperationException(
+                    "A committed session route requires a target Mesh proof."
+                );
+            await RouteSessionRelocationAsync(
+                    meshName,
+                    sessionOwnerNode,
+                    command44,
+                    cancellationToken,
+                    new ZLinkSessionRelocationAuthenticatedRoute(
+                        acceptedTarget.NodeRid,
+                        pending.TargetNodeGeneration,
+                        acceptedTargetMesh.Value,
+                        pending.TargetAuthorityOwnerGeneration,
+                        pending.TargetOwnerLeaseGeneration
+                    )
+                )
+                .ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            actorState.CompleteRelocationSessionRoute(handoffId);
+        }
     }
 
     private async ValueTask RollbackPreparedTransferredActorAsync(
@@ -2361,21 +2458,25 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkRemoteActorJoinReply reply,
         ZLinkRemoteActorHandoffCompletionRequest completionRequest,
         Exception lifecycleFailure,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool ownsCompletion = false
     )
     {
         var ownsFailure = actorState.Handoff.FailJoinedNotification(request.HandoffId, reply);
         await _actorHandoffAdmissions
             .RecordJoinOutcomeAsync(request, spotId, reply, Registration.DefaultRequestTimeout)
             .ConfigureAwait(false);
-        if (!ownsFailure)
+        if (!ownsFailure && !ownsCompletion)
             return;
 
-        var ownsCompletion = await _actorHandoffAdmissions
-            .TryBeginCompletionAsync(completionRequest, spotId)
-            .ConfigureAwait(false);
         if (!ownsCompletion)
-            return;
+        {
+            ownsCompletion = await _actorHandoffAdmissions
+                .TryBeginCompletionAsync(completionRequest, spotId)
+                .ConfigureAwait(false);
+            if (!ownsCompletion)
+                return;
+        }
         try
         {
             await DeliverFailedTransferredActorJoinAsync(
@@ -3004,6 +3105,16 @@ internal sealed partial class ZLinkFrameworkRuntime
                 && local.NodeGeneration == sessionNodeGeneration
                 ? local
                 : throw SessionOwnerUnavailable(sessionNodeRid);
+        if (
+            nodeRuntime.Node is IZLinkBackendRequestSourceFenceObserver sources
+            && sources.HasRequestSourceAcceptance
+        )
+        {
+            var accepted = await sources
+                .AcceptRequestSourceAsync(sessionNodeRid, sessionNodeGeneration, cancellationToken)
+                .ConfigureAwait(false);
+            return accepted ?? throw SessionOwnerUnavailable(sessionNodeRid);
+        }
         if (
             Services.GetService(typeof(IZLinkMeshNodeLocationResolver))
             is not IZLinkMeshNodeLocationResolver resolver

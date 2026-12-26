@@ -162,6 +162,12 @@ Session callback이 사용하는 transport-facing stream write(동기 `bool` 반
 Global Spot·Actor send는 current [Ready](../00-foundation/02-glossary.ko.md#ready) authority
 resolve부터 이 source-local admission까지 기다린다.
 
+**앞 send가 완료되기 전에 제출한 다음 send와의 순서는 정하지 않는다.** 같은 Spot이나 Actor로 두 send를 잇달아
+제출해도 위치를 찾는 일은 send마다 따로 끝나므로, 나중에 제출한 send가 먼저 수락될 수 있다. 순서가 필요한
+application은 앞 send가 정상 완료된 뒤에 다음 send를 제출한다.
+[상호작용 모델 §4](../00-foundation/04-interaction-model.ko.md#4-send와-request)의
+FIFO는 제출한 순서가 아니라 수락된 순서를 기준으로 한다.
+
 ```mermaid
 sequenceDiagram
     participant App as Application

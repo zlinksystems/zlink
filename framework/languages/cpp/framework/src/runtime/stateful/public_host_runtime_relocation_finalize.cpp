@@ -66,8 +66,85 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         co_return true;
     if (relocation_target_terminal (attempt))
         co_return true;
-    if (attempt.phase == relocation_target_phase_t::dispatch_open)
+    struct relocation_finalize_steps_t
+    {
+        static task_t<bool> confirm_fences (public_host_runtime_t *self,
+                                            relocation_attempt_key_t key,
+                                            relocation_target_attempt_t *current)
+        {
+            const bool has_observer = co_await self->_lifecycle_configuration_lane.run_task (
+              [self] { return static_cast<bool> (self->_store_ready_observer); });
+            if (has_observer) {
+                for (std::size_t index = 0; index != current->targets.size (); ++index) {
+                    if (index >= current->ready.size () || !current->ready[index])
+                        continue;
+                    auto confirm = co_await self->prepare_store_ready (current->targets[index]);
+                    if (!confirm)
+                        co_return false;
+                    co_await confirm (current->ready[index]);
+                }
+            }
+            const auto resume_kind = co_await self->_relocation_session_terminal_lane.run_task (
+              [self, &key] () -> std::optional<stateful::object_kind_t> {
+                  const auto found = self->_relocation_target_attempts.find (key);
+                  if (found == self->_relocation_target_attempts.end ()
+                      || relocation_target_terminal (found->second))
+                      return std::nullopt;
+                  found->second.ready_fences_confirmed = true;
+                  if (found->second.requires_join_dispatch_open
+                      && found->second.join_dispatch_opened)
+                      return found->second.sources.front ().kind;
+                  return std::nullopt;
+              });
+            current->ready_fences_confirmed = true;
+            if (resume_kind)
+                self->record_relocation_target_resume (*resume_kind,
+                                                       current->authority_committed_at);
+            co_return true;
+        }
+
+        static task_t<void> dispatch_spot_restore (public_host_runtime_t *self,
+                                                   relocation_attempt_key_t key,
+                                                   relocation_target_attempt_t *current)
+        {
+            if (!current->spot_restore || current->spot_restore_dispatched)
+                co_return;
+            // The committed raw owner supplies the saved and relayed prefix to the
+            // same execution gate that admits new native Spot messages.
+            const auto &spot = stateful::relocation_primary (current->targets);
+            if (auto gate = co_await self->_relocation_gate (spot)) {
+                current->spot_restore->bound.store (false, std::memory_order_release);
+                (void) co_await self->dispatch_stateful_owner (
+                  spot, self->_relocation_resume, std::move (gate), current->spot_restore);
+            }
+            current->spot_restore_dispatched = true;
+            co_await self->_relocation_session_terminal_lane.run_task ([self, &key] {
+                const auto found = self->_relocation_target_attempts.find (key);
+                if (found != self->_relocation_target_attempts.end ()
+                    && !relocation_target_terminal (found->second))
+                    found->second.spot_restore_dispatched = true;
+            });
+        }
+    };
+    if (attempt.phase == relocation_target_phase_t::dispatch_open) {
+        if (!attempt.ready_fences_confirmed) {
+            const bool confirmed =
+              co_await relocation_finalize_steps_t::confirm_fences (this, key, &attempt);
+            if (!confirmed)
+                co_return false;
+            for (const auto &target : attempt.targets) {
+                auto notified = std::make_shared<task_t<bool>> (notify_stateful_owner (target));
+                detail::observe_task_completion (*notified, [self = shared_from_this (), notified] (
+                                                              const result_t<bool> &result) {
+                    self->_options.mesh.runtime_failures->capture ([&] { (void) result.value (); });
+                });
+            }
+        }
+        if (attempt.requires_join_dispatch_open && !attempt.join_dispatch_opened)
+            co_return true;
+        co_await relocation_finalize_steps_t::dispatch_spot_restore (this, key, &attempt);
         co_return co_await finish_relocation_target (key, attempt, true);
+    }
 
     const auto discard_attempt = [&] () -> task_t<void> {
         std::vector<relocation_target_attempt_t> discarded;
@@ -172,20 +249,40 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     const bool normalize_before_join = canonical_application_join && attempt.replies->empty ();
     std::function<void ()> before_actor_join_completion;
     std::function<void ()> actor_join_dispatch_open;
-    if (normalize_before_join) {
+    bool fences_not_ready = false;
+    if (canonical_application_join) {
         before_actor_join_completion = [&] {
             try {
-                if (!normalize_relocation_target (attempt))
+                // Bind the execution gate and record the location fence before
+                // commit_relocation_materialization delivers actor_join_accepted_t.
+                // Otherwise a lease loss immediately after join completion can run
+                // discard_location_execution before confirm_fences below, leaving
+                // the discarded Actor's authority row uncleaned in the Store.
+                if (!attempt.ready_fences_confirmed) {
+                    const bool confirmed =
+                      relocation_finalize_steps_t::confirm_fences (this, key, &attempt)
+                        .result ()
+                        .value ();
+                    if (!confirmed) {
+                        fences_not_ready = true;
+                        throw framework_exception_t (
+                          framework_error_kind_t::unavailable,
+                          "Relocation target execution queue is not ready for fence confirmation");
+                    }
+                }
+                if (normalize_before_join && !normalize_relocation_target (attempt))
                     throw framework_exception_t (
                       framework_error_kind_t::unavailable,
                       "Relocation target lost its authority publication fence");
             }
             catch (...) {
-                commit_failure = std::current_exception ();
+                if (!fences_not_ready)
+                    commit_failure = std::current_exception ();
                 throw;
             }
         };
-    } else if (canonical_application_join) {
+    }
+    if (!normalize_before_join && canonical_application_join) {
         // The Actor lifecycle opens dispatch asynchronously. Resume publication from that boundary.
         co_await _relocation_session_terminal_lane.run_task ([&] {
             const auto found = _relocation_target_attempts.find (key);
@@ -193,24 +290,34 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
                 set_relocation_finalize_at_on_lane (found->second,
                                                     std::chrono::steady_clock::time_point::max ());
         });
-        actor_join_dispatch_open = [weak = weak_from_this (), key,
-                                    committed_at = attempt.authority_committed_at,
-                                    kind = attempt.sources.front ().kind] {
+        actor_join_dispatch_open = [weak = weak_from_this (), key] {
             if (const auto host = weak.lock ()) {
                 try {
-                    const auto opened = host->_relocation_session_terminal_lane.run_sync ([&] {
+                    std::optional<
+                      std::pair<stateful::object_kind_t, std::chrono::steady_clock::time_point>>
+                      resumed;
+                    const auto ready = host->_relocation_session_terminal_lane.run_sync ([&] {
                         const auto found = host->_relocation_target_attempts.find (key);
                         if (found == host->_relocation_target_attempts.end ()
                             || relocation_target_terminal (found->second)
-                            || found->second.phase != relocation_target_phase_t::cutover_received)
+                            || found->second.phase == relocation_target_phase_t::waiting_cutover
+                            || found->second.join_dispatch_opened)
                             return false;
-                        found->second.phase = relocation_target_phase_t::dispatch_open;
+                        found->second.join_dispatch_opened = true;
+                        // Only wake a new finalize once the current run has handed off
+                        // the attempt in dispatch_open with ready fences confirmed.
+                        if (found->second.phase != relocation_target_phase_t::dispatch_open
+                            || !found->second.ready_fences_confirmed)
+                            return false;
+                        resumed.emplace (found->second.sources.front ().kind,
+                                         found->second.authority_committed_at);
                         host->set_relocation_finalize_at_on_lane (
                           found->second, std::chrono::steady_clock::now ());
                         return true;
                     });
-                    if (opened) {
-                        host->record_relocation_target_resume (kind, committed_at);
+                    if (ready) {
+                        if (resumed)
+                            host->record_relocation_target_resume (resumed->first, resumed->second);
                         host->signal_dispatch_activity ();
                     }
                 }
@@ -232,6 +339,8 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     catch (...) {
         commit_failure = std::current_exception ();
     }
+    if (fences_not_ready)
+        co_return false;
     if (commit_failure) {
         co_await discard_attempt ();
         std::rethrow_exception (commit_failure);
@@ -241,14 +350,30 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         co_await discard_attempt ();
         co_return false;
     }
-    if (attempt.spot_restore) {
-        // The committed raw owner supplies the saved and relayed prefix to the
-        // same execution gate that admits new native Spot messages.
-        const auto &spot = stateful::relocation_primary (attempt.targets);
-        if (auto gate = co_await _relocation_gate (spot)) {
-            attempt.spot_restore->bound.store (false, std::memory_order_release);
-            (void) co_await dispatch_stateful_owner (spot, _relocation_resume, std::move (gate),
-                                                     attempt.spot_restore);
+    const bool wait_for_join_open = static_cast<bool> (actor_join_dispatch_open);
+    attempt.requires_join_dispatch_open = wait_for_join_open;
+    const auto advance_to_dispatch_open_on_lane = [&] {
+        const auto found = _relocation_target_attempts.find (key);
+        if (found == _relocation_target_attempts.end ()
+            || relocation_target_terminal (found->second))
+            return false;
+        found->second.requires_join_dispatch_open = wait_for_join_open;
+        found->second.phase = relocation_target_phase_t::dispatch_open;
+        set_relocation_finalize_at_on_lane (found->second,
+                                            std::chrono::steady_clock::time_point::max ());
+        return found->second.join_dispatch_opened;
+    };
+    if (!wait_for_join_open)
+        (void) co_await _relocation_session_terminal_lane.run_task (
+          advance_to_dispatch_open_on_lane);
+    if (!attempt.ready_fences_confirmed) {
+        const bool confirmed =
+          co_await relocation_finalize_steps_t::confirm_fences (this, key, &attempt);
+        if (!confirmed) {
+            if (wait_for_join_open)
+                (void) co_await _relocation_session_terminal_lane.run_task (
+                  advance_to_dispatch_open_on_lane);
+            co_return false;
         }
     }
 
@@ -262,8 +387,16 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
           });
     }
 
-    if (actor_join_dispatch_open)
-        co_return true;
+    if (wait_for_join_open) {
+        const bool join_opened =
+          co_await _relocation_session_terminal_lane.run_task (advance_to_dispatch_open_on_lane);
+        if (!join_opened)
+            co_return true;
+        record_relocation_target_resume (attempt.sources.front ().kind,
+                                         attempt.authority_committed_at);
+        co_return co_await finish_relocation_target (key, attempt, true);
+    }
+    co_await relocation_finalize_steps_t::dispatch_spot_restore (this, key, &attempt);
     if (committed == stateful::stateful_error_t::none)
         record_relocation_target_resume (attempt.sources.front ().kind,
                                          attempt.authority_committed_at);

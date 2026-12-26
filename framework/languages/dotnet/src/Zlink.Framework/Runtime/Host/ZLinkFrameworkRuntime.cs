@@ -173,6 +173,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             _locationRuntime.DiscardExecutionFailed = error =>
                 ErrorSink.ReportRuntimeTaskException("location-discard", error);
             _locationRuntime.ExecutionResumed += ResumeLocationExecution;
+            _locationRuntime.ExecutionOpened += OnLocationExecutionOpened;
             _locationRuntime.SignalProbeConfirmation = SignalLocationProbeConfirmation;
         }
         _actors = components.Actors;
@@ -849,6 +850,40 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 meshNode.ReadPendingProbeConfirmation = () => executionRight.PendingConfirmation;
                 meshNode.ProbeAcknowledgedCallback = executionRight.ProbeAcknowledged;
             }
+    }
+
+    private void OnLocationExecutionOpened()
+    {
+        if (Volatile.Read(ref _lifecyclePhase) != (int)ZLinkRuntimeLifecyclePhase.Running)
+            return;
+        if (Volatile.Read(ref _state) is { } state)
+            StartStreamNodes(state, reportFailures: true);
+    }
+
+    private void StartStreamNodes(ZLinkFrameworkComponentState state, bool reportFailures = false)
+    {
+        // Serialize delayed STREAM startup with shutdown/relocated sealing on the existing
+        // drain admission owner so StopAsync does not wait on a start callback holding _gate.
+        foreach (var streamNode in state.StreamNodes.Values)
+        {
+            try
+            {
+                if (
+                    !_drainAdmission.TryRunIfNotTerminallySealed(
+                        () =>
+                            Volatile.Read(ref _lifecyclePhase)
+                                == (int)ZLinkRuntimeLifecyclePhase.Running
+                            && ReferenceEquals(state, Volatile.Read(ref _state)),
+                        streamNode.Start
+                    )
+                )
+                    return;
+            }
+            catch (Exception error) when (reportFailures)
+            {
+                ErrorSink.ReportRuntimeTaskException($"stream-start:{streamNode.NodeName}", error);
+            }
+        }
     }
 
     private void SignalLocationProbeConfirmation()
@@ -1744,6 +1779,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 _drainAdmission.Reset();
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Running);
                 _locationLifecycle?.ResumeBackgroundWork();
+                // Location runtime §5 and host relocation §3: start STREAM loops only once Running
+                // and owner admission is open. Dekker ordering with OnLocationExecutionOpened
+                // guarantees neither side misses the other's transition.
+                if (_locationRuntime is null || _locationRuntime.IsOwnerAdmissionOpen)
+                    StartStreamNodes(_state);
             }
             catch (Exception startFailure)
             {
