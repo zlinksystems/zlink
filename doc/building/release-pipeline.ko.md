@@ -241,7 +241,7 @@ Conan pin은 커밋된 lockfile의 recipe revision과 플랫폼 파일의 packag
 `framework-cpp-terminators.yml`, `framework-templates.yml`, `pr-verify.yml`은 `cron: '0 18 * * *'`(매일 03:00 KST)로
 `main`에서 자동 실행된다. `examples-smoke.yml`은 상단 주석과 달리 실제 `on:` 블록에 `schedule:`이 없다.
 `pr-verify.yml`은 수동 실행(`workflow_dispatch`)과 일일 예약(`schedule`)으로만 실행된다. `framework-cpp-terminators.yml`은 main으로 가는 PR에서 C++ 공개 헤더나 호출 종결자 목록 등 그 파일의 `paths`에 적힌 것이 하나라도 바뀌면 실행된다.
-돌리려면 `gh workflow run <파일> --ref <브랜치>`로 띄운다. 병합은 사람이 결과를 판정한 뒤에 한다(merge queue나 자동 병합은 없다). framework CI는 공개된 binding 패키지와
+실행하려면 `gh workflow run <파일> --ref <브랜치>`로 띄운다. 병합은 사람이 결과를 판정한 뒤에 한다(merge queue나 자동 병합은 없다). framework CI는 공개된 binding 패키지와
 Core 릴리스 아카이브만 사용한다(C++ 시험과 PR Verify의 Java 시험은 checkout한 Core와 binding을 빌드해 쓴다). e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·
 TicTacToe·ZoneWorld)은 평소의 CI에서 실행하지 않는다. 언어에 따라 CI가 컴파일까지는 한다(예: Java·Kotlin). C++는 게시하기 전에 7개를 모두
 실행한다([§4](#4-채널별-동작-방식)). 다른 언어는 아래의 `examples-smoke.yml`이 샘플 일부를 실행하고, 전부는
@@ -280,8 +280,8 @@ CI 워크플로우는 ref별 `concurrency`로 같은 브랜치의 새 실행이 
 것을 끝내고, 그동안 기다린 것 가운데 가장 새 것 하나만 실행한다.
 Windows job의 MSVC 환경은 `.github/actions/msvc-env`(composite, Node 런타임 없음)로 잡는다.
 .NET 테스트는 `scripts/ci/dotnet-test.sh`가 한 번 실행하며, 실패한 테스트를 재실행하지 않는다.
-Framework 단위 테스트의 대부분은 여러 프로세스가 나눠 돌린다. 나누는 규칙은 `scripts/ci/dotnet-test-parts.py`가 정하며,
-돌지 않았거나 두 프로세스에서 돈 테스트 메서드가 있으면 실패한다.
+Framework 단위 테스트의 대부분은 여러 프로세스가 나눠 실행한다. 나누는 규칙은 `scripts/ci/dotnet-test-parts.py`가 정하며,
+실행되지 않았거나 두 프로세스에서 실행된 테스트 메서드가 있으면 실패한다.
 한 번의 실패도 고칠 결함이다.
 
 ## 9. 로컬에서 하는 것과 하지 않는 것
