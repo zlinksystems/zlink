@@ -1489,3 +1489,748 @@ test('repeated accept for remembered peer does not call node.status()', async (t
   }
   assert.equal(statusCalls, 0);
 });
+
+test('Store replacement and dispose abort in-flight scan and lease verification', async () => {
+  const staleError = new ZLinkFrameworkException(
+    ZLinkFrameworkErrorKind.Unavailable,
+    'stale store read error'
+  );
+  const emptyNode = makeDescriptor({
+    rid: 'node-empty',
+    lifecycleGeneration: 1n,
+    ownerId: 'owner-empty',
+    leaseGeneration: 1n,
+    state: 1,
+    entrySpotId: 'entry-empty',
+    objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }],
+    populationCapacity: {
+      actors: { active: 1, reserved: 0, limit: 1 },
+      spots: { active: 0, reserved: 0, limit: 0 },
+      spotTypes: []
+    }
+  });
+  const peer = makeDescriptor({
+    rid: 'peer-prefetch',
+    lifecycleGeneration: 2n,
+    ownerId: 'owner-prefetch',
+    leaseGeneration: 1n,
+    state: 1
+  });
+  const serving = makeDescriptor({
+    rid: 'node-new',
+    lifecycleGeneration: 3n,
+    ownerId: 'owner-new',
+    leaseGeneration: 1n,
+    state: 1,
+    entrySpotId: 'entry-new',
+    objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }]
+  });
+
+  // Scenario 1: Store replacement while refresh scan and signal-less prefetch lease read are held.
+  const replaceScanEntered = deferred();
+  const replaceScanGate = deferred();
+  const replaceLeaseEntered = deferred();
+  const replaceLeaseGate = deferred();
+  let replaceScanSignal;
+  let replaceLeaseSignal;
+  let phase = 'hold';
+  const resolver1 = new ZLinkRequestSourceResolver({
+    listMeshNodes: async (_meshName, signal) => {
+      if (phase === 'prime') return [emptyNode];
+      if (phase === 'hold') {
+        replaceScanSignal = signal;
+        replaceScanEntered.resolve();
+        await replaceScanGate.promise;
+        throw staleError;
+      }
+      return [serving];
+    },
+    readOwnerLease: async (ownerId, signal) => {
+      if (phase === 'prime') {
+        return {
+          kind: 'found',
+          token: { ownerId, leaseGeneration: 1n },
+          leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+          storeNow: new Date(BASE_STORE_MS)
+        };
+      }
+      if (phase === 'hold' && ownerId === peer.ownerId) {
+        replaceLeaseSignal = signal;
+        replaceLeaseEntered.resolve();
+        await replaceLeaseGate.promise;
+        throw staleError;
+      }
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  phase = 'prime';
+  await resolver1.refreshLiveDescriptors('mesh-a');
+  resolver1.observeDescriptors('mesh-a', resolver1.beginRead(), [peer]);
+
+  phase = 'hold';
+  const waitingReplace = resolver1.selectPlacement('mesh-a', 'actor', 'room');
+  let replaceSettled = false;
+  waitingReplace.then(
+    () => {
+      replaceSettled = true;
+    },
+    () => {
+      replaceSettled = true;
+    }
+  );
+  resolver1.prefetch('mesh-a', peer.rid, peer.lifecycleGeneration);
+  await Promise.all([replaceScanEntered.promise, replaceLeaseEntered.promise]);
+
+  assert.equal(replaceScanSignal?.aborted, false);
+  assert.equal(replaceLeaseSignal?.aborted, false);
+
+  resolver1.clear();
+  assert.equal(replaceScanSignal?.aborted, true);
+  assert.equal(replaceLeaseSignal?.aborted, true);
+
+  replaceScanGate.resolve();
+  replaceLeaseGate.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(replaceSettled, false);
+
+  phase = 'new-store';
+  await resolver1.refreshLiveDescriptors('mesh-a');
+  const selectedAfterReplace = await waitingReplace;
+  assert.equal(selectedAfterReplace?.rid, 'node-new');
+
+  // Scenario 2: dispose() while refresh scan and signal-less prefetch lease read are held.
+  const disposeScanEntered = deferred();
+  const disposeScanGate = deferred();
+  const disposeLeaseEntered = deferred();
+  const disposeLeaseGate = deferred();
+  let disposeScanSignal;
+  let disposeLeaseSignal;
+  let disposePhase = 'prime';
+  const resolver2 = new ZLinkRequestSourceResolver({
+    listMeshNodes: async (_meshName, signal) => {
+      if (disposePhase === 'prime') return [emptyNode];
+      disposeScanSignal = signal;
+      disposeScanEntered.resolve();
+      await disposeScanGate.promise;
+      throw staleError;
+    },
+    readOwnerLease: async (ownerId, signal) => {
+      if (disposePhase === 'prime') {
+        return {
+          kind: 'found',
+          token: { ownerId, leaseGeneration: 1n },
+          leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+          storeNow: new Date(BASE_STORE_MS)
+        };
+      }
+      disposeLeaseSignal = signal;
+      disposeLeaseEntered.resolve();
+      await disposeLeaseGate.promise;
+      throw staleError;
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  await resolver2.refreshLiveDescriptors('mesh-a');
+  resolver2.observeDescriptors('mesh-a', resolver2.beginRead(), [peer]);
+
+  disposePhase = 'hold';
+  const waitingDispose = resolver2.selectPlacement('mesh-a', 'actor', 'room');
+  resolver2.prefetch('mesh-a', peer.rid, peer.lifecycleGeneration);
+  await Promise.all([disposeScanEntered.promise, disposeLeaseEntered.promise]);
+
+  assert.equal(disposeScanSignal?.aborted, false);
+  assert.equal(disposeLeaseSignal?.aborted, false);
+
+  resolver2.dispose();
+  assert.equal(disposeScanSignal?.aborted, true);
+  assert.equal(disposeLeaseSignal?.aborted, true);
+
+  disposeScanGate.resolve();
+  disposeLeaseGate.resolve();
+  await assert.rejects(waitingDispose, { kind: ZLinkFrameworkErrorKind.ShuttingDown });
+
+  // Scenario 3: Store replacement and dispose() while refreshLiveDescriptors waits on readOwnerLease.
+  const refreshLeaseEntered = deferred();
+  const refreshLeaseGate = deferred();
+  let refreshLeaseSignal;
+  let refreshPhase = 'prime';
+  const resolver3 = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => {
+      if (refreshPhase === 'prime') return [emptyNode];
+      if (refreshPhase === 'hold') return [serving];
+      return [serving];
+    },
+    readOwnerLease: async (ownerId, signal) => {
+      if (refreshPhase === 'prime') {
+        return {
+          kind: 'found',
+          token: { ownerId, leaseGeneration: 1n },
+          leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+          storeNow: new Date(BASE_STORE_MS)
+        };
+      }
+      if (refreshPhase === 'hold') {
+        refreshLeaseSignal = signal;
+        refreshLeaseEntered.resolve();
+        await refreshLeaseGate.promise;
+        throw staleError;
+      }
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  await resolver3.refreshLiveDescriptors('mesh-a');
+  refreshPhase = 'hold';
+  const waitingRefreshLease = resolver3.selectPlacement('mesh-a', 'actor', 'room');
+  let refreshLeaseSettled = false;
+  waitingRefreshLease.then(
+    () => {
+      refreshLeaseSettled = true;
+    },
+    () => {
+      refreshLeaseSettled = true;
+    }
+  );
+  await refreshLeaseEntered.promise;
+  assert.equal(refreshLeaseSignal?.aborted, false);
+  resolver3.clear();
+  assert.equal(refreshLeaseSignal?.aborted, true);
+  refreshLeaseGate.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(refreshLeaseSettled, false);
+  refreshPhase = 'new-store';
+  await resolver3.refreshLiveDescriptors('mesh-a');
+  assert.equal((await waitingRefreshLease)?.rid, 'node-new');
+});
+
+test('partial lease failure drops vanished node from placement and preserves snapshot capacity', async () => {
+  const leaseFailure = new ZLinkFrameworkException(
+    ZLinkFrameworkErrorKind.Unavailable,
+    'owner lease read failed'
+  );
+  const nodeA = makeDescriptor({
+    rid: 'node-a',
+    lifecycleGeneration: 1n,
+    ownerId: 'owner-a',
+    leaseGeneration: 1n,
+    state: 1,
+    entrySpotId: 'entry-a',
+    objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }],
+    populationCapacity: {
+      actors: { active: 0, reserved: 0, limit: 1 },
+      spots: { active: 0, reserved: 0, limit: 0 },
+      spotTypes: []
+    }
+  });
+  const nodeB = makeDescriptor({
+    rid: 'node-b',
+    lifecycleGeneration: 2n,
+    ownerId: 'owner-b',
+    leaseGeneration: 1n,
+    state: 1,
+    entrySpotId: 'entry-b',
+    objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }]
+  });
+
+  let rows = [nodeA];
+  let failOwnerB = false;
+  let listCalls = 0;
+  let leaseCalls = 0;
+  const leaseBEntered = deferred();
+  const leaseBGate = deferred();
+  let holdOwnerB = false;
+  const resolver = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => {
+      listCalls += 1;
+      return rows;
+    },
+    readOwnerLease: async (ownerId) => {
+      leaseCalls += 1;
+      if (ownerId === 'owner-b' && holdOwnerB) {
+        leaseBEntered.resolve();
+        await leaseBGate.promise;
+      }
+      if (ownerId === 'owner-b' && failOwnerB) {
+        throw leaseFailure;
+      }
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  await resolver.refreshLiveDescriptors('mesh-a');
+  assert.equal((await resolver.selectPlacement('mesh-a', 'actor', 'room'))?.rid, 'node-a');
+
+  // Next complete list contains only B, and B's lease read fails with a communication error.
+  rows = [nodeB];
+  holdOwnerB = true;
+  failOwnerB = true;
+  listCalls = 0;
+  leaseCalls = 0;
+  const pendingRefresh = resolver.refreshLiveDescriptors('mesh-a');
+  await leaseBEntered.promise;
+
+  // Even before B's lease read settles, A is already excluded from placement.
+  const controller = new AbortController();
+  const duringPending = resolver.selectPlacement(
+    'mesh-a',
+    'actor',
+    'room',
+    undefined,
+    controller.signal
+  );
+  let pendingSelected = false;
+  duringPending.then(
+    () => {
+      pendingSelected = true;
+    },
+    () => {
+      pendingSelected = true;
+    }
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pendingSelected, false);
+
+  leaseBGate.resolve();
+  await assert.rejects(pendingRefresh, (error) => error === leaseFailure);
+  await assert.rejects(duringPending, (error) => error === leaseFailure);
+
+  // Source verification for A remains valid synchronously without any Store read.
+  const listCallsBeforeAccept = listCalls;
+  const leaseCallsBeforeAccept = leaseCalls;
+  assert.deepEqual(resolver.accept('mesh-a', 'node-a', 1n, encodeRoutingIdStorageHex('node-a')), {
+    ownerId: 'owner-a',
+    leaseGeneration: 1n,
+    nodeRid: 'node-a',
+    nodeGeneration: 1n
+  });
+  assert.equal(listCalls, listCallsBeforeAccept);
+  assert.equal(leaseCalls, leaseCallsBeforeAccept);
+
+  // Placement still does not select vanished A when a subsequent scan returns empty.
+  rows = [];
+  assert.equal(await resolver.selectPlacement('mesh-a', 'actor', 'room'), undefined);
+
+  // Unverified capacity changes on the same token are not exposed when its lease read fails.
+  const fullNodeA = {
+    ...nodeA,
+    descriptorRevision: 2n,
+    populationCapacity: {
+      actors: { active: 1, reserved: 0, limit: 1 },
+      spots: { active: 0, reserved: 0, limit: 0 },
+      spotTypes: []
+    }
+  };
+  const freeNodeA = {
+    ...nodeA,
+    descriptorRevision: 3n,
+    populationCapacity: {
+      actors: { active: 0, reserved: 0, limit: 1 },
+      spots: { active: 0, reserved: 0, limit: 0 },
+      spotTypes: []
+    }
+  };
+  let failOwnerA = false;
+  const resolverCapacity = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => rows,
+    readOwnerLease: async (ownerId) => {
+      if (failOwnerA && ownerId === 'owner-a') throw leaseFailure;
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+  rows = [fullNodeA];
+  await resolverCapacity.refreshLiveDescriptors('mesh-a');
+
+  rows = [freeNodeA];
+  failOwnerA = true;
+  await assert.rejects(
+    () => resolverCapacity.refreshLiveDescriptors('mesh-a'),
+    (error) => error === leaseFailure
+  );
+  // Old verified snapshot stays full; next refresh fails rather than exposing freeNodeA.
+  await assert.rejects(
+    () => resolverCapacity.selectPlacement('mesh-a', 'actor', 'room'),
+    (error) => error === leaseFailure
+  );
+});
+
+test('canceling one concurrent accept keeps shared lease read alive and canceling all aborts it', async () => {
+  const peerA = makeDescriptor({
+    rid: 'peer-a',
+    lifecycleGeneration: 10n,
+    ownerId: 'owner-a',
+    leaseGeneration: 1n
+  });
+  const peerB = makeDescriptor({
+    rid: 'peer-b',
+    lifecycleGeneration: 20n,
+    ownerId: 'owner-b',
+    leaseGeneration: 1n
+  });
+  const leaseAEntered = deferred();
+  const leaseAGate = deferred();
+  const leaseBEntered = deferred();
+  const leaseBGate = deferred();
+  let leaseASignal;
+  let leaseBSignal;
+  let leaseACalls = 0;
+  let leaseBCalls = 0;
+
+  const resolver = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => [peerA, peerB],
+    readOwnerLease: async (ownerId, signal) => {
+      if (ownerId === 'owner-a') {
+        leaseACalls += 1;
+        leaseASignal = signal;
+        leaseAEntered.resolve();
+        await leaseAGate.promise;
+        return {
+          kind: 'found',
+          token: { ownerId, leaseGeneration: 1n },
+          leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+          storeNow: new Date(BASE_STORE_MS)
+        };
+      }
+      leaseBCalls += 1;
+      leaseBSignal = signal;
+      leaseBEntered.resolve();
+      await leaseBGate.promise;
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  resolver.observeDescriptors('mesh-a', resolver.beginRead(), [peerA, peerB]);
+
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const first = resolver.accept(
+    'mesh-a',
+    peerA.rid,
+    peerA.lifecycleGeneration,
+    encodeRoutingIdStorageHex(peerA.rid),
+    c1.signal
+  );
+  const second = resolver.accept(
+    'mesh-a',
+    peerA.rid,
+    peerA.lifecycleGeneration,
+    encodeRoutingIdStorageHex(peerA.rid),
+    c2.signal
+  );
+  await leaseAEntered.promise;
+  assert.equal(leaseACalls, 1);
+
+  c1.abort(new Error('first caller cancelled'));
+  await assert.rejects(first, /first caller cancelled/);
+  assert.equal(leaseASignal?.aborted, false);
+
+  leaseAGate.resolve();
+  assert.deepEqual(await second, {
+    ownerId: peerA.ownerId,
+    leaseGeneration: peerA.leaseGeneration,
+    nodeRid: peerA.rid,
+    nodeGeneration: peerA.lifecycleGeneration
+  });
+  assert.equal(leaseACalls, 1);
+
+  const c3 = new AbortController();
+  const c4 = new AbortController();
+  const third = resolver.accept(
+    'mesh-a',
+    peerB.rid,
+    peerB.lifecycleGeneration,
+    encodeRoutingIdStorageHex(peerB.rid),
+    c3.signal
+  );
+  const fourth = resolver.accept(
+    'mesh-a',
+    peerB.rid,
+    peerB.lifecycleGeneration,
+    encodeRoutingIdStorageHex(peerB.rid),
+    c4.signal
+  );
+  await leaseBEntered.promise;
+  assert.equal(leaseBCalls, 1);
+
+  c3.abort(new Error('third caller cancelled'));
+  await assert.rejects(third, /third caller cancelled/);
+  assert.equal(leaseBSignal?.aborted, false);
+
+  c4.abort(new Error('fourth caller cancelled'));
+  await assert.rejects(fourth, /fourth caller cancelled/);
+  assert.equal(leaseBSignal?.aborted, true);
+  assert.equal(leaseBCalls, 1);
+  leaseBGate.resolve();
+});
+
+test('local identity cache clears on start failure, separates meshes, and scan failure preserves live placement', async (t) => {
+  // (a) Start failure cleans meshNodeIdentities so restart caches the new generation.
+  const meshName = 'game';
+  const registrationA = framework.createFrameworkRegistrationWithBuilder((builder) => {
+    builder.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+    builder.addRouteMesh(meshName).objects().server();
+  });
+  const meshA = registrationA.spotNodes.get(meshName);
+  registrationA.spotNodes.set(meshName, {
+    ...meshA,
+    router: { bind: 'tcp://127.0.0.1:0', routingId: 'self-restart' }
+  });
+
+  const factory = new ZLinkNodeBackendAdapterFactory();
+  const context = factory.createChannelAdapter().createContext();
+  let managerA;
+  let managerB;
+  t.after(async () => {
+    await managerB?.dispose();
+    await managerA?.dispose();
+    await context.dispose();
+  });
+  const errorSink = new ZLinkRuntimeTaskErrorSink();
+  const detachedTaskRunner = new ZLinkRuntimeTaskRunner(errorSink, new AbortController().signal);
+  let failRecord = true;
+  managerA = new ZLinkSpotNodeRuntimeManager({
+    registration: registrationA,
+    backendAdapterFactory: factory,
+    context,
+    errorSink,
+    detachedTaskRunner,
+    listenerRecords: {
+      record() {
+        if (failRecord) {
+          failRecord = false;
+          throw new Error('simulated listener record failure');
+        }
+      }
+    }
+  });
+
+  let storeReadsA = 0;
+  const mockStoreA = {
+    async listMeshNodes() {
+      storeReadsA += 1;
+      return { items: [] };
+    },
+    async readOwnerLease() {
+      storeReadsA += 1;
+      return { kind: 'missing' };
+    }
+  };
+  managerA.configureLocationAutoConnect(
+    {
+      currentOwnerToken: { ownerId: 'owner-restart', leaseGeneration: 5n },
+      hasStoreTimeReached: () => false,
+      directNews: () => ({}),
+      confirmation: () => 0,
+      peerReady: () => {},
+      peerClosed: () => {},
+      probeAcknowledged: () => {}
+    },
+    { locationStore: mockStoreA, ownerLeaseStore: mockStoreA },
+    {}
+  );
+
+  await assert.rejects(() => managerA.start(), /simulated listener record failure/);
+  await managerA.start();
+
+  const restartedStatus = managerA.meshNode(meshName).status();
+  const selfHex = encodeRoutingIdStorageHex(restartedStatus.routingId);
+  assert.deepEqual(
+    managerA.locationAutoConnect.requestSources.accept(
+      meshName,
+      restartedStatus.routingId,
+      restartedStatus.lifecycleGeneration,
+      selfHex
+    ),
+    {
+      ownerId: 'owner-restart',
+      leaseGeneration: 5n,
+      nodeRid: restartedStatus.routingId,
+      nodeGeneration: restartedStatus.lifecycleGeneration
+    }
+  );
+  assert.equal(storeReadsA, 0);
+
+  // (b) Multiple meshes keep separate cached identities and generations.
+  const registrationB = framework.createFrameworkRegistrationWithBuilder((builder) => {
+    builder.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+    builder.addRouteMesh('mesh-alpha').objects().server();
+    builder.addRouteMesh('mesh-beta').objects().server();
+  });
+  registrationB.spotNodes.set('mesh-alpha', {
+    ...registrationB.spotNodes.get('mesh-alpha'),
+    router: { bind: 'tcp://127.0.0.1:0', routingId: 'rid-alpha' }
+  });
+  registrationB.spotNodes.set('mesh-beta', {
+    ...registrationB.spotNodes.get('mesh-beta'),
+    router: { bind: 'tcp://127.0.0.1:0', routingId: 'rid-beta' }
+  });
+  managerB = new ZLinkSpotNodeRuntimeManager({
+    registration: registrationB,
+    backendAdapterFactory: factory,
+    context,
+    errorSink,
+    detachedTaskRunner
+  });
+
+  let storeReadsB = 0;
+  const mockStoreB = {
+    async listMeshNodes() {
+      storeReadsB += 1;
+      return { items: [] };
+    },
+    async readOwnerLease() {
+      storeReadsB += 1;
+      return { kind: 'missing' };
+    }
+  };
+  managerB.configureLocationAutoConnect(
+    {
+      currentOwnerToken: { ownerId: 'owner-multi', leaseGeneration: 9n },
+      hasStoreTimeReached: () => false,
+      directNews: () => ({}),
+      confirmation: () => 0,
+      peerReady: () => {},
+      peerClosed: () => {},
+      probeAcknowledged: () => {}
+    },
+    { locationStore: mockStoreB, ownerLeaseStore: mockStoreB },
+    {}
+  );
+  await managerB.start();
+
+  const alphaStatus = managerB.meshNode('mesh-alpha').status();
+  const betaStatus = managerB.meshNode('mesh-beta').status();
+  const sourcesB = managerB.locationAutoConnect.requestSources;
+  assert.deepEqual(
+    sourcesB.accept(
+      'mesh-alpha',
+      alphaStatus.routingId,
+      alphaStatus.lifecycleGeneration,
+      encodeRoutingIdStorageHex(alphaStatus.routingId)
+    ),
+    {
+      ownerId: 'owner-multi',
+      leaseGeneration: 9n,
+      nodeRid: alphaStatus.routingId,
+      nodeGeneration: alphaStatus.lifecycleGeneration
+    }
+  );
+  assert.deepEqual(
+    sourcesB.accept(
+      'mesh-beta',
+      betaStatus.routingId,
+      betaStatus.lifecycleGeneration,
+      encodeRoutingIdStorageHex(betaStatus.routingId)
+    ),
+    {
+      ownerId: 'owner-multi',
+      leaseGeneration: 9n,
+      nodeRid: betaStatus.routingId,
+      nodeGeneration: betaStatus.lifecycleGeneration
+    }
+  );
+  assert.equal(storeReadsB, 0);
+
+  // Cross-mesh lookup must not hit the other mesh's cached local identity.
+  assert.equal(
+    await sourcesB.accept(
+      'mesh-alpha',
+      betaStatus.routingId,
+      betaStatus.lifecycleGeneration,
+      encodeRoutingIdStorageHex(betaStatus.routingId)
+    ),
+    undefined
+  );
+  assert.equal(storeReadsB, 1);
+
+  // (c) Communication failure on listMeshNodes after a successful scan preserves both live
+  // placement candidates and remembered peer owners.
+  const serving = makeDescriptor({
+    rid: 'node-keep',
+    lifecycleGeneration: 4n,
+    ownerId: 'owner-keep',
+    leaseGeneration: 1n,
+    state: 1,
+    entrySpotId: 'entry-keep',
+    objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }]
+  });
+  const scanOutage = new ZLinkFrameworkException(
+    ZLinkFrameworkErrorKind.Unavailable,
+    'descriptor list outage'
+  );
+  let failList = false;
+  let scanReads = 0;
+  let leaseReads = 0;
+  const resolverC = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => {
+      scanReads += 1;
+      if (failList) throw scanOutage;
+      return [serving];
+    },
+    readOwnerLease: async (ownerId) => {
+      leaseReads += 1;
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  await resolverC.refreshLiveDescriptors('mesh-a');
+  failList = true;
+  scanReads = 0;
+  leaseReads = 0;
+  await assert.rejects(
+    () => resolverC.refreshLiveDescriptors('mesh-a'),
+    (error) => error === scanOutage
+  );
+  assert.equal(scanReads, 1);
+  assert.equal(leaseReads, 0);
+
+  assert.deepEqual(
+    resolverC.accept('mesh-a', 'node-keep', 4n, encodeRoutingIdStorageHex('node-keep')),
+    {
+      ownerId: 'owner-keep',
+      leaseGeneration: 1n,
+      nodeRid: 'node-keep',
+      nodeGeneration: 4n
+    }
+  );
+  assert.equal((await resolverC.selectPlacement('mesh-a', 'actor', 'room'))?.rid, 'node-keep');
+  assert.equal(scanReads, 1);
+  assert.equal(leaseReads, 0);
+});
