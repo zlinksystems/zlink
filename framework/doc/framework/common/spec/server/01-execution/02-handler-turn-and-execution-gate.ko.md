@@ -93,7 +93,7 @@ completion까지다.
   gate로 묶으면 서로 다른 timer가 서로를 기다리게 된다.
 - **각 Spot과 각 Actor는 자신에게 적용되는 gate의 순서로 record를 처리한다.**
   일반 비동기 terminal은 완료 continuation까지 그 권한을 유지하므로 다음 application
-  record가 현재 handler의 상태 접근과 겹치지 않는다.
+  record가 현재 handler의 상태 접근과 겹치지 않는다. `LeaveActor`는 [§3](#leave-actor-gate)을 따른다.
 - **Node handler와 [ChannelName](../00-foundation/02-glossary.ko.md#channelname) handler에는
   execution gate가 없다.** Handler turn은 record마다 독립이다. 이 handler는 상태를 갖지
   않으며, 유지할 상태는 Spot·Actor가 소유한다. Worker는 owner queue에서 record를 FIFO
@@ -127,6 +127,15 @@ gate의 다음 turn이 실행되어 Spot과 다른 Actor의 상태를 바꿀 수
 
 결과를 나중에 기다리거나 기다리지 않을 call에는 그 call에 허용된 일반 비동기 terminal을 쓴다. 이 terminal은 부를 때 gate를
 돌려주지 않는다. Handler가 끝나면 기다리지 않은 작업이 남아 있어도 turn은 끝난다.
+
+<a id="leave-actor-gate"></a>
+**`LeaveActor`도 부른 자리에서 바로 결과를 기다린다.** Actor를 Entry Spot으로 옮기는 일도 같은 Spot의 gate를 쓰므로, handler가
+gate를 쥔 채로는 옮길 수 없다. 그래서 `Yield`를 고르지 않아도 다음 둘 중 하나로 처리한다.
+
+- **기다리는 동안 gate를 돌려준다(.NET·Java·Node).** `Yield`와 같이 다른 turn이 먼저 실행될 수 있으므로, caller는 결과를 받은 뒤
+  Spot과 다른 Actor의 상태를 다시 읽는다. 성공은 Actor가 옮겨졌다는 뜻이다.
+- **Handler가 끝난 뒤에 옮긴다(C++).** Gate를 돌려주지 않으며, 성공은 요청을 받았다는 뜻이다. Handler가 끝날 때까지 Actor는 이
+  Spot의 member로 남고, 그 뒤 옮기다 난 실패는 이 호출로 알 수 없다.
 
 **`SpotWide` member Actor가 `Yield`하면 shared Spot gate만 반납하고 Actor queue claim은
 유지한다.**
@@ -582,6 +591,7 @@ callback, handler 실행 순서를 관찰할 수 있는 side effect, application
 - Entry Spot·`PerActor`·Entry Actor·Node·Channel handler에서는 위 call에 일반 비동기
   terminal만 제공한다.
 - Actor join, send, publish, timer 등록, close와 destroy는 `Yield`를 제공하지 않는다.
+- `LeaveActor`를 기다린 handler는 끝나고, Actor는 Entry Spot으로 옮겨진다([§3](#leave-actor-gate)).
 - Owner turn 밖의 `Yield` 호출은 submission·queue 변경 전에 `InvalidOperation`으로 끝난다.
 - 같은 turn에서 두 번째 call의 `Yield`를 호출하면(예: 두 `Yield` 결과를 함께 기다림) 첫 `Yield`의 gate 반납
   여부와 관계없이 submission·queue 변경 전에 `InvalidOperation`으로 끝나고, 첫 `Yield`는 그대로 재개한다

@@ -336,6 +336,11 @@ membership and does not destroy the Actor itself. `close` (`spot_context_t`/
 `destroy_actor` (`entry_spot_context_t` only) destroys the Actor entirely — unlike `leave_actor`,
 it removes the Actor itself rather than releasing membership.
 
+**When `leave_actor` returns.** Called inside a handler, it returns success once the request is accepted, and the Actor moves
+to the Entry Spot after the handler ends. Until then the Actor stays a member of this Spot. A failure while moving it
+is not visible through this call
+([execution contract §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.en.md#leave-actor-gate)).
+
 **Do not wait for `close` inside a handler.** The Spot closes only after the handlers and timer callbacks that have already
 started end. Waiting for the result inside a handler or timer callback of the same Spot makes the two wait for each other
 forever, so request the close and let the handler end

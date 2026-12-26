@@ -97,7 +97,7 @@ handler start through terminal completion.
   timers would make different timers wait on each other.
 - **Each Spot and each Actor process records in the order of their applicable gate.** An ordinary
   async terminal keeps that authority through its completion continuation, so the next application
-  record cannot overlap the current handler's state access.
+  record cannot overlap the current handler's state access. `LeaveActor` follows [§3](#leave-actor-gate).
 - **Node handlers and [ChannelName](../00-foundation/02-glossary.en.md#channelname) handlers have no
   execution gate.** Each record's handler turn is independent. These handlers hold no state; state
   that must persist is owned by Spots and Actors. Workers take records from the owner queue in FIFO
@@ -132,6 +132,18 @@ call whether the caller will wait at once, so it does not reject the call for no
 For a call whose result is awaited later or not at all, use the ordinary async terminal where that call offers
 it. That terminal does not release the gate at the call. The turn ends when the handler finishes, even if work that
 was not awaited is still pending.
+
+<a id="leave-actor-gate"></a>
+**Await the result where `LeaveActor` is called as well.** Moving the Actor to the Entry Spot uses the gate of the
+same Spot, so it cannot happen while the handler holds that gate. Even without `Yield`, the runtime therefore does one
+of the following.
+
+- **It releases the gate while the caller waits (.NET, Java, Node).** As with `Yield`, other turns can run first, so
+  the caller reads the state of the Spot and of other Actors again after it gets the result. Success means that the
+  Actor has moved.
+- **It moves the Actor after the handler ends (C++).** The gate is not released, and success means that the request was
+  accepted. The Actor stays a member of this Spot until the handler ends, and a failure while moving it afterwards is
+  not visible through this call.
 
 **When a member Actor of a `SpotWide` User Spot calls `Yield`, only the
 shared Spot gate is returned — the Actor queue claim is held.**
@@ -684,6 +696,7 @@ confirmation condition" and are not listed here.
 - In Entry Spot, `PerActor`, Entry Actor, Node, and Channel handlers, these calls offer only an
   ordinary async terminal.
 - Actor join, send, publish, timer registration, close, and destroy do not offer `Yield`.
+- A handler that waits for `LeaveActor` finishes, and the Actor moves to the Entry Spot ([§3](#leave-actor-gate)).
 - A `Yield` call outside an owner turn ends in `InvalidOperation` before submission or queue change.
 - Calling `Yield` on a second call in the same turn (for example, waiting on two `Yield` results together)
   ends in `InvalidOperation` before submission or queue change whether or not the first `Yield` released the

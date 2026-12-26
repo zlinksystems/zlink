@@ -315,6 +315,10 @@ manager의 `CloseAsync(spotRef)`와 같은 종료 결과를 반환하며, 결과
 `DestroyActorAsync`(`IZLinkEntrySpotContext` 전용)는 Actor를 완전히
 파기한다 — `LeaveActorAsync`와 달리 membership 해제가 아니라 Actor 자체를 없앤다.
 
+**`LeaveActorAsync`는 부른 자리에서 바로 기다린다.** 기다리는 동안 이 Spot의 다른 handler와 timer callback이 실행될 수 있으므로, 결과를
+받은 뒤 Spot과 다른 Actor의 상태를 다시 읽는다. 기다리지 않고 handler를 이어 가면 다음 handler와 겹쳐 실행될 수 있다
+([실행 계약 §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.ko.md#leave-actor-gate)).
+
 **`CloseAsync`는 handler 안에서 기다리지 않는다.** Spot의 종료는 이미 시작한 handler와 timer callback이 끝나야 진행한다. 자기 Spot의
 handler나 timer callback 안에서 결과를 기다리면 서로를 기다려 끝나지 않으므로, 요청만 하고 handler를 끝낸다
 ([Spot 주소 메시징 §7](../../common/spec/server/03-spot-actor/06-spot-address-messaging.ko.md#self-close-wait)).

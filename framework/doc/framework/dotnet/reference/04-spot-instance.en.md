@@ -331,6 +331,11 @@ returns the same close result as manager `CloseAsync(spotRef)` after the outcome
 `DestroyActorAsync` (`IZLinkEntrySpotContext` only) destroys the Actor entirely —
 unlike `LeaveActorAsync`, it does not just release membership, it removes the Actor itself.
 
+**Await `LeaveActorAsync` where you call it.** Other handlers and timer callbacks of this Spot can run while you wait, so read
+the state of the Spot and of other Actors again after you get the result. If the handler goes on without waiting, it
+can overlap the next handler
+([execution contract §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.en.md#leave-actor-gate)).
+
 **Do not wait for `CloseAsync` inside a handler.** The Spot closes only after the handlers and timer callbacks that have already
 started end. Waiting for the result inside a handler or timer callback of the same Spot makes the two wait for each other
 forever, so request the close and let the handler end
