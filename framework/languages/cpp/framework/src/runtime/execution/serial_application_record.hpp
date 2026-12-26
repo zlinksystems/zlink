@@ -6,6 +6,7 @@
 #include "runtime/stateful/stateful_object_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -18,6 +19,8 @@ struct handoff_identity_t;
 
 namespace zlink::framework::runtime
 {
+class serial_turn_handle_impl_t;
+
 // The FIFO owns payload, position and the single current permit.
 struct serial_application_admission_t
 {
@@ -282,6 +285,44 @@ struct serial_application_record_t
     std::function<bool (std::optional<protocol::application_payload_t>)> native_reply;
     // Returning this claim does not complete the pending native reply.
     std::function<void ()> transferred;
+
+    // The producer returns the claim. The FIFO owns its wake until the gate runs
+    // the control or a suffix cut removes the head. Either can finish first.
+    class transfer_t
+    {
+      public:
+        void begin () noexcept { _state.store (pending, std::memory_order_relaxed); }
+
+        bool ready (const std::shared_ptr<serial_turn_handle_impl_t> &head) noexcept
+        {
+            auto state = _state.load (std::memory_order_acquire);
+            if (state != pending)
+                return state == 0;
+            // Only this FIFO can register a head. A concurrent return either sees
+            // the published waiter or clears pending before the CAS.
+            _waiter = head;
+            _state.compare_exchange_strong (state, pending | waiting, std::memory_order_acq_rel);
+            return state == 0;
+        }
+
+        std::shared_ptr<serial_turn_handle_impl_t> finish () noexcept
+        {
+            const auto state = _state.fetch_and (~pending, std::memory_order_acq_rel);
+            return (state & waiting) ? _waiter.lock () : nullptr;
+        }
+
+        bool detach () noexcept
+        {
+            return (_state.fetch_and (~waiting, std::memory_order_acq_rel) & waiting) != 0;
+        }
+
+      private:
+        static constexpr unsigned pending = 1;
+        static constexpr unsigned waiting = 2;
+        std::atomic<unsigned> _state{0};
+        std::weak_ptr<serial_turn_handle_impl_t> _waiter;
+    };
+    transfer_t transfer;
 
     bool complete_native (std::optional<protocol::application_payload_t> reply)
     {

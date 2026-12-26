@@ -240,6 +240,102 @@ TEST (NativeIntake, ActorTurnAdmissionAcrossExecutionGates)
     }
 }
 
+TEST (NativeIntake, ActorTurnTransferAcrossQueues)
+{
+    namespace rt = fw::runtime;
+    using queue_t = rt::serial_execution_queue_t;
+    enum class destination_t
+    {
+        same,
+        independent,
+        shared
+    };
+    for (const auto destination :
+         {destination_t::same, destination_t::independent, destination_t::shared}) {
+        SCOPED_TRACE (static_cast<int> (destination));
+        fw::test::manual_internal_scheduler_t worker;
+        auto source = std::make_shared<queue_t> (worker);
+        auto target =
+          destination == destination_t::same ? source : std::make_shared<queue_t> (worker);
+        auto spot = std::make_shared<queue_t> (worker, rt::serial_execution_queue_options_t{},
+                                               queue_t::error_handler_t{},
+                                               rt::serial_lane_policy_t::spot_wide ());
+        if (destination == destination_t::shared)
+            target->attach_spot_gate (spot);
+        auto record = std::make_shared<rt::serial_application_record_t> ();
+        int transfers = 0, handlers = 0;
+        record->transferred = [&] {
+            // Exercise both a queued drain and a head that has already requested a wake.
+            if (source != target)
+                worker.run_all ();
+            auto suffix = source->take_application_suffix ().result ().value ();
+            ASSERT_EQ (suffix.size (), 1u);
+            ASSERT_EQ (suffix.front (), record);
+            const auto accepted = target->adopt_application_prefix ([&] {
+                rt::serial_prefix_work_t item;
+                item.name = "actor";
+                item.options.application_record = std::move (suffix.front ());
+                item.work = [&] (auto complete) {
+                    EXPECT_EQ (transfers, 1);
+                    ++handlers;
+                    complete ([] {});
+                };
+                return std::vector<rt::serial_prefix_work_t>{std::move (item)};
+            });
+            worker.run_all ();
+            EXPECT_TRUE (accepted.result ().value ());
+            EXPECT_EQ (handlers, 0);
+            ++transfers;
+        };
+        rt::serial_work_options_t options;
+        options.application_record = record;
+        EXPECT_TRUE (source->try_post ("actor", [] { ADD_FAILURE (); }, options));
+        worker.run_all ();
+        EXPECT_EQ (transfers, 1);
+        EXPECT_EQ (handlers, 1);
+        EXPECT_EQ (source->pending_count (), 0u);
+        EXPECT_EQ (target->pending_count (), 0u);
+        target->cancel_pending ();
+        if (source != target)
+            source->cancel_pending ();
+        worker.run_all ();
+        spot->close ();
+        worker.retire ();
+    }
+}
+
+TEST (NativeIntake, ActorTurnTransferLifetime)
+{
+    namespace rt = fw::runtime;
+    using queue_t = rt::serial_execution_queue_t;
+    fw::test::manual_internal_scheduler_t worker;
+    auto spot = std::make_shared<queue_t> (worker, rt::serial_execution_queue_options_t{},
+                                           queue_t::error_handler_t{},
+                                           rt::serial_lane_policy_t::spot_wide ());
+    auto actor = std::make_shared<queue_t> (worker);
+    actor->attach_spot_gate (spot);
+    const std::weak_ptr<queue_t> owner = actor;
+    bool released_before_wake = false;
+    int handlers = 0, transfers = 0;
+    rt::serial_work_options_t options;
+    options.application_record = std::make_shared<rt::serial_application_record_t> ();
+    options.application_record->transferred = [&] {
+        worker.run_all ();
+        actor->cancel_pending ();
+        // This control runs between cancellation and the producer's wake.
+        spot->notify_control ("actor-owner", [&] { released_before_wake = owner.expired (); });
+        ++transfers;
+    };
+    EXPECT_TRUE (actor->try_post ("actor", [&] { ++handlers; }, options));
+    actor.reset ();
+    worker.run_all ();
+    EXPECT_TRUE (released_before_wake);
+    EXPECT_EQ (handlers, 0);
+    EXPECT_EQ (transfers, 1);
+    spot->close ();
+    worker.retire ();
+}
+
 TEST (ActorMaintenanceJoin, MaintenanceSealRejectsClaimAfterPriorSourceCompletion)
 {
     native_intake_fixture_t fixture;
