@@ -125,14 +125,7 @@ The release order for every language is always **Core → that binding → that 
 - [ ] **Verify npm Trusted Publishing prerequisites**:
   Confirm every package listed in `NODE_PACKAGES` in `framework-release.yml` returns HTTP `200` on npm and has `framework-release.yml` registered as a Trusted Publisher. For a new package, publish the first version manually and complete a Trusted Publishing release within 2 days so the registration does not expire (this is an npm registry policy caution, not a check enforced by the local workflow; see [pipeline §4](./release-pipeline.md#4-how-each-channel-works)).
   ```bash
-  pkgs=$(python3 - <<'PY'
-import pathlib, re
-text = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8")
-m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", text)
-assert m, "NODE_PACKAGES not found"
-print("\n".join((m.group(1) or m.group(2)).split()))
-PY
-  ) || exit 1
+  pkgs=$(python3 -c 'import pathlib, re; t = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8"); m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", t); assert m, "NODE_PACKAGES not found"; print("\n".join((m.group(1) or m.group(2)).split()))') || exit 1
   [ -n "$pkgs" ] || exit 1
   while IFS= read -r p; do
     [ -n "$p" ] || continue

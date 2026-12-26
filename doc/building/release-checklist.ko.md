@@ -125,14 +125,7 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
 - [ ] **npm Trusted Publishing 사전 확인**:
   `framework-release.yml`의 `NODE_PACKAGES` 목록에 있는 모든 패키지가 npm에 HTTP `200`으로 존재하고 `framework-release.yml`이 Trusted Publisher로 등록되어 있는지 확인한다. 신규 패키지는 첫 판을 수동으로 게시하고 Trusted Publisher를 등록한 뒤 2일 안에 릴리스 게시에 성공해야 만료되지 않는다(로컬 워크플로우가 판정하는 항목이 아닌 npm 레지스트리 정책 주의사항이다. [빌드·배포 파이프라인 §4](./release-pipeline.ko.md#4-채널별-동작-방식) 참고).
   ```bash
-  pkgs=$(python3 - <<'PY'
-import pathlib, re
-text = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8")
-m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", text)
-assert m, "NODE_PACKAGES not found"
-print("\n".join((m.group(1) or m.group(2)).split()))
-PY
-  ) || exit 1
+  pkgs=$(python3 -c 'import pathlib, re; t = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8"); m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", t); assert m, "NODE_PACKAGES not found"; print("\n".join((m.group(1) or m.group(2)).split()))') || exit 1
   [ -n "$pkgs" ] || exit 1
   while IFS= read -r p; do
     [ -n "$p" ] || continue
