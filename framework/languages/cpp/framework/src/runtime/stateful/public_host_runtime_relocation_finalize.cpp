@@ -249,11 +249,11 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     // Membership §4.2 step 7: normalize a request-free Join before its callback.
     // Location §9.3: accepted replies retain their own rows after dispatch opens.
     const bool normalize_before_join = canonical_application_join && attempt.replies->empty ();
-    std::function<void ()> before_actor_join_completion;
+    std::function<void (bool)> before_actor_join_completion;
     std::function<void ()> actor_join_dispatch_open;
     bool fences_not_ready = false;
     if (canonical_application_join) {
-        before_actor_join_completion = [&] {
+        before_actor_join_completion = [&] (bool skip_normalization) {
             try {
                 // Bind the execution gate and record the location fence before
                 // commit_relocation_materialization delivers actor_join_accepted_t.
@@ -278,7 +278,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
                     commit_failure = std::current_exception ();
                 throw;
             }
-            if (!normalize_before_join)
+            if (!normalize_before_join || skip_normalization)
                 return;
             bool normalized = false;
             try {

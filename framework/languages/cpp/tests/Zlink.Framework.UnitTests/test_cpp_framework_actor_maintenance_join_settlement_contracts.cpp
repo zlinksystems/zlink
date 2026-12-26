@@ -6,6 +6,7 @@
 #include "../support/owner_lease_options.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "../support/spot_node_runtime_test_access.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -333,6 +334,7 @@ class post_commit_store_t final : public fw::location_store_t
     {
         single_transient_read,
         single_transient_normalization,
+        healthy,
         permanent_read_failure,
         repeated_transient_read,
         transient_read_then_expire_lease
@@ -416,11 +418,12 @@ class post_commit_store_t final : public fw::location_store_t
 
     fw::task_t<void> injected () { return _injected.task (); }
     fw::task_t<void> retried () { return _retried.task (); }
+    void resume_reads () { _mode.store (mode_t::healthy); }
     int fault_count () const { return _fault_count.load (std::memory_order_acquire); }
 
   private:
     std::shared_ptr<fw::location_store_t> _inner;
-    mode_t _mode;
+    std::atomic<mode_t> _mode;
     fw::store_key_t _actor_row;
     std::atomic<bool> _committed{false};
     std::atomic<bool> _norm_fault_injected{false};
@@ -435,7 +438,8 @@ void start_cross_node_join_pair (host_t &source,
                                  host_t &target,
                                  const std::shared_ptr<observations_t> &evidence,
                                  const std::shared_ptr<fw::location_store_t> &source_store,
-                                 const std::shared_ptr<fw::location_store_t> &target_store)
+                                 const std::shared_ptr<fw::location_store_t> &target_store,
+                                 const std::function<void ()> &before_send = {})
 {
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     configure (target, evidence, second_rid, target_store, relocations, default_follow_duration, 0,
@@ -470,6 +474,8 @@ void start_cross_node_join_pair (host_t &source,
       std::get<fw::actor_create_created_t> (actor_created.value ()).actor.node_rid ().value (),
       first_rid);
 
+    if (before_send)
+        before_send ();
     auto sent = source_services.get_required<fw::actor_client_t> ()
                   .send (fw::actor_id_t (actor_id), move_t{local_spot})
                   .async ()
@@ -733,9 +739,48 @@ TEST (ActorMaintenanceJoinSettlementContracts, PostCommitReadPermanentFailureSto
 
     host_t source, target;
     release_callbacks_t release{*evidence};
-    start_cross_node_join_pair (source, target, evidence, shared, target_store);
+    start_cross_node_join_pair (source, target, evidence, shared, target_store, [&] {
+        const auto state =
+          fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())
+            .front ()
+            ->spot_state;
+        auto native = fw::detail::spot_node_runtime_t (state).native_node ();
+        evidence->join_completion_view = [native] () -> fw::task_t<void> {
+            EXPECT_TRUE (fw::runtime::stateful::stateful_object_runtime_test_access_t::
+                           has_actor_location_fence (native->objects (), actor_id));
+            co_return;
+        };
+        // Keep finalize from confirming a missing fence after materialization returns.
+        native->objects ().configure_relocation_materialization (
+          [state] (const auto &frozen, const auto &object, const auto &spot,
+                   std::stop_token cancellation) {
+              return fw::detail::spot_node_runtime_t (state).materialize_relocation_state (
+                frozen, object, spot, cancellation);
+          },
+          [state, evidence] (const auto &objects, const auto &before_join_completion,
+                             const auto &dispatch_open) {
+              const auto committed =
+                fw::detail::spot_node_runtime_t (state).commit_relocation_materialization (
+                  objects, before_join_completion, dispatch_open);
+              if (committed)
+                  EXPECT_TRUE (evidence->join_completed.task ().result_for (wait_budget));
+              return committed;
+          },
+          [state] (const auto &objects) {
+              return fw::detail::spot_node_runtime_t (state)
+                .abort_relocation_materialization_async (objects);
+          });
+    });
     ASSERT_TRUE (contract_wait_task (target_store->injected (), 10s));
 
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (
+          evidence->changed.wait_for (lock, 10s, [&] { return !evidence->completions.empty (); }));
+        EXPECT_EQ (evidence->completion_owners.front (), second_rid);
+        EXPECT_TRUE (
+          std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions.front ()));
+    }
     std::this_thread::sleep_for (400ms);
     EXPECT_EQ (target_store->fault_count (), 1);
 
@@ -764,6 +809,26 @@ TEST (ActorMaintenanceJoinSettlementContracts, PostCommitReadPermanentFailureSto
     ASSERT_NE (actor_entry, items.end ());
     EXPECT_EQ (actor_entry->state, fw::runtime::stateful::object_state_t::ready);
     target_native->objects ().end_maintenance_inventory ().result ().value ();
+
+    const auto committed = shared->read (contract_actor_store_key ()).result ();
+    ASSERT_TRUE (committed && std::holds_alternative<fw::store_found_t> (committed.value ()));
+    target_store->resume_reads ();
+    fw::detail::spot_node_runtime_t node (target_state);
+    const auto queue = node.actor_application_queue (actor_id).result ().value ();
+    ASSERT_TRUE (queue);
+    using status_t = fw::runtime::serial_execution_queue_t::execution_status_t;
+    node
+      .request_location_execution_discard ([queue] (const auto &gate) {
+          return &gate == queue.get () ? status_t::ownership_lost : status_t::allowed;
+      })
+      .result ()
+      .value ();
+    EXPECT_TRUE (contract_wait_until (
+      [&] {
+          const auto row = shared->read (contract_actor_store_key ()).result ();
+          return row && std::holds_alternative<fw::store_missing_t> (row.value ());
+      },
+      2s));
 
     const auto stopped = target.app.shutdown (5s).result ();
     ASSERT_TRUE (stopped);

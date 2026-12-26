@@ -349,7 +349,7 @@ class stateful_object_runtime_t
                                   const std::optional<object_ref_t> &,
                                   std::stop_token)>;
     using relocation_state_commit_t = std::function<bool (const std::vector<object_ref_t> &,
-                                                          const std::function<void ()> &,
+                                                          const std::function<void (bool)> &,
                                                           const std::function<void ()> &)>;
     using relocation_state_abort_t =
       std::function<task_t<void> (const std::vector<object_ref_t> &)>;
@@ -598,7 +598,7 @@ class stateful_object_runtime_t
     stateful_error_t
     commit_relocation_restore (const object_ref_t &target,
                                const relocation_restore_identity_t &identity,
-                               const std::function<void ()> &before_actor_join_completion = {},
+                               const std::function<void (bool)> &before_actor_join_completion = {},
                                const std::function<void ()> &actor_join_dispatch_open = {});
     stateful_error_t
     commit_relocation_restore_aggregate (const std::vector<object_ref_t> &targets,

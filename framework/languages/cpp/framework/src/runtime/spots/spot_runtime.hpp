@@ -1811,7 +1811,7 @@ class spot_node_runtime_t
                                   std::stop_token cancellation = {});
     bool commit_relocation_materialization (
       const std::vector<runtime::stateful::object_ref_t> &targets,
-      const std::function<void ()> &before_actor_join_completion = {},
+      const std::function<void (bool)> &before_actor_join_completion = {},
       const std::function<void ()> &actor_join_dispatch_open = {});
     task_t<void>
     retire_relocation_source (const std::vector<runtime::stateful::object_ref_t> &sources);

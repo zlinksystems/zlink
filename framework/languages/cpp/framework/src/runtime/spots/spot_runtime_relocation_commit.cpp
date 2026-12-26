@@ -88,7 +88,7 @@ namespace detail
 
 bool spot_node_runtime_t::commit_relocation_materialization (
   const std::vector<runtime::stateful::object_ref_t> &targets,
-  const std::function<void ()> &before_actor_join_completion,
+  const std::function<void (bool)> &before_actor_join_completion,
   const std::function<void ()> &actor_join_dispatch_open)
 {
     end_relocation_activation_admissions (targets);
@@ -313,8 +313,8 @@ bool spot_node_runtime_t::commit_relocation_materialization (
           .get ();
         state->complete_relocation_ready (spot_relocation_ready_outcome_t::relocated);
     }
-    if (before_actor_join_completion && !skip_before_join_normalization)
-        before_actor_join_completion ();
+    if (before_actor_join_completion)
+        before_actor_join_completion (skip_before_join_normalization);
     for (auto &completion : actor_join_completions) {
         if (actor_transfer_marker_enabled ()) {
             emit_actor_transfer_marker ("location_committed", completion.actor,

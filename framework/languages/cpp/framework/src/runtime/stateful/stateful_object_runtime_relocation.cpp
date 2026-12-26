@@ -797,7 +797,7 @@ stateful_object_runtime_t::restore_relocation (frozen_object_state_t frozen,
 stateful_error_t stateful_object_runtime_t::commit_relocation_restore (
   const object_ref_t &target,
   const relocation_restore_identity_t &identity,
-  const std::function<void ()> &before_actor_join_completion,
+  const std::function<void (bool)> &before_actor_join_completion,
   const std::function<void ()> &actor_join_dispatch_open)
 {
     relocation_state_commit_t commit;
