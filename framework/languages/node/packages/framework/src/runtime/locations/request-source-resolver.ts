@@ -4,7 +4,6 @@ import type { ZLinkBackendMeshNode } from '../backend/contracts';
 import type { RoutingId } from '../../contracts/Common';
 import type { ZLinkMeshNodeDescriptor } from '../../contracts/Locations/Rows';
 import type {
-  ZLinkLocationOwnerToken,
   ZLinkOwnerLeaseReadResult,
   ZLinkPlacementAllocation
 } from './internal-location-contracts';
@@ -27,36 +26,19 @@ export interface ZLinkRequestSourceFence {
 
 export interface ZLinkRequestSourceResolverOptions {
   /** Raw MeshNode descriptor scan (including unverified/replaced tokens) for §4.1 polling. */
-  readonly listMeshNodes?: (
+  readonly listMeshNodes: (
     meshName: string,
     signal?: AbortSignal
   ) => Promise<readonly ZLinkMeshNodeDescriptor[]>;
   /** Exact owner lease read returning expiresAt and storeNow together (§4.1). */
-  readonly readOwnerLease?: (
+  readonly readOwnerLease: (
     ownerId: string,
     signal?: AbortSignal
   ) => Promise<ZLinkOwnerLeaseReadResult>;
-  /**
-   * True (or returns true) when `readOwnerLease` already reports results and start order to this
-   * resolver via `ZLinkPeerOwnerReadObserver`. When omitted or false, this resolver captures the
-   * read order and applies each result itself.
-   */
-  readonly ownerLeaseReadsObserved?: boolean | (() => boolean);
   /** Confirmed Store time check from §5.1. Never inferred from a local clock. */
   readonly hasStoreTimeReached?: (storeTime: Date) => boolean;
   /** Returns this host's current owner values without reading the Store (§4.1). */
   readonly localOwner?: (meshName: string) => ZLinkRequestSourceFence | undefined;
-  /** Legacy callback retained for tests that do not supply `listMeshNodes`. */
-  readonly listLiveMeshNodes?: (
-    meshName: string,
-    signal?: AbortSignal
-  ) => Promise<readonly ZLinkMeshNodeDescriptor[]>;
-  /** Legacy callback retained for tests that do not supply `readOwnerLease`. */
-  readonly remainingOwnerTokenLeaseMs?: (
-    owner: ZLinkLocationOwnerToken,
-    signal?: AbortSignal
-  ) => Promise<number>;
-  readonly monotonicNowMs?: () => number;
 }
 
 type PlacementKind = ZLinkMeshNodeDescriptor['objectCapabilities'][number]['objectKind'];
@@ -80,9 +62,13 @@ interface VerifiedOwner {
   readonly token: OwnerToken;
   readonly fence: ZLinkRequestSourceFence;
   /** Confirmed Store expiry (`ExpiresAt`) from the exact owner lease read (§4.1). */
-  readonly storeExpiresAt?: Date;
-  /** Used only by legacy `remainingOwnerTokenLeaseMs` callers without confirmed Store time. */
-  readonly legacyDeadlineMs?: number;
+  readonly storeExpiresAt: Date;
+}
+
+interface InFlightVerification {
+  readonly promise: Promise<ZLinkRequestSourceFence | undefined>;
+  readonly controller: AbortController;
+  waiters: number;
 }
 
 interface PeerEntry {
@@ -91,16 +77,21 @@ interface PeerEntry {
   readonly nodeGeneration: bigint;
   descriptor?: ZLinkMeshNodeDescriptor;
   appliedDescriptorSeq: number;
+  /** Start order of the descriptor read that first set or changed `(ownerId, leaseGeneration)`. */
+  tokenChangedSeq: number;
   verified?: VerifiedOwner;
   appliedLeaseSeq: number;
-  inFlight?: Promise<ZLinkRequestSourceFence | undefined>;
+  inFlight?: InFlightVerification;
   removed: boolean;
 }
 
 interface MeshObservation {
   /** Start order of the Store read that listed the whole mesh; 0 when none did. */
   read: number;
+  /** Source-verification entries kept per §4.1/§5 even if a descriptor disappears from a scan. */
   readonly entries: Map<string, PeerEntry | PeerEntry[]>;
+  /** Entries confirmed present by the latest complete mesh scan (placement candidates only). */
+  liveEntries: ReadonlySet<PeerEntry>;
 }
 
 interface StoreState {
@@ -143,12 +134,11 @@ function hasValidDescriptorIdentity(descriptor: ZLinkMeshNodeDescriptor): boolea
 export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   private state: StoreState = createStoreState(0);
   private nextSeq = 0;
+  private disposed = false;
   private readonly placementChanges = new Map<string, Set<() => void>>();
-  private readonly monotonicNowMs: () => number;
   private readonly hasStoreTimeReached?: (storeTime: Date) => boolean;
 
   constructor(private readonly options: ZLinkRequestSourceResolverOptions) {
-    this.monotonicNowMs = options.monotonicNowMs ?? (() => performance.now());
     this.hasStoreTimeReached = options.hasStoreTimeReached;
   }
 
@@ -213,13 +203,12 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     signal?: AbortSignal
   ): Promise<readonly ZLinkMeshNodeDescriptor[]> {
     signal?.throwIfAborted();
-    if (this.options.readOwnerLease !== undefined) {
-      return await this.refreshWithExactLeases(meshName, signal);
-    }
+    const current = this.state;
     const order = this.beginRead();
     const descriptors = await awaitWithAbort(this.scanDescriptors(meshName, signal), signal);
-    await this.publishLegacyLiveDescriptors(meshName, descriptors, signal, order);
-    return descriptors;
+    signal?.throwIfAborted();
+    if (current !== this.state) return [];
+    return await this.publishWithExactLeases(meshName, descriptors, signal, order);
   }
 
   /** Replaces the polled descriptors of one mesh with a live descriptor listing. */
@@ -229,23 +218,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     signal?: AbortSignal
   ): Promise<void> {
     const order = this.beginRead();
-    if (this.options.readOwnerLease !== undefined) {
-      await this.publishWithExactLeases(meshName, descriptors, signal, order);
-      return;
-    }
-    await this.publishLegacyLiveDescriptors(meshName, descriptors, signal, order);
-  }
-
-  private async refreshWithExactLeases(
-    meshName: string,
-    signal: AbortSignal | undefined
-  ): Promise<readonly ZLinkMeshNodeDescriptor[]> {
-    const current = this.state;
-    const order = this.beginRead();
-    const descriptors = await awaitWithAbort(this.scanDescriptors(meshName, signal), signal);
-    signal?.throwIfAborted();
-    if (current !== this.state) return [];
-    return await this.publishWithExactLeases(meshName, descriptors, signal, order);
+    await this.publishWithExactLeases(meshName, descriptors, signal, order);
   }
 
   private async publishWithExactLeases(
@@ -283,9 +256,11 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     if (order.sequence < observation.read) return [];
     observation.read = order.sequence;
 
-    // Remove only unseen entries that have neither a usable verified owner nor an active read.
+    // Keep unseen entries that still have a usable remembered owner (for source verification) or
+    // an active read, but drop them immediately from `observation.liveEntries` (placement).
     this.pruneUnseenEntries(current, observation, seen, order.sequence);
 
+    const liveEntries = new Set<PeerEntry>();
     const live: ZLinkMeshNodeDescriptor[] = [];
     for (const entry of seen) {
       if (entry.removed) continue;
@@ -297,49 +272,13 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
         usable !== undefined &&
         sameToken(usable.token, tokenOf(currentDescriptor))
       ) {
+        liveEntries.add(entry);
         live.push(currentDescriptor);
       }
     }
+    observation.liveEntries = liveEntries;
     this.notifyPlacementChange(meshName);
     return live;
-  }
-
-  private async publishLegacyLiveDescriptors(
-    meshName: string,
-    descriptors: readonly ZLinkMeshNodeDescriptor[],
-    signal: AbortSignal | undefined,
-    order: ZLinkPeerOwnerReadOrder
-  ): Promise<void> {
-    const current = this.state;
-    const prepared: Array<{
-      readonly descriptor: ZLinkMeshNodeDescriptor;
-      readonly verified: VerifiedOwner;
-    }> = [];
-    for (const descriptor of descriptors) {
-      const verified = await this.verifyLegacyDescriptor(descriptor, signal);
-      if (verified !== undefined) prepared.push({ descriptor, verified });
-    }
-    signal?.throwIfAborted();
-    if (order.epoch !== this.state.epoch) return;
-    const observation = this.getOrCreateMesh(current, meshName);
-    if (order.sequence < observation.read) return;
-    const seen = new Set<PeerEntry>();
-    for (const { descriptor, verified } of prepared) {
-      const ridHex = encodeRoutingIdStorageHex(descriptor.rid);
-      const entry = this.getOrCreateEntry(
-        current,
-        meshName,
-        ridHex,
-        descriptor.lifecycleGeneration
-      );
-      this.applyDescriptor(current, entry, order.sequence, descriptor);
-      entry.verified = verified;
-      entry.appliedLeaseSeq = Math.max(entry.appliedLeaseSeq, order.sequence);
-      seen.add(entry);
-    }
-    this.pruneUnseenEntries(current, observation, seen, order.sequence, true);
-    observation.read = order.sequence;
-    this.notifyPlacementChange(meshName);
   }
 
   /** MeshNode §5.2: selection and convergence use the same discovery observation. */
@@ -351,16 +290,22 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     signal?: AbortSignal,
     excluded?: ZLinkPlacementExclusions
   ): Promise<ZLinkMeshNodeDescriptor | undefined> {
-    if (!this.state.meshes.has(meshName)) await this.waitForPlacementChange(meshName, signal);
     let refreshAvailable = true;
     for (;;) {
       signal?.throwIfAborted();
-      const observation = this.state.meshes.get(meshName);
-      if (observation === undefined) {
+      if (this.disposed) {
         throw createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
           'Placement ended because the host is stopping.'
         );
+      }
+      const observation = this.state.meshes.get(meshName);
+      if (observation === undefined) {
+        // Store replacement clears `state.meshes` without closing the host (§5.1). Wait for the
+        // first scan on the replacement Store instead of failing with ShuttingDown.
+        refreshAvailable = true;
+        await this.waitForPlacementChange(meshName, signal);
+        continue;
       }
       const candidates = this.placementCandidates(
         this.liveDescriptors(observation),
@@ -451,15 +396,17 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   private liveDescriptors(observation: MeshObservation | undefined): ZLinkMeshNodeDescriptor[] {
     if (observation === undefined) return [];
     const live: ZLinkMeshNodeDescriptor[] = [];
-    for (const slot of observation.entries.values()) {
-      if (Array.isArray(slot)) {
-        for (const entry of slot) {
-          if (entry.descriptor !== undefined && this.usableVerified(entry) !== undefined) {
-            live.push(entry.descriptor);
-          }
-        }
-      } else if (slot.descriptor !== undefined && this.usableVerified(slot) !== undefined) {
-        live.push(slot.descriptor);
+    for (const entry of observation.liveEntries) {
+      if (entry.removed) continue;
+      const descriptor = entry.descriptor;
+      const usable = this.usableVerified(entry);
+      if (
+        descriptor !== undefined &&
+        hasValidDescriptorIdentity(descriptor) &&
+        usable !== undefined &&
+        sameToken(usable.token, tokenOf(descriptor))
+      ) {
+        live.push(descriptor);
       }
     }
     return live;
@@ -511,10 +458,16 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     });
   }
 
-  /** Drops every Store-derived value on Store replacement or shutdown (§4.1, §5.1). */
+  /** Drops every Store-derived value on Store replacement without shutting down (§4.1, §5.1). */
   clear(): void {
     this.state = createStoreState(this.state.epoch + 1);
     for (const meshName of this.placementChanges.keys()) this.notifyPlacementChange(meshName);
+  }
+
+  /** Permanently closes placement waits during host shutdown. */
+  dispose(): void {
+    this.disposed = true;
+    this.clear();
   }
 
   /**
@@ -566,45 +519,73 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     if (existing !== undefined) {
       const usable = this.usableVerified(existing);
       if (usable !== undefined) return usable.fence;
-      if (existing.inFlight !== undefined) {
-        return signal === undefined ? existing.inFlight : awaitWithAbort(existing.inFlight, signal);
+      if (existing.inFlight !== undefined && !existing.inFlight.controller.signal.aborted) {
+        return this.awaitInFlight(existing.inFlight, signal);
       }
     }
 
-    if (this.options.readOwnerLease !== undefined) {
-      const entry =
-        existing ?? this.getOrCreateEntry(current, meshName, nodeRidStorageHex, nodeGeneration);
-      const flight = this.verifyPeerWithExactLease(current, entry, nodeRid).finally(() => {
-        if (entry.inFlight === flight) entry.inFlight = undefined;
-      });
-      entry.inFlight = flight;
-      return signal === undefined ? flight : awaitWithAbort(flight, signal);
-    }
-
-    return this.readOnceLegacy(
+    const entry =
+      existing ?? this.getOrCreateEntry(current, meshName, nodeRidStorageHex, nodeGeneration);
+    const controller = new AbortController();
+    const promise = this.verifyPeerWithExactLease(
       current,
-      meshName,
+      entry,
       nodeRid,
-      nodeGeneration,
-      nodeRidStorageHex,
-      signal
-    );
+      controller.signal
+    ).finally(() => {
+      if (entry.inFlight?.promise === promise) entry.inFlight = undefined;
+    });
+    const inFlight: InFlightVerification = { promise, controller, waiters: 0 };
+    entry.inFlight = inFlight;
+    return this.awaitInFlight(inFlight, signal);
+  }
+
+  private awaitInFlight(
+    inFlight: InFlightVerification,
+    signal?: AbortSignal
+  ): Promise<ZLinkRequestSourceFence | undefined> {
+    if (signal === undefined) {
+      inFlight.waiters += 1;
+      return inFlight.promise;
+    }
+    inFlight.waiters += 1;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        signal.removeEventListener('abort', onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        inFlight.waiters -= 1;
+        if (inFlight.waiters === 0) inFlight.controller.abort(signal.reason);
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      inFlight.promise.then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        }
+      );
+    });
   }
 
   private async readExactOwnerLease(
     ownerId: string,
     signal?: AbortSignal
   ): Promise<ZLinkOwnerLeaseReadResult> {
-    const readOwnerLease = this.options.readOwnerLease!;
-    const observed =
-      typeof this.options.ownerLeaseReadsObserved === 'function'
-        ? this.options.ownerLeaseReadsObserved()
-        : this.options.ownerLeaseReadsObserved === true;
-    if (observed) {
-      return await awaitWithAbort(readOwnerLease(ownerId, signal), signal);
-    }
     const leaseOrder = this.beginRead();
-    const result = await awaitWithAbort(readOwnerLease(ownerId, signal), signal);
+    const result = await awaitWithAbort(this.options.readOwnerLease(ownerId, signal), signal);
     this.onOwnerLeaseRead(ownerId, leaseOrder, result);
     return result;
   }
@@ -612,30 +593,32 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   private async verifyPeerWithExactLease(
     current: StoreState,
     entry: PeerEntry,
-    nodeRid: RoutingId
+    nodeRid: RoutingId,
+    signal?: AbortSignal
   ): Promise<ZLinkRequestSourceFence | undefined> {
     const known = entry.descriptor;
     if (known !== undefined && hasValidDescriptorIdentity(known)) {
-      const result = await this.readExactOwnerLease(known.ownerId);
+      const result = await this.readExactOwnerLease(known.ownerId, signal);
       if (!this.isActiveEntry(current, entry)) return undefined;
       const usable = this.usableVerified(entry);
       if (usable !== undefined) return usable.fence;
       // §4.1: if the lease carries another token, reread descriptors once to verify it.
       if (result.kind === 'found' && result.token.leaseGeneration !== known.leaseGeneration) {
-        return await this.scanAndVerifyPeer(current, entry, nodeRid);
+        return await this.scanAndVerifyPeer(current, entry, nodeRid, signal);
       }
       return undefined;
     }
-    return await this.scanAndVerifyPeer(current, entry, nodeRid);
+    return await this.scanAndVerifyPeer(current, entry, nodeRid, signal);
   }
 
   private async scanAndVerifyPeer(
     current: StoreState,
     entry: PeerEntry,
-    nodeRid: RoutingId
+    nodeRid: RoutingId,
+    signal?: AbortSignal
   ): Promise<ZLinkRequestSourceFence | undefined> {
     const order = this.beginRead();
-    const descriptors = await this.scanDescriptors(entry.meshName);
+    const descriptors = await awaitWithAbort(this.scanDescriptors(entry.meshName, signal), signal);
     if (!this.isActiveEntry(current, entry)) return undefined;
     const descriptor = descriptors.find(
       (value) =>
@@ -646,81 +629,16 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     }
     this.applyDescriptor(current, entry, order.sequence, descriptor);
     if (!hasValidDescriptorIdentity(descriptor)) return undefined;
-    await this.readExactOwnerLease(descriptor.ownerId);
+    await this.readExactOwnerLease(descriptor.ownerId, signal);
     if (!this.isActiveEntry(current, entry)) return undefined;
     return this.usableVerified(entry)?.fence;
-  }
-
-  private async readOnceLegacy(
-    current: StoreState,
-    meshName: string,
-    nodeRid: RoutingId,
-    nodeGeneration: bigint,
-    nodeRidStorageHex: string,
-    signal?: AbortSignal
-  ): Promise<ZLinkRequestSourceFence | undefined> {
-    const order = this.beginRead();
-    const observationBefore = current.meshes.get(meshName);
-    const readBefore = observationBefore?.read ?? 0;
-    const descriptors = await awaitWithAbort(this.scanDescriptors(meshName, signal), signal);
-    const descriptor = descriptors.find(
-      (value) => routingIdsEqual(value.rid, nodeRid) && value.lifecycleGeneration === nodeGeneration
-    );
-    const verified =
-      descriptor === undefined ? undefined : await this.verifyLegacyDescriptor(descriptor, signal);
-    throwIfAborted(signal);
-    if (verified === undefined) return undefined;
-    const observationAfter = current.meshes.get(meshName);
-    if (
-      current !== this.state ||
-      observationAfter !== observationBefore ||
-      (observationAfter?.read ?? 0) !== readBefore
-    ) {
-      return verified.fence;
-    }
-    const entry = this.getOrCreateEntry(current, meshName, nodeRidStorageHex, nodeGeneration);
-    this.applyDescriptor(current, entry, order.sequence, descriptor!);
-    entry.verified = verified;
-    entry.appliedLeaseSeq = Math.max(entry.appliedLeaseSeq, order.sequence);
-    return verified.fence;
-  }
-
-  private async verifyLegacyDescriptor(
-    descriptor: ZLinkMeshNodeDescriptor,
-    signal?: AbortSignal
-  ): Promise<VerifiedOwner | undefined> {
-    if (!hasValidDescriptorIdentity(descriptor)) return undefined;
-    const remainingMs = await awaitWithAbort(
-      this.options.remainingOwnerTokenLeaseMs!(
-        { ownerId: descriptor.ownerId, leaseGeneration: descriptor.leaseGeneration },
-        signal
-      ),
-      signal
-    );
-    if (remainingMs <= 0) return undefined;
-    return {
-      token: tokenOf(descriptor),
-      fence: {
-        ownerId: descriptor.ownerId,
-        leaseGeneration: descriptor.leaseGeneration,
-        nodeRid: descriptor.rid,
-        nodeGeneration: descriptor.lifecycleGeneration
-      },
-      legacyDeadlineMs: this.monotonicNowMs() + remainingMs
-    };
   }
 
   private scanDescriptors(
     meshName: string,
     signal?: AbortSignal
   ): Promise<readonly ZLinkMeshNodeDescriptor[]> {
-    const scanner = this.options.listMeshNodes ?? this.options.listLiveMeshNodes;
-    if (scanner === undefined) {
-      throw new TypeError(
-        'ZLinkRequestSourceResolver requires listMeshNodes or listLiveMeshNodes.'
-      );
-    }
-    return scanner(meshName, signal);
+    return this.options.listMeshNodes(meshName, signal);
   }
 
   private isActiveEntry(current: StoreState, entry: PeerEntry): boolean {
@@ -734,8 +652,14 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     descriptor: ZLinkMeshNodeDescriptor
   ): void {
     if (entry.removed || sequence < entry.appliedDescriptorSeq) return;
-    const previousOwnerId = entry.descriptor?.ownerId;
+    const previousDescriptor = entry.descriptor;
+    const previousOwnerId = previousDescriptor?.ownerId;
     const nextToken = tokenOf(descriptor);
+    const tokenChanged =
+      previousDescriptor === undefined || !sameToken(tokenOf(previousDescriptor), nextToken);
+    if (tokenChanged) {
+      entry.tokenChangedSeq = sequence;
+    }
     const verified = entry.verified;
     if (verified !== undefined && !sameToken(verified.token, nextToken)) {
       // §4.1: drop the previous verified owner immediately when the descriptor token changes.
@@ -776,10 +700,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
         entry.appliedLeaseSeq = sequence;
         return;
       }
-      if (
-        verified.storeExpiresAt === undefined ||
-        result.leaseExpiresAt.getTime() > verified.storeExpiresAt.getTime()
-      ) {
+      if (result.leaseExpiresAt.getTime() > verified.storeExpiresAt.getTime()) {
         entry.verified = { ...verified, storeExpiresAt: result.leaseExpiresAt };
       }
       entry.appliedLeaseSeq = sequence;
@@ -792,7 +713,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       descriptor.ownerId === ownerId &&
       descriptor.leaseGeneration === foundToken.leaseGeneration &&
       !expired &&
-      sequence >= entry.appliedDescriptorSeq
+      sequence >= entry.tokenChangedSeq
     ) {
       entry.verified = {
         token: foundToken,
@@ -813,18 +734,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   private usableVerified(entry: PeerEntry): VerifiedOwner | undefined {
     const verified = entry.verified;
     if (verified === undefined) return undefined;
-    if (verified.storeExpiresAt !== undefined) {
-      if (this.hasStoreTimeReached?.(verified.storeExpiresAt) === true) {
-        entry.verified = undefined;
-        return undefined;
-      }
-      return verified;
-    }
-    if (
-      this.hasStoreTimeReached === undefined &&
-      verified.legacyDeadlineMs !== undefined &&
-      this.monotonicNowMs() >= verified.legacyDeadlineMs
-    ) {
+    if (this.hasStoreTimeReached?.(verified.storeExpiresAt) === true) {
       entry.verified = undefined;
       return undefined;
     }
@@ -835,35 +745,30 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     current: StoreState,
     observation: MeshObservation,
     seen: ReadonlySet<PeerEntry>,
-    sequence: number,
-    removeRegardlessOfVerified = false
+    sequence: number
   ): void {
     for (const [ridHex, slot] of [...observation.entries]) {
       if (Array.isArray(slot)) {
         const kept = slot.filter((entry) => {
           if (seen.has(entry)) return true;
-          if (!this.canPrune(entry, sequence, removeRegardlessOfVerified)) return true;
+          if (!this.canPrune(entry, sequence)) return true;
           this.removeEntry(current, entry);
           return false;
         });
         if (kept.length === 0) observation.entries.delete(ridHex);
         else if (kept.length === 1) observation.entries.set(ridHex, kept[0]!);
         else observation.entries.set(ridHex, kept);
-      } else if (!seen.has(slot) && this.canPrune(slot, sequence, removeRegardlessOfVerified)) {
+      } else if (!seen.has(slot) && this.canPrune(slot, sequence)) {
         this.removeEntry(current, slot);
         observation.entries.delete(ridHex);
       }
     }
   }
 
-  private canPrune(
-    entry: PeerEntry,
-    sequence: number,
-    removeRegardlessOfVerified: boolean
-  ): boolean {
+  private canPrune(entry: PeerEntry, sequence: number): boolean {
     if (entry.appliedDescriptorSeq > sequence || entry.appliedLeaseSeq > sequence) return false;
     if (entry.inFlight !== undefined) return false;
-    return removeRegardlessOfVerified || this.usableVerified(entry) === undefined;
+    return this.usableVerified(entry) === undefined;
   }
 
   private removeEntry(current: StoreState, entry: PeerEntry): void {
@@ -876,7 +781,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   private getOrCreateMesh(current: StoreState, meshName: string): MeshObservation {
     let observation = current.meshes.get(meshName);
     if (observation === undefined) {
-      observation = { read: 0, entries: new Map() };
+      observation = { read: 0, entries: new Map(), liveEntries: new Set() };
       current.meshes.set(meshName, observation);
     }
     return observation;
@@ -981,6 +886,7 @@ function createPeerEntry(meshName: string, ridHex: string, nodeGeneration: bigin
     ridHex,
     nodeGeneration,
     appliedDescriptorSeq: 0,
+    tokenChangedSeq: 0,
     appliedLeaseSeq: 0,
     removed: false
   };

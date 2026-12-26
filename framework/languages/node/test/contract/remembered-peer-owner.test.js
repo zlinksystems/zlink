@@ -855,7 +855,7 @@ test('late live lease read never restores a peer after a newer Missing verdict',
   }
 });
 
-test('repository-observed resolver notifies each exact lease read once', async (t) => {
+test('repository-observed resolver applies each exact lease read once', async (t) => {
   const storeTimeMs = BASE_STORE_MS;
   const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(storeTimeMs));
   const repository = new ZLinkLocationStoreRepository(
@@ -906,15 +906,25 @@ test('repository-observed resolver notifies each exact lease read once', async (
   const context = createSpotNodeLocationAutoConnectContext(runtime, stores, {
     pollingIntervalMs: 5_000
   });
-  let notifications = 0;
+  let storeReads = 0;
+  const originalRead = repository.readOwnerLease.bind(repository);
+  t.mock.method(repository, 'readOwnerLease', (...args) => {
+    storeReads += 1;
+    return originalRead(...args);
+  });
+  const applied = [];
   const originalNotify = context.requestSources.onOwnerLeaseRead.bind(context.requestSources);
   context.requestSources.onOwnerLeaseRead = (ownerId, order, result) => {
-    notifications += 1;
+    applied.push({ ownerId, sequence: order.sequence, kind: result.kind });
     return originalNotify(ownerId, order, result);
   };
 
   await context.requestSources.refreshLiveDescriptors('mesh-a');
-  assert.equal(notifications, 1);
+  assert.equal(storeReads, 1);
+  // The repository observation sequence is newer than the wrapper's outer start order, so the
+  // outer call is ignored as stale and only the repository observation applies.
+  assert.equal(applied.length, 2);
+  assert.ok(applied[0].sequence > applied[1].sequence);
   assert.equal(
     context.requestSources.accept(
       'mesh-a',
@@ -1123,4 +1133,359 @@ test('spot node runtime manager releases observer and subscriptions across recon
   store3.setPeerOwnerReadObserver(otherObserver);
   await manager2.dispose();
   assert.equal(store3.getPeerOwnerReadObserver(), otherObserver);
+});
+
+test('same-token descriptor reread during lease check does not drop a live peer owner', async () => {
+  const descriptor = makeDescriptor({
+    rid: 'peer-a',
+    lifecycleGeneration: 10n,
+    descriptorRevision: 1n,
+    ownerId: 'owner-a',
+    leaseGeneration: 1n
+  });
+  const leaseEntered = deferred();
+  const leaseGate = deferred();
+  const resolver = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => [descriptor],
+    readOwnerLease: async (ownerId) => {
+      leaseEntered.resolve();
+      await leaseGate.promise;
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  // Descriptor is already observed, lease not yet verified.
+  const initialOrder = resolver.beginRead();
+  resolver.observeDescriptors('mesh-a', initialOrder, [descriptor]);
+
+  // Message starts verifying the lease.
+  const pending = resolver.accept(
+    'mesh-a',
+    descriptor.rid,
+    descriptor.lifecycleGeneration,
+    encodeRoutingIdStorageHex(descriptor.rid)
+  );
+  await leaseEntered.promise;
+
+  // Periodic poll rereads a newer descriptor revision with the exact same owner token.
+  const rereadOrder = resolver.beginRead();
+  resolver.observeDescriptors('mesh-a', rereadOrder, [{ ...descriptor, descriptorRevision: 2n }]);
+
+  leaseGate.resolve();
+  assert.deepEqual(await pending, {
+    ownerId: descriptor.ownerId,
+    leaseGeneration: descriptor.leaseGeneration,
+    nodeRid: descriptor.rid,
+    nodeGeneration: descriptor.lifecycleGeneration
+  });
+});
+
+test('late live lease read is still blocked after ABA token replacement', async () => {
+  const descriptor = makeDescriptor({
+    rid: 'peer-a',
+    lifecycleGeneration: 10n,
+    ownerId: 'owner-a',
+    leaseGeneration: 1n
+  });
+  const leaseEntered = deferred();
+  const leaseGate = deferred();
+  const resolver = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => [descriptor],
+    readOwnerLease: async (ownerId) => {
+      leaseEntered.resolve();
+      await leaseGate.promise;
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  resolver.observeDescriptors('mesh-a', resolver.beginRead(), [descriptor]);
+  const pending = resolver.accept(
+    'mesh-a',
+    descriptor.rid,
+    descriptor.lifecycleGeneration,
+    encodeRoutingIdStorageHex(descriptor.rid)
+  );
+  await leaseEntered.promise;
+
+  resolver.observeDescriptors('mesh-a', resolver.beginRead(), [
+    { ...descriptor, leaseGeneration: 2n }
+  ]);
+  resolver.observeDescriptors('mesh-a', resolver.beginRead(), [
+    { ...descriptor, leaseGeneration: 1n }
+  ]);
+
+  leaseGate.resolve();
+  assert.equal(await pending, undefined);
+});
+
+test('vanished sole descriptor is dropped from placement while kept for source verification', async () => {
+  let descriptors = [
+    makeDescriptor({
+      rid: 'sole-host',
+      lifecycleGeneration: 7n,
+      ownerId: 'owner-sole',
+      leaseGeneration: 1n,
+      entrySpotId: 'entry-sole',
+      objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }]
+    })
+  ];
+  let listCalls = 0;
+  let leaseCalls = 0;
+  const resolver = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => {
+      listCalls += 1;
+      return descriptors;
+    },
+    readOwnerLease: async (ownerId) => {
+      leaseCalls += 1;
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  await resolver.refreshLiveDescriptors('mesh-a');
+  const firstCandidate = await resolver.selectPlacement('mesh-a', 'actor', 'room');
+  assert.equal(firstCandidate?.rid, 'sole-host');
+
+  // Descriptor disappears from Store and periodic check runs.
+  descriptors = [];
+  listCalls = 0;
+  leaseCalls = 0;
+  await resolver.refreshLiveDescriptors('mesh-a');
+  assert.equal(listCalls, 1);
+
+  // Remembered peer owner stays usable for source verification without touching the Store.
+  const fence = resolver.accept('mesh-a', 'sole-host', 7n, encodeRoutingIdStorageHex('sole-host'));
+  assert.deepEqual(fence, {
+    ownerId: 'owner-sole',
+    leaseGeneration: 1n,
+    nodeRid: 'sole-host',
+    nodeGeneration: 7n
+  });
+  assert.equal(listCalls, 1);
+  assert.equal(leaseCalls, 0);
+
+  // Placement immediately drops the vanished descriptor instead of waiting until deadline.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('placement waited for deadline')), 500);
+  try {
+    const selected = await resolver.selectPlacement(
+      'mesh-a',
+      'actor',
+      'room',
+      undefined,
+      controller.signal
+    );
+    assert.equal(selected, undefined);
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test('Store replacement clears cache without failing waiting placement with ShuttingDown', async () => {
+  const preparing = makeDescriptor({
+    rid: 'node-a',
+    lifecycleGeneration: 1n,
+    ownerId: 'owner-1',
+    leaseGeneration: 1n,
+    state: 0,
+    entrySpotId: 'entry-a',
+    objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }]
+  });
+  const serving = makeDescriptor({
+    rid: 'node-b',
+    lifecycleGeneration: 2n,
+    ownerId: 'owner-2',
+    leaseGeneration: 1n,
+    state: 1,
+    entrySpotId: 'entry-b',
+    objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }]
+  });
+  let storeReplacedHandler;
+  const manager = new ZLinkSpotNodeRuntimeManager({
+    registration: framework.createFrameworkRegistrationWithBuilder((builder) => {
+      builder.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+      builder.addRouteMesh('mesh-a').objects().server();
+    }),
+    backendAdapterFactory: new ZLinkNodeBackendAdapterFactory(),
+    context: { dispose: async () => {} },
+    errorSink: new ZLinkRuntimeTaskErrorSink(),
+    detachedTaskRunner: new ZLinkRuntimeTaskRunner(
+      new ZLinkRuntimeTaskErrorSink(),
+      new AbortController().signal
+    )
+  });
+
+  let rows = [preparing];
+  const mockStore = {
+    async listMeshNodes() {
+      return { items: rows };
+    },
+    async readOwnerLease(ownerId) {
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    }
+  };
+  manager.configureLocationAutoConnect(
+    {
+      currentOwnerToken: { ownerId: 'self', leaseGeneration: 1n },
+      hasStoreTimeReached: () => false,
+      onStoreReplaced: (handler) => {
+        storeReplacedHandler = handler;
+        return () => {
+          storeReplacedHandler = undefined;
+        };
+      },
+      directNews: () => ({}),
+      confirmation: () => 0,
+      peerReady: () => {},
+      peerClosed: () => {},
+      probeAcknowledged: () => {}
+    },
+    { locationStore: mockStore, ownerLeaseStore: mockStore },
+    {}
+  );
+
+  const requestSources = manager.locationAutoConnect.requestSources;
+  await requestSources.refreshLiveDescriptors('mesh-a');
+
+  const waiting = requestSources.selectPlacement('mesh-a', 'actor', 'room');
+  let settled = false;
+  waiting.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    }
+  );
+
+  // Store replacement clears cached descriptors but must not throw ShuttingDown.
+  assert.notEqual(storeReplacedHandler, undefined);
+  storeReplacedHandler();
+  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+
+  // Once the replacement Store publishes a Serving candidate, waiting placement succeeds.
+  rows = [serving];
+  await requestSources.refreshLiveDescriptors('mesh-a');
+  const selected = await waiting;
+  assert.equal(selected?.rid, 'node-b');
+
+  // Actual host disposal still fails waiting placement with ShuttingDown.
+  rows = [{ ...serving, state: 0 }];
+  await requestSources.refreshLiveDescriptors('mesh-a');
+  const duringShutdown = requestSources.selectPlacement('mesh-a', 'actor', 'room');
+  await manager.dispose();
+  await assert.rejects(duringShutdown, { kind: ZLinkFrameworkErrorKind.ShuttingDown });
+});
+
+test('repeated accept for remembered peer does not call node.status()', async (t) => {
+  const meshName = 'game';
+  const nodeRid = 'self-node';
+  const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
+    builder.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+    builder.addRouteMesh(meshName).objects().server();
+  });
+  const mesh = registration.spotNodes.get(meshName);
+  registration.spotNodes.set(meshName, {
+    ...mesh,
+    router: { bind: 'tcp://127.0.0.1:0', routingId: nodeRid }
+  });
+
+  const factory = new ZLinkNodeBackendAdapterFactory();
+  const context = factory.createChannelAdapter().createContext();
+  const errorSink = new ZLinkRuntimeTaskErrorSink();
+  const detachedTaskRunner = new ZLinkRuntimeTaskRunner(errorSink, new AbortController().signal);
+  const manager = new ZLinkSpotNodeRuntimeManager({
+    registration,
+    backendAdapterFactory: factory,
+    context,
+    errorSink,
+    detachedTaskRunner
+  });
+  t.after(async () => {
+    await manager.dispose();
+    await context.dispose();
+  });
+
+  await manager.start();
+  const peer = makeDescriptor({
+    meshName,
+    rid: 'peer-remote',
+    lifecycleGeneration: 3n,
+    ownerId: 'owner-peer',
+    leaseGeneration: 2n
+  });
+  const mockStore = {
+    async listMeshNodes() {
+      return { items: [peer] };
+    },
+    async readOwnerLease(ownerId) {
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 2n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    }
+  };
+  manager.configureLocationAutoConnect(
+    {
+      currentOwnerToken: { ownerId: 'owner-self', leaseGeneration: 1n },
+      hasStoreTimeReached: () => false,
+      directNews: () => ({}),
+      confirmation: () => 0,
+      peerReady: () => {},
+      peerClosed: () => {},
+      probeAcknowledged: () => {}
+    },
+    { locationStore: mockStore, ownerLeaseStore: mockStore },
+    {}
+  );
+
+  const requestSources = manager.locationAutoConnect.requestSources;
+  await requestSources.refreshLiveDescriptors(meshName);
+
+  const node = manager.meshNode(meshName);
+  let statusCalls = 0;
+  const originalStatus = node.status.bind(node);
+  node.status = () => {
+    statusCalls += 1;
+    return originalStatus();
+  };
+
+  const peerHex = encodeRoutingIdStorageHex(peer.rid);
+  for (let i = 0; i < 10; i++) {
+    const fence = requestSources.accept(meshName, peer.rid, peer.lifecycleGeneration, peerHex);
+    assert.deepEqual(fence, {
+      ownerId: peer.ownerId,
+      leaseGeneration: peer.leaseGeneration,
+      nodeRid: peer.rid,
+      nodeGeneration: peer.lifecycleGeneration
+    });
+  }
+  assert.equal(statusCalls, 0);
 });

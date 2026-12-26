@@ -135,11 +135,16 @@ for (const polled of [false, true]) {
     };
     let reads = 0;
     const resolver = new ZLinkRequestSourceResolver({
-      listLiveMeshNodes: async () => {
+      listMeshNodes: async () => {
         reads++;
         return [descriptor];
       },
-      remainingOwnerTokenLeaseMs: async () => 1000
+      readOwnerLease: async (ownerId) => ({
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 3n },
+        leaseExpiresAt: new Date(31_000),
+        storeNow: new Date(1_000)
+      })
     });
     if (polled) await resolver.observeLiveDescriptors('mesh', [descriptor]);
     const source = await resolver.accept(
@@ -163,8 +168,13 @@ for (const polled of [false, true]) {
 test('SourceRequestOwner cache hit reuses the received RID storage key', async () => {
   const storageKey = encodeRoutingIdStorageHex('sender');
   const resolver = new ZLinkRequestSourceResolver({
-    listLiveMeshNodes: async () => [],
-    remainingOwnerTokenLeaseMs: async () => 1000
+    listMeshNodes: async () => [],
+    readOwnerLease: async (ownerId) => ({
+      kind: 'found',
+      token: { ownerId, leaseGeneration: 3n },
+      leaseExpiresAt: new Date(31_000),
+      storeNow: new Date(1_000)
+    })
   });
   await resolver.observeLiveDescriptors('mesh', [
     {
@@ -223,10 +233,10 @@ test('SourceRequestOwner uses received RID bytes instead of its display string',
 test('SourceRequestOwner propagates programming errors from Store reads', async () => {
   const error = new TypeError('broken descriptor reader');
   const resolver = new ZLinkRequestSourceResolver({
-    listLiveMeshNodes: async () => {
+    listMeshNodes: async () => {
       throw error;
     },
-    remainingOwnerTokenLeaseMs: async () => 1000
+    readOwnerLease: async () => ({ kind: 'missing' })
   });
   await assert.rejects(
     resolver.accept('mesh', 'sender', 1n, encodeRoutingIdStorageHex('sender')),
@@ -296,10 +306,10 @@ test('SourceRequestOwner reports typed Store failure and retains its cause', asy
     cause
   );
   const resolver = new ZLinkRequestSourceResolver({
-    listLiveMeshNodes: async () => {
+    listMeshNodes: async () => {
       throw error;
     },
-    remainingOwnerTokenLeaseMs: async () => 1000
+    readOwnerLease: async () => ({ kind: 'missing' })
   });
   await assert.rejects(
     resolver.accept('mesh', 'sender', 5n, encodeRoutingIdStorageHex('sender')),
@@ -420,8 +430,8 @@ for (const asynchronous of [false, true]) {
 test('Spot dispatch reports one dropped send and replies once to a rejected request', async () => {
   const runtime = new ServiceStatefulRuntime({ setServiceIngress() {} }, 'local', 7n);
   const resolver = new ZLinkRequestSourceResolver({
-    listLiveMeshNodes: async () => [],
-    remainingOwnerTokenLeaseMs: async () => 1000
+    listMeshNodes: async () => [],
+    readOwnerLease: async () => ({ kind: 'missing' })
   });
   runtime.setRequestSourceAcceptance((rid, generation, storageKey, signal) =>
     resolver.accept('mesh', rid, generation, storageKey, signal)

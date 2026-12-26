@@ -194,6 +194,10 @@ export interface ZLinkSpotNodeRuntimeManagerOptions {
 
 export class ZLinkSpotNodeRuntimeManager {
   readonly meshNodes = new Map<string, ZLinkBackendMeshNode>();
+  private readonly meshNodeIdentities = new Map<
+    string,
+    { readonly routingId: RoutingId; readonly lifecycleGeneration: bigint }
+  >();
   private readonly meshPumps = new Map<string, ZLinkMeshDispatchPump>();
   private readonly meshCompletions = new Map<string, ZLinkMeshCompletionTable>();
   readonly entryActivations = new Map<string, ZLinkEntrySpotActivation>();
@@ -248,15 +252,24 @@ export class ZLinkSpotNodeRuntimeManager {
       (meshName, descriptors) =>
         this.meshNodes.get(meshName)?.refreshSessionOwnerLeases?.(descriptors),
       (meshName) => {
-        const node = this.meshNodes.get(meshName);
         const token = runtime.currentOwnerToken;
-        if (node === undefined || token === undefined) return undefined;
-        const status = node.status();
+        if (token === undefined) return undefined;
+        let identity = this.meshNodeIdentities.get(meshName);
+        if (identity === undefined) {
+          const node = this.meshNodes.get(meshName);
+          if (node === undefined) return undefined;
+          const status = node.status();
+          identity = {
+            routingId: status.routingId,
+            lifecycleGeneration: status.lifecycleGeneration
+          };
+          this.meshNodeIdentities.set(meshName, identity);
+        }
         return {
           ownerId: token.ownerId,
           leaseGeneration: token.leaseGeneration,
-          nodeRid: status.routingId,
-          nodeGeneration: status.lifecycleGeneration
+          nodeRid: identity.routingId,
+          nodeGeneration: identity.lifecycleGeneration
         };
       }
     );
@@ -529,7 +542,12 @@ export class ZLinkSpotNodeRuntimeManager {
         this.meshNodes.set(spotNodeName, node);
         this.meshPumps.set(spotNodeName, pump);
         this.meshCompletions.set(spotNodeName, completions);
-        const listenerEndpoint = node.status().localEndpoint;
+        const status = node.status();
+        this.meshNodeIdentities.set(spotNodeName, {
+          routingId: status.routingId,
+          lifecycleGeneration: status.lifecycleGeneration
+        });
+        const listenerEndpoint = status.localEndpoint;
         if (listenerEndpoint.length > 0) {
           this.options.listenerRecords?.record('routeMesh', spotNodeName, listenerEndpoint);
         }
@@ -539,6 +557,7 @@ export class ZLinkSpotNodeRuntimeManager {
         this.publishers.delete(spotNodeName);
         this.meshCompletions.delete(spotNodeName);
         this.meshPumps.delete(spotNodeName);
+        this.meshNodeIdentities.delete(spotNodeName);
         this.meshNodes.delete(spotNodeName);
         completions.dispose(error);
         await pump?.dispose();
@@ -1098,7 +1117,7 @@ export class ZLinkSpotNodeRuntimeManager {
           else loop.disconnectPeers();
         })
       );
-      this.locationAutoConnect?.requestSources.clear();
+      this.locationAutoConnect?.requestSources.dispose();
       await settle(
         entryActivations
           .reverse()
@@ -1120,13 +1139,14 @@ export class ZLinkSpotNodeRuntimeManager {
       if (errors.length === 1) throw errors[0];
       if (errors.length > 1) throw new AggregateError(errors, 'SPOT node runtime cleanup failed.');
     } finally {
-      this.locationAutoConnect?.requestSources.clear();
+      this.locationAutoConnect?.requestSources.dispose();
       this.releaseLocationAutoConnectBindings();
     }
     this.entryActivations.clear();
     this.autoConnectLoops.length = 0;
     this.meshPumps.clear();
     this.publishers.clear();
+    this.meshNodeIdentities.clear();
     this.meshNodes.clear();
     this.meshCompletions.clear();
   }
