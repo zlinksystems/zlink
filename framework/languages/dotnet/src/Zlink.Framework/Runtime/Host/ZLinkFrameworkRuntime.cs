@@ -1782,6 +1782,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal void ClearStreamLinger() => ClearStreamLinger(_state);
 
+    internal void ClearMeshLinger() => ClearMeshLinger(_state);
+
     public ValueTask StopAsync(
         CancellationToken cancellationToken,
         bool deferTelemetryRetirement = false

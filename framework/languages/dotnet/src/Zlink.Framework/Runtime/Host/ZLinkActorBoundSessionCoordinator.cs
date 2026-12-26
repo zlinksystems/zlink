@@ -1303,21 +1303,15 @@ internal sealed class ZLinkActorBoundSessionCoordinator
 
         var completion = acceptOnly
             ? null
-            : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void FailForShutdown() =>
-            completion?.TrySetException(
-                new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.ShuttingDown,
-                    "Runtime stopped while awaiting the session disconnect callback."
-                )
-            );
+            : new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void SignalShutdown() => completion?.TrySetResult(false);
         using var runtimeShutdownRegistration = acceptOnly
             ? default
-            : runtimeShutdown.Register(FailForShutdown);
+            : runtimeShutdown.Register(SignalShutdown);
         using var shutdownStartedRegistration =
             acceptOnly || !shutdownStarted.CanBeCanceled
                 ? default
-                : shutdownStarted.Register(FailForShutdown);
+                : shutdownStarted.Register(SignalShutdown);
         var deadline = checked(
             (ulong)
                 DateTimeOffset
@@ -1339,7 +1333,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                             parts,
                             binding.Context.Runtime.Flow.CaptureEnabled
                         );
-                        completion!.TrySetResult();
+                        completion!.TrySetResult(true);
                     }
                     catch (Exception failure)
                     {
@@ -1348,83 +1342,93 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                     return SubmitResult.Ok;
                 }
         );
-        var header = new ZlinkStreamHeader(
-            ZlinkStreamMessageKind.Request,
-            ZlinkStreamCodec.Raw,
-            ZlinkStreamHeaderFlags.HasRequestSeq,
-            new ZlinkStreamRequestSeq(operationId.Low),
-            ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName,
-            ZlinkStreamMetadata.Empty
-        );
-        var headerBytes = ZLinkStreamProtocolDefaults.EncodeHeader(header).ToArray();
-        var bodyBytes = ZLinkActorBoundSessionRelay.EncodeSessionDisconnected(
-            sourceNodeRid,
-            binding.SessionOwnerNodeGeneration,
-            binding.BindingGeneration
-        );
-        //  A relayed session frame has to name the session it belongs to and
-        //  the node it came from, and the relay validates that on the way out.
-        //  Without it the disconnect never leaves this node.
-        var routeContext = new ZLinkBackendActorRouteContext(
-            operationId,
-            0,
-            binding.TargetNodeGeneration,
-            binding.AuthorityOwnerGeneration,
-            binding.OwnerLeaseGeneration,
-            ReplyRequestId: operationId.Low,
-            ReplyFlags: ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
-            ReplyCapability: replyRoute.Capability,
-            DeadlineUnixMs: deadline,
-            IsBoundSessionRoute: true,
-            BoundSession: ZLinkServiceWireCodec.CreateActorBoundSessionTail(
-                sourceSessionRid,
-                binding.BindingGeneration,
-                // Disconnect carries the last accepted sequence rather than a new one.
-                binding.AcceptedHighWater == 0
-                    ? 1
-                    : binding.AcceptedHighWater
-            )
-        );
-        Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"disconnect_route_prepared actor={actorRef.ActorId} operation={operationId.High:x16}{operationId.Low:x16} target_node={actorRef.NodeRid} source_node={sourceNodeRid}"
-        );
-        // The ordinary relay owns both local admission and Message Follow.
-        // The Session owner submits its notification once for either route.
-        var relay =
-            RemoteFrameRelayAsync
-            ?? throw new InvalidOperationException(
-                "Actor session disconnect requires the Actor frame relay."
+        try
+        {
+            var header = new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Request,
+                ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.HasRequestSeq,
+                new ZlinkStreamRequestSeq(operationId.Low),
+                ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName,
+                ZlinkStreamMetadata.Empty
             );
-        await relay(
-                binding.MeshName,
-                actorRef,
+            var headerBytes = ZLinkStreamProtocolDefaults.EncodeHeader(header).ToArray();
+            var bodyBytes = ZLinkActorBoundSessionRelay.EncodeSessionDisconnected(
+                sourceNodeRid,
+                binding.SessionOwnerNodeGeneration,
+                binding.BindingGeneration
+            );
+            //  A relayed session frame has to name the session it belongs to and
+            //  the node it came from, and the relay validates that on the way out.
+            //  Without it the disconnect never leaves this node.
+            var routeContext = new ZLinkBackendActorRouteContext(
+                operationId,
+                0,
                 binding.TargetNodeGeneration,
                 binding.AuthorityOwnerGeneration,
                 binding.OwnerLeaseGeneration,
-                sourceNodeRid,
-                sourceSessionRid,
-                routeContext,
-                localRequestSource.NodeGeneration,
-                localRequestSource,
-                default,
-                headerBytes,
-                bodyBytes,
-                cancellationToken
+                ReplyRequestId: operationId.Low,
+                ReplyFlags: ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
+                ReplyCapability: replyRoute.Capability,
+                DeadlineUnixMs: deadline,
+                IsBoundSessionRoute: true,
+                BoundSession: ZLinkServiceWireCodec.CreateActorBoundSessionTail(
+                    sourceSessionRid,
+                    binding.BindingGeneration,
+                    // Disconnect carries the last accepted sequence rather than a new one.
+                    binding.AcceptedHighWater == 0
+                        ? 1
+                        : binding.AcceptedHighWater
+                )
+            );
+            Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
+                $"disconnect_route_prepared actor={actorRef.ActorId} operation={operationId.High:x16}{operationId.Low:x16} target_node={actorRef.NodeRid} source_node={sourceNodeRid}"
+            );
+            // The ordinary relay owns both local admission and Message Follow.
+            // The Session owner submits its notification once for either route.
+            var relay =
+                RemoteFrameRelayAsync
+                ?? throw new InvalidOperationException(
+                    "Actor session disconnect requires the Actor frame relay."
+                );
+            await relay(
+                    binding.MeshName,
+                    actorRef,
+                    binding.TargetNodeGeneration,
+                    binding.AuthorityOwnerGeneration,
+                    binding.OwnerLeaseGeneration,
+                    sourceNodeRid,
+                    sourceSessionRid,
+                    routeContext,
+                    localRequestSource.NodeGeneration,
+                    localRequestSource,
+                    default,
+                    headerBytes,
+                    bodyBytes,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (
+                acceptOnly
+                || shutdownStarted.IsCancellationRequested
+                || runtimeShutdown.IsCancellationRequested
             )
-            .ConfigureAwait(false);
-        if (
-            acceptOnly
-            || shutdownStarted.IsCancellationRequested
-            || runtimeShutdown.IsCancellationRequested
-        )
-        {
-            if (completion is not null && !completion.TrySetResult())
-                _ = completion.Task.Exception;
-            return;
+                return;
+            if (
+                !await completion!
+                    .Task.WaitAsync(_registration.DefaultRequestTimeout, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ShuttingDown,
+                    "Runtime stopped while awaiting the session disconnect callback."
+                );
         }
-        await completion!
-            .Task.WaitAsync(_registration.DefaultRequestTimeout, cancellationToken)
-            .ConfigureAwait(false);
+        finally
+        {
+            if (completion is not null && !completion.TrySetResult(false))
+                _ = completion.Task.Exception;
+        }
     }
 
     public ValueTask CloseAsync(

@@ -13,6 +13,7 @@ using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.BoundSessionShutdownNotification;
 
@@ -86,7 +87,7 @@ public sealed class BoundSessionShutdownNotificationTests
                     disconnectAccepted.TrySetResult();
             };
 
-            // Hold the actor turn so the remote host accepts disconnect frames but cannot reply.
+            // Hold the actor turn so the disconnect notification receives no reply while checking sender-side transport acceptance.
             var held = actors.RequestToActor(actorId, new HoldTurn()).Async<Ack>().AsTask();
             await probe.HoldEntered.Task.WaitAsync(ObserveTimeout);
 
@@ -99,7 +100,7 @@ public sealed class BoundSessionShutdownNotificationTests
 
             Assert.True(
                 disconnectAccepted.Task.IsCompletedSuccessfully,
-                "Expected remote disconnect notification to be accepted by transport before shutdown returned."
+                "Expected disconnect notification to be accepted by sender-side transport before shutdown returned."
             );
             Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
             Assert.Equal(ZLinkFrameworkTerminationReason.None, result.Reason);
@@ -248,6 +249,106 @@ public sealed class BoundSessionShutdownNotificationTests
         }
     }
 
+    [Fact]
+    public async Task Relay_failure_after_claim_shutdown_propagates_without_unobserved_completion_exception()
+    {
+        var unobserved = new System.Collections.Concurrent.ConcurrentQueue<AggregateException>();
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            unobserved.Enqueue(args.Exception);
+            args.SetObserved();
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await RunRelayFailureAfterClaimShutdownAsync();
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            Assert.DoesNotContain(
+                unobserved,
+                aggregate =>
+                    aggregate
+                        .Flatten()
+                        .InnerExceptions.Any(error =>
+                            error is ZLinkFrameworkException frameworkError
+                            && frameworkError.Kind == ZLinkFrameworkErrorKind.ShuttingDown
+                        )
+            );
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.NoInlining
+    )]
+    private static async Task RunRelayFailureAfterClaimShutdownAsync()
+    {
+        var probe = new Probe();
+        var locations = new ZLinkInMemoryProviderLocationStore();
+        using var owner = BuildOwnerHost(probe, locations);
+        await owner.StartAsync();
+        using var gateway = await StartGatewayAsync(owner, locations);
+        try
+        {
+            var actorId = "actor-" + Guid.NewGuid().ToString("N");
+            await using var client = await ConnectAndBindAsync(gateway, actorId);
+            var gatewayRuntime = gateway.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var gatewayOptions = gateway.Services.GetRequiredService<GatewayOptions>();
+            var coordinator = gatewayRuntime._actorBoundSessionCoordinator;
+            var binding = coordinator.GetSessionBindingForSession(
+                actorId,
+                (ZLinkSessionContext)gatewayOptions.LastSessionContext!
+            );
+            Assert.NotNull(binding);
+
+            var relayEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var relayRelease = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            coordinator.RemoteFrameRelayAsync = async (_, _, _, _, _, _, _, _, _, _, _, _, _, _) =>
+            {
+                relayEntered.TrySetResult();
+                await relayRelease.Task.ConfigureAwait(false);
+            };
+
+            var spotNode = gatewayRuntime.GetSpotNodeRuntime(Mesh);
+            var notifyTask = coordinator
+                .NotifyDisconnectedAsync(
+                    binding!,
+                    spotNode.Node,
+                    spotNode.LocalRequestSource,
+                    CancellationToken.None
+                )
+                .AsTask();
+
+            await relayEntered.Task.WaitAsync(ObserveTimeout);
+            gatewayRuntime.DrainAdmission.ClaimShutdown();
+            Assert.True(gatewayRuntime.DrainAdmission.ShutdownStartedToken.IsCancellationRequested);
+
+            var expected = new InvalidOperationException("simulated relay failure");
+            relayRelease.TrySetException(expected);
+
+            var actual = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                notifyTask.WaitAsync(ObserveTimeout)
+            );
+            Assert.Same(expected, actual);
+        }
+        finally
+        {
+            await gateway.StopAsync();
+            await owner.StopAsync();
+        }
+    }
+
     private static async Task<IZlinkStreamConnector> ConnectAndBindAsync(
         IHost gateway,
         string actorId
@@ -328,7 +429,11 @@ public sealed class BoundSessionShutdownNotificationTests
         return gateway;
     }
 
-    public sealed record GatewayOptions(bool BlockSessionDisconnect);
+    public sealed class GatewayOptions(bool blockSessionDisconnect)
+    {
+        public bool BlockSessionDisconnect { get; } = blockSessionDisconnect;
+        public IZLinkSessionContext? LastSessionContext { get; set; }
+    }
 
     public sealed record Ack;
 
@@ -401,6 +506,7 @@ public sealed class BoundSessionShutdownNotificationTests
                     _ => throw new InvalidOperationException("Actor creation failed."),
                 };
                 await Context.Actors.BindAsync(actor, ct);
+                options.LastSessionContext = Context;
                 await Context.Client.Reply(new Ack()).Async();
                 return;
             }

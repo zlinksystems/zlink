@@ -258,6 +258,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private bool _inboundOperationAdmissionClosed;
     private int _lingerDisabled;
     private ulong _activeSocketGeneration;
+    internal Action<IRouterSocket>? _beforeSocketDispose;
 
     internal static readonly TimeSpan MaxShutdownLinger = TimeSpan.FromSeconds(1);
 
@@ -4586,6 +4587,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     Volatile.Read(ref _lingerDisabled) != 0 || getRemainingShutdownLinger is null
                         ? TimeSpan.Zero
                         : ComputeShutdownLinger(getRemainingShutdownLinger());
+                _beforeSocketDispose?.Invoke(socket);
                 socket.Dispose();
             }
             lock (_socketGate)

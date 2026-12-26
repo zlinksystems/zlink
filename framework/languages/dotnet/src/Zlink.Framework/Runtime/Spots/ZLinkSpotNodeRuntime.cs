@@ -947,6 +947,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         failures.ThrowIfAny();
     }
 
+    internal void DisableShutdownLinger() => Node.DisableShutdownLinger();
+
     public ValueTask DisposeAsync() => DisposeWithDefaultDeadlineAsync(CancellationToken.None);
 
     internal ValueTask ForceStopAsync(CancellationToken cancellationToken) =>
