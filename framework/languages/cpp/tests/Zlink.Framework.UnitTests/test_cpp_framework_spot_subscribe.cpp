@@ -1063,6 +1063,9 @@ TEST_F (SpotSubscribe, SubscriptionTurnIsMutuallyExclusiveWithSpotHandlerAndTime
     auto probe = std::make_shared<sub_turn_probe_state_t> ();
     auto exec = std::make_shared<fw::runtime::offload_executor_t> (2, "sub-turn-mx");
     auto case_state = std::make_shared<detail::spot_context_state_t> ();
+    fw::service_collection_t turn_services;
+    turn_services.add_singleton<detail::actor_gateway_runtime_t> ();
+    auto turn_provider = turn_services.build_provider ();
     sub_turn_fixture_guard_t guard{probe, node, case_state, exec, {}};
     case_state->node = node;
     case_state->spot_id = fw::spot_id_t ("sub-turn-mx");
@@ -1089,10 +1092,6 @@ TEST_F (SpotSubscribe, SubscriptionTurnIsMutuallyExclusiveWithSpotHandlerAndTime
       })
       .get ();
     guard.registered_spot_id = spot_key;
-
-    fw::service_collection_t turn_services;
-    turn_services.add_singleton<detail::actor_gateway_runtime_t> ();
-    auto turn_provider = turn_services.build_provider ();
 
     // Direction A: active subscription blocks regular Spot handler and Spot timer.
     probe->hold_sub.store (true, std::memory_order_release);
