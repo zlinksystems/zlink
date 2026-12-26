@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync, spawn } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
 
 const repo = path.resolve(__dirname, '../../../..');
 const logs = process.env.ZLINK_NODE_WIRE_LOG_DIR ?? os.tmpdir();
@@ -12,11 +12,26 @@ const runDir = fs.mkdtempSync(path.join(logs, 'node-java-stateful-'));
 const hostChildren = [];
 let clockChild;
 let etcdContainer;
+let cleanupPromise;
+let fatalError;
+const fatalListeners = new Set();
+
+function reportFatal(error) {
+  if (fatalError) return;
+  fatalError = error instanceof Error ? error : new Error(String(error));
+  for (const listener of fatalListeners) {
+    listener(fatalError);
+  }
+  fatalListeners.clear();
+}
 
 function start(command, args, name, env = process.env) {
   const output = fs.openSync(path.join(runDir, `${name}.log`), 'w');
   const child = spawn(command, args, { cwd: repo, env, stdio: ['ignore', output, output] });
   fs.closeSync(output);
+  child.on('error', (error) => {
+    reportFatal(new Error(`Failed to start ${name} (${command}): ${error.message}`));
+  });
   return child;
 }
 
@@ -39,6 +54,7 @@ async function waitForHealth(endpoint, timeoutMs = 30_000) {
 async function waitForClockReady(child, logFile, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (fatalError) throw fatalError;
     if (/^READY$/m.test(fs.readFileSync(logFile, 'utf8'))) return;
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
@@ -57,14 +73,13 @@ async function startEtcd(namespace) {
     fs.readFileSync(path.join(repo, 'scripts/etcd/etcd-version.json'), 'utf8')
   );
   assert.ok(image, 'scripts/etcd/etcd-version.json must define image');
-  // Assign before docker run so finally also removes a container that failed to start.
+  // Assign before docker run so cleanup also removes a container that failed to start.
   etcdContainer = `zlink-node-java-etcd-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
   execFileSync(
     'docker',
     [
       'run',
       '-d',
-      '--rm',
       '--name',
       etcdContainer,
       '-p',
@@ -98,30 +113,52 @@ async function startEtcd(namespace) {
 }
 
 async function stopChild(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const exited = new Promise((resolve) => child.once('exit', resolve));
-  child.kill('SIGTERM');
-  await exited;
+  if (!child || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Process may already have exited.
+      }
+      done();
+    }, 5_000);
+    child.once('exit', done);
+    child.once('error', done);
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      done();
+    }
+  });
 }
 
 async function line(file, marker, timeoutMs = 90_000) {
+  if (fatalError) throw fatalError;
   await new Promise((resolve, reject) => {
+    const finish = (fn, value) => {
+      clearTimeout(deadline);
+      fs.unwatchFile(file, changed);
+      fatalListeners.delete(onFatal);
+      fn(value);
+    };
+    const onFatal = (error) => finish(reject, error);
     const changed = () => {
       if (fs.readFileSync(file, 'utf8').includes('user-spot-join-failed|')) {
-        clearTimeout(deadline);
-        fs.unwatchFile(file, changed);
-        reject(new Error(fs.readFileSync(file, 'utf8')));
+        finish(reject, new Error(fs.readFileSync(file, 'utf8')));
         return;
       }
       if (!fs.readFileSync(file, 'utf8').includes(marker)) return;
-      clearTimeout(deadline);
-      fs.unwatchFile(file, changed);
-      resolve();
+      finish(resolve);
     };
+    fatalListeners.add(onFatal);
     fs.watchFile(file, { interval: 50 }, changed);
     const deadline = setTimeout(() => {
-      fs.unwatchFile(file, changed);
-      reject(new Error(`${file} did not report ${marker}`));
+      finish(reject, new Error(`${file} did not report ${marker}`));
     }, timeoutMs);
     changed();
   });
@@ -233,27 +270,25 @@ async function main() {
   );
 }
 
-main()
-  .catch((error) => {
-    process.stderr.write(`${error.stack ?? error}\nrunDir=${runDir}\n`);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
+function cleanup() {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
     // Keep etcd and its Store clock available until both hosts finish shutting down.
-    for (const child of hostChildren.reverse()) {
+    for (const child of [...hostChildren].reverse()) {
       await stopChild(child);
     }
     await stopChild(clockChild);
     if (etcdContainer) {
       try {
         if (process.exitCode) {
-          fs.writeFileSync(
-            path.join(runDir, 'etcd.log'),
-            execFileSync('docker', ['logs', etcdContainer], {
-              encoding: 'utf8',
-              stdio: ['ignore', 'pipe', 'pipe']
-            })
-          );
+          const result = spawnSync('docker', ['logs', etcdContainer], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe']
+          });
+          const combined = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+          if (combined) {
+            fs.writeFileSync(path.join(runDir, 'etcd.log'), combined);
+          }
         }
       } catch {
         // Container may already be gone or never started.
@@ -264,4 +299,24 @@ main()
         // Container may already be gone or never started.
       }
     }
+  })();
+  return cleanupPromise;
+}
+
+for (const [signal, code] of [
+  ['SIGINT', 130],
+  ['SIGTERM', 143]
+]) {
+  process.once(signal, () => {
+    process.exitCode = code;
+    reportFatal(new Error(`Terminated by ${signal}`));
+    cleanup().finally(() => process.exit(code));
   });
+}
+
+main()
+  .catch((error) => {
+    process.stderr.write(`${error.stack ?? error}\nrunDir=${runDir}\n`);
+    if (!process.exitCode) process.exitCode = 1;
+  })
+  .finally(() => cleanup());

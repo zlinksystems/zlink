@@ -422,14 +422,6 @@ async function spotRouteClient() {
   await new Promise(() => {});
 }
 
-/* Entry-spot actor relocation: two nodes (one of them this Node peer, the
- * other a peer-language host) share an etcd/Redis-backed Location Store, both
- * register the SAME entry spot + actor factory, the source creates an actor
- * (entering the entry spot the same way JoinEntrySpot does -- no admission
- * roundtrip, spec 15:489), then triggers a whole-node relocate() drain. With
- * exactly one other eligible peer in the mesh the destination is
- * deterministic. A post-relocation probe request confirms the actor answers on
- * the target node (owner transition). */
 function createLocationStore(options, defaultRedisKeyPrefix) {
   const etcdEndpoints = options['etcd-endpoints'];
   if (etcdEndpoints !== undefined) {
@@ -466,6 +458,14 @@ function createLocationStore(options, defaultRedisKeyPrefix) {
   });
 }
 
+/* Entry-spot actor relocation: two nodes (one of them this Node peer, the
+ * other a peer-language host) share an etcd/Redis-backed Location Store, both
+ * register the SAME entry spot + actor factory, the source creates an actor
+ * (entering the entry spot the same way JoinEntrySpot does -- no admission
+ * roundtrip, spec 15:489), then triggers a whole-node relocate() drain. With
+ * exactly one other eligible peer in the mesh the destination is
+ * deterministic. A post-relocation probe request confirms the actor answers on
+ * the target node (owner transition). */
 async function entrySpotRelocate() {
   const role = require_('role');
   if (role !== 'source' && role !== 'target') {
