@@ -451,7 +451,7 @@ internal sealed class ZLinkBackendSpotWrapper
         byte messageFollowHopCount,
         ulong deadlineUnixMs,
         IReadOnlyList<Message> parts,
-        ZLinkBackendRequestCallback callback,
+        ZLinkBackendTerminalRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
         Pb.MetadataFrame? metadata
