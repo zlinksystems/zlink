@@ -3422,7 +3422,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             );
             await secondNormalization.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
-            Assert.Equal(Pb.RelocationPhase.Activated, callback.Snapshot.Relocation?.Phase);
+            // Spec 03-spot-actor/05-spot-actor-membership §4.2 step 7: with no
+            // accepted requests, steady normalization finishes before Accepted.
+            Assert.Null(callback.Snapshot.Relocation);
             await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
             await WaitForRecordedActorAuthorityAsync(target.Runtime, authorityStore, actorId);
             Assert.Single(trace.JoinCompletions);

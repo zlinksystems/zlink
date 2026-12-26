@@ -949,7 +949,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken,
         Action dispatchOpened,
         Action normalizationCompleted,
-        Func<ValueTask<bool>>? completeTargetLifecycle = null
+        Func<ValueTask<bool>>? completeTargetLifecycle = null,
+        bool hasAcceptedRequests = false
     )
     {
         var completion = CreateCanonicalRoutedActorCompletion(request, spotId, recovery);
@@ -1008,6 +1009,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             // dispatch opening run.
             _ = ResolveActorHandoffTarget(spotId);
             var lifecycleCompleted = true;
+            var normalizedBeforeJoinCompletion = false;
             await ZLinkActorTargetActivation
                 .CompleteAsync(
                     static () => ValueTask.CompletedTask,
@@ -1026,6 +1028,19 @@ internal sealed partial class ZLinkFrameworkRuntime
                         {
                             lifecycleCompleted = false;
                             return;
+                        }
+                        // Spec 03-spot-actor/05-spot-actor-membership §4.2 step 7:
+                        // normalize to steady before Join completion (Accepted) when
+                        // there are no accepted requests; otherwise normalize when
+                        // dispatch opens without blocking Accepted or dispatch open.
+                        if (!hasAcceptedRequests)
+                        {
+                            await RetryPostCommitNormalizationAsync(
+                                    releasePublication,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                            normalizedBeforeJoinCompletion = true;
                         }
                         if (recovery.CompletionRequested)
                         {
@@ -1080,10 +1095,25 @@ internal sealed partial class ZLinkFrameworkRuntime
                             return;
                         actorState.Handoff.OpenTransferredActorDispatch(request.HandoffId);
                         dispatchOpened();
-                        await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
+                        if (normalizedBeforeJoinCompletion)
+                            await CompleteHandoffAsync().ConfigureAwait(false);
+                        else
+                            await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
                     }
                 )
                 .ConfigureAwait(false);
+
+            async ValueTask CompleteHandoffAsync()
+            {
+                await _actorHandoffAdmissions
+                    .RecordCompletionAsync(completion, spotId)
+                    .ConfigureAwait(false);
+                await _actorHandoffAdmissions
+                    .CompleteAsync(request.HandoffId)
+                    .ConfigureAwait(false);
+                actorState.Handoff.Complete(request.HandoffId);
+                normalizationCompleted();
+            }
 
             ValueTask ScheduleNormalizationAndCompletionAsync()
             {
@@ -1096,14 +1126,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                             {
                                 await RetryPostCommitNormalizationAsync(releasePublication, token)
                                     .ConfigureAwait(false);
-                                await _actorHandoffAdmissions
-                                    .RecordCompletionAsync(completion, spotId)
-                                    .ConfigureAwait(false);
-                                await _actorHandoffAdmissions
-                                    .CompleteAsync(request.HandoffId)
-                                    .ConfigureAwait(false);
-                                actorState.Handoff.Complete(request.HandoffId);
-                                normalizationCompleted();
+                                await CompleteHandoffAsync().ConfigureAwait(false);
                             }
                             catch
                             {

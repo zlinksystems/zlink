@@ -1055,29 +1055,6 @@ internal sealed class ZLinkActorHandoffState(
         );
     }
 
-    internal void CompleteJoinPreparation(string handoffId, ZLinkRemoteActorJoinReply reply)
-    {
-        AwaitStateLane(
-            _lane.RunAsync(() =>
-            {
-                if (
-                    !string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
-                    || _targetPhase
-                        is not (
-                            ZLinkActorTargetHandoffPhase.AuthorityCommitted
-                            or ZLinkActorTargetHandoffPhase.NotifyingJoined
-                            or ZLinkActorTargetHandoffPhase.Prepared
-                            or ZLinkActorTargetHandoffPhase.Replaying
-                            or ZLinkActorTargetHandoffPhase.AdmissionOpenDraining
-                            or ZLinkActorTargetHandoffPhase.Completed
-                        )
-                )
-                    return;
-                _preparation?.TrySetResult(reply);
-            })
-        );
-    }
-
     internal bool TryBeginSourceMembershipLeave(string handoffId)
     {
         return AwaitStateLane(

@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using Google.Protobuf;
+using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Actors;
@@ -17,12 +19,15 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("spot-wide")]
     [InlineData("per-actor")]
     [InlineData("instance")]
+    [InlineData("spot-wide-app-signaled")]
+    [InlineData("per-actor-app-signaled")]
     public async Task Spot_aggregate_publish_sends_command44_after_prefix_merge_and_continues_on_failure(
         string mode
     )
     {
         var isInstance = string.Equals(mode, "instance", StringComparison.Ordinal);
-        var executionMode = string.Equals(mode, "per-actor", StringComparison.Ordinal)
+        var isAppSignaled = mode.EndsWith("-app-signaled", StringComparison.Ordinal);
+        var executionMode = mode.StartsWith("per-actor", StringComparison.Ordinal)
             ? ZLinkUserSpotExecutionMode.PerActor
             : ZLinkUserSpotExecutionMode.SpotWide;
         var callbackEvents = new ConcurrentQueue<string>();
@@ -49,7 +54,15 @@ public sealed partial class EntrySpotActorDispatchTests
                 else
                     objects.AddSpotFactory<RouteOrderProbeUserSpot>(
                         stableType,
-                        factory => factory.ExecutionMode(executionMode).RecreateOnRelocation()
+                        factory =>
+                            factory
+                                .ExecutionMode(executionMode)
+                                .RecreateOnRelocation()
+                                .RelocationCoordinationMode(
+                                    isAppSignaled
+                                        ? ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
+                                        : ZLinkSpotRelocationCoordinationMode.FrameworkManaged
+                                )
                     );
             }
         );
@@ -121,12 +134,13 @@ public sealed partial class EntrySpotActorDispatchTests
             .Snapshot;
         var spotObjectGeneration = storedSpotSnapshot.ObjectGeneration;
         var spotAuthorityGeneration = storedSpotSnapshot.AuthorityOwnerGeneration;
+        var targetSpotAuthorityGeneration = checked(spotAuthorityGeneration + 1);
         var prepared = isInstance
             ? await target.Catalog.PrepareInstanceReservedAsync(
                 stableType,
                 spotId,
                 spotObjectGeneration,
-                spotAuthorityGeneration,
+                targetSpotAuthorityGeneration,
                 ct,
                 relocationTarget: true
             )
@@ -134,7 +148,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 typeof(RouteOrderProbeUserSpot),
                 spotId,
                 spotObjectGeneration,
-                spotAuthorityGeneration,
+                targetSpotAuthorityGeneration,
                 ZLinkMessage.Empty,
                 ct,
                 invokeCreate: false
@@ -151,17 +165,57 @@ public sealed partial class EntrySpotActorDispatchTests
         var handoffId = relocationId.ToString("N");
         var actorStates = new List<ZLinkActorRuntimeState>();
         var actorGenerations = new Dictionary<ZLinkActorId, ulong>();
-        var published = new List<KeyValuePair<ZLinkAuthorityKey, ZLinkAuthoritySnapshot>>();
+        var actorSnapshots =
+            new List<(
+                ZLinkAuthorityKey Key,
+                ZLinkAuthoritySnapshot Snapshot,
+                ulong TargetAuth
+            )>();
         var participants = new List<ZLinkRelocationParticipantEnvelope>();
 
-        foreach (
-            var (actorId, objectGen, sourceAuth, targetAuth) in new[]
-            {
-                ("actor-fail", 7UL, 11UL, 12UL),
-                ("actor-ok", 8UL, 13UL, 14UL),
-            }
-        )
+        foreach (var actorId in new[] { "actor-fail", "actor-ok" })
         {
+            var actorKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+            var initialActorPayload = ZLinkActorAuthorityPayloadCodec.Encode(
+                new ZLinkActorAuthorityPayload(
+                    ZLinkActorAuthorityState.Ready,
+                    RelocationBehaviorHost.ActorType,
+                    actorId,
+                    spotId,
+                    spotObjectGeneration,
+                    isInstance ? ZLinkSpotKind.Instance : ZLinkSpotKind.User,
+                    owner.OwnerId,
+                    ownerLease,
+                    meshName,
+                    node.RoutingId,
+                    nodeGeneration
+                )
+            );
+            var actorReserve = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+                await spotStore.ReserveAsync(
+                    new ZLinkObjectReservationRequest(
+                        ZLinkPlacementObjectKind.Actor,
+                        actorKey,
+                        RelocationBehaviorHost.ActorType,
+                        System.Text.Encoding.UTF8.GetBytes($"create:{actorKey.Value}"),
+                        new ZLinkMeshNodeDescriptorKey(meshName, node.RoutingId),
+                        descriptor.LifecycleGeneration,
+                        owner,
+                        initialActorPayload,
+                        new ZLinkCapacityVector(1, 0, null)
+                    )
+                )
+            );
+            var storedActorSnapshot = Assert
+                .IsType<ZLinkObjectCommitResult.Committed>(
+                    await spotStore.CommitAsync(actorReserve.Reservation, initialActorPayload)
+                )
+                .Snapshot;
+            var objectGen = storedActorSnapshot.ObjectGeneration;
+            var sourceAuth = storedActorSnapshot.AuthorityOwnerGeneration;
+            var targetAuth = checked(sourceAuth + 1);
+            actorSnapshots.Add((actorKey, storedActorSnapshot, targetAuth));
+
             using var createMsg = new Message(0);
             var actorRef = node.CreateReservedActor(actorId, objectGen, targetAuth, createMsg);
             var state = runtime.GetOrCreateActorState(actorId);
@@ -263,7 +317,6 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             actorStates.Add(state);
             actorGenerations.Add(state.RuntimeActorId, targetAuth);
-            var actorKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
             participants.Add(
                 new ZLinkRelocationParticipantEnvelope(
                     actorKey,
@@ -275,45 +328,41 @@ public sealed partial class EntrySpotActorDispatchTests
                     []
                 )
             );
-            published.Add(
-                new(
-                    actorKey,
-                    new ZLinkAuthoritySnapshot(
-                        $"v-{actorId}",
-                        ZLinkActorAuthorityPayloadCodec.Encode(
-                            new ZLinkActorAuthorityPayload(
-                                ZLinkActorAuthorityState.Ready,
-                                RelocationBehaviorHost.ActorType,
-                                actorId,
-                                spotId,
-                                spotObjectGeneration,
-                                ZLinkSpotKind.User,
-                                owner.OwnerId,
-                                ownerLease,
-                                meshName,
-                                node.RoutingId,
-                                nodeGeneration
-                            )
-                        ),
-                        objectGen,
-                        targetAuth,
-                        owner.OwnerId,
-                        owner.LeaseGeneration,
-                        new ZLinkPlacementAllocation(
-                            ZLinkPlacementAllocationState.Active,
-                            ZLinkPlacementObjectKind.Actor,
-                            RelocationBehaviorHost.ActorType,
-                            new ZLinkMeshNodeDescriptorKey(meshName, node.RoutingId),
-                            1,
-                            new ZLinkCapacityVector(0, 1, null)
-                        ),
-                        null,
-                        DateTimeOffset.UnixEpoch
-                    )
-                )
-            );
         }
 
+        var spotAcceptedJobs = isInstance
+            ? new[]
+            {
+                new ZLinkRelocationQueuedJob(
+                    1,
+                    CreateRouteOrderInstanceSpotRecord(
+                        spotId,
+                        node.RoutingId,
+                        nodeGeneration,
+                        owner.OwnerId,
+                        ownerLease,
+                        storedSpotSnapshot.StoreVersion,
+                        spotObjectGeneration,
+                        targetSpotAuthorityGeneration,
+                        "spot-1"
+                    )
+                ),
+                new ZLinkRelocationQueuedJob(
+                    2,
+                    CreateRouteOrderInstanceSpotRecord(
+                        spotId,
+                        node.RoutingId,
+                        nodeGeneration,
+                        owner.OwnerId,
+                        ownerLease,
+                        storedSpotSnapshot.StoreVersion,
+                        spotObjectGeneration,
+                        targetSpotAuthorityGeneration,
+                        "spot-2"
+                    )
+                ),
+            }
+            : [];
         participants.Add(
             new ZLinkRelocationParticipantEnvelope(
                 spotAuthorityKey,
@@ -321,7 +370,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 spotObjectGeneration,
                 spotAuthorityGeneration,
                 ReadOnlyMemory<byte>.Empty,
-                [],
+                spotAcceptedJobs,
                 []
             )
         );
@@ -338,7 +387,88 @@ public sealed partial class EntrySpotActorDispatchTests
             node.RoutingId,
             applicationVersion: 0
         );
-        published.Add(new(spotAuthorityKey, storedSpotSnapshot));
+        var inventoryDigestHex = Convert
+            .ToHexString(envelope.InventoryDigest.Span)
+            .ToLowerInvariant();
+        var sourceNodeRid = RoutingId.From("source-node");
+        var sourceFence = new ZLinkAuthorityRelocation.Fence(
+            sourceNodeRid.ToHex(),
+            4,
+            "source-owner",
+            ownerLease
+        );
+        var coordinatorFence = new ZLinkAuthorityRelocation.CoordinatorFence(
+            sourceNodeRid.ToHex(),
+            4,
+            "source-owner",
+            ownerLease,
+            "store-version"
+        );
+        var spotTargetFence = new ZLinkAuthorityRelocation.TargetFence(
+            node.RoutingId.ToHex(),
+            nodeGeneration,
+            owner.OwnerId,
+            ownerLease,
+            1
+        );
+        var actorTargetFence = new ZLinkAuthorityRelocation.TargetFence(
+            node.RoutingId.ToHex(),
+            nodeGeneration,
+            owner.OwnerId,
+            ownerLease,
+            0
+        );
+        Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+            await spotStore.CompareExchangeAuthorityAsync(
+                spotAuthorityKey,
+                storedSpotSnapshot.StoreVersion,
+                new ZLinkAuthorityMutation.Put(
+                    storedSpotSnapshot.Payload,
+                    ZLinkAuthorityGenerationTransition.NewOwner,
+                    TargetOwner: owner,
+                    TargetAllocation: storedSpotSnapshot.Allocation
+                )
+                {
+                    Relocation = new ZLinkAuthorityRelocation(
+                        relocationId,
+                        Pb.RelocationPhase.Committed,
+                        sourceFence,
+                        spotTargetFence,
+                        coordinatorFence,
+                        inventoryDigestHex,
+                        0
+                    ),
+                },
+                ct
+            )
+        );
+        foreach (var (actorKey, actorSnapshot, _) in actorSnapshots)
+        {
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+                await spotStore.CompareExchangeAuthorityAsync(
+                    actorKey,
+                    actorSnapshot.StoreVersion,
+                    new ZLinkAuthorityMutation.Put(
+                        actorSnapshot.Payload,
+                        ZLinkAuthorityGenerationTransition.NewOwner,
+                        TargetOwner: owner,
+                        TargetAllocation: actorSnapshot.Allocation
+                    )
+                    {
+                        Relocation = new ZLinkAuthorityRelocation(
+                            relocationId,
+                            Pb.RelocationPhase.Committed,
+                            sourceFence,
+                            actorTargetFence,
+                            coordinatorFence,
+                            inventoryDigestHex,
+                            0
+                        ),
+                    },
+                    ct
+                )
+            );
+        }
 
         var stage = new TargetStage(
             target,
@@ -347,7 +477,7 @@ public sealed partial class EntrySpotActorDispatchTests
             actorStates,
             stableType,
             meshName,
-            RoutingId.From("source-node"),
+            sourceNodeRid,
             4,
             new ZLinkLocationOwnerToken("source-owner", owner.LeaseGeneration),
             "store-version",
@@ -357,18 +487,35 @@ public sealed partial class EntrySpotActorDispatchTests
             [],
             seal,
             actorGenerations,
-            spotAuthorityGeneration,
-            spotAuthorityGeneration,
+            targetSpotAuthorityGeneration,
+            targetSpotAuthorityGeneration,
             meshName,
             nodeGeneration,
             ownerLease,
             1
         )
         {
-            SavedRecords = [],
+            SavedRecords = isInstance
+                ? envelope
+                    .Participants.Single(participant =>
+                        participant.AuthorityKey == spotAuthorityKey
+                    )
+                    .AcceptedJobs.Select(job =>
+                        ZLinkSpotRelocationReplay.Create(job, meshName, members: [])
+                    )
+                    .ToArray()
+                : [],
         };
-        stage.RememberAuthorityPublication(published);
-        Volatile.Write(ref stage.AuthorityPublished, 1);
+        if (isInstance)
+            Assert.Equal(2, stage.SnapshotSpotReplays().Length);
+        Assert.True(envelope.IsCanonicalStream);
+
+        var retireTarget = host.Services.GetRequiredService<ZLinkSpotRetireTargetRuntime>();
+        var fence = new ZLinkAggregateFence(
+            stage.Envelope.AggregateId,
+            stage.Envelope.AggregateGeneration
+        );
+        Assert.True(retireTarget.TryTrackStage(fence, stage));
 
         var injected = new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.InvalidOperation,
@@ -415,11 +562,8 @@ public sealed partial class EntrySpotActorDispatchTests
             return ValueTask.CompletedTask;
         };
 
-        await runtime.PublishInboundSpotAggregateCoreAsync(stage, ct);
-        await runtime.OpenInboundSpotAggregateAdmissionAsync(
-            stage,
-            static () => ValueTask.CompletedTask
-        );
+        // Route through the real Spot retire target opening path (ZLinkSpotRetireTransport).
+        Assert.True(await retireTarget.PublishInboundAsync(fence, sourceNodeRid, ct));
         // A second invocation must not resend any failed or succeeded route.
         await runtime.SendRelocationSessionRoutesBeforeCallbacksAsync(stage, ct);
 
@@ -428,8 +572,11 @@ public sealed partial class EntrySpotActorDispatchTests
             observedAtRouteSend,
             observation =>
             {
-                Assert.True(observation.DrainPresent);
-                Assert.True(observation.PrefixMerged);
+                if (!isInstance)
+                {
+                    Assert.True(observation.DrainPresent);
+                    Assert.True(observation.PrefixMerged);
+                }
                 Assert.False(observation.DispatchOpen);
                 Assert.True(observation.HandlersIdleAtSend);
                 Assert.Equal(0, observation.AdmissionOpened);
@@ -442,22 +589,23 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.Equal(1, Volatile.Read(ref stage.RelocationReadyDelivered));
         Assert.Equal(1, Volatile.Read(ref stage.Published));
         Assert.Equal(1, Volatile.Read(ref stage.AdmissionOpened));
+        Assert.Equal(1, retireTarget.TerminalTombstoneCount);
         Assert.Contains(injected, reportedFailures);
         Assert.False(actorStates[0].TryGetCommittedRelocationSessionRoute(handoffId, out _));
         Assert.False(actorStates[1].TryGetCommittedRelocationSessionRoute(handoffId, out _));
 
-        if (!isInstance)
+        await stage.AdmissionDrainTask!.WaitAsync(TimeSpan.FromSeconds(5));
+        var executed = callbackEvents
+            .Where(static e => e.StartsWith("work:", StringComparison.Ordinal))
+            .ToArray();
+        if (isInstance)
         {
-            Assert.False(stage.AdmissionDrainTask!.IsCompleted);
-            Assert.Empty(
-                callbackEvents.Where(static e => e.StartsWith("work:", StringComparison.Ordinal))
-            );
+            Assert.Equal<string>(["work:spot:spot-1", "work:spot:spot-2"], executed);
+        }
+        else
+        {
             foreach (var actorState in actorStates)
-                actorState.Handoff.OpenTransferredActorDispatch(handoffId);
-            await stage.AdmissionDrainTask!.WaitAsync(TimeSpan.FromSeconds(5));
-            var executed = callbackEvents
-                .Where(static e => e.StartsWith("work:", StringComparison.Ordinal))
-                .ToArray();
+                Assert.True(actorState.Handoff.IsTargetDispatchOpen(handoffId));
             Assert.Equal<string>(
                 ["work:actor-fail:prefix-1", "work:actor-fail:prefix-2"],
                 executed.Where(static e =>
@@ -470,11 +618,28 @@ public sealed partial class EntrySpotActorDispatchTests
             );
         }
 
+        var normalizedSpot = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await spotStore.ReadAuthorityAsync(spotAuthorityKey, ct)
+        );
+        Assert.Null(normalizedSpot.Snapshot.Relocation);
+        foreach (var (actorKey, _, _) in actorSnapshots)
+        {
+            var normalizedActor = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await spotStore.ReadAuthorityAsync(actorKey, ct)
+            );
+            Assert.Null(normalizedActor.Snapshot.Relocation);
+        }
+
         var events = callbackEvents
             .Where(static e => !e.StartsWith("work:", StringComparison.Ordinal))
             .ToArray();
         if (isInstance)
             Assert.Equal<string>(["command44:actor-fail", "command44:actor-ok"], events);
+        else if (isAppSignaled)
+            Assert.Equal<string>(
+                ["command44:actor-fail", "command44:actor-ok", "ready", "initialize"],
+                events
+            );
         else
             Assert.Equal<string>(
                 ["command44:actor-fail", "command44:actor-ok", "initialize"],
@@ -1937,11 +2102,79 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
+    private static ZLinkServiceWireCodec.FrozenRecord CreateRouteOrderInstanceSpotRecord(
+        string spotId,
+        RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
+        string targetOwnerId,
+        ulong targetOwnerLease,
+        string storeVersion,
+        ulong spotObjectGeneration,
+        ulong spotAuthorityOwnerGeneration,
+        string value
+    )
+    {
+        var payload = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            new RouteOrderSpotPacket(value)
+        );
+        var head = new Pb.FrozenRecord
+        {
+            Source = new()
+            {
+                Case2 = new()
+                {
+                    SourceNodeRid = ByteString.CopyFrom(RoutingId.From("source-node").ToBytes()),
+                    SourceNodeGeneration = 4,
+                    SourceOwnerId = "source-owner",
+                    SourceOwnerLeaseGeneration = targetOwnerLease,
+                    SourceSpotId = $"source-{spotId}",
+                },
+            },
+            Body = new()
+            {
+                Case14 = new()
+                {
+                    Route = new()
+                    {
+                        Case1 = new()
+                        {
+                            TargetNodeRid = ByteString.CopyFrom(targetNodeRid.ToBytes()),
+                            TargetNodeGeneration = targetNodeGeneration,
+                            TargetSpotId = spotId,
+                            Authority = new()
+                            {
+                                ObjectGeneration = spotObjectGeneration,
+                                AuthorityOwnerGeneration = spotAuthorityOwnerGeneration,
+                                LeaseGeneration = targetOwnerLease,
+                                OwnerId = targetOwnerId,
+                                StoreVersion = storeVersion,
+                            },
+                            InstanceIntent = false,
+                        },
+                    },
+                    SourceNodeGeneration = 4,
+                    OperationKind = Pb.InstanceOperationKind.Send,
+                    PayloadDescriptor = new Pb.PayloadDescriptor
+                    {
+                        PacketName = "spot-route-order",
+                        ContentType = "application/json",
+                    },
+                },
+            },
+        };
+        return new(head, payload);
+    }
+
+    [ZLinkPacket("spot-route-order")]
+    private sealed record RouteOrderSpotPacket(string Value);
+
     private sealed class RouteOrderProbeInstanceSpot(IZLinkInstanceSpotContext context)
         : IZLinkInstanceSpot
     {
         public IZLinkInstanceSpotContext Context { get; } = context;
         internal ConcurrentQueue<string>? Events { get; set; }
+
+        public void Configure() => Context.Handlers.AddPacket<RouteOrderProbeInstancePacketHandler>();
 
         public ValueTask OnRelocationReadyCompletedAsync(
             ZLinkSpotRelocationReadyCompletion completion,
@@ -1958,6 +2191,23 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             _ = cancellationToken;
             Events?.Enqueue("initialize");
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class RouteOrderProbeInstancePacketHandler
+        : IZLinkSpotPacketHandler<RouteOrderProbeInstanceSpot, RouteOrderSpotPacket>
+    {
+        public ValueTask HandleAsync(
+            RouteOrderProbeInstanceSpot spot,
+            IZLinkMessageContext context,
+            RouteOrderSpotPacket message,
+            CancellationToken cancellationToken
+        )
+        {
+            _ = context;
+            _ = cancellationToken;
+            spot.Events?.Enqueue($"work:spot:{message.Value}");
             return ValueTask.CompletedTask;
         }
     }

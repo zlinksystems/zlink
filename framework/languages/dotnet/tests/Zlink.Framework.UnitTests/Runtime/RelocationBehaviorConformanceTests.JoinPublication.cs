@@ -151,8 +151,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             }
             else
             {
-                var publication = Assert.IsType<ZLinkAuthorityRelocation>(atCallback);
-                Assert.Equal(Pb.RelocationPhase.Activated, publication.Phase);
+                // Spec 03-spot-actor/05-spot-actor-membership §4.2 step 7: with no
+                // accepted requests, steady normalization completes before Accepted.
+                Assert.Null(atCallback);
                 Assert.False(handlerEntered.Task.IsCompleted);
             }
 

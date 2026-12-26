@@ -493,6 +493,8 @@ public sealed class SessionRouteBeforeCallbacksTests
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         var transport = new CanonicalRelocationTransportProbe(trace);
+        transport.ReleasePrepareCall.SetResult();
+        transport.ReleaseCutoverSend.SetResult();
         Func<ZLinkStoreKey, CancellationToken, ValueTask>? beforeRead = null;
         var locationStore = new RecordingLocationStore(
             new ZLinkInMemoryProviderLocationStore(),
@@ -522,7 +524,8 @@ public sealed class SessionRouteBeforeCallbacksTests
             trace,
             locationStore,
             relocationStore,
-            registerTargetSpot: false
+            registerTargetSpot: false,
+            canonicalTransportProbe: transport
         );
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(
             await source
@@ -619,7 +622,7 @@ public sealed class SessionRouteBeforeCallbacksTests
         Assert.False(targetState.Handoff.IsTargetDispatchOpen(handoffId));
 
         trace.ReleaseTargetLifecycle.TrySetResult();
-        await relocation.ReconcilePublishedTargetAsync(stage.Prepare, CancellationToken.None);
+        await transport.ReplayCutoverAsync(CancellationToken.None);
 
         await trace.WaitAsync("publicJoinCompleted");
         await target.Runtime.WaitForAcceptedActorHandoffsAsync(CancellationToken.None);
@@ -637,7 +640,117 @@ public sealed class SessionRouteBeforeCallbacksTests
             .Timeout(TimeSpan.FromSeconds(15))
             .Async<BehaviorAck>();
         Assert.Equal("direct", followUp.Marker);
+        // Replaying the same cutover after completion must be a harmless no-op.
+        await transport.ReplayCutoverAsync(CancellationToken.None);
+        Assert.Equal(1, Volatile.Read(ref routeCount));
+        Assert.Equal(1, trace.Events.Count(e => e == "targetLifecycleStarted"));
+        Assert.Equal(1, trace.Events.Count(e => e == "sourceMembershipLeaveSubmitted"));
         Assert.DoesNotContain(reportedFailures, failure => !ReferenceEquals(failure, injected));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Direct_remote_join_normalizes_before_accepted_only_without_accepted_requests(
+        bool withAcceptedRequest
+    )
+    {
+        var trace = new RelocationBehaviorTrace { ExpectedDeliveryNode = "target" };
+        trace.ReleaseSourceLeave.SetResult();
+        trace.ReleaseTargetLifecycle.SetResult();
+        var transport = new CanonicalRelocationTransportProbe(trace);
+        var locationStore = new RecordingLocationStore(
+            new ZLinkInMemoryProviderLocationStore(),
+            trace
+        );
+        var relocationStore = new SynchronizedRelocationStore();
+        var actorId = $"route-normalize-actor-{withAcceptedRequest}-{Guid.NewGuid():N}";
+        var targetSpotId = $"route-normalize-spot-{withAcceptedRequest}-{Guid.NewGuid():N}";
+        trace.ActorId = actorId;
+        var actorKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+        var authorityStore = new ZLinkProviderLocationRepository(locationStore);
+        var observedAtAccepted = new TaskCompletionSource<ZLinkAuthorityReadResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        trace.OnPublicJoinCompleted = async _ =>
+            observedAtAccepted.TrySetResult(await authorityStore.ReadAuthorityAsync(actorKey));
+        var command44Seen = 0;
+        transport.OnRouteSessionRelocation = (_, _, _, _) =>
+        {
+            trace.Record("command44");
+            Interlocked.Increment(ref command44Seen);
+            return null;
+        };
+
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            locationStore,
+            relocationStore,
+            registerTargetSpot: false
+        );
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await source
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+                .InMesh(RelocationBehaviorHost.MeshName)
+                .Request(new BehaviorCreate(37))
+                .Async()
+        );
+        _ = await BindSessionAsync(source, created.Actor);
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            locationStore,
+            relocationStore,
+            registerTargetSpot: true,
+            canonicalTransportProbe: transport
+        );
+        await WaitForPeersAsync(source, target);
+        await CreateTargetSpotAsync(source, target, targetSpotId);
+
+        var client = source.Services.GetRequiredService<IZLinkActorClient>();
+        var join = client
+            .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId))
+            .Timeout(TimeSpan.FromSeconds(15))
+            .Async<BehaviorAck>()
+            .AsTask();
+        await trace.WaitAsync("relocationRequested");
+
+        var saved = withAcceptedRequest
+            ? client
+                .RequestToActor(actorId, new BehaviorWork("saved"))
+                .Timeout(TimeSpan.FromSeconds(15))
+                .Async<BehaviorAck>()
+                .AsTask()
+            : null;
+        trace.ReleaseJoinHandler.SetResult();
+        await join.WaitAsync(TimeSpan.FromSeconds(15));
+
+        var acceptedAuthority = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await observedAtAccepted.Task.WaitAsync(TimeSpan.FromSeconds(15))
+        );
+        Assert.Equal(1, Volatile.Read(ref command44Seen));
+        AssertBefore(trace.Events, "command44", "targetLifecycleStarted");
+        AssertBefore(trace.Events, "command44", "publicJoinCompleted");
+
+        if (withAcceptedRequest)
+        {
+            Assert.NotNull(acceptedAuthority.Snapshot.Relocation);
+            var savedAck = await saved!.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal("saved", savedAck.Marker);
+        }
+        else
+        {
+            Assert.Null(acceptedAuthority.Snapshot.Relocation);
+        }
+
+        await target.Runtime.WaitForAcceptedActorHandoffsAsync(CancellationToken.None);
+        await WaitUntilAsync(async () =>
+        {
+            var latest = await authorityStore.ReadAuthorityAsync(actorKey);
+            return latest is ZLinkAuthorityReadResult.Found { Snapshot.Relocation: null };
+        });
     }
 
     [Fact]
@@ -670,12 +783,12 @@ public sealed class SessionRouteBeforeCallbacksTests
             1
         );
 
-        // 1. CompleteJoinPreparation unblocks waiter without marking joined notification completed.
+        // 1. Direct preparation stays pending through authority commit until joined notification completes.
         var import = state.Import(request);
         Assert.True(import.OwnsImport);
         state.MarkAuthorityCommitted(handoffId, 1, 1);
-        state.CompleteJoinPreparation(handoffId, reply);
-        Assert.True(import.Preparation.IsCompletedSuccessfully);
+        Assert.True(state.IsAuthorityCommitted(handoffId));
+        Assert.False(import.Preparation.IsCompleted);
         Assert.False(state.IsJoinedNotificationCompleted(handoffId));
 
         // 2. Retry after in-flight cancellation during Replaying allows restart and completes once.
@@ -684,9 +797,11 @@ public sealed class SessionRouteBeforeCallbacksTests
         Assert.True(state.TryBeginJoinedNotification(handoffId));
         Assert.False(state.TryBeginJoinedNotification(handoffId));
         state.RetryJoinedNotification(handoffId);
+        Assert.False(import.Preparation.IsCompleted);
         Assert.False(state.IsJoinedNotificationCompleted(handoffId));
         Assert.True(state.TryBeginJoinedNotification(handoffId));
         state.CompleteJoinedNotification(handoffId, reply);
+        Assert.True(import.Preparation.IsCompletedSuccessfully);
         Assert.True(state.IsJoinedNotificationCompleted(handoffId));
 
         // 3. Duplicate completion throws.
@@ -1006,6 +1121,17 @@ public sealed class SessionRouteBeforeCallbacksTests
                 .Node.Status()
                 .ActivePeerCount == 1
         );
+
+    private static async Task WaitUntilAsync(Func<Task<bool>> predicate)
+    {
+        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 10;
+        while (!await predicate().ConfigureAwait(false))
+        {
+            if (Stopwatch.GetTimestamp() >= deadline)
+                throw new TimeoutException("The relocation test condition was not reached.");
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+    }
 
     private static async Task WaitUntilAsync(Func<bool> predicate)
     {
