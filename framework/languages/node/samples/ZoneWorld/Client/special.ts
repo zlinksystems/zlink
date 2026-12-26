@@ -371,6 +371,7 @@ async function runMaintenanceRestore(opsEndpoint: string, targetNodeId: string):
   const ops = connector(opsEndpoint);
   try {
     await ops.connect();
+    await watch(ops);
     // Consume status in arrival order so readiness before the stop cannot be reused.
     const observationTimeoutMs = 20_000;
     let deadline = performance.now() + observationTimeoutMs;
