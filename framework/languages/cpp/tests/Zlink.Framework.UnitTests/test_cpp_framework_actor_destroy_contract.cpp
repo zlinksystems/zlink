@@ -609,18 +609,24 @@ TEST_F (ActorDestroyContract, GetOrCreateWaitsForNewIncarnation)
     EXPECT_GT (new_actor->actor.object_generation (), actor ().object_generation ());
 }
 
-TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForNewIncarnation)
+TEST_F (ActorDestroyContract, ExclusiveCreateReportsAlreadyExistsUntilDeletion)
 {
     release_gate_t release{store->authority_delete_gate.released};
     const auto destroying = manager.destroy (actor ());
     ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
-    const auto creating = contend_for_creation (manager.create (actor ().actor_id (), actor_type));
-    ASSERT_NO_FATAL_FAILURE (expect_authority_reread_before_completion (creating));
+    ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::closing);
+    const auto duplicate =
+      manager.create (actor ().actor_id (), actor_type).async ().result_for (wait_budget);
+    ASSERT_TRUE (duplicate);
+    ASSERT_FALSE (*duplicate);
+    EXPECT_EQ (duplicate->error_kind (), fw::framework_error_kind_t::already_exists);
 
     store->authority_delete_gate.release ();
     const auto destroyed = destroying.result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
-    const auto created = creating.result_for (wait_budget);
+    ASSERT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
+    const auto created =
+      manager.create (actor ().actor_id (), actor_type).async ().result_for (wait_budget);
     ASSERT_TRUE (created && *created);
     const auto *replacement = std::get_if<fw::actor_create_created_t> (&created->value ());
     ASSERT_NE (replacement, nullptr);
@@ -638,12 +644,14 @@ TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForCreatingActorToBecomeReady)
     store->pass_authority_deletes = true;
     const auto destroyed = manager.destroy (actor ()).result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
+    ASSERT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
 
     release_gate_t release{store->authority_put_gate.released};
     // Hold the CAS that publishes Ready. The first Create's reservation is already visible.
     store->hold_next_authority_put = authority_put_hold_t::before_write;
     const auto winner = manager.create (actor ().actor_id (), actor_type).async ();
     ASSERT_TRUE (store->authority_put_gate.reached.task ().result_for (wait_budget));
+    ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::creating);
     const auto contender = contend_for_creation (manager.create (actor ().actor_id (), actor_type));
     ASSERT_NO_FATAL_FAILURE (expect_authority_reread_before_completion (contender));
 

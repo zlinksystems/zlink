@@ -22,6 +22,14 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static void observe_store_ready (public_host_runtime_t &host,
+                                     serial_execution_queue_t::ready_confirmation_t confirm)
+    {
+        host._location_execution_clock = [] { return std::chrono::steady_clock::now (); };
+        host._store_ready_observer = [confirm = std::move (confirm)] (stateful::object_ref_t)
+          -> task_t<serial_execution_queue_t::ready_confirmation_t> { co_return confirm; };
+    }
+
     // Application claims and Stateful dispatch.
 
     static stateful::raw_stateful_dispatch_t &stateful_dispatch (public_host_runtime_t &host)

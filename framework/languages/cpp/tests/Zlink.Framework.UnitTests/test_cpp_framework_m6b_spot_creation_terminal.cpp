@@ -8,7 +8,12 @@
 #include "../support/m6b_cases.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 #include "../support/raw_mesh_node_owner_test_access.hpp"
-#include "runtime/locations/target_reservation.hpp"
+#include "../support/mesh_node_vertical_location_resolvers.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/locations/location_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/timers/async_delay.hpp"
 #include <zlink/json.hpp>
 #include "../support/m6b_counting_location_repository.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
@@ -35,6 +40,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -70,6 +76,153 @@ template <> struct zlink::json::dto_traits<zlink::framework::test::m6b::quest_pr
 
 namespace zlink::framework::test::m6b
 {
+namespace
+{
+class spot_creation_store_t final : public runtime::in_memory_location_repository_t
+{
+  public:
+    std::atomic_int reads{0};
+    std::atomic_int stored_results{0};
+    std::function<void ()> lose_answer;
+
+    task_t<std::optional<creation_terminal_record_t>>
+    read_creation_terminal (creation_operation_identity_t op, std::stop_token stop = {}) override
+    {
+        ++reads;
+        auto record =
+          co_await in_memory_location_repository_t::read_creation_terminal (std::move (op), stop);
+        if (record)
+            ++stored_results;
+        co_return record;
+    }
+
+    task_t<object_complete_creation_result_t>
+    complete_creation_core (object_complete_creation_request_t request,
+                            std::stop_token stop = {}) override
+    {
+        auto result = co_await in_memory_location_repository_t::complete_creation_core (
+          std::move (request), stop);
+        assert (std::holds_alternative<object_creation_completed_result_t> (result));
+        lose_answer ();
+        co_return result;
+    }
+};
+
+void verify_spot_source_creation (mesh_node_descriptor_t candidate)
+{
+    auto state = runtime_failure_fixture<detail::mesh_node_builder_state_t> ("m6b-mesh");
+    state->core_context = std::make_shared<zlink::context_t> ();
+    state->listen_endpoint = "tcp://127.0.0.1:0";
+    state->routing_id = zlink::routing_id_t::from ("spot-creation-client");
+    state->channels.emplace ("work", detail::mesh_channel_registration_t{100, {}, true, true});
+    state->object_role = object_role_t::client;
+    auto store = std::make_shared<spot_creation_store_t> ();
+    store->configure_reclaim_margin (0ms);
+    std::mutex timer_mutex;
+    service_collection_t services;
+    services.add_singleton<detail::delay_owner_t> (
+      std::make_unique<detail::delay_owner_t> (timer_mutex));
+    services.add_factory<location_repository_t> (
+      [store] (service_provider_t &) -> std::shared_ptr<location_repository_t> { return store; },
+      service_lifetime_t::singleton);
+    services.add_singleton<runtime::location_runtime_t> (
+      std::make_unique<runtime::location_runtime_t> (*store));
+    framework_mesh_node_vertical_fixture::register_mesh_location_resolvers (services);
+    auto provider = services.build_provider ();
+    auto &location = provider.get_required<runtime::location_runtime_t> ();
+    location.start (*state->routing_id);
+    serializer_registry_t serializers;
+    runtime::mesh_node_host_service_t service (
+      std::make_shared<runtime::runtime_failure_collector_t> (), {state}, serializers);
+    service.start (provider).result ().value ();
+    auto source = service.nodes ().front ();
+    auto spots = detail::spot_node_runtime_t (state->spot_state).manager ();
+    auto target =
+      std::make_shared<host::public_host_runtime_t> (host::host_options_t{runtime_failure_options (
+        mesh::raw_mesh_node_options_t{.descriptor = descriptor ("spot-creation-target")})});
+    const auto lease = std::get<owner_lease_claimed_t> (
+                         store->claim_owner_lease (candidate.owner_id, 30s).result ().value ())
+                         .token;
+    target->configure_session_route_owner ([lease] { return lease; });
+    std::atomic_bool accept{false};
+    std::optional<stateful::object_ref_t> created;
+    target->configure_user_spot_operations (
+      store,
+      [&] (const stateful::object_ref_t &object, const auto &, const auto &,
+           const auto &) -> task_t<host::user_spot_materialize_result_t> {
+          created = object;
+          const auto value = accept.load ();
+          co_return host::user_spot_materialize_result_t{
+            value, protocol::application_payload_t{
+                     "room", "application/json", {static_cast<std::uint8_t> (value ? '1' : '2')}}};
+      });
+    target->start ();
+    const auto status = target->status ();
+    candidate.rid = status.routing_id ();
+    candidate.endpoint = status.local_endpoint ();
+    candidate.lifecycle_generation = status.lifecycle_generation ();
+    candidate.placement_weight = 1;
+    candidate.activation_concurrency.limit = 1;
+    candidate.capacity.spot_types = {{.object_kind = placement_object_kind_t::user_spot,
+                                      .stable_type = "room",
+                                      .usage = {.limit = 8}}};
+    candidate.lease_generation = lease.lease_generation;
+    assert (store->update_mesh_node (candidate, location_write_intent_t::new_claim)
+              .result ()
+              .value ()
+              .status
+            == location_write_status_t::stored);
+    store->lose_answer = [&] {
+        auto registry = source->native_node ().transport ().operation_registry ();
+        assert (registry->fail_target (candidate.rid.to_bytes (),
+                                       foundation::operation_terminal_t::transport_failed)
+                == 1);
+    };
+    source->connect_peer (candidate.rid, candidate.endpoint, candidate.lifecycle_generation);
+    const auto pump = [&] {
+        (void) target->dispatch_ready ([] (const auto &, const auto &, auto, auto) {});
+        std::this_thread::yield ();
+    };
+    const auto until = std::chrono::steady_clock::now () + 5s;
+    while (!source->admitted_peer_epoch (candidate.rid, candidate.lifecycle_generation)
+           && std::chrono::steady_clock::now () < until)
+        pump ();
+    assert (source->admitted_peer_epoch (candidate.rid, candidate.lifecycle_generation));
+    provider.get_required<runtime::live_location_reader_t> ()
+      .poll_mesh_sources ("m6b-mesh")
+      .result ()
+      .value ();
+    auto &transport = source->native_node ().transport ();
+    for (const bool approved : {true, false}) {
+        accept = approved;
+        created.reset ();
+        const auto route = mesh::raw_mesh_node_owner_test_access_t::next_reply_route_id (transport);
+        const int reads = store->reads;
+        const int found = store->stored_results;
+        auto pending = spots.create ("room").timeout (3s).async ();
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!pending.await_ready () && std::chrono::steady_clock::now () < deadline)
+            pump ();
+        assert (pending.await_ready ());
+        const auto answer = pending.result ().value ();
+        // One outbound request, one target miss before Reserve and one source hit after commit.
+        assert (mesh::raw_mesh_node_owner_test_access_t::next_reply_route_id (transport)
+                == route + 1);
+        assert (store->reads == reads + 2 && store->stored_results == found + 1);
+        assert (answer.state
+                == (approved ? spot_create_state_t::created : spot_create_state_t::rejected));
+        assert (created && answer.spot.spot_id () == created->key);
+        assert (answer.spot.object_generation () == created->object_generation);
+        assert (answer.spot.mesh_name () == created->mesh_name);
+        assert (answer.spot.node_rid ().value () == created->node_id);
+        assert (answer.reply && answer.reply->decode<int> () == (approved ? 1 : 2));
+    }
+    target->close ();
+    service.stop ();
+    location.stop ();
+}
+} // namespace
+
 bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
 {
     using namespace zlink::framework;
@@ -105,6 +258,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
               .status
             == location_write_status_t::stored);
 
+    if (!cleanup_only)
+        verify_spot_source_creation (target_location);
     const std::string spot_id = "remote-room";
     const std::vector<std::byte> creation_payload{std::byte{0x41}, std::byte{0x42}};
     const std::vector<std::uint8_t> raw_creation_payload{0x41, 0x42};
@@ -1090,26 +1245,6 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           .result ()
           .value ();
     };
-    const auto recover = [&] (const protocol::user_spot_create_header_t &request) {
-        const creation_operation_identity_t operation{
-          node_rid_t::from_string (source->status ().routing_id ().to_string ()),
-          source->status ().lifecycle_generation (),
-          {request.operation.high, request.operation.low}};
-        const auto stored =
-          runtime::read_stored_creation_terminal_once (
-            {[store] (const auto &key) { return store->read_creation_terminal (key); },
-             operation,
-             std::chrono::steady_clock::now () + 5s,
-             3s,
-             {},
-             {},
-             {}})
-            .result ()
-            .value ();
-        assert (stored.status == runtime::stored_terminal_status_t::found && stored.terminal);
-        return runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
-          stored.terminal->terminal_envelope, request);
-    };
     const auto check_released = [&] (const protocol::user_spot_create_header_t &request) {
         assert (std::holds_alternative<authority_missing_t> (
           store->read_authority (runtime::spot_authority_key (request.spot_id))
@@ -1174,7 +1309,11 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (rejected.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (rejected.result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
     const auto first_application_reply = std::move (last_application_reply);
-    const auto decoded_rejection = recover (rejects);
+    const auto rejected_terminal = read_terminal (rejects);
+    assert (rejected_terminal);
+    const auto decoded_rejection =
+      runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+        rejected_terminal->terminal_envelope, rejects);
     assert (decoded_rejection);
     assert (decoded_rejection->reply.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (decoded_rejection->reply.result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
@@ -1372,10 +1511,6 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         (void) replay_target->dispatch_ready (dispatch);
         std::this_thread::sleep_for (1ms);
     }
-    const auto recovered = recover (create);
-    assert (recovered && recovered->reply.result == create_reply->result);
-    assert (recovered->reply.spot_id == create_reply->spot_id);
-    assert (recovered->reply.object_generation == create_reply->object_generation);
     const auto ready_replay = send_create_to (replay_source, replay_target, create);
     assert (ready_replay.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
             && ready_replay.header.failure_code == 0);

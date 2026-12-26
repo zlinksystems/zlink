@@ -529,16 +529,17 @@ class ActorProtobufContentType : public testing::Test
     // The room lives on `caller`; every Actor lives on `owner`, where the Session is.
     void place_room_and_members_apart ()
     {
-        ASSERT_TRUE (place_on (caller_services, owner_services));
+        ASSERT_TRUE (place_on (caller_services, owner_services, owner_services));
         ASSERT_TRUE (create_room (room_id, wrapped<text_t> ("")));
-        ASSERT_TRUE (place_on (owner_services, caller_services));
+        ASSERT_TRUE (place_on (owner_services, caller_services, owner_services));
     }
 
-    // Sends what `owner` places from now on to `target`.
-    bool place_on (fw::service_provider_t &target, fw::service_provider_t &other)
+    bool place_on (fw::service_provider_t &target,
+                   fw::service_provider_t &other,
+                   fw::service_provider_t &requester)
     {
-        return set_published_placement_weight (target, 100, &owner_services)
-               && set_published_placement_weight (other, 0, &owner_services);
+        return set_published_placement_weight (target, 100, &requester)
+               && set_published_placement_weight (other, 0, &requester);
     }
 
     // Records the request of every actorJoin command that arrives at `caller`, "<packet name>,
@@ -578,11 +579,11 @@ class ActorProtobufContentType : public testing::Test
                                       const std::string &arriving)
     {
         SCOPED_TRACE (arriving);
-        ASSERT_TRUE (place_on (caller_services, owner_services));
+        ASSERT_TRUE (place_on (caller_services, owner_services, owner_services));
         ASSERT_EQ (no_error, send (owner_services, id, move_t{target}));
         EXPECT_EQ ("joined, no reply", evidence->next ());
         EXPECT_EQ (arriving, arriving_joins->next ());
-        ASSERT_TRUE (place_on (owner_services, caller_services));
+        ASSERT_TRUE (place_on (owner_services, caller_services, owner_services));
     }
 
     // Returns what the member learned about its Join.
@@ -960,7 +961,7 @@ TEST_F (ActorProtobufContentType, EntryJoinOnTheSameNodeCallsOnActorJoinedOnly)
     EXPECT_EQ (0, caller_lobby->created.load ());
     EXPECT_EQ (0, caller_lobby->joined.load ());
 
-    ASSERT_TRUE (place_on (caller_services, owner_services));
+    ASSERT_TRUE (place_on (caller_services, owner_services, owner_services));
     ASSERT_EQ (no_error, send (caller_services, id, move_t{"the Join request"}));
     ASSERT_EQ ("joined, no reply", evidence->next ());
     EXPECT_EQ (0, caller_lobby->created.load ());
@@ -1037,7 +1038,7 @@ TEST_F (ActorProtobufContentType, SpotRouteHop0SendForUnhostedActorDoesNotCreate
 TEST_F (ActorProtobufContentType, SpotRouteHop0ForHostedActorDispatchesNormally)
 {
     const std::string id = "hosted-hop0-member";
-    ASSERT_TRUE (place_on (caller_services, owner_services));
+    ASSERT_TRUE (place_on (caller_services, owner_services, caller_services));
     const auto actor = create_actor (caller_services, id, wrapped<text_t> (filled));
     ASSERT_TRUE (actor);
     ASSERT_EQ (first_rid, actor->node_rid ().value ());

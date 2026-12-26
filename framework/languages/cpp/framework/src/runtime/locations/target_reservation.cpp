@@ -621,6 +621,12 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
     auto tracker = context.tracker ? context.tracker : unconfirmed_reservation_tracker_t::create ();
     auto tracked = tracker->track (context.request.key, authority_key, reservation_id,
                                    context.request.target.owner);
+    const auto require_live_outcome = [&] {
+        if (!is_live (context.ops)) {
+            tracked.finish_processing ();
+            throw target_outcome_unconfirmed_exception_t ();
+        }
+    };
 
     auto retry_delay = kCreationRetryInitialDelay;
     for (;;) {
@@ -676,11 +682,10 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
                 }
                 co_return target_reserve_outcome_t{res, tracked, false};
             }
-            if (!std::holds_alternative<object_reserve_conflict_t> (res)) {
-                tracked.finish_processing ();
-                co_return target_reserve_outcome_t{res, tracked, false};
-            }
-            if (creation_expired (context, now)) {
+            if (std::holds_alternative<target_reserve_already_completed_t> (res))
+                require_live_outcome ();
+            if (!std::holds_alternative<object_reserve_conflict_t> (res)
+                || creation_expired (context, now)) {
                 tracked.finish_processing ();
                 co_return target_reserve_outcome_t{res, tracked, false};
             }
@@ -715,10 +720,7 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
         // Location Runtime §7: read authority FIRST, THEN creation terminal.
         const auto observed = co_await await_result (
           read_authority_then_terminal (context.ops, authority_key, context.operation));
-        if (!is_live (context.ops)) {
-            tracked.finish_processing ();
-            throw target_outcome_unconfirmed_exception_t ();
-        }
+        require_live_outcome ();
         if (!observed) {
             tracked.finish_processing ();
             if (creation_expired (context, now))

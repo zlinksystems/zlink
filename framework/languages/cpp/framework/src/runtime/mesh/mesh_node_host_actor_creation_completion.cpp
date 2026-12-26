@@ -465,13 +465,19 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
                  publication};
            else
                completion = object_creation_rejected_t{publication};
-           const auto completed = co_await complete_actor_creation (
-             owner, store, {reserve_key, current_fence, std::move (completion)}, stable_type);
-           const auto *done = std::get_if<object_creation_completed_result_t> (&completed);
-           co_return done
-             && (failed || !accepted
-                 || (done->ready
-                     && done->ready->allocation.state == placement_allocation_state_t::active));
+           return continue_task<bool> (
+             complete_actor_creation (
+               owner, store, {reserve_key, current_fence, std::move (completion)}, stable_type),
+             [requires_ready =
+                accepted && !failed] (const object_complete_creation_result_t &result) {
+                 const auto *done = std::get_if<object_creation_completed_result_t> (&result);
+                 const bool applied = done
+                                      && (!requires_ready
+                                          || (done->ready
+                                              && done->ready->allocation.state
+                                                   == placement_allocation_state_t::active));
+                 return task_t<bool> (result_t<bool>::success (applied));
+             });
        }});
     if (settled.outcome == settle_outcome_t::lease_ended)
         co_return detail::result_access_t::failure<actor_create_result_t> (
