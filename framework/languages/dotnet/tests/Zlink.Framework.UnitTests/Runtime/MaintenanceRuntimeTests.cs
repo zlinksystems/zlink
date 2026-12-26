@@ -1772,16 +1772,25 @@ public sealed class MaintenanceRuntimeTests
                 return Task.CompletedTask;
             }
         );
-        using var drain = new ZLinkDrainCoordinator(admission, executor);
+        using var telemetrySubmission = new ZLinkTelemetrySubmission();
+        var logger = new RecordingMaintenanceLogger();
+        using var drain = new ZLinkDrainCoordinator(
+            admission,
+            executor,
+            telemetrySubmission: telemetrySubmission
+        );
         using var runtime = new ZLinkFrameworkMaintenanceRuntime(
             failures,
             drain,
             hostLifecycle,
             static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
             static _ => ValueTask.FromResult(true),
-            static (_, _) => throw new NotSupportedException()
+            static (_, _) => throw new NotSupportedException(),
+            logger: logger,
+            telemetrySubmission: telemetrySubmission
         );
         runtime.MarkServing();
+        Assert.False(telemetrySubmission.Current.Retired);
 
         var relocateResult = await runtime.RelocateAsync(
             new ZLinkFrameworkRelocationOptions
@@ -1789,6 +1798,7 @@ public sealed class MaintenanceRuntimeTests
                 Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
             }
         );
+        MessageFlowDeliveryTests.WaitForDelivery();
 
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, relocateResult.Outcome);
         Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, relocateResult.Reason);
@@ -1803,6 +1813,8 @@ public sealed class MaintenanceRuntimeTests
             ZLinkFrameworkTerminationReason.TeardownFailed,
             runtime.Status.TerminationResult?.Reason
         );
+        Assert.True(telemetrySubmission.Current.Retired);
+        Assert.Equal(1, logger.CountPrefix("zlink.runtime.host.termination_changed"));
         Assert.Equal(1, restoreServingCalls);
         Assert.Equal(0, reopenAdmissionCalls);
         Assert.Equal(1, sealAdmissionCalls);
@@ -1830,10 +1842,13 @@ public sealed class MaintenanceRuntimeTests
             Assert.Empty(failures.Failures);
 
         var shutdownResult = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
+        MessageFlowDeliveryTests.WaitForDelivery();
 
         Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, shutdownResult.Outcome);
         Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, shutdownResult.Reason);
         Assert.Equal(5, events.Count);
+        Assert.True(telemetrySubmission.Current.Retired);
+        Assert.Equal(1, logger.CountPrefix("zlink.runtime.host.termination_changed"));
     }
 
     [Fact]
@@ -1937,7 +1952,12 @@ public sealed class MaintenanceRuntimeTests
                 return Task.CompletedTask;
             }
         );
-        using var drain = new ZLinkDrainCoordinator(admission, executor);
+        using var telemetrySubmission = new ZLinkTelemetrySubmission();
+        using var drain = new ZLinkDrainCoordinator(
+            admission,
+            executor,
+            telemetrySubmission: telemetrySubmission
+        );
         using var runtime = new ZLinkFrameworkMaintenanceRuntime(
             failures,
             drain,
@@ -1949,9 +1969,11 @@ public sealed class MaintenanceRuntimeTests
                 return await releasePublish.Task.ConfigureAwait(false);
             },
             static (_, _) => throw new NotSupportedException(),
-            logger: logger
+            logger: logger,
+            telemetrySubmission: telemetrySubmission
         );
         runtime.MarkServing();
+        Assert.False(telemetrySubmission.Current.Retired);
 
         var relocateTask = runtime
             .RelocateAsync(
@@ -2028,6 +2050,7 @@ public sealed class MaintenanceRuntimeTests
             events
         );
         Assert.Equal(1, logger.CountPrefix("zlink.runtime.host.termination_changed"));
+        Assert.True(telemetrySubmission.Current.Retired);
         Assert.Same(rollbackFailure, Assert.Single(failures.Failures));
         Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocating, observedStates);
         Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocated, observedStates);
@@ -2177,16 +2200,25 @@ public sealed class MaintenanceRuntimeTests
             },
             timeProvider: clock
         );
-        using var drain = new ZLinkDrainCoordinator(admission, executor);
+        using var telemetrySubmission = new ZLinkTelemetrySubmission();
+        var logger = new RecordingMaintenanceLogger();
+        using var drain = new ZLinkDrainCoordinator(
+            admission,
+            executor,
+            telemetrySubmission: telemetrySubmission
+        );
         using var runtime = new ZLinkFrameworkMaintenanceRuntime(
             failures,
             drain,
             new ZLinkFrameworkHostLifecycleState(),
             static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
             static _ => ValueTask.FromResult(true),
-            static (_, _) => throw new NotSupportedException()
+            static (_, _) => throw new NotSupportedException(),
+            logger: logger,
+            telemetrySubmission: telemetrySubmission
         );
         runtime.MarkServing();
+        Assert.False(telemetrySubmission.Current.Retired);
 
         var relocateTask = runtime
             .RelocateAsync(
@@ -2210,6 +2242,7 @@ public sealed class MaintenanceRuntimeTests
         releaseRestore.TrySetResult(true);
 
         var relocateResult = await relocateTask;
+        MessageFlowDeliveryTests.WaitForDelivery();
 
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, relocateResult.Outcome);
         Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, relocateResult.Reason);
@@ -2224,6 +2257,8 @@ public sealed class MaintenanceRuntimeTests
             ZLinkFrameworkTerminationReason.TeardownFailed,
             runtime.Status.TerminationResult?.Reason
         );
+        Assert.True(telemetrySubmission.Current.Retired);
+        Assert.Equal(1, logger.CountPrefix("zlink.runtime.host.termination_changed"));
         Assert.Equal(1, restoreServingCalls);
         Assert.Equal(0, reopenAdmissionCalls);
         Assert.Equal(1, sealAdmissionCalls);
@@ -2241,9 +2276,12 @@ public sealed class MaintenanceRuntimeTests
         );
 
         var shutdownResult = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
+        MessageFlowDeliveryTests.WaitForDelivery();
         Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, shutdownResult.Outcome);
         Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, shutdownResult.Reason);
         Assert.Equal(5, events.Count);
+        Assert.True(telemetrySubmission.Current.Retired);
+        Assert.Equal(1, logger.CountPrefix("zlink.runtime.host.termination_changed"));
     }
 
     private sealed class RecordingMaintenanceLogger

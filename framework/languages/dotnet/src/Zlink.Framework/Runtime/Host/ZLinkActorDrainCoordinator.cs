@@ -136,13 +136,21 @@ internal sealed class ZLinkActorDrainCoordinator(
             terminal = outcomes.FirstOrDefault(static outcome =>
                 outcome.Result.TerminalReason is not null
             );
+        var hasNonCancelUnknownCommit = outcomes.Any(static outcome =>
+            outcome.Cancellation is null
+            && ZLinkRelocationDrainAggregation.IsNonCancelUnknownCommit(
+                outcome.Result.CommitKnowledge,
+                outcome.Result.SourceTerminalized
+            )
+        );
         var cancellation = outcomes
             .Select(static outcome => outcome.Cancellation)
             .FirstOrDefault(static error => error is not null);
         ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
             cancellation,
             authorityError,
-            committedUnitCount
+            committedUnitCount,
+            hasNonCancelUnknownCommit
         );
         var sourceTerminalized = outcomes.All(static outcome => outcome.Result.SourceTerminalized);
         return new ZLinkActorDrainResult(
@@ -151,7 +159,8 @@ internal sealed class ZLinkActorDrainCoordinator(
             committedUnitCount,
             commitKnowledge,
             sourceTerminalized,
-            authorityError
+            authorityError,
+            hasNonCancelUnknownCommit
         );
 
         async ValueTask<(
@@ -510,7 +519,8 @@ internal readonly record struct ZLinkActorDrainResult(
     ulong CommittedUnitCount,
     ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
     bool SourceTerminalized = false,
-    bool AuthorityError = false
+    bool AuthorityError = false,
+    bool HasNonCancelUnknownCommit = false
 )
 {
     internal bool HasCommitted => CommittedUnitCount != 0;
@@ -600,7 +610,8 @@ internal readonly record struct ZLinkRelocationWorkloadDrainResult(
     ulong CommittedUnitCount,
     bool SourceTerminalized = false,
     ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
-    bool AuthorityError = false
+    bool AuthorityError = false,
+    bool HasNonCancelUnknownCommit = false
 )
 {
     internal bool HasCommitted => CommittedUnitCount != 0;

@@ -122,7 +122,8 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
                 shells.CommittedUnitCount,
                 shells.SourceTerminalized,
                 shells.CommitKnowledge,
-                shells.AuthorityError
+                shells.AuthorityError,
+                shells.HasNonCancelUnknownCommit
             );
 
         ZLinkActorDrainResult actors;
@@ -137,7 +138,8 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
             ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
                 error,
                 shells.AuthorityError,
-                shells.CommittedUnitCount
+                shells.CommittedUnitCount,
+                shells.HasNonCancelUnknownCommit
             );
             return new ZLinkRelocationWorkloadDrainResult(
                 false,
@@ -145,7 +147,8 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
                 shells.CommittedUnitCount,
                 false,
                 ZLinkRelocationCommitKnowledge.Unknown,
-                shells.AuthorityError
+                shells.AuthorityError,
+                shells.HasNonCancelUnknownCommit
             );
         }
         ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -153,6 +156,8 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
         );
         var committed = checked(shells.CommittedUnitCount + actors.CommittedUnitCount);
         var priorAuthorityError = shells.AuthorityError || actors.AuthorityError;
+        var priorHasNonCancelUnknownCommit =
+            shells.HasNonCancelUnknownCommit || actors.HasNonCancelUnknownCommit;
         if (!actors.Completed || actors.TerminalReason is not null)
             return new ZLinkRelocationWorkloadDrainResult(
                 actors.Completed,
@@ -164,7 +169,8 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
                     actors.CommitKnowledge,
                     committed
                 ),
-                priorAuthorityError
+                priorAuthorityError,
+                priorHasNonCancelUnknownCommit
             );
         if (control.StopRequested())
             return new ZLinkRelocationWorkloadDrainResult(
@@ -177,7 +183,8 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
                     actors.CommitKnowledge,
                     committed
                 ),
-                priorAuthorityError
+                priorAuthorityError,
+                priorHasNonCancelUnknownCommit
             );
 
         ZLinkSpotDrainResult aggregates;
@@ -195,7 +202,8 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
             ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
                 error,
                 priorAuthorityError,
-                committed
+                committed,
+                priorHasNonCancelUnknownCommit
             );
             return new ZLinkRelocationWorkloadDrainResult(
                 false,
@@ -203,7 +211,8 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
                 committed,
                 false,
                 ZLinkRelocationCommitKnowledge.Unknown,
-                priorAuthorityError
+                priorAuthorityError,
+                priorHasNonCancelUnknownCommit
             );
         }
         ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -224,13 +233,19 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
                 aggregates.CommitKnowledge,
                 totalCommitted
             ),
-            priorAuthorityError || aggregates.AuthorityError
+            priorAuthorityError || aggregates.AuthorityError,
+            priorHasNonCancelUnknownCommit || aggregates.HasNonCancelUnknownCommit
         );
     }
 }
 
 internal static class ZLinkRelocationDrainAggregation
 {
+    internal static bool IsNonCancelUnknownCommit(
+        ZLinkRelocationCommitKnowledge commitKnowledge,
+        bool sourceTerminalized
+    ) => commitKnowledge == ZLinkRelocationCommitKnowledge.Unknown || !sourceTerminalized;
+
     internal static ZLinkRelocationCommitKnowledge CombineCommitKnowledge(
         ZLinkRelocationCommitKnowledge left,
         ZLinkRelocationCommitKnowledge right,
@@ -253,10 +268,16 @@ internal static class ZLinkRelocationDrainAggregation
     internal static void ThrowIfCancellationOnly(
         OperationCanceledException? cancellation,
         bool authorityError,
-        ulong committedUnitCount
+        ulong committedUnitCount,
+        bool hasNonCancelUnknownCommit
     )
     {
-        if (cancellation is not null && !authorityError && committedUnitCount == 0)
+        if (
+            cancellation is not null
+            && !authorityError
+            && committedUnitCount == 0
+            && !hasNonCancelUnknownCommit
+        )
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cancellation).Throw();
     }
 }

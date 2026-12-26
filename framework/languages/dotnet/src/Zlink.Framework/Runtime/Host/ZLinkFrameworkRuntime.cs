@@ -382,6 +382,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var commitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted;
         var sourceTerminalized = true;
         var authorityError = false;
+        var hasNonCancelUnknownCommit = false;
         OperationCanceledException? cancellation = null;
         var spotNodes = AwaitStateLane(state.RunStateAsync(() => state.SpotNodes.Values.ToArray()));
         foreach (var spotNode in spotNodes)
@@ -420,11 +421,13 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             );
             sourceTerminalized &= result.SourceTerminalized;
             authorityError |= result.AuthorityError;
+            hasNonCancelUnknownCommit |= result.HasNonCancelUnknownCommit;
         }
         ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
             cancellation,
             authorityError,
-            committedUnitCount
+            committedUnitCount,
+            hasNonCancelUnknownCommit
         );
         return new ZLinkSpotDrainResult(
             drained,
@@ -432,7 +435,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             terminalReason,
             commitKnowledge,
             sourceTerminalized,
-            authorityError
+            authorityError,
+            hasNonCancelUnknownCommit
         );
     }
 
