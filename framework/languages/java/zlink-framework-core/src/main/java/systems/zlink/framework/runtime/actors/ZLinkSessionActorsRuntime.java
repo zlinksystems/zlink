@@ -111,8 +111,14 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private long nextFallbackIngressSequence = 1;
     int nextActorSlot = 1;
     private ZLinkRelayMetadataPolicy metadataPolicy = ZLinkRelayMetadataPolicy.EMPTY;
+    private volatile CompletableFuture<Void> drainStarted;
     private boolean relocationStopped;
     private boolean relocationFailed;
+
+    public ZLinkSessionActorsRuntime drainStarted(CompletableFuture<Void> drainStarted) {
+        this.drainStarted = drainStarted;
+        return this;
+    }
 
     private <T> T inStateLane(Supplier<T> work) {
         return stateLane.awaitResult(work);
@@ -693,6 +699,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                                                                 operation),
                                                                                 metadataPolicy);
                                                                 binding.set(actor);
+                                                                actor.setDrainStarted(drainStarted);
                                                                 actor.setUnbindListener(
                                                                         () -> removeBinding(actor));
                                                                 return actor;
@@ -813,6 +820,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                                                             operation),
                                                                             metadataPolicy);
                                                             binding.set(boundActor);
+                                                            boundActor.setDrainStarted(
+                                                                    drainStarted);
                                                             boundActor.setUnbindListener(
                                                                     () ->
                                                                             removeBinding(

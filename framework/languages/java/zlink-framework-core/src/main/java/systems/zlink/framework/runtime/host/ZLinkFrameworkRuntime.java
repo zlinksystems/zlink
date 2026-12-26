@@ -2663,6 +2663,21 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 });
     }
 
+    private Duration meshCloseLinger() {
+        if (!hostStop.draining() || hostStop.forcing() || hostStop.forced().isDone()) {
+            return Duration.ZERO;
+        }
+        ZLinkDrainDeadline deadline = hostStop.deadline();
+        if (deadline == null) {
+            return Duration.ZERO;
+        }
+        long remainingNanos = deadline.remainingNanos();
+        if (remainingNanos < 1_000_000L) {
+            return Duration.ZERO;
+        }
+        return Duration.ofMillis(Math.min(1000L, remainingNanos / 1_000_000L));
+    }
+
     private void closeBackendContext() {
         stopBackendContext(false);
         applicationJobQueue.close();
@@ -2736,7 +2751,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         if (storeLocationResolvers != null) {
             shutdown.defer("location_resolvers_close", storeLocationResolvers::close);
         }
-        shutdown.defer("mesh_nodes_close", meshNodes::close);
+        shutdown.defer("mesh_nodes_close", () -> meshNodes.close(this::meshCloseLinger));
         if (locationRuntime != null) {
             shutdown.defer("location_close", locationRuntime::close);
             shutdown.defer("location_lifecycle_close", locationLifecycle::close);

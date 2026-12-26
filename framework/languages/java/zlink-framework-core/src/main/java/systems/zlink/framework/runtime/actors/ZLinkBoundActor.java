@@ -40,6 +40,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -66,7 +67,12 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     private Supplier<CompletionStage<Void>> unbindListener =
             () -> CompletableFuture.completedFuture(null);
     private volatile boolean nativeRebound;
+    private volatile CompletableFuture<Void> drainStarted;
     private CompletableFuture<Void> disconnect;
+
+    void setDrainStarted(CompletableFuture<Void> drainStarted) {
+        this.drainStarted = drainStarted;
+    }
 
     ZLinkBoundActor(
             ZLinkBackendStreamSocket stream,
@@ -597,18 +603,24 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                             if (forcedStop != null && forcedStop.isDone()) {
                                 return CompletableFuture.completedFuture(null);
                             }
-                            return stream.unbindActor(sessionRid, ref.actorId())
-                                    .submit(timeout)
-                                    .handle(
-                                            (ignored, unbindError) -> {
-                                                if (notifyError != null) {
-                                                    throw new CompletionException(notifyError);
-                                                }
-                                                if (unbindError != null) {
-                                                    throw new CompletionException(unbindError);
-                                                }
-                                                return null;
-                                            });
+                            CompletableFuture<Void> unbindAccepted = new CompletableFuture<>();
+                            CompletionStage<Void> unbind =
+                                    awaitReplyOrAcceptOnDrain(
+                                            stream.unbindActor(sessionRid, ref.actorId())
+                                                    .submit(timeout, unbindAccepted),
+                                            unbindAccepted,
+                                            drainStarted,
+                                            false);
+                            return unbind.handle(
+                                    (ignored, unbindError) -> {
+                                        if (notifyError != null) {
+                                            throw new CompletionException(notifyError);
+                                        }
+                                        if (unbindError != null) {
+                                            throw new CompletionException(unbindError);
+                                        }
+                                        return null;
+                                    });
                         },
                         ZLinkExecutionSubmission.infrastructureExecutor())
                 .whenComplete(
@@ -645,19 +657,72 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                         ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME,
                         Map.of());
         try (Message payloadPart = Message.from(disconnectIdentity.encode())) {
-            return stream.requestExactActor(
+            CompletableFuture<Void> accepted = new CompletableFuture<>();
+            CompletionStage<List<Message>> reply =
+                    stream.requestExactActor(
                             ref,
                             header,
                             List.of(payloadPart),
-                            ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT)
+                            ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT,
+                            accepted,
+                            true);
+            return awaitReplyOrAcceptOnDrain(reply, accepted, drainStarted, true)
                     .thenAccept(
-                            reply -> {
+                            response -> {
+                                if (response == null) {
+                                    return;
+                                }
                                 try {
-                                    ZLinkActorReplyDecoder.decodeTerminal(reply);
+                                    ZLinkActorReplyDecoder.decodeTerminal(response);
                                 } finally {
-                                    Message.closeAll(reply);
+                                    Message.closeAll(response);
                                 }
                             });
         }
+    }
+
+    static <T> CompletableFuture<T> awaitReplyOrAcceptOnDrain(
+            CompletionStage<T> replyStage,
+            CompletableFuture<Void> accepted,
+            CompletableFuture<Void> drainStarted,
+            boolean closeListOnDiscard) {
+        CompletableFuture<T> reply = replyStage.toCompletableFuture();
+        if (drainStarted == null) {
+            return reply;
+        }
+        CompletableFuture<T> result = new CompletableFuture<>();
+        AtomicBoolean claimedByResult = new AtomicBoolean();
+        reply.whenComplete(
+                (value, failure) -> {
+                    if (failure == null) {
+                        accepted.complete(null);
+                        boolean delivered = result.complete(value);
+                        if (delivered) {
+                            claimedByResult.set(true);
+                        } else if (closeListOnDiscard
+                                && !claimedByResult.get()
+                                && value instanceof List<?> list) {
+                            @SuppressWarnings("unchecked")
+                            List<Message> messages = (List<Message>) list;
+                            Message.closeAll(messages);
+                        }
+                    } else {
+                        accepted.completeExceptionally(failure);
+                        result.completeExceptionally(failure);
+                    }
+                });
+        drainStarted
+                .thenCompose(ignored -> accepted)
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure == null) {
+                                if (result.complete(null)) {
+                                    reply.cancel(false);
+                                }
+                            } else {
+                                result.completeExceptionally(failure);
+                            }
+                        });
+        return result;
     }
 }

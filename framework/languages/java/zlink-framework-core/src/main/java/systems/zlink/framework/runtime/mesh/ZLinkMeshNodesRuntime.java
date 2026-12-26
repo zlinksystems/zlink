@@ -6,12 +6,14 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Owns the host's MeshNodes.
@@ -55,10 +57,18 @@ public final class ZLinkMeshNodesRuntime implements AutoCloseable {
 
     @Override
     public void close() {
+        close(() -> Duration.ZERO);
+    }
+
+    public void close(Supplier<Duration> closeLinger) {
         RuntimeException failure = null;
         for (int index = nodes.size() - 1; index >= 0; index--) {
+            ZLinkInternalMeshNode node = nodes.get(index);
             try {
-                nodes.get(index).close();
+                if (closeLinger != null) {
+                    node.setCloseLingerSupplier(closeLinger);
+                }
+                node.close();
             } catch (RuntimeException closeFailure) {
                 if (failure == null) {
                     failure = closeFailure;

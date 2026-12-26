@@ -65,6 +65,11 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
     final ZLinkServiceOperationRegistry operations;
     final ZLinkSentRequests sentRequests = new ZLinkSentRequests();
     private CloseAttempt closeAttempt;
+    private volatile Consumer<RouterSocket> beforeClose = socket -> {};
+
+    void setBeforeClose(Consumer<RouterSocket> beforeClose) {
+        this.beforeClose = Objects.requireNonNull(beforeClose, "beforeClose");
+    }
 
     private Function<
                     RoutingId,
@@ -757,6 +762,7 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                         inStateLane(() -> List.copyOf(receivePollers.reversed().entrySet()));
                 for (var entry : remaining) {
                     entry.getValue().close();
+                    beforeClose.accept(entry.getKey());
                     entry.getKey().close();
                     inStateLane(() -> receivePollers.remove(entry.getKey()));
                 }

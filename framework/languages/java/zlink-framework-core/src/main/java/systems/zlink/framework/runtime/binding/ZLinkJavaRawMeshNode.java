@@ -165,6 +165,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
     final List<StateObserver> stateListeners = new CopyOnWriteArrayList<>();
     private static final int MAX_INGRESS_BATCH = 64;
+    static final Duration MAX_CLOSE_LINGER = Duration.ofMillis(1000);
     private static final long MAX_INGRESS_BATCH_BYTES = 4L * 1024 * 1024;
     private static final long MAX_INGRESS_BATCH_NANOS = 2_000_000L;
     // Session·Actor binding §4: a request whose sender has no live descriptor ends Unavailable.
@@ -178,6 +179,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private final ZLinkMeshMessageMetrics messageMetrics;
     private volatile ZLinkDispatchErrorReporter dispatchErrorReporter;
     private volatile Duration defaultRequestTimeout = Duration.ofSeconds(30);
+    private volatile Supplier<Duration> closeLingerSupplier;
     private final java.util.function.BiConsumer<
                     String, ZLinkServiceTopologyRegistry.ChannelSelectionFailure>
             selectionFailureObserver = this::recordChannelSelectionFailure;
@@ -681,6 +683,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         livenessProbeInterval, livenessPeerTimeout, transportStateLane);
         this.pumpManagement = () -> tickLivenessOnLane(this.nanoTime.getAsLong());
         this.port.setReceiveSource(liveness::connectionFromOwner);
+        this.port.setBeforeClose(this::applyCloseLinger);
         if (topology != null) {
             port.inStateLane(
                     () -> {
@@ -1698,8 +1701,49 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public void setCloseLingerSupplier(Supplier<Duration> linger) {
+        closeLingerSupplier = Objects.requireNonNull(linger, "linger");
+    }
+
+    static Duration closeLinger(long remainingNanos) {
+        if (remainingNanos < 1_000_000L) {
+            return Duration.ZERO;
+        }
+        return Duration.ofMillis(
+                Math.min(MAX_CLOSE_LINGER.toMillis(), remainingNanos / 1_000_000L));
+    }
+
+    private void applyCloseLinger(RouterSocket target) {
+        Supplier<Duration> supplier = closeLingerSupplier;
+        if (target == null || supplier == null) {
+            return;
+        }
+        Duration linger;
+        try {
+            linger = Objects.requireNonNullElse(supplier.get(), Duration.ZERO);
+        } catch (RuntimeException failure) {
+            linger = Duration.ZERO;
+        }
+        try {
+            target.options().linger(linger);
+        } catch (RuntimeException failure) {
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "RouteMesh ROUTER linger update failed for " + meshName,
+                    failure);
+        }
+    }
+
+    @Override
     public void removePeerConnection(long connectionIntentId) {
         removePeerConnection(connectionIntentId, true);
+    }
+
+    @Override
+    public void removePeerConnectionWithoutDisconnect(long connectionIntentId) {
+        removePeerConnection(connectionIntentId, false);
     }
 
     private void removePeerConnection(long connectionIntentId, boolean disconnectEndpoint) {
@@ -4289,10 +4333,20 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             List<Message> parts,
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
+        return requestExactActor(actor, parts, timeout, requestAdmission, false);
+    }
+
+    CompletionStage<List<Message>> requestExactActor(
+            ZLinkBackendActorRef actor,
+            List<Message> parts,
+            Duration timeout,
+            CompletableFuture<Void> requestAdmission,
+            boolean failFastWhenDraining) {
         ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) spotNode();
+        long targetNodeGeneration = spots.actorAuthorityNodeGeneration(actor);
         long authorityOwnerGeneration = spots.actorAuthorityOwnerGeneration(actor);
         long ownerLeaseGeneration = spots.actorAuthorityOwnerLeaseGeneration(actor);
-        if (spots.actorAuthorityNodeGeneration(actor) == 0
+        if (targetNodeGeneration == 0
                 || actor.generation() <= 0
                 || authorityOwnerGeneration <= 0
                 || ownerLeaseGeneration <= 0) {
@@ -4301,10 +4355,18 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
                             "remote Actor route is not connected"));
         }
+        if (failFastWhenDraining
+                && state == MeshNodeState.DRAINING
+                && !observePeerRoute(actor.nodeRid(), targetNodeGeneration).ready()) {
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "remote Actor route is unavailable during shutdown"));
+        }
         return requestActor(
                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                         actor,
-                        spots.actorAuthorityNodeGeneration(actor),
+                        targetNodeGeneration,
                         authorityOwnerGeneration,
                         ownerLeaseGeneration),
                 parts,
@@ -4468,9 +4530,37 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             long bindingGeneration,
             boolean active,
             Duration timeout) {
+        return bindRemoteStreamSession(
+                sessionRid,
+                actor,
+                targetNodeGeneration,
+                authorityOwnerGeneration,
+                bindingGeneration,
+                active,
+                timeout,
+                null);
+    }
+
+    CompletionStage<ZLinkServiceM6BWireCodec.BoundSessionBindReply> bindRemoteStreamSession(
+            RoutingId sessionRid,
+            ZLinkBackendActorRef actor,
+            long targetNodeGeneration,
+            long authorityOwnerGeneration,
+            long bindingGeneration,
+            boolean active,
+            Duration timeout,
+            CompletableFuture<Void> requestAdmission) {
         if (actor.generation() <= 0 || bindingGeneration == 0 || authorityOwnerGeneration <= 0) {
             return CompletableFuture.failedFuture(
                     new IllegalArgumentException("remote Actor binding fence is invalid"));
+        }
+        if (!active
+                && state == MeshNodeState.DRAINING
+                && !observePeerRoute(actor.nodeRid(), targetNodeGeneration).ready()) {
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "remote Actor route is unavailable during shutdown"));
         }
         long correlation = allocateCorrelation();
         return requestDurable(
@@ -4523,7 +4613,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     }
                     return reply;
                 },
-                null,
+                requestAdmission,
                 targetNodeGeneration);
     }
 

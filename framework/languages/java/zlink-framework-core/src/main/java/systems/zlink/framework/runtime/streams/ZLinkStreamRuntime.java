@@ -164,6 +164,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     private ZLinkRuntimeMetrics.Registration authenticationAdmissionMetric;
     private volatile boolean draining;
     private volatile CompletableFuture<Void> sessionShutdown;
+    private final CompletableFuture<Void> drainStarted = new CompletableFuture<>();
     private CompletableFuture<Void> forcedStop = new CompletableFuture<>();
 
     int sessionContextCount() {
@@ -616,7 +617,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     public ZLinkStreamRuntime start(CompletableFuture<Throwable> hostForcedDrain) {
         forcedStop =
                 hostForcedDrain.thenCompose(
-                        cause -> CompletableFuture.failedFuture(shutdownFailure()));
+                        cause -> {
+                            drainStarted.complete(null);
+                            return CompletableFuture.failedFuture(shutdownFailure());
+                        });
         var verifications = new ArrayList<ZLinkStreamConnectTokenVerification>();
         for (StreamNodeRegistration streamNode : registration.streamNodes()) {
             String actorMeshName =
@@ -2587,6 +2591,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                         sessionBindingGenerations::incrementAndGet,
                                         bindingIndex,
                                         () -> !serials.admissionSealed())
+                                .drainStarted(drainStarted)
                                 .metadataPolicy(
                                         metadataPolicy.sessionToActorKeys(),
                                         metadataPolicy.actorToSessionKeys());
@@ -2948,6 +2953,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
     public void beginDrain() {
         draining = true;
+        drainStarted.complete(null);
     }
 
     public CompletionStage<Void> awaitDrainBarrier() {
