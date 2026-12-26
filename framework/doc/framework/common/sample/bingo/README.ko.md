@@ -366,7 +366,7 @@ message BingoPlayerState {
 | `SubmitBingoCardReq/Res` | Client → bound Actor, request | Card가 검증되어 room state에 반영되었다. |
 | `ObserveBingoEventsReq/Res` | Client → bound Actor, request | Observer room이 준비되고 Observer Actor의 deferred join이 등록되었다. 응답 시점에는 join이 아직 끝나지 않았을 수 있으며, join 완료는 `BingoObservationStateNotify`로 확인한다. |
 | `StopObservingBingoEventsReq/Res` | Client → bound Actor, request | Observer Actor가 관찰 room에서 나왔다. |
-| `GetBingoObservationReq/Res` | Observer room → Game room, request | Observer가 join한 뒤 Game room의 현재 state와, 있으면 reward를 읽었다. |
+| `GetBingoObservationReq/Res` | Observer Actor 또는 Observer room → Game room, request | Game room의 현재 state와, 있으면 reward를 읽었다. Observer Actor는 관찰을 시작할 수 있는지 볼 때, Observer room은 join이 끝난 뒤에 보낸다. |
 | `GetPlayerRecordReq/Res` | Room Spot → API, request | Player record를 읽었다. |
 | `ReportBingoResultReq/Res` | Room Spot → API, request | Game result가 한 번 반영되었다. |
 | `PlayerJoinedNotify` | Room Spot → 기존 player, bound push | 새 player와 record가 반영된 state를 알린다. |
@@ -420,8 +420,8 @@ Framework가 binding route를 갱신한다.
    관찰 room을 만들지 않고 `Subscribed = false`를 반환한다. 그 외에는 관찰 room과 deferred join을
    준비한 뒤 `Subscribed = true`를 반환한다. Join이 끝나면 관찰 room이 Game room의 state를 읽어
    `BingoObservationStateNotify`를 보낸다. 그 사이에 Game room이 없어졌으면 이 알림을 보내지 않는다.
-   Client는 이 알림을 받은 뒤에 `player-2`를 시작한다. 응답만 받고 시작하면 observer가 join하기
-   전에 game이 끝나 reward를 받지 못할 수 있다.
+   Client는 이 알림을 받은 뒤에 `player-2`의 matching을 요청한다. 응답만 받고 요청하면 observer가
+   join하기 전에 game이 끝나 reward를 받지 못할 수 있다.
 7. `player-2`가 같은 과정을 실행하면 Redis가 같은 reservation을 반환한다.
 8. 두 번째 Actor join이 끝나면 room은 `Running`으로 바뀌고 두 player에게
    `BingoGameStartedNotify`를 보낸다. 이 알림이 game 시작의 authoritative completion이다.
@@ -464,8 +464,9 @@ Game room은 종료 결과와 reward 정산을 먼저 확정하고 player push�
 message를 보내고, Actor가 bound session으로 notify한다.
 
 관찰을 시작할 때 Game room 상태가 이미 `Finished`이거나 room이 없으면 `Subscribed = false`를
-반환한다. 종료 결과는 확정됐으므로 늦게 도착한 observer에게 종료 snapshot이나 reward를 보상
-전달하지 않는다. 종료 전에 구독한 observer는 reward publish를 통해 알림을 받는다.
+반환하고, 종료 snapshot이나 reward를 보상 전달하지 않는다. `Subscribed = true`를 받은 뒤 join이
+끝나기 전에 game이 `Finished`가 되면 `BingoObservationStateNotify`로 종료 state만 보내고 reward는
+보상 전달하지 않는다. 종료 전에 join을 마친 observer는 reward publish를 통해 알림을 받는다.
 
 관찰 room은 player membership, card, timer와 winner 판정에 참여하지 않는다. Reward 수신만을 위한
 별도 Spot type도 만들지 않는다. Publish의 정상 완료는 source runtime이 작업을 시작했다는 뜻이며,
