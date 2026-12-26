@@ -18,6 +18,43 @@ async function waitFor(name) {
   }
 }
 
+function createLocationStore(settings, locations) {
+  const nodeRoot = process.env.ZLINK_NODE_FRAMEWORK_ROOT ?? path.resolve(__dirname, "../../node");
+  const etcdEndpoints = settings["etcd-endpoints"];
+  if (etcdEndpoints !== undefined) {
+    const endpoints = etcdEndpoints
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    if (endpoints.length === 0) {
+      throw new Error("--etcd-endpoints must contain at least one endpoint");
+    }
+    const namespace = settings["etcd-namespace"];
+    if (!namespace || !namespace.trim()) {
+      throw new Error("--etcd-namespace is required when --etcd-endpoints is set");
+    }
+    const etcd = locations?.ZLinkEtcdLocationStore
+      ? locations
+      : require(path.join(nodeRoot, "packages/framework-locations-etcd/dist"));
+    return new etcd.ZLinkEtcdLocationStore({ endpoints, namespace });
+  }
+  const redisEndpoint = settings["redis-endpoint"];
+  if (!redisEndpoint) {
+    throw new Error("--etcd-endpoints or --redis-endpoint is required");
+  }
+  const prefix = settings["redis-key-prefix"];
+  if (!prefix) {
+    throw new Error("--redis-key-prefix is required when --redis-endpoint is set");
+  }
+  const redis = locations?.ZLinkRedisLocationStore
+    ? locations
+    : require(path.join(nodeRoot, "packages/framework-locations-redis/dist"));
+  return new redis.ZLinkRedisLocationStore({
+    url: `redis://${redisEndpoint}`,
+    keyPrefix: `${prefix}:location`,
+  });
+}
+
 async function serve({
   settings,
   nestjs,
@@ -50,15 +87,8 @@ async function serve({
     }
   }
 
-  const url = `redis://${settings["redis-endpoint"]}`;
-  const prefix = settings["redis-key-prefix"];
   const builder = nestjs.zlinkFramework();
-  builder.addLocationStore(
-    new locations.ZLinkRedisLocationStore({
-      url,
-      keyPrefix: `${prefix}:location`,
-    }),
-  );
+  builder.addLocationStore(createLocationStore(settings, locations));
   const objects = builder
     .addRouteMesh(settings["mesh-name"])
     .listen(settings["bind-endpoint"])

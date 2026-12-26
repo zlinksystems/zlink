@@ -2,31 +2,106 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 
 const repo = path.resolve(__dirname, '../../../..');
 const logs = process.env.ZLINK_NODE_WIRE_LOG_DIR ?? os.tmpdir();
 const runDir = fs.mkdtempSync(path.join(logs, 'node-java-stateful-'));
-const children = [];
-
-// Redis disables TCP for port 0, unlike the Framework listeners below.
-async function redisServerPort() {
-  const server = net.createServer();
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const value = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return value;
-}
+const hostChildren = [];
+let clockChild;
+let etcdContainer;
 
 function start(command, args, name, env = process.env) {
   const output = fs.openSync(path.join(runDir, `${name}.log`), 'w');
   const child = spawn(command, args, { cwd: repo, env, stdio: ['ignore', output, output] });
   fs.closeSync(output);
-  children.push(child);
   return child;
+}
+
+async function waitForHealth(endpoint, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${endpoint}/health`, {
+        signal: AbortSignal.timeout(1_000)
+      });
+      if (response.ok) return;
+    } catch {
+      // etcd may still be binding its client listener.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`etcd did not become healthy at ${endpoint} within ${timeoutMs}ms`);
+}
+
+async function waitForClockReady(child, logFile, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (/^READY$/m.test(fs.readFileSync(logFile, 'utf8'))) return;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(
+        `etcd clock exited early (${child.exitCode ?? child.signalCode}):\n${fs.readFileSync(logFile, 'utf8')}`
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(
+    `etcd clock did not report READY within ${timeoutMs}ms:\n${fs.readFileSync(logFile, 'utf8')}`
+  );
+}
+
+async function startEtcd(namespace) {
+  const { image } = JSON.parse(
+    fs.readFileSync(path.join(repo, 'scripts/etcd/etcd-version.json'), 'utf8')
+  );
+  assert.ok(image, 'scripts/etcd/etcd-version.json must define image');
+  // Assign before docker run so finally also removes a container that failed to start.
+  etcdContainer = `zlink-node-java-etcd-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  execFileSync(
+    'docker',
+    [
+      'run',
+      '-d',
+      '--rm',
+      '--name',
+      etcdContainer,
+      '-p',
+      '127.0.0.1::2379',
+      image,
+      'etcd',
+      '--data-dir=/tmp/etcd-data',
+      '--listen-client-urls=http://0.0.0.0:2379',
+      '--advertise-client-urls=http://127.0.0.1:2379',
+      '--max-txn-ops=4096',
+      '--max-request-bytes=16777216'
+    ],
+    { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  const mapped = execFileSync('docker', ['port', etcdContainer, '2379/tcp'], {
+    encoding: 'utf8'
+  })
+    .trim()
+    .split(/\r?\n/)[0];
+  const port = mapped.match(/:([1-9]\d*)$/)?.[1];
+  assert.ok(port, `Could not determine etcd host port from "${mapped}"`);
+  const endpoint = `http://127.0.0.1:${port}`;
+  await waitForHealth(endpoint);
+
+  const clockScript = path.join(repo, '.github/actions/test-etcd/clock.mjs');
+  const clockLog = path.join(runDir, 'etcd-clock.log');
+  fs.writeFileSync(clockLog, '');
+  clockChild = start(process.execPath, [clockScript, endpoint, namespace], 'etcd-clock');
+  await waitForClockReady(clockChild, clockLog);
+  return endpoint;
+}
+
+async function stopChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGTERM');
+  await exited;
 }
 
 async function line(file, marker, timeoutMs = 90_000) {
@@ -53,65 +128,48 @@ async function line(file, marker, timeoutMs = 90_000) {
 }
 
 async function main() {
-  const redisPort = await redisServerPort();
+  const namespace = `zlink-node-java-${process.pid}-${Date.now()}`;
+  const etcdEndpoint = await startEtcd(namespace);
   const sourceEvents = path.join(runDir, 'node.events');
   const targetEvents = path.join(runDir, 'java-user-spot-target.events');
-  const redisLog = path.join(runDir, 'redis.log');
   const startFile = path.join(runDir, 'start');
   fs.writeFileSync(sourceEvents, '');
   fs.writeFileSync(targetEvents, '');
-  fs.writeFileSync(redisLog, '');
-
-  start(
-    'redis-server',
-    [
-      '--port',
-      String(redisPort),
-      '--bind',
-      '127.0.0.1',
-      '--save',
-      '',
-      '--appendonly',
-      'no',
-      '--daemonize',
-      'no'
-    ],
-    'redis'
-  );
-  await line(redisLog, 'Ready to accept connections', 20_000);
 
   const java = path.join(
     repo,
     'framework/languages/java/cross-language/Host/build/install/zlink-cross-language-host/bin/zlink-cross-language-host'
   );
-  start(
-    java,
-    [
-      'user-spot-target',
-      '--mesh-name',
-      'cross.user-spot-join',
-      '--node-rid',
-      'java-user-spot-join-target',
-      '--peer-rid',
-      'node-user-spot-join-source',
-      '--bind-endpoint',
-      'tcp://127.0.0.1:0',
-      '--redis-endpoint',
-      `127.0.0.1:${redisPort}`,
-      '--redis-key-prefix',
-      'zlink-cross-user-spot-join',
-      '--spot-id',
-      'cross-lang-user-spot',
-      '--actor-id',
-      'cross-lang-user-spot-actor',
-      '--event-file',
-      targetEvents,
-      '--ready-file',
-      path.join(runDir, 'java.ready'),
-      '--stop-file',
-      path.join(runDir, 'java.stop')
-    ],
-    'java'
+  hostChildren.push(
+    start(
+      java,
+      [
+        'user-spot-target',
+        '--mesh-name',
+        'cross.user-spot-join',
+        '--node-rid',
+        'java-user-spot-join-target',
+        '--peer-rid',
+        'node-user-spot-join-source',
+        '--bind-endpoint',
+        'tcp://127.0.0.1:0',
+        '--etcd-endpoints',
+        etcdEndpoint,
+        '--etcd-namespace',
+        namespace,
+        '--spot-id',
+        'cross-lang-user-spot',
+        '--actor-id',
+        'cross-lang-user-spot-actor',
+        '--event-file',
+        targetEvents,
+        '--ready-file',
+        path.join(runDir, 'java.ready'),
+        '--stop-file',
+        path.join(runDir, 'java.stop')
+      ],
+      'java'
+    )
   );
   await line(targetEvents, 'user-spot-created|spot=cross-lang-user-spot');
   const javaEndpoint = fs
@@ -119,34 +177,36 @@ async function main() {
     .match(/user-spot-created\|[^\n]*\|endpoint=(tcp:\/\/127\.0\.0\.1:[1-9]\d*)$/m)?.[1];
   assert.ok(javaEndpoint, 'Java host must report its actual bound endpoint.');
 
-  start(
-    process.execPath,
-    [
-      path.join(__dirname, 'user_spot_join_host.js'),
-      'user-spot-join-source',
-      '--mesh-name',
-      'cross.user-spot-join',
-      '--node-rid',
-      'node-user-spot-join-source',
-      '--bind-endpoint',
-      'tcp://127.0.0.1:0',
-      '--redis-endpoint',
-      `127.0.0.1:${redisPort}`,
-      '--redis-key-prefix',
-      'zlink-cross-user-spot-join',
-      '--spot-id',
-      'cross-lang-user-spot',
-      '--actor-id',
-      'cross-lang-user-spot-actor',
-      '--event-file',
-      sourceEvents,
-      '--start-file',
-      startFile,
-      '--ready-file',
-      path.join(runDir, 'node.ready')
-    ],
-    'node',
-    { ...process.env, ZLINK_NODE_JAVA_STATEFUL_PROBE: '1' }
+  hostChildren.push(
+    start(
+      process.execPath,
+      [
+        path.join(__dirname, 'user_spot_join_host.js'),
+        'user-spot-join-source',
+        '--mesh-name',
+        'cross.user-spot-join',
+        '--node-rid',
+        'node-user-spot-join-source',
+        '--bind-endpoint',
+        'tcp://127.0.0.1:0',
+        '--etcd-endpoints',
+        etcdEndpoint,
+        '--etcd-namespace',
+        namespace,
+        '--spot-id',
+        'cross-lang-user-spot',
+        '--actor-id',
+        'cross-lang-user-spot-actor',
+        '--event-file',
+        sourceEvents,
+        '--start-file',
+        startFile,
+        '--ready-file',
+        path.join(runDir, 'node.ready')
+      ],
+      'node',
+      { ...process.env, ZLINK_NODE_JAVA_STATEFUL_PROBE: '1' }
+    )
   );
   await Promise.all([
     line(sourceEvents, 'user-spot-source-peer-ready|ready=true'),
@@ -179,12 +239,29 @@ main()
     process.exitCode = 1;
   })
   .finally(async () => {
-    // Keep Redis available until both hosts finish their shutdown.
-    for (const child of children.slice(1).reverse()) {
-      if (child.exitCode !== null || child.signalCode !== null) continue;
-      const exited = new Promise((resolve) => child.once('exit', resolve));
-      child.kill('SIGTERM');
-      await exited;
+    // Keep etcd and its Store clock available until both hosts finish shutting down.
+    for (const child of hostChildren.reverse()) {
+      await stopChild(child);
     }
-    children[0]?.kill('SIGTERM');
+    await stopChild(clockChild);
+    if (etcdContainer) {
+      try {
+        if (process.exitCode) {
+          fs.writeFileSync(
+            path.join(runDir, 'etcd.log'),
+            execFileSync('docker', ['logs', etcdContainer], {
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe']
+            })
+          );
+        }
+      } catch {
+        // Container may already be gone or never started.
+      }
+      try {
+        execFileSync('docker', ['rm', '-f', etcdContainer], { stdio: 'ignore' });
+      } catch {
+        // Container may already be gone or never started.
+      }
+    }
   });
