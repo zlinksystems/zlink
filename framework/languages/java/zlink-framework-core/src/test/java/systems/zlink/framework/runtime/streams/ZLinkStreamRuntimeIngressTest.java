@@ -1407,7 +1407,7 @@ final class ZLinkStreamRuntimeIngressTest {
         return startDeterministic(stream, clock, ignored -> {});
     }
 
-    private ZLinkStreamRuntime startDeterministic(
+    ZLinkStreamRuntime startDeterministic(
             FakeStream stream,
             java.util.concurrent.atomic.AtomicLong clock,
             java.util.function.Consumer<
@@ -5308,7 +5308,7 @@ final class ZLinkStreamRuntimeIngressTest {
         private static volatile boolean holdFirstDispatch;
         private static volatile boolean failNextConstruction;
         private static volatile Runnable constructionHook;
-        private static volatile Runnable onDisconnectedHook;
+        static volatile Runnable onDisconnectedHook;
         private static volatile boolean recordCreationCallbacks;
         private final List<String> creationCallbacks = new CopyOnWriteArrayList<>();
         private static volatile ReplacementMode replacementMode = ReplacementMode.NONE;
@@ -5619,7 +5619,7 @@ final class ZLinkStreamRuntimeIngressTest {
             enqueuePacket(routingId, bytes, ownerCloses);
         }
 
-        private void enqueueEmptyParts(RoutingId routingId) {
+        void enqueueEmptyParts(RoutingId routingId) {
             Message header = Message.from(new byte[0]);
             Message body = Message.from(new byte[0]);
             received.add(
