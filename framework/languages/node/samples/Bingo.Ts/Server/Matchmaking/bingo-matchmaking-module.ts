@@ -15,6 +15,8 @@ function createBingoMatchmakingModule() {
   const configuration = createBingoConfigurationModule([
     'matchmakingEndpoint',
     'nodeId',
+    'locationEndpoint',
+    'locationNamespace',
     'redisEndpoint',
     'redisKeyPrefix',
     'logDir'

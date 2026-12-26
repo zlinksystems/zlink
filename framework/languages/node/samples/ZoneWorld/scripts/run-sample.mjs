@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   applicationPortRange,
   leaseLoopbackPort,
+  locationPortRange,
   redisPortRange,
   releasePortLease as releaseLeaseFile
 } from './port-lease.mjs';
@@ -25,13 +26,17 @@ const repositoryMode = fs.existsSync(repositoryManifest)
   && JSON.parse(fs.readFileSync(repositoryManifest, 'utf8')).name === '@zlink-systems/node-framework-workspace';
 const nodeRoot = repositoryMode ? repositoryNodeRoot : (standaloneSampleRoot ?? repositoryNodeRoot);
 const samplesRoot = repositoryMode ? path.join(nodeRoot, 'samples') : (standaloneSampleRoot === undefined ? runnerRoot : path.dirname(standaloneSampleRoot));
+const locationImageFile = path.join(
+  repositoryMode ? nodeRoot : path.dirname(samplesRoot),
+  'location-server-image.txt'
+);
 const definitionPath = process.argv[2];
 if (!definitionPath) {
   throw new Error('Usage: node samples/run-sample.mjs <sample-runner.mjs>');
 }
 const runnerOptions = parseRunnerOptions(process.argv.slice(3));
 const definition = await import(pathToFileURL(path.resolve(definitionPath)).href);
-const { sampleName, runSample } = definition;
+const { sampleName, runSample, usesRedis = false } = definition;
 if (typeof sampleName !== 'string' || typeof runSample !== 'function') {
   throw new Error('The sample runner definition must export sampleName and runSample.');
 }
@@ -48,8 +53,11 @@ let workDir;
 const children = [];
 const portLeases = new Map();
 const dockerCommandTimeoutMs = 10_000;
+const locationPullTimeoutMs = 300_000;
+const locationReadyTimeoutMs = 60_000;
 const processExitPollIntervalMs = 50;
 const sampleProcessShutdownGracePeriodMs = 30_000;
+let locationContainer;
 let redisContainer;
 let failed = false;
 let cleaning = false;
@@ -60,7 +68,6 @@ const deferredOutput = [];
 
 async function main() {
   const failures = [];
-  let cleanupFailed = false;
   try {
     runDir = fs.mkdtempSync(path.join(os.tmpdir(), `zlink-${sampleName.toLowerCase()}-`));
     fs.chmodSync(runDir, 0o700);
@@ -72,9 +79,11 @@ async function main() {
     const execute = async () => {
       await run('npm', ['run', 'build'], { cwd: sampleRoot });
       assertRunning();
-      const redisEndpoint = await startRedis();
+      const location = await startLocation();
       assertRunning();
-      await runSample(createContext(redisEndpoint));
+      const redisEndpoint = usesRedis ? await startRedis() : undefined;
+      assertRunning();
+      await runSample(createContext(location, redisEndpoint));
       ensureChildrenRunning();
     };
     const writeLine = console.log;
@@ -90,14 +99,18 @@ async function main() {
     failed = true;
     failures.push(error);
   } finally {
+    const executionFailed = failed;
     try {
       await cleanup();
     } catch (error) {
       failed = true;
-      cleanupFailed = true;
-      failures.push(error);
+      if (executionFailed) {
+        console.error(error);
+      } else {
+        failures.push(error);
+      }
     }
-    if (failures.length > 0 && !cleanupFailed) printLogs();
+    if (executionFailed) printLogs();
     if (runDir !== undefined) {
       if (runnerOptions.keepRunDir) {
         console.log(`runDir=${runDir}`);
@@ -128,7 +141,7 @@ async function main() {
   console.log(`PASS ${sampleName}`);
 }
 
-function createContext(redisEndpoint) {
+function createContext(location, redisEndpoint) {
   const env = { ...process.env };
   const generatedSchemaRegistry = process.env.ZLINK_NODE_SCHEMA_REGISTRY_PATH
     ? path.resolve(process.env.ZLINK_NODE_SCHEMA_REGISTRY_PATH)
@@ -139,6 +152,8 @@ function createContext(redisEndpoint) {
   }
   return {
     env,
+    locationEndpoint: location?.endpoint,
+    locationNamespace: location?.namespace,
     logDir,
     nodeRoot,
     redisEndpoint,
@@ -280,11 +295,149 @@ function releasePortLease(port) {
   portLeases.delete(port);
 }
 
+function readLocationImage() {
+  if (runnerOptions.locationImage) return runnerOptions.locationImage;
+  const image = fs.readFileSync(locationImageFile, 'utf8').trim();
+  if (!image) throw new Error(`Location server image file '${locationImageFile}' is empty.`);
+  return image;
+}
+
+function ensureLocationImage(image) {
+  const inspected = spawnSync('docker', ['image', 'inspect', image], {
+    stdio: 'ignore', timeout: 5_000, windowsHide: true
+  });
+  if (inspected.status === 0) return;
+  console.error(`Pulling the Location server image ${image}`);
+  const pulled = spawnSync('docker', ['pull', '--quiet', image], {
+    encoding: 'utf8', timeout: locationPullTimeoutMs, windowsHide: true
+  });
+  if (pulled.error || pulled.status !== 0) {
+    const detail = pulled.error?.message ?? pulled.stderr?.trim() ?? '';
+    throw new Error(
+      `The Location server image ${image} is not available. In a source checkout, `
+      + `build it with scripts/location-server/image.sh.${detail ? `\n${detail}` : ''}`
+    );
+  }
+}
+
+async function startLocation() {
+  const image = readLocationImage();
+  const scope = `zlink-location-node-${sampleName.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-')}`;
+  const namespace = `${scope.slice('zlink-location-'.length, 'zlink-location-'.length + 32)}-${process.pid}-${Math.floor(Math.random() * 100_000)}`;
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(namespace)) {
+    throw new Error(`Invalid Location Store namespace: ${namespace}`);
+  }
+  ensureLocationImage(image);
+
+  const configPath = path.join(runDir, 'location.json');
+  // The port is published on 127.0.0.1 only, so the server may listen without TLS.
+  fs.writeFileSync(
+    configPath,
+    `${JSON.stringify({ data: '/data/store', namespace, listen: '0.0.0.0:2379', allowPlaintext: true })}\n`,
+    { mode: 0o644 }
+  );
+  // The server does not run as this user.
+  fs.chmodSync(configPath, 0o644);
+  try {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      assertRunning();
+      const port = await reserveLeasedPort(locationPortRange, 'Location server');
+      const name = `${scope}-${process.pid}-${Date.now()}-${attempt}-${port}`;
+      let failedRemoval;
+      try {
+        const created = command('docker', [
+          'create', '--name', name, '-p', `127.0.0.1:${port}:2379`, image
+        ]).trim();
+        if (!/^[0-9a-f]{12,64}$/.test(created)) {
+          throw new Error(`Docker create returned an invalid Location server container id for ${name}.`);
+        }
+        // Record the container id before cp/start so cleanup removes it if interrupted.
+        locationContainer = created;
+        assertRunning();
+        command('docker', ['cp', configPath, `${created}:/etc/zlink-location/location.json`]);
+        assertRunning();
+        command('docker', ['start', created]);
+        await waitLocationReady(created);
+        const running = command('docker', [
+          'inspect', '-f', '{{.State.Running}}', created
+        ]).trim();
+        const publishedPort = command('docker', [
+          'inspect',
+          '-f',
+          '{{(index (index .NetworkSettings.Ports "2379/tcp") 0).HostPort}}',
+          created
+        ]).trim();
+        if (running !== 'true' || publishedPort !== String(port)) {
+          const mismatchedContainer = locationContainer;
+          const removal = removeContainerAttempt(mismatchedContainer, name);
+          releasePortLease(port);
+          if (!removal.removed) {
+            if (removal.id) locationContainer = removal.id;
+            failedRemoval = removal.error;
+            throw failedRemoval;
+          }
+          locationContainer = undefined;
+          continue;
+        }
+        const endpoint = `http://127.0.0.1:${port}`;
+        console.error(`location_started container=${created} endpoint=${endpoint} namespace=${namespace}`);
+        return { endpoint, namespace };
+      } catch (error) {
+        if (error === failedRemoval) throw error;
+        releasePortLease(port);
+        const removal = removeContainerAttempt(locationContainer, name);
+        if (!removal.removed) {
+          if (removal.id) locationContainer = removal.id;
+          console.error(removal.error);
+          throw error;
+        }
+        locationContainer = undefined;
+        if (!/address already in use|port is already allocated|failed to bind host port|Bind for .* failed/i.test(String(error))) {
+          throw error;
+        }
+      }
+    }
+  } finally {
+    fs.rmSync(configPath, { force: true });
+  }
+  throw new Error('Unable to reserve and bind a Location server loopback port.');
+}
+
+async function waitLocationReady(containerId) {
+  const startedAt = command('docker', [
+    'inspect', '-f', '{{.State.StartedAt}}', containerId
+  ]).trim();
+  const deadline = Date.now() + locationReadyTimeoutMs;
+  while (Date.now() < deadline) {
+    assertRunning();
+    const logs = spawnSync('docker', ['logs', '--since', startedAt, containerId], {
+      encoding: 'utf8', timeout: 5_000, windowsHide: true
+    });
+    const combined = `${logs.stdout ?? ''}\n${logs.stderr ?? ''}`;
+    if (/^\{"version":"[^"]*","listen":"[^"]*"\}\r?$/m.test(combined)) {
+      return;
+    }
+    const running = spawnSync('docker', ['inspect', '-f', '{{.State.Running}}', containerId], {
+      encoding: 'utf8', timeout: 5_000, windowsHide: true
+    });
+    if (running.stdout?.trim() === 'false') break;
+    await sleep(100);
+  }
+  const tail = spawnSync('docker', ['logs', '--tail', '20', containerId], {
+    encoding: 'utf8', timeout: 5_000, windowsHide: true
+  });
+  throw new Error(
+    `Location server container ${containerId} did not become ready.\n${tail.stdout ?? ''}\n${tail.stderr ?? ''}`
+  );
+}
+
 async function startRedis() {
   const name = `zlink-redis-node-sample-${process.pid}-${Date.now()}`;
   const image = runnerOptions.redisImage;
   for (let attempt = 0; attempt < 100; attempt += 1) {
+    assertRunning();
     const port = await reserveLeasedPort(redisPortRange, 'Redis');
+    let failedRemoval;
     try {
       const created = command('docker', [
         'create', '--name', name, '--tmpfs', '/data', '-p', `127.0.0.1:${port}:6379`, image
@@ -293,6 +446,7 @@ async function startRedis() {
         throw new Error(`Docker create returned an invalid Redis container id for ${name}.`);
       }
       redisContainer = created;
+      assertRunning();
       command('docker', ['start', created]);
       const running = command('docker', [
         'inspect', '-f', '{{.State.Running}}', created
@@ -305,17 +459,28 @@ async function startRedis() {
       ]).trim();
       if (running !== 'true' || publishedPort !== String(port)) {
         const mismatchedContainer = redisContainer;
-        redisContainer = undefined;
-        removeRedisAttempt(mismatchedContainer, name);
+        const removal = removeRedisAttempt(mismatchedContainer, name);
         releasePortLease(port);
+        if (!removal.removed) {
+          if (removal.id) redisContainer = removal.id;
+          failedRemoval = removal.error;
+          throw failedRemoval;
+        }
+        redisContainer = undefined;
         continue;
       }
       const endpoint = `127.0.0.1:${port}`;
       await waitRedisReady(created, port);
       return endpoint;
     } catch (error) {
+      if (error === failedRemoval) throw error;
       releasePortLease(port);
-      removeRedisAttempt(redisContainer, name);
+      const removal = removeRedisAttempt(redisContainer, name);
+      if (!removal.removed) {
+        if (removal.id) redisContainer = removal.id;
+        console.error(removal.error);
+        throw error;
+      }
       redisContainer = undefined;
       if (!/address already in use|port is already allocated|Bind for .* failed/i.test(String(error))) {
         throw error;
@@ -403,26 +568,74 @@ function pingRedis(port, timeoutMs) {
   });
 }
 
-function removeRedisAttempt(containerId, name) {
+function isMissingContainerError(stderr) {
+  return /No such (?:container|object)\b/i.test(stderr ?? '');
+}
+
+function formatDockerFailure(action, target, result) {
+  const detail = result.error?.message
+    ?? (result.stderr?.trim() || undefined)
+    ?? (result.signal ? `signal ${result.signal}` : `exit status ${result.status}`);
+  return new Error(`docker ${action} failed for ${target}: ${detail}`);
+}
+
+function removeContainerAttempt(containerId, name) {
   let exactId = containerId;
   if (!/^[0-9a-f]{12,64}$/.test(exactId ?? '')) {
+    if (!name) {
+      return { removed: true, id: undefined };
+    }
     const inspected = spawnSync('docker', [
       'inspect', '--type', 'container', '-f', '{{.Id}}', name
     ], { encoding: 'utf8', timeout: dockerCommandTimeoutMs, windowsHide: true });
-    if (inspected.status === 0) exactId = inspected.stdout.trim();
+    if (inspected.error || inspected.status !== 0) {
+      if (!inspected.error && isMissingContainerError(inspected.stderr)) {
+        return { removed: true, id: undefined };
+      }
+      return {
+        removed: false,
+        id: undefined,
+        error: formatDockerFailure('inspect', name, inspected)
+      };
+    }
+    exactId = inspected.stdout?.trim();
   }
-  if (!/^[0-9a-f]{12,64}$/.test(exactId ?? '')) return;
-  spawnSync('docker', ['rm', '-fv', exactId], {
-    stdio: 'ignore', timeout: dockerCommandTimeoutMs, windowsHide: true
+  if (!/^[0-9a-f]{12,64}$/.test(exactId ?? '')) {
+    return {
+      removed: false,
+      id: undefined,
+      error: new Error(`docker inspect returned an invalid container id for ${name}.`)
+    };
+  }
+  const removed = spawnSync('docker', ['rm', '-fv', exactId], {
+    encoding: 'utf8', timeout: dockerCommandTimeoutMs, windowsHide: true
   });
+  if (!removed.error && (removed.status === 0 || isMissingContainerError(removed.stderr))) {
+    return { removed: true, id: exactId };
+  }
+  return {
+    removed: false,
+    id: exactId,
+    error: formatDockerFailure('rm -fv', exactId, removed)
+  };
+}
+
+function removeRedisAttempt(containerId, name) {
+  return removeContainerAttempt(containerId, name);
 }
 
 function parseRunnerOptions(args) {
-  const options = { keepRunDir: false, redisImage: 'redis:7.2-alpine' };
+  const options = { keepRunDir: false, locationImage: undefined, redisImage: 'redis:7.2-alpine' };
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === '--keep-run-dir') {
       options.keepRunDir = true;
+      continue;
+    }
+    if (argument === '--location-image') {
+      const value = args[++index];
+      if (!value || value.startsWith('--')) throw new Error('--location-image <image> is required.');
+      options.locationImage = value;
       continue;
     }
     if (argument === '--redis-image') {
@@ -627,15 +840,31 @@ async function cleanChildren() {
       teardownFailures.set(state, state.signalCode ?? state.exitCode);
     }
   }
+  const cleanupErrors = [];
+  if (teardownFailures.size > 0) {
+    cleanupErrors.push(...[...teardownFailures]
+      .map(([state, status]) => `Sample role ${state.name} exited during cleanup with status ${status}.`));
+  }
   if (redisContainer) {
-    removeRedisAttempt(redisContainer, '');
+    const removal = removeRedisAttempt(redisContainer, '');
+    if (removal.removed) {
+      redisContainer = undefined;
+    } else {
+      cleanupErrors.push(removal.error.message);
+    }
+  }
+  if (locationContainer) {
+    const removal = removeContainerAttempt(locationContainer, '');
+    if (removal.removed) {
+      locationContainer = undefined;
+    } else {
+      cleanupErrors.push(removal.error.message);
+    }
   }
   for (const leasePath of portLeases.values()) releaseLeaseFile(leasePath);
   portLeases.clear();
-  if (teardownFailures.size > 0) {
-    throw new Error([...teardownFailures]
-      .map(([state, status]) => `Sample role ${state.name} exited during cleanup with status ${status}.`)
-      .join('\n'));
+  if (cleanupErrors.length > 0) {
+    throw new Error(cleanupErrors.join('\n'));
   }
 }
 

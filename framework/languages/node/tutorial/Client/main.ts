@@ -25,7 +25,7 @@ import type {
   ZLinkActorClient,
   ZLinkActorManager
 } from '@zlink-systems/framework';
-import { ZLinkRedisLocationStore } from '@zlink-systems/framework-locations-redis';
+import { ZLinkEtcdLocationStore } from '@zlink-systems/framework-locations-etcd';
 import {
   ChangeNickname,
   CreatePlayer,
@@ -60,11 +60,11 @@ import { withZLinkErrorResponse, type HttpResult } from './zlink-error-response'
 
         // --8<-- [start:location-store-client]
         // Rooms are looked up by whoever calls them, so a node that hosts none
-        // still needs the store, pointed at the same prefix.
+        // still needs the Location server, pointed at the same namespace.
         builder.addLocationStore(
-          new ZLinkRedisLocationStore({
-            url: 'redis://127.0.0.1:6379',
-            keyPrefix: 'zlink-tutorial-node:location'
+          new ZLinkEtcdLocationStore({
+            endpoints: ['http://127.0.0.1:2379'],
+            namespace: 'zlink'
           })
         );
         // --8<-- [end:location-store-client]

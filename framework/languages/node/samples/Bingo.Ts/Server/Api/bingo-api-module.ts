@@ -15,6 +15,8 @@ function createBingoApiModule() {
     'apiEndpoint',
     'apiMatchmakingEndpoint',
     'nodeId',
+    'locationEndpoint',
+    'locationNamespace',
     'redisEndpoint',
     'redisKeyPrefix',
     'logDir'

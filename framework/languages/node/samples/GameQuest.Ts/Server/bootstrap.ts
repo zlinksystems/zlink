@@ -12,7 +12,7 @@ import { PlayerQuestSpotProvisioner } from './QuestMission/Infrastructure/ZLink/
 import { GAMEQUEST_LOCATION_STORE } from './Configuration/tokens';
 import { GAMEQUEST_SAMPLE_CONFIG } from './Configuration/sample-config';
 import type { GameQuestServerConfig } from './Configuration/sample-config';
-import type { ZLinkRedisLocationStore } from '@zlink-systems/framework-locations-redis';
+import type { ZLinkEtcdLocationStore } from '@zlink-systems/framework-locations-etcd';
 import { SampleNames } from '../Shared/Configuration/sample-names';
 
 type GameQuestRole = 'api-a' | 'api-b' | 'mission-a' | 'mission-b';
@@ -46,7 +46,7 @@ async function bootstrapGameQuest(role: GameQuestRole): Promise<void> {
   } finally {
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     await closeNestRuntime(app);
-    await app.get<ZLinkRedisLocationStore>(GAMEQUEST_LOCATION_STORE).dispose();
+    await app.get<ZLinkEtcdLocationStore>(GAMEQUEST_LOCATION_STORE).dispose();
   }
 }
 

@@ -7,16 +7,16 @@ clone하고 `samples/`에서 빌드하고 실행한다.
 
 | 샘플 | 보여 주는 기능 | client 실행 환경 | 연결 구성 |
 |---|---|---|---|
-| `Bingo.Ts` | Session, Entry Spot, room Spot, player Actor, timer와 bound-session push | Chromium | Redis location store |
-| `TicTacToe.Ts` | API 2개와 Play 2개의 scale-out, room 조회와 실시간 게임 | Chromium | 수동 MeshNode peer와 Redis room route store |
-| `SupportChat.Ts` | conversation owner, 상담 배정, reconnect, idle timer와 종료 알림 | Chromium | Redis location store |
-| `DeliveryDispatch.Ts` | 배송 배차, timeout 재배정과 고객·기사 상태 알림 | Chromium | Redis location store |
-| `GameQuest.Ts` | player별 quest owner Spot, event stream과 조회 모델 | Chromium | Redis location store |
-| `ShoppingMall.Ts` | 주문 workflow, event stream, HTTP 조회 모델과 fanout event | Node.js HTTP client | Redis location store |
-| `ZoneWorld` | Actor의 zone 이동, Logical Multicast, Node direct, runtime event와 관제 UI | headless Node.js scenario와 자체 Chromium client | Redis location store |
+| `Bingo.Ts` | Session, Entry Spot, room Spot, player Actor, timer와 bound-session push | Chromium | Location Store |
+| `TicTacToe.Ts` | API 2개와 Play 2개의 scale-out, room 조회와 실시간 게임 | Chromium | 수동 MeshNode peer와 room 조회용 Location Store |
+| `SupportChat.Ts` | conversation owner, 상담 배정, reconnect, idle timer와 종료 알림 | Chromium | Location Store |
+| `DeliveryDispatch.Ts` | 배송 배차, timeout 재배정과 고객·기사 상태 알림 | Chromium | Location Store |
+| `GameQuest.Ts` | player별 quest owner Spot, event stream과 조회 모델 | Chromium | Location Store |
+| `ShoppingMall.Ts` | 주문 workflow, event stream, HTTP 조회 모델과 fanout event | Node.js HTTP client | Location Store |
+| `ZoneWorld` | Actor의 zone 이동, Logical Multicast, Node direct, runtime event와 관제 UI | headless Node.js scenario와 자체 Chromium client | Location Store |
 
 TicTacToe만 MeshNode peer endpoint를 수동으로 설정한다. 다른 sample은 Spot과 Actor 위치를 찾고 peer를
-구성할 때 Redis Location Store를 사용한다.
+구성할 때 Location Store를 사용한다.
 
 업무 흐름, 메시지 계약과 smoke 순서 같은 언어 중립 내용은 저장소의
 [framework 공통 sample 문서](../../../doc/framework/common/sample/README.ko.md)가 소유한다(저장소
@@ -32,8 +32,9 @@ bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서
   prebuild(#656)가 있는 `zlink@1.2.1`을 고정한다 — 그 전 framework release는 아직
   `1.2.0`만 받는다(아래 「문제 해결」).
 - **Docker Desktop(또는 Docker Engine)이 실행 중이어야 한다.** 추가 요구 사항은 없다. 각 sample runner가
-  Redis container(`redis:7.2-alpine`)를 직접 만들고 종료 시 제거하므로, Redis를 따로 설치하거나
-  실행할 필요가 없다.
+  Location server 컨테이너(`../location-server-image.txt`에 적힌 image와 version)를 직접 만들고
+  종료 시 제거하며, 자체 데이터를 Redis에 두는 샘플(`Bingo.Ts`, `ZoneWorld`)은 Redis 컨테이너(`redis:7.2-alpine`)도
+  하나 함께 띄운다. 직접 설치하거나 실행할 필요가 없다.
 - **독립 sample에서 Chromium이 필요하면 Playwright를 그 sample 디렉터리에 설치한다.** `ShoppingMall.Ts`를 뺀
   나머지 sample(`ZoneWorld` 포함)이 client를 실제 Chromium에서 실행한다 — 위 표의 「client 실행
   환경」 참고. `npm install` 뒤 그 sample 디렉터리에서 `npm run browser:install`을 한 번 실행하면
@@ -153,8 +154,8 @@ Linux·WSL에는 별도 빌드 단계가 없다 — 아래 「실행」의 `run_
 [공통 sample 문서](../../../doc/framework/common/sample/README.ko.md) 「샘플 실행 스크립트와
 Redis 격리 기준」 절이 소유한다.
 
-Runner는 역할별 설정 파일 생성, server 시작, Redis container 실행, readiness 확인, client
-self-check와 정리를 모두 담당한다 — Redis를 미리 실행할 필요가 없다. 예를 들어 Bingo의
+Runner는 역할별 설정 파일 생성, server 시작, Location server 컨테이너 실행(`Bingo.Ts`, `ZoneWorld`는 Redis 컨테이너 포함),
+readiness 확인, client self-check와 정리를 모두 담당한다 — 컨테이너를 미리 실행할 필요가 없다. 예를 들어 Bingo의
 전체 client 흐름은 [`Bingo.Ts/Client/bingo-client-scenario.ts`](Bingo.Ts/Client/bingo-client-scenario.ts)에서
 확인할 수 있다.
 
@@ -167,7 +168,7 @@ PASS TicTacToe.Ts
 ```
 
 실패하면 `PASS`를 기록하지 않고, 실패한 역할과 검증 항목을 표준 오류에 기록한 뒤 0이 아닌 종료
-코드로 끝난다. 어떤 경우에도 자신이 시작한 server, Chromium과 Redis container는 정리한다.
+코드로 끝난다. 어떤 경우에도 자신이 시작한 server, Chromium과 컨테이너는 정리한다.
 
 ## 문제 해결
 

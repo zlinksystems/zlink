@@ -20,8 +20,8 @@ function createSessionModule() {
   const configuration = createDeliveryDispatchConfigurationModule([
     'sessionSpotRouterEndpoint',
     'sessionStreamEndpoint',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir'
   ]);
 

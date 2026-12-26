@@ -18,8 +18,8 @@ function createShoppingMallCommerceApiModule(role: string): Function {
   class ShoppingMallCommerceApiModule {}
   const configuration = createShoppingMallConfigurationModule([
     role === SampleNames.apiA ? 'apiAHttpUrl' : 'apiBHttpUrl',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir',
     'workDir'
   ]);

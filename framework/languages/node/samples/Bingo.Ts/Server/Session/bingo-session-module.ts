@@ -17,6 +17,8 @@ function createBingoSessionModule() {
     'sessionSpotEndpoint',
     'sessionSpotPubSubEndpoint',
     'nodeId',
+    'locationEndpoint',
+    'locationNamespace',
     'redisEndpoint',
     'redisKeyPrefix',
     'logDir'

@@ -16,6 +16,8 @@ type BingoSampleConfig = {
   apiEndpoint: string;
   apiMatchmakingEndpoint: string;
   matchmakingEndpoint: string;
+  locationEndpoint: string;
+  locationNamespace: string;
   redisEndpoint: string;
   redisKeyPrefix: string;
   logDir: string;

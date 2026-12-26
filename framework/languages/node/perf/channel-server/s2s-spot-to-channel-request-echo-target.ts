@@ -3,7 +3,7 @@ import { Measurement } from '../shared/measurement';
 import { runRole } from '../server-support/server-application';
 import { ChannelEchoHandler } from './channel-echo-only-scenario';
 
-// The Channel echo target of §10.5: an automatic RouteMesh node (run Docker Redis) that serves this cell's
+// The Channel echo target of §10.5: an automatic RouteMesh node (run Location server) that serves this cell's
 // ChannelName with the typed request handler. The measured operation lives in the Spot process; this side echoes.
 export async function runS2sSpotToChannelRequestEchoTarget(config: RoleConfig): Promise<void> {
   if (config.role !== 'channel' || config.source)

@@ -24,6 +24,8 @@ function createBingoPlayModule() {
     'playSpotPubSubEndpoint',
     'nodeId',
     'peerNodeId',
+    'locationEndpoint',
+    'locationNamespace',
     'redisEndpoint',
     'redisKeyPrefix',
     'logDir'

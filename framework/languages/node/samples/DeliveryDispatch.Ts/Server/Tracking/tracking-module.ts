@@ -16,8 +16,8 @@ function createTrackingModule() {
   const configuration = createDeliveryDispatchConfigurationModule([
     'trackingEndpoint',
     'trackingSpotEndpoint',
-    'redisEndpoint',
-    'redisKeyPrefix',
+    'locationEndpoint',
+    'locationNamespace',
     'logDir',
     'workDir'
   ]);

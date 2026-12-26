@@ -24,8 +24,8 @@ export async function runSample(ctx) {
     workflowBSpotEndpoint: `tcp://127.0.0.1:${await ctx.port()}`,
     workflowASpotPubEndpoint: `tcp://127.0.0.1:${await ctx.port()}`,
     workflowBSpotPubEndpoint: `tcp://127.0.0.1:${await ctx.port()}`,
-    redisEndpoint: ctx.redisEndpoint,
-    redisKeyPrefix: `shoppingmall:node:${process.pid}:`,
+    locationEndpoint: ctx.locationEndpoint,
+    locationNamespace: ctx.locationNamespace,
     logDir: ctx.logDir,
     workDir: ctx.workDir
   };
@@ -33,9 +33,9 @@ export async function runSample(ctx) {
     Object.fromEntries(keys.map((key) => [key, sample[key]])));
   const workflows = [
     ['workflow-a', 'dist/Server/WorkflowA/main.js', sample.workflowAHttpUrl,
-      roleConfig('workflow-a', ['workflowAHttpUrl', 'workflowAChannelEndpoint', 'workflowASpotEndpoint', 'workflowASpotPubEndpoint', 'redisEndpoint', 'redisKeyPrefix', 'logDir', 'workDir'])],
+      roleConfig('workflow-a', ['workflowAHttpUrl', 'workflowAChannelEndpoint', 'workflowASpotEndpoint', 'workflowASpotPubEndpoint', 'locationEndpoint', 'locationNamespace', 'logDir', 'workDir'])],
     ['workflow-b', 'dist/Server/WorkflowB/main.js', sample.workflowBHttpUrl,
-      roleConfig('workflow-b', ['workflowBHttpUrl', 'workflowBChannelEndpoint', 'workflowBSpotEndpoint', 'workflowBSpotPubEndpoint', 'redisEndpoint', 'redisKeyPrefix', 'logDir', 'workDir'])]
+      roleConfig('workflow-b', ['workflowBHttpUrl', 'workflowBChannelEndpoint', 'workflowBSpotEndpoint', 'workflowBSpotPubEndpoint', 'locationEndpoint', 'locationNamespace', 'logDir', 'workDir'])]
   ];
   for (const [role, entry, _ready, configPath] of workflows) {
     await ctx.start(role, entry, ['--config', configPath]);
@@ -44,9 +44,9 @@ export async function runSample(ctx) {
 
   const apis = [
     ['api-a', 'dist/Server/ApiA/main.js', sample.apiAHttpUrl,
-      roleConfig('api-a', ['apiAHttpUrl', 'redisEndpoint', 'redisKeyPrefix', 'logDir', 'workDir'])],
+      roleConfig('api-a', ['apiAHttpUrl', 'locationEndpoint', 'locationNamespace', 'logDir', 'workDir'])],
     ['api-b', 'dist/Server/ApiB/main.js', sample.apiBHttpUrl,
-      roleConfig('api-b', ['apiBHttpUrl', 'redisEndpoint', 'redisKeyPrefix', 'logDir', 'workDir'])]
+      roleConfig('api-b', ['apiBHttpUrl', 'locationEndpoint', 'locationNamespace', 'logDir', 'workDir'])]
   ];
   for (const [role, entry, _ready, configPath] of apis) {
     await ctx.start(role, entry, ['--config', configPath]);

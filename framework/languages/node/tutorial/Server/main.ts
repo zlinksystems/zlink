@@ -9,7 +9,7 @@ import {
   zlinkFramework
 } from '@zlink-systems/nestjs';
 import type { ZLinkFrameworkRuntime, ZLinkRouteMeshRuntimeOptions } from '@zlink-systems/framework';
-import { ZLinkRedisLocationStore } from '@zlink-systems/framework-locations-redis';
+import { ZLinkEtcdLocationStore } from '@zlink-systems/framework-locations-etcd';
 import { PacketNames, TutorialNames } from '../Shared/contracts';
 import { GetPlayerProfileHandler } from './Channel/get-player-profile-handler';
 import { IssueSessionTicketHandler } from './Channel/issue-session-ticket-handler';
@@ -36,12 +36,12 @@ import { PingHandler } from './Sessions/ping-handler';
 
         // --8<-- [start:location-store]
         // Rooms are addressed by id, not by host, so their current location is
-        // kept here. Every node reads and writes the same store under the same
-        // prefix.
+        // kept in the Location server. Every node names the namespace that the
+        // server serves; "zlink" is the server's default.
         builder.addLocationStore(
-          new ZLinkRedisLocationStore({
-            url: 'redis://127.0.0.1:6379',
-            keyPrefix: 'zlink-tutorial-node:location'
+          new ZLinkEtcdLocationStore({
+            endpoints: ['http://127.0.0.1:2379'],
+            namespace: 'zlink'
           })
         );
         // --8<-- [end:location-store]

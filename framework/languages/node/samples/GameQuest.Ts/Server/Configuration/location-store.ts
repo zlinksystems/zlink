@@ -1,13 +1,13 @@
-import { ZLinkRedisLocationStore } from '@zlink-systems/framework-locations-redis';
+import { ZLinkEtcdLocationStore } from '@zlink-systems/framework-locations-etcd';
 import type { ZLinkLocationOptions } from '@zlink-systems/framework';
 import type { GameQuestServerConfig } from './sample-config';
 
 function createGameQuestLocationStore(
-  config: Pick<GameQuestServerConfig, 'redisEndpoint' | 'redisKeyPrefix'>
-): ZLinkRedisLocationStore {
-  return new ZLinkRedisLocationStore({
-    url: `redis://${config.redisEndpoint}`,
-    keyPrefix: `${config.redisKeyPrefix}location`
+  config: Pick<GameQuestServerConfig, 'locationEndpoint' | 'locationNamespace'>
+): ZLinkEtcdLocationStore {
+  return new ZLinkEtcdLocationStore({
+    endpoints: [config.locationEndpoint],
+    namespace: config.locationNamespace
   });
 }
 

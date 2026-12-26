@@ -19,7 +19,7 @@ import { runRequestStreams, sleep, until } from '../server-support/wait';
 // (address lookup, delivery, reply). Roles: HTTP trigger Client x1, Channel process (Object Client, this file) x1,
 // Spot process (Object Server, SpotServer) x1. One operation starts at the Channel's requestToSpot and ends when the
 // typed echo is validated. request, ordinary; representative payload 4096 bytes. streamId mod spotCount picks the
-// User Spot. Store: run Docker Redis (automatic discovery, Spot addresses). Null: physical connections, worker,
+// User Spot. Store: run Location server (automatic discovery, Spot addresses). Null: physical connections, worker,
 // Actor, fanout; Spot mailbox and turn internals have no public observation.
 export class S2sChannelToSpotRequestEchoScenario {
   private sequences: number[] = [];
