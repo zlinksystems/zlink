@@ -156,6 +156,52 @@ public final class ZLinkUserSpotRetireRuntime {
                             java.util.function.BiFunction<
                                     Object, ZLinkStoreCancellation, CompletionStage<Void>>>
                     targetNormalizerDecorator) {
+        this(
+                spots,
+                actors,
+                registrations,
+                nodes,
+                locations,
+                locationResolvers,
+                authorities,
+                options,
+                adapters,
+                applicationVersion,
+                maintenanceWave,
+                sessionRelocationSealTimeout,
+                targetAdmissionSealed,
+                injectedStateMachines,
+                aggregateRelocationAuthorityStoreDecorator,
+                targetNormalizerDecorator,
+                System::nanoTime,
+                java.time.InstantSource.system(),
+                null);
+    }
+
+    public ZLinkUserSpotRetireRuntime(
+            ZLinkSpotRuntime spots,
+            ZLinkActorRuntime actors,
+            List<MeshNodeRegistration> registrations,
+            Map<String, ZLinkInternalMeshNode> nodes,
+            ZLinkLocationRepository locations,
+            ZLinkStoreLocationResolvers locationResolvers,
+            ZLinkLocationRepository authorities,
+            ZLinkLocationOptions options,
+            ZLinkRelocationAdapterRegistry adapters,
+            long applicationVersion,
+            Optional<String> maintenanceWave,
+            Duration sessionRelocationSealTimeout,
+            java.util.function.Predicate<String> targetAdmissionSealed,
+            List<?> injectedStateMachines,
+            java.util.function.UnaryOperator<ZLinkLocationRepository>
+                    aggregateRelocationAuthorityStoreDecorator,
+            java.util.function.UnaryOperator<
+                            java.util.function.BiFunction<
+                                    Object, ZLinkStoreCancellation, CompletionStage<Void>>>
+                    targetNormalizerDecorator,
+            java.util.function.LongSupplier monotonicNanos,
+            java.time.InstantSource sourceClock,
+            java.util.function.BiConsumer<Duration, Runnable> delayScheduler) {
         this.spots = Objects.requireNonNull(spots, "spots");
         Objects.requireNonNull(targetAdmissionSealed, "targetAdmissionSealed");
         this.actors = Objects.requireNonNull(actors, "actors");
@@ -287,8 +333,13 @@ public final class ZLinkUserSpotRetireRuntime {
                             target,
                             spots::scheduleRelocationCleanup,
                             transferOptions,
+                            monotonicNanos,
+                            delayScheduler == null
+                                    ? ZLinkCanonicalRelocationStateMachine::scheduleAfter
+                                    : delayScheduler::accept,
                             () -> targetAdmissionSealed.test(registration.meshName()),
-                            spots.dispatchErrors);
+                            spots.dispatchErrors,
+                            sourceClock);
             machines.add(relocationClient);
             new ZLinkCanonicalRelocationTransitionOwner(relocationClient).install(node);
             node.spotNode().setRelocationStagingIngressHandler(target);
@@ -342,7 +393,8 @@ public final class ZLinkUserSpotRetireRuntime {
                         node,
                         actorSource,
                         relocationClient,
-                        relocationClient.sourceClock());
+                        relocationClient.sourceClock(),
+                        monotonicNanos);
             }
         }
         lanes = Map.copyOf(configured);

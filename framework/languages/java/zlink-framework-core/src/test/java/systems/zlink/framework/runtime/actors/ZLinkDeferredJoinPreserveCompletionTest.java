@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -27,13 +28,19 @@ import systems.zlink.framework.spots.*;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.LongSupplier;
 
 final class ZLinkDeferredJoinPreserveCompletionTest {
     private static final String MESH = "join-preserve-completion";
@@ -48,21 +55,30 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static volatile Observations observations;
 
+    @AfterEach
+    void clearObservations() {
+        observations = null;
+    }
+
     @Test
     void deferredCrossNodeJoinReportsDeadlineExceededWhenSourceIsPreserved() throws Exception {
         var evidence = new Observations();
+        var clock = new JoinClock();
         observations = evidence;
         var shared = new ZLinkInMemoryLocationStore();
         var store = new PreserveFirstStore(shared);
-        try (var source =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options(SOURCE, store.sourceStore, null, false))) {
+        try (var source = start(options(SOURCE, store.sourceStore, null, false), clock)) {
             awaitReady(source);
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
-            try (var target =
-                            ZLinkFrameworkRuntimeTestAccess.start(
-                                    options(TARGET, store.targetStore, endpoint, true));
-                    AutoCloseable release = store::releaseTargetCommit) {
+            try (var target = start(options(TARGET, store.targetStore, endpoint, true), clock);
+                    AutoCloseable release =
+                            () -> {
+                                store.releaseTargetCommit();
+                                clock.releasePending();
+                                if (evidence.holdCallback != null) {
+                                    evidence.holdCallback.complete(null);
+                                }
+                            }) {
                 awaitReady(target);
                 awaitPeer(source);
                 awaitPeer(target);
@@ -91,6 +107,7 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                                         .submit(String.class)));
 
                 await(store.targetCommitHeld);
+                clock.advance(JOIN_TIMEOUT);
                 await(store.sourcePreserved);
                 evidence.holdCallback = new CompletableFuture<>();
                 store.releaseTargetCommit();
@@ -118,29 +135,35 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                 await(target.spotManager().find(ROOM_ID));
                 assertTrue(evidence.targetCompletions.isEmpty());
             }
+        } finally {
+            store.releaseTargetCommit();
+            store.releasePreserveApplied();
+            store.releaseSettlementReads();
+            clock.releasePending();
+            if (evidence.holdCallback != null) {
+                evidence.holdCallback.complete(null);
+            }
         }
     }
 
     @Test
     void latePreserveSuccessAfterSourceLeaseExpiryDeliversNoResultOrWork() throws Exception {
         var evidence = new Observations();
+        var clock = new JoinClock();
         observations = evidence;
         var shared = new ZLinkInMemoryLocationStore();
         var store = new PreserveFirstStore(shared);
         store.holdPreserveApplied = true;
-        try (var source =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options(SOURCE, store.sourceStore, null, false))) {
+        try (var source = start(options(SOURCE, store.sourceStore, null, false), clock)) {
             awaitReady(source);
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
-            try (var target =
-                            ZLinkFrameworkRuntimeTestAccess.start(
-                                    options(TARGET, store.targetStore, endpoint, true));
+            try (var target = start(options(TARGET, store.targetStore, endpoint, true), clock);
                     AutoCloseable release =
                             () -> {
                                 store.releasePreserveApplied();
                                 store.releaseSettlementReads();
                                 store.releaseTargetCommit();
+                                clock.releasePending();
                             }) {
                 awaitReady(target);
                 awaitPeer(source);
@@ -168,6 +191,7 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                                         .submit(String.class)));
 
                 await(store.targetCommitHeld);
+                clock.advance(JOIN_TIMEOUT);
                 await(store.preserveAppliedHeld);
                 // While Preserve result is unknown, source must not deliver any completion.
                 assertEquals(0, evidence.sourceCallbackCount.get());
@@ -224,6 +248,11 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                                 .get(5, TimeUnit.SECONDS);
                 assertNotNull(term.outcome());
             }
+        } finally {
+            store.releaseTargetCommit();
+            store.releasePreserveApplied();
+            store.releaseSettlementReads();
+            clock.releasePending();
         }
     }
 
@@ -380,6 +409,84 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
             objects.addSpotFactory("room", Room.class, factory -> factory.recreateOnRelocation());
         }
         return options;
+    }
+
+    private static ZLinkFrameworkRuntime start(
+            DefaultZLinkFrameworkOptions options, JoinClock clock) {
+        return ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                options,
+                new systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory(),
+                systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
+                        .reflection(),
+                null,
+                new ZLinkFrameworkRuntimeTestAccess.Construction().joinClock(clock, clock, clock));
+    }
+
+    private static final class JoinClock
+            implements InstantSource, LongSupplier, BiConsumer<Duration, Runnable> {
+        private final Instant origin = Instant.now();
+        private final AtomicLong nanos = new AtomicLong();
+        private final List<Scheduled> scheduled = new ArrayList<>();
+        private boolean expired;
+        private boolean closed;
+
+        @Override
+        public Instant instant() {
+            return origin.plusNanos(nanos.get());
+        }
+
+        @Override
+        public long getAsLong() {
+            return nanos.get();
+        }
+
+        void advance(Duration duration) {
+            List<Runnable> due = new ArrayList<>();
+            synchronized (scheduled) {
+                long now = nanos.addAndGet(duration.toNanos());
+                expired = true;
+                scheduled.removeIf(
+                        task -> {
+                            if (task.deadlineNanos() <= now) {
+                                due.add(task.work());
+                                return true;
+                            }
+                            return false;
+                        });
+            }
+            due.forEach(Runnable::run);
+        }
+
+        @Override
+        public void accept(Duration delay, Runnable work) {
+            boolean runImmediately;
+            synchronized (scheduled) {
+                runImmediately = closed || expired || delay.isNegative() || delay.isZero();
+                if (!runImmediately) {
+                    scheduled.add(new Scheduled(nanos.get() + delay.toNanos(), work));
+                }
+            }
+            if (runImmediately) {
+                work.run();
+            }
+        }
+
+        void releasePending() {
+            while (true) {
+                List<Runnable> pending;
+                synchronized (scheduled) {
+                    closed = true;
+                    if (scheduled.isEmpty()) {
+                        return;
+                    }
+                    pending = scheduled.stream().map(Scheduled::work).toList();
+                    scheduled.clear();
+                }
+                pending.forEach(Runnable::run);
+            }
+        }
+
+        private record Scheduled(long deadlineNanos, Runnable work) {}
     }
 
     private static final class Observations {

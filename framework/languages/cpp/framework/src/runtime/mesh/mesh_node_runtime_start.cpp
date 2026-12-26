@@ -430,7 +430,7 @@ task_t<void> mesh_node_runtime_t::start (
         node->configure_late_session_route_update (_late_session_route_update_reporter);
     node->configure_message_follow_handler (
       [this] (const auto &notice) { dispatch_message_follow (notice); });
-    if (_relocation_authority && _relocation_store)
+    if (_relocation_authority)
         node->configure_relocation (_relocation_authority, _relocation_store,
                                     _aggregate_relocation_authority, _relocation_limits);
     _state->spot_state->activation_admission->configure_metrics (_state->mesh_name,

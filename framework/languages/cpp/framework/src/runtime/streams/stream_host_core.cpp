@@ -32,6 +32,7 @@ namespace
 // How long a closed connection may still deliver what Core accepted before the close
 // (01-stream-session.ko.md#close-linger). A shutdown only shortens it.
 constexpr auto stream_linger = std::chrono::milliseconds (1000);
+constexpr std::uint64_t k_stream_monitor_hwm_bytes = 128ULL * 1024ULL * 1024ULL;
 
 detail::backend::binding_completion_observer_t
 observe_core_reply_admission (zlink::async_result_t<void> pending,
@@ -403,7 +404,8 @@ void stream_host_service_t::listener_t::run_core_stream ()
               *options.protocol_id, options.spot_address);
         }
         _core_monitor = std::make_unique<zlink::socket_monitor_t> (_core_socket->monitor_open (
-          zlink::monitor_event::disconnected | zlink::monitor_event::connection_ready));
+          zlink::monitor_event::disconnected | zlink::monitor_event::connection_ready,
+          zlink::byte_count_t::bytes (k_stream_monitor_hwm_bytes)));
         _core_socket->bind (_endpoint);
         _bound_endpoint = _core_socket->options ().last_endpoint ();
         const bool started = start_ingress ();
@@ -1045,7 +1047,7 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
   const std::shared_ptr<core_session_t> &current,
   zlink::message_t payload,
   stream_header_t header,
-  application_job_queue_t::permit_t application_permit)
+  std::shared_ptr<accepted_stream_packet_t> accepted_packet)
 {
     std::optional<result_t<void>> rejected;
     std::optional<detail::stream_metadata_t> admission_metadata;
@@ -1061,9 +1063,11 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
                                &_runtime.dispatch_options_ref ());
             auto dispatched = _ingress.publish (
               _runtime, *current->session, current->stream, _stream.name, header, payload,
-              std::move (application_permit),
+              std::move (accepted_packet->permit),
               [this, self = shared_from_this (), current, rid, flow = flow_context_t::current (),
-               header] (const result_t<void> &result, detail::stream_metadata_t metadata = {}) {
+               header, accepted_packet] (const result_t<void> &result,
+                                         detail::stream_metadata_t metadata = {}) {
+                  (void) accepted_packet;
                   trace_stream_host (
                     "core-dispatch-complete", _stream, header,
                     std::string ("result=") + (result ? "success" : "failure")
@@ -1200,17 +1204,28 @@ bool stream_host_service_t::listener_t::process_core_packet (
         if (!current)
             return false;
 
+        const bool application = header.kind () == stream_message_kind_t::send
+                                 || header.kind () == stream_message_kind_t::request;
+        if (application && draining ())
+            return false;
+
+        // The count and host seal share the sequentially consistent order.
+        // If the seal races reservation, either drain sees the reservation
+        // or we reject it before dispatch. Pending replies retain their route.
+        auto accepted_packet =
+          std::make_shared<accepted_stream_packet_t> (shared_from_this (), std::move (permit));
+        if (application && draining ())
+            return false;
         current->liveness->record_inbound (received_at, true);
         const auto packet_bytes = packet.header ().size () + packet.body ().size ();
-        permit.mark_queued (packet_bytes);
+        accepted_packet->permit.mark_queued (packet_bytes);
         if (_application_jobs)
             _application_jobs->publish_pressure ();
-        auto queued = std::make_shared<application_job_queue_t::permit_t> (std::move (permit));
         auto submitted = _runtime.dispatch_infrastructure_async (
           current->stream,
           [self = shared_from_this (), current, rid, header = std::move (header),
-           payload = std::move (packet.body ()), queued = std::move (queued), unreliable_kind,
-           flow = flow_context_t::current ()] () mutable {
+           payload = std::move (packet.body ()), accepted_packet = std::move (accepted_packet),
+           unreliable_kind, flow = flow_context_t::current ()] () mutable {
               if (unreliable_kind) {
                   const auto *transport = self->find_core_transport (rid);
                   if (transport && transport->route == core_route_t::datagram) {
@@ -1224,7 +1239,7 @@ bool stream_host_service_t::listener_t::process_core_packet (
               }
               const flow_context_t::scope_t flow_scope (std::move (flow));
               self->dispatch_core_packet (rid, current, std::move (payload), std::move (header),
-                                          std::move (*queued));
+                                          std::move (accepted_packet));
               return task_t<void> (result_t<void>::success ());
           },
           {});

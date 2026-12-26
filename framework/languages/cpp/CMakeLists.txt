@@ -2505,6 +2505,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   set_tests_properties(test_cpp_framework_st_e1c_session_seal_timeout PROPERTIES
     TIMEOUT 60
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
+  add_zlink_framework_test(test_cpp_framework_location_store_only_relocation
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_location_store_only_relocation.cpp
+    "framework-unit;framework-contract;actor;spot;stream;relocation" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_location_store_only_relocation)
+  target_link_libraries(test_cpp_framework_location_store_only_relocation PRIVATE
+    zlink::stream_connector)
+  target_include_directories(test_cpp_framework_location_store_only_relocation PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  set_tests_properties(test_cpp_framework_location_store_only_relocation PROPERTIES
+    TIMEOUT 60
+    RESOURCE_LOCK zlink_cpp_heavy_runtime)
 
   if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
     add_zlink_framework_test(test_cpp_framework_actor_late_result
@@ -3982,6 +3993,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_entry_placement.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_relocation_settlement.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_settlement_contracts.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_handler_admission.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_deferred_join_reservation.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_canonical_replay.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_remote_entry_join_return.cpp
@@ -4938,6 +4950,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_link_libraries(test_cpp_framework_mesh_router_shutdown_linger PRIVATE
     opentelemetry-cpp::metrics)
   target_include_directories(test_cpp_framework_mesh_router_shutdown_linger PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
+    test_cpp_framework_session_shutdown_live_peer
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_session_shutdown_live_peer.cpp
+    "framework-unit;framework-regression;liveness;termination;stream-session" "unit")
+  target_use_zlink_gtest_main(test_cpp_framework_session_shutdown_live_peer)
+  target_link_libraries(test_cpp_framework_session_shutdown_live_peer PRIVATE
+    zlink::stream_connector
+    opentelemetry-cpp::metrics)
+  target_include_directories(test_cpp_framework_session_shutdown_live_peer PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
     add_zlink_framework_test(test_cpp_framework_request_native_counts

@@ -43,6 +43,12 @@ internal sealed record ForceStopped(
 
 internal sealed record DrainBlocked(ZLinkFrameworkRelocationReason Reason) : ZLinkDrainResult;
 
+internal sealed record RelocationErrored(
+    ZLinkDrainForceReason Reason,
+    bool HasCommitted = false,
+    ulong CommittedUnitCount = 0
+) : ZLinkDrainResult;
+
 internal readonly record struct ZLinkUnfinishedOperation(string Name, string Owner);
 
 internal enum ZLinkDrainExecutionDisposition
@@ -50,6 +56,7 @@ internal enum ZLinkDrainExecutionDisposition
     Completed = 0,
     Blocked = 1,
     ForceStop = 2,
+    RelocationError = 3,
 }
 
 internal readonly record struct ZLinkDrainExecutionResult
@@ -89,6 +96,11 @@ internal readonly record struct ZLinkDrainExecutionResult
         ZLinkDrainForceReason reason,
         ulong committedUnitCount = 0
     ) => new(ZLinkDrainExecutionDisposition.ForceStop, null, reason, committedUnitCount);
+
+    internal static ZLinkDrainExecutionResult RelocationError(
+        ZLinkDrainForceReason reason,
+        ulong committedUnitCount = 0
+    ) => new(ZLinkDrainExecutionDisposition.RelocationError, null, reason, committedUnitCount);
 }
 
 internal sealed class ZLinkDrainBlockedException(ZLinkFrameworkRelocationReason reason)
@@ -431,6 +443,11 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                 ZLinkDrainExecutionDisposition.Blocked => new DrainBlocked(
                     executionResult.BlockedReason ?? ZLinkFrameworkRelocationReason.RelocationFailed
                 ),
+                ZLinkDrainExecutionDisposition.RelocationError => new RelocationErrored(
+                    executionResult.ForceReason ?? ZLinkDrainForceReason.RelocationFailed,
+                    executionResult.HasCommitted,
+                    executionResult.CommittedUnitCount
+                ),
                 ZLinkDrainExecutionDisposition.ForceStop => await ForceStopAsync(
                         executionResult.ForceReason ?? ZLinkDrainForceReason.TeardownFailed,
                         deadline,
@@ -481,7 +498,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                 .ConfigureAwait(false);
         }
 
-        if (result is DrainBlocked)
+        if (result is DrainBlocked or RelocationErrored)
         {
             await _lane.RunAsync(() => _operation = null).ConfigureAwait(false);
             return result;
@@ -522,6 +539,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                             committedUnitCount
                         )
                     );
+                _operation ??= _forceStopOperation;
                 return _forceStopOperation;
             })
             .ConfigureAwait(false);

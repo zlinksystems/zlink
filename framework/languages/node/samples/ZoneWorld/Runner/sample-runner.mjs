@@ -137,13 +137,21 @@ export async function runSample(ctx) {
   await ctx.waitLog(sourceNode.nodeId, `zone player entered zone=${layout.pair.sourceZoneId} player=player-a1 initial=false`);
   await mainClient.complete();
   ctx.assertLogCount(sourceNode.nodeId, 'message-follow probe one-way handled actor=player-a1 probe=zw-b6-one-way', 1);
-  process.stdout.write(mainClient.output());
-  collectVerdicts(verdicts, mainClient.output());
-  await ctx.waitLog('zone-node-1', 'fanout subscriber received announcement');
-  await ctx.waitLog('zone-node-2', 'fanout subscriber received announcement');
+  const mainOutput = mainClient.output();
+  process.stdout.write(mainOutput);
+  collectVerdicts(verdicts, mainOutput);
+  const d1AnnouncementId = announcementIdFrom(mainOutput, 'd1');
+  await ctx.waitLog(
+    'zone-node-1',
+    `fanout subscriber received announcement id=${d1AnnouncementId} topic=`
+  );
+  await ctx.waitLog(
+    'zone-node-2',
+    `fanout subscriber received announcement id=${d1AnnouncementId} topic=`
+  );
   for (const node of layout.nodes) {
     for (const zoneId of node.zones) {
-      await ctx.waitLog(node.nodeId, `zone spot announcement delivered zone=${zoneId}`);
+      await waitAnnouncementSpotLog(ctx, node.nodeId, zoneId, d1AnnouncementId);
     }
   }
 
@@ -151,10 +159,20 @@ export async function runSample(ctx) {
   await ctx.start('zone-node-3', 'dist/Server/ZoneNode/main.js', ['--config', extra.path]);
   await ctx.waitLog('zone-node-3', 'topology=ready node=zone-node-3 zones=');
   await ctx.waitLog('zone-node-3', 'fanout subscriber=ready node=zone-node-3');
-  await ctx.runNode(path.join(ctx.sampleRoot, 'dist/Client/special.js'), [
-    '--config', specialClientConfig(ctx, shared, gateway, ops, 'D2')
-  ]);
-  await ctx.waitLog('zone-node-3', 'fanout subscriber received announcement');
+  const d2Client = startScenarioClient(
+    ctx,
+    specialClientConfig(ctx, shared, gateway, ops, 'D2'),
+    'd2',
+    'dist/Client/special.js'
+  );
+  await d2Client.complete();
+  const d2Output = d2Client.output();
+  process.stdout.write(d2Output);
+  const d2AnnouncementId = announcementIdFrom(d2Output, 'd2');
+  await ctx.waitLog(
+    'zone-node-3',
+    `fanout subscriber received announcement id=${d2AnnouncementId} topic=`
+  );
   recordVerdict(verdicts, 'ZW-D2');
 
   // The common internals do not recreate an existing User Spot after a process
@@ -412,6 +430,30 @@ function assertCompleteVerdicts(verdicts) {
   if (missing.length > 0) {
     throw new Error(`ZoneWorld completion is missing per-ID verdicts: ${missing.join(', ')}.`);
   }
+}
+
+function announcementIdFrom(output, scenario) {
+  const match = output.match(new RegExp(`^${scenario} announcementId=(.+)$`, 'm'));
+  if (match === null || match[1].trim() === '') {
+    throw new Error('ZW-' + scenario.toUpperCase() + ' did not print its announcement id.');
+  }
+  return match[1].trim();
+}
+
+async function waitAnnouncementSpotLog(ctx, nodeId, zoneId, announcementId) {
+  const marker = `zone spot announcement delivered zone=${zoneId} id=${announcementId}`;
+  await ctx.waitLog(nodeId, marker);
+  const logPath = path.join(ctx.logDir, `${nodeId}.log`);
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const lines = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8').split(/\r?\n/) : [];
+    const matched = lines.some(
+      (line) => line === marker || line.endsWith(` ${marker}`) || line.includes(`${marker} `)
+    );
+    if (matched) return;
+    await delay(100);
+  }
+  throw new Error(`Timed out waiting for ${nodeId} exact log marker '${marker}'.`);
 }
 
 function parseOpsProbe(output) {

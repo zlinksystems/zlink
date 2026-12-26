@@ -4404,7 +4404,6 @@ public sealed class PeerOwnerStoreOutageTests
                 .WaitAsync(TimeSpan.FromSeconds(5))
         );
 
-        time.Advance(TimeSpan.FromSeconds(6));
         var ownerKey = ZLinkProviderLocationRepository.OwnerKey(owner.OwnerId);
         var leaseReadEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -4414,29 +4413,24 @@ public sealed class PeerOwnerStoreOutageTests
         );
         var inResolveCall = new AsyncLocal<bool>();
         var seenMetaRead = 0;
-        var holdLeaseRead = 1;
         faultStore.BeforeRead = async readKey =>
         {
-            if (!inResolveCall.Value)
-                return;
-            if (readKey == metaKey)
+            if (readKey == metaKey && inResolveCall.Value)
             {
                 Volatile.Write(ref seenMetaRead, 1);
                 return;
             }
-            if (
-                readKey == ownerKey
-                && Volatile.Read(ref seenMetaRead) == 1
-                && Interlocked.Exchange(ref holdLeaseRead, 0) == 1
-            )
-            {
+            if (readKey != ownerKey)
+                return;
+            if (inResolveCall.Value && Volatile.Read(ref seenMetaRead) == 1)
                 leaseReadEntered.TrySetResult();
-                await releaseLeaseRead.Task.ConfigureAwait(false);
-            }
+            await releaseLeaseRead.Task.ConfigureAwait(false);
         };
 
         try
         {
+            // Age existing snapshots only after blocking refreshes for this owner.
+            time.Advance(TimeSpan.FromSeconds(6));
             var deadline = time.GetElapsedTime(0) + TimeSpan.FromSeconds(5);
             Task<(InstanceSpotIntentAddress Address, ZLinkResolvedSpotHandle? Handle)> resolveTask;
             inResolveCall.Value = true;
@@ -5139,7 +5133,6 @@ public sealed class PeerOwnerStoreOutageTests
         var releaseScan = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var holdScan = 1;
         nodeRuntime.Catalog.ReadyFallbackWaitingForSource = () =>
             readyFallbackWaiting.TrySetResult();
         outage.FailRead = key =>
@@ -5153,10 +5146,8 @@ public sealed class PeerOwnerStoreOutageTests
         };
         outage.OnScan = async (request, ct) =>
         {
-            if (
-                request.Prefix.Contains("mesh-node", StringComparison.Ordinal)
-                && Interlocked.Exchange(ref holdScan, 0) == 1
-            )
+            // Discovery can scan first. Keep the source check pending until the seal is held.
+            if (request.Prefix.Contains("mesh-node", StringComparison.Ordinal))
             {
                 scanStarted.TrySetResult();
                 await releaseScan.Task.WaitAsync(ct).ConfigureAwait(false);

@@ -13,6 +13,7 @@
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/host/app_test_access.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
 #include "runtime/streams/stream_host_service.hpp"
 #include "runtime/http/http_startup_test_probe.hpp"
@@ -70,6 +71,9 @@ app_state_t::~app_state_t ()
         submit_diagnostic_stderr ("zlink-cpp-host-stop stage=before-app-state-destroy-services");
     }
     hosted_services.clear ();
+    if (std::exchange (stream_dispatch_executor_configured, false)) {
+        monitoring->runtime_failures->capture ([&] { release_stream_dispatch_executor (); });
+    }
     {
         std::unique_lock lock (status_access->mutex);
         status_access->state = nullptr;
@@ -127,7 +131,9 @@ void app_state_t::close_framework_resources (service_provider_t &provider,
     if (shutdown_coroutine_executor) {
         failures->capture ([&] { runtime::shutdown_handler_coroutine_executor (); });
     }
-    failures->capture ([&] { shutdown_stream_dispatch_executor (); });
+    if (std::exchange (stream_dispatch_executor_configured, false)) {
+        failures->capture ([&] { release_stream_dispatch_executor (); });
+    }
     failures->capture ([&] { shutdown_handler_invocation_executor (); });
     failures->capture ([&] { provider.close (); });
 }
@@ -211,6 +217,15 @@ app_t::app_t () : _state (std::make_unique<detail::app_state_t> ())
           return std::shared_ptr<detail::delay_owner_t> (owner, [] (auto *) noexcept {});
       },
       service_lifetime_t::singleton);
+}
+
+runtime::mesh_node_host_service_t *detail::app_test_access_t::mesh_host (app_t &app)
+{
+    for (const auto &service : app._state->hosted_services) {
+        if (auto *mesh = dynamic_cast<runtime::mesh_node_host_service_t *> (service.get ()))
+            return mesh;
+    }
+    return nullptr;
 }
 
 std::shared_ptr<runtime::application_job_queue_t>

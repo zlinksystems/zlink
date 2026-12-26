@@ -440,12 +440,14 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
           std::shared_ptr<runtime::host::mesh_node_t> native,
           runtime::serial_execution_queue_t::execution_admission_t allowed,
           std::function<task_t<void> (authority_key_t, authority_snapshot_t, task_t<void>)> cleanup,
-          std::shared_ptr<const settlements_t> settlements)
+          std::shared_ptr<const settlements_t> settlements,
+          std::vector<spot_serial_executor_t::queue_ptr_t> member_queues)
         {
             if (!native)
                 co_return;
             auto authorities =
               co_await native->objects ().discard_location_execution (std::move (allowed));
+            member_queues.clear ();
             if (cleanup)
                 for (auto &[key, fence] : authorities) {
                     const auto found = settlements->find (key.value);
@@ -555,6 +557,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
           try {
               auto spots = std::make_shared<std::vector<discarded_spot_t>> ();
               std::vector<discarded_actor_t> actors;
+              std::vector<spot_serial_executor_t::queue_ptr_t> member_queues;
               const auto settlement = [&settlements] (const authority_key_t &key) {
                   return settlements
                     ->emplace (key.value, std::make_shared<task_completion_source_t<void>> ())
@@ -575,6 +578,8 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                           if (timer->serial_queue)
                               completions.push_back (
                                 timer->serial_queue->cancel_pending_async (status));
+                      std::ranges::move (spot->spot_serial_executor->actor_queues (),
+                                         std::back_inserter (member_queues));
                       spot->spot_serial_executor->close (&completions, status);
                       const auto ended = settlement (runtime::spot_authority_key (spot->spot_id));
                       for (const auto &[id, type] : state->actor_types_by_id) {
@@ -605,9 +610,9 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                       }
                   }
               }
-              auto prepared = std::make_shared<task_t<void>> (
-                cleanup_t::prepare (state->native_node.lock (), allowed,
-                                    state->discarded_authority_cleanup, settlements));
+              auto prepared = std::make_shared<task_t<void>> (cleanup_t::prepare (
+                state->native_node.lock (), allowed, state->discarded_authority_cleanup,
+                settlements, std::move (member_queues)));
               if (spots->empty () && actors.empty ()) {
                   settled->complete (result_t<void>::success ());
               } else {

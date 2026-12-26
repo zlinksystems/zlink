@@ -64,6 +64,10 @@ The following is outside the scope of this contract.
 - **The framework opens the address only after it is ready to receive connection events.** It opens that socket's
   monitor before the first bind, so it also receives the events of a connection made the moment the address opens. In
   the opposite order, a connection made in between is established but never gets a session.
+- **It opens that monitor with the queue budget in [§9](#9-numbers-and-limits).** It does not leave the value to the Core
+  default. The value is the same in every language and is not an application setting.
+  [Core Monitoring §5](../../../../../../../core/doc/spec/core/06-monitoring.en.md#5-monitor-queue-byte-budget) defines what the budget
+  means. It does not apply to the monitors of RouteMesh and ClientServer sockets.
 - **The framework does not start a packet pull before it acquires a managed queue permit.**
   Draining Core packets without a permit would prevent the Core receive pipe HWM from acting as
   the backpressure boundary. This is an internal condition that the per-packet pull order in
@@ -396,8 +400,9 @@ relocates to another node is defined by
 | Item | Value | Scope |
 |---|---|---|
 | [`MaxMessageSize`](../00-foundation/02-glossary.en.md#max-message-size) | Default `64 KiB` | The complete inbound message (the sum of header bytes and payload bytes, excluding the 6-byte prefix). Applies only to messages coming from client to server, not to messages sent from server to client. |
+| Queue budget of the STREAM listener monitor (`monitor_hwm_bytes`) | `134,217,728` bytes (128 MiB) | The one monitor opened for each listener socket of a Stream node. It is a finite cap, not a preallocated size. |
 
-`0` is delivered to Core as `-1`, meaning no separate Framework cap is used.
+A `MaxMessageSize` of `0` is delivered to Core as `-1`, meaning no separate Framework cap is used.
 A positive value is a finite cap, and a negative value is a startup
 configuration error.
 
@@ -421,6 +426,8 @@ and the inter-node wire records. Each item leads to one contract test.
 
 - A client that connects the moment the address opens and sends a request at once also gets a session and receives
   exactly one reply. When opening the monitor is delayed, the address opens only after it.
+- When a Stream node starts, the call that opens the listener's monitor passes the queue budget in
+  [§9](#9-numbers-and-limits). The public surface can't show this, so it is confirmed as a white-box invariant.
 - A packet a client sends with no slot or with a slot that is a current
   binding reaches the session callback as a dispatch context holding packet
   name, metadata, payload and, when it has an Actor slot, that bound Actor.

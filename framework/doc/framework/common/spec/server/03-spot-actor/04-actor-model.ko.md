@@ -447,6 +447,9 @@ destroy하는 방식으로 거절을 구현하지 않는다.
 
 Exclusive `Create`를 실행할 때 같은 type의 Ready Actor가 이미 있으면
 `AlreadyExists`로 끝난다. 다른 type의 Actor가 있으면 `TypeMismatch`로
+끝난다. 같은 type의 Actor가 Creating이면 그 생성의 결과를 기다린다. 거절되거나 실패한 생성은 Actor를
+남기지 않으므로 Creating만 보고 이미 있다고 답하지 않는다. Ready가 되면 `AlreadyExists`로 끝나고, authority가
+없어지면 남은 deadline 안에서 새 생성을 경쟁한다. Destroy가 진행 중이면 끝나기를 기다리지 않고 `AlreadyExists`로
 끝난다.
 
 Owner가 끝난(강제 종료 등) Actor record는 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제 규칙을 따른다.
@@ -683,7 +686,9 @@ Gate·Yield·Actor claim과 self-request의 관찰은
 - 동시에 같은 Actor 생성을 요청해도 생성 권한을 얻지 못한 target은 factory를
   추가로 실행하지 않고 같은 attempt의 완료를 기다린다.
 - Creating을 관찰한 서로 다른 operation은 Ready 뒤 `Existing`을 받고, rejection·failure
-  cleanup 뒤 새 reservation을 경쟁하며 앞선 application reply를 공유하지 않는다.
+  cleanup 뒤 새 reservation을 경쟁하며 앞선 application reply를 공유하지 않는다. `Create`는 Ready 뒤
+  `Existing` 대신 `AlreadyExists`를 받는다.
+- 다른 turn이나 다른 node에서 destroy가 진행 중인 Actor를 `Create`하면 기다리지 않고 `AlreadyExists`로 끝난다.
 - 같은 source Node RID·lifecycle generation·`OperationId`로 다시 보낸 create는 original deadline 뒤
   5분 안에서는 처음과 같은 semantic 결과(`Created`·`Rejected`·`Failed`와 optional reply)를 받고,
   그 뒤 Ready authority가 없으면 새 reservation으로 다시 생성된다. 처음 caller가 deadline에

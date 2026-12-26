@@ -135,8 +135,8 @@ void mesh_node_runtime_t::configure_relocation_runtime (
 {
     if (_node)
         throw configuration_error ("Relocation runtime must be configured before MeshNode start");
-    if (!authority || !relocations)
-        throw configuration_error ("Relocation runtime requires Location and Relocation Stores");
+    if (!authority)
+        throw configuration_error ("Relocation runtime requires a Location Store");
     if (relocation_limits.payload_chunk_limit_bytes == 0
         || relocation_limits.payload_chunk_limit_bytes
              > runtime::protocol::service_wire::BOUNDS.relocationChunkBytes
