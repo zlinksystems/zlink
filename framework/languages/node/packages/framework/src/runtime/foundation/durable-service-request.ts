@@ -3,9 +3,11 @@ import type { OperationHandle, PendingOperation } from './operation-registry';
 import { isAbortError } from '../abort';
 import { remainingRequestTimeout } from '../messaging/request-deadline';
 import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
+import { ZLinkFrameworkException } from '../../contracts';
 import {
   ZLinkFrameworkInternalErrorKind,
-  createInternalFrameworkException
+  createInternalFrameworkException,
+  internalFrameworkErrorKind
 } from '../framework-errors-internal';
 
 export interface PeerRouteObservation {
@@ -25,6 +27,7 @@ export interface PeerRouteObservation {
 
 export interface DurableServiceRequestPort {
   readonly requestStopSignal?: AbortSignal;
+  readonly preSubmitAbortSignal?: AbortSignal;
   observePeerRoute(target: string, lifecycleGeneration?: bigint): PeerRouteObservation;
   observePeerRouteChanged(listener: (target: string) => void): () => void;
   observePeerConnectionIntentRemoved(listener: (target: string) => void): () => void;
@@ -44,6 +47,7 @@ export function admitServiceRequest(
   port: Pick<
     DurableServiceRequestPort,
     | 'requestStopSignal'
+    | 'preSubmitAbortSignal'
     | 'observePeerRoute'
     | 'observePeerRouteChanged'
     | 'observePeerConnectionIntentRemoved'
@@ -56,6 +60,19 @@ export function admitServiceRequest(
   targetNodeGeneration?: bigint | (() => bigint | undefined),
   preSubmitAbortSignal?: AbortSignal
 ): void {
+  const portPreSubmitAbortSignal = port.preSubmitAbortSignal;
+  const callerPreSubmitAbortSignal =
+    preSubmitAbortSignal === portPreSubmitAbortSignal ? undefined : preSubmitAbortSignal;
+  const isPreSubmitAborted = () =>
+    portPreSubmitAbortSignal?.aborted === true || callerPreSubmitAbortSignal?.aborted === true;
+  const addPreSubmitAbort = () => {
+    portPreSubmitAbortSignal?.addEventListener('abort', preSubmitAborted, { once: true });
+    callerPreSubmitAbortSignal?.addEventListener('abort', preSubmitAborted, { once: true });
+  };
+  const removePreSubmitAbort = () => {
+    portPreSubmitAbortSignal?.removeEventListener('abort', preSubmitAborted);
+    callerPreSubmitAbortSignal?.removeEventListener('abort', preSubmitAborted);
+  };
   let baseline: PeerRouteObservation | undefined;
   let submitted = false;
   let disposed = false;
@@ -67,7 +84,7 @@ export function admitServiceRequest(
     unobserveRoute();
     unobserveIntent();
     port.requestStopSignal?.removeEventListener('abort', stopped);
-    preSubmitAbortSignal?.removeEventListener('abort', preSubmitAborted);
+    removePreSubmitAbort();
     if (pending.promise === undefined) pending.clearFailureDispatcher(cleanup);
   };
   const fail = (error: unknown) => {
@@ -97,6 +114,19 @@ export function admitServiceRequest(
   };
   const preSubmitAborted = () => {
     if (submitted) return;
+    if (callerPreSubmitAbortSignal?.aborted === true) {
+      unavailable('Request peer route is not ready during host shutdown.');
+      return;
+    }
+    const reason = portPreSubmitAbortSignal?.reason;
+    if (
+      reason instanceof ZLinkFrameworkException &&
+      internalFrameworkErrorKind(reason) !== undefined
+    ) {
+      lifecycleFailure(reason);
+      pending.fail(reason);
+      return;
+    }
     unavailable('Request peer route is not ready during host shutdown.');
   };
   const check = (): boolean => {
@@ -109,7 +139,7 @@ export function admitServiceRequest(
       cleanup();
       return true;
     }
-    if (preSubmitAbortSignal?.aborted === true) {
+    if (isPreSubmitAborted()) {
       preSubmitAborted();
       return true;
     }
@@ -166,7 +196,7 @@ export function admitServiceRequest(
       if (observation.ready) {
         submitted = true;
         unobserveRoute();
-        preSubmitAbortSignal?.removeEventListener('abort', preSubmitAborted);
+        removePreSubmitAbort();
         start(remaining, cleanup);
         return true;
       }
@@ -200,9 +230,9 @@ export function admitServiceRequest(
       else cleanup();
     });
   port.requestStopSignal?.addEventListener('abort', stopped, { once: true });
-  preSubmitAbortSignal?.addEventListener('abort', preSubmitAborted, { once: true });
+  addPreSubmitAbort();
   if (port.requestStopSignal?.aborted === true) stopped();
-  else if (preSubmitAbortSignal?.aborted === true) preSubmitAborted();
+  else if (isPreSubmitAborted()) preSubmitAborted();
   else check();
 }
 
