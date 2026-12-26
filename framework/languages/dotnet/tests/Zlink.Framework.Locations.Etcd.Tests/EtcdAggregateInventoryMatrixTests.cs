@@ -17,8 +17,10 @@ public sealed class EtcdAggregateInventoryMatrixTests(EtcdRuntimeTestFixture fix
     {
         var ns = MatrixNamespace(new string('x', 80), "small-3");
         Assert.InRange(Encoding.UTF8.GetByteCount(ns), 1, 64);
+        await using var externalServer = await FakeEtcdServer.StartAsync();
+        externalServer.Clock(ns: ns);
         fixture.Server.Clock(ns: ns);
-        await using var store = fixture.CreateConfiguredStore(fixture.Server.Endpoint, ns);
+        await using var store = fixture.CreateConfiguredStore(externalServer.Endpoint, ns);
         var key = new ZLinkStoreKey("external/matrix");
         Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await store.WriteAsync(
@@ -30,6 +32,27 @@ public sealed class EtcdAggregateInventoryMatrixTests(EtcdRuntimeTestFixture fix
         );
         var found = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key));
         Assert.Equal(new byte[] { 3, 1, 4 }, found.Value.Bytes.ToArray());
+        await using var fixtureStore = fixture.Server.CreateStore(ns);
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await fixtureStore.ReadAsync(key));
+    }
+
+    [Fact]
+    public async Task Matrix_namespace_truncates_only_at_utf8_character_boundaries()
+    {
+        var ns = MatrixNamespace(new string('x', 46) + new string('가', 10), "small-3");
+        Assert.InRange(Encoding.UTF8.GetByteCount(ns), 1, 64);
+
+        fixture.Server.Clock(ns: ns);
+        await using var store = fixture.CreateConfiguredStore(fixture.Server.Endpoint, ns);
+        var key = new ZLinkStoreKey("utf8/boundary");
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new ZLinkStoreWriteRequest(
+                    [new ZLinkStoreCondition.Missing(key)],
+                    [new ZLinkStoreMutation.Put(key, new byte[] { 1 }, null)]
+                )
+            )
+        );
     }
 
     [SkippableTheory]
@@ -200,10 +223,17 @@ public sealed class EtcdAggregateInventoryMatrixTests(EtcdRuntimeTestFixture fix
 
         var suffix =
             ":" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))[..16];
-        var prefixBytes = Encoding.UTF8.GetBytes(prefix);
         var budget = 64 - Encoding.UTF8.GetByteCount(suffix);
-        return Encoding.UTF8.GetString(prefixBytes.AsSpan(0, Math.Min(prefixBytes.Length, budget)))
-            + suffix;
+        var boundedPrefix = new StringBuilder();
+        var usedBytes = 0;
+        foreach (var rune in prefix.EnumerateRunes())
+        {
+            if (usedBytes + rune.Utf8SequenceLength > budget)
+                break;
+            boundedPrefix.Append(rune.ToString());
+            usedBytes += rune.Utf8SequenceLength;
+        }
+        return boundedPrefix.Append(suffix).ToString();
     }
 
     private static string FindRoot()

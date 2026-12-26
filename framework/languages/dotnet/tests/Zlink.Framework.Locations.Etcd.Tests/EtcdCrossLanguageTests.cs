@@ -11,9 +11,11 @@ public sealed class EtcdProviderSmokeTests(EtcdRuntimeTestFixture fixture)
     [Fact]
     public async Task External_endpoint_configuration_uses_http_endpoint()
     {
+        await using var externalServer = await FakeEtcdServer.StartAsync();
+        externalServer.Clock(ns: "external-smoke");
         fixture.Server.Clock(ns: "external-smoke");
         await using var store = fixture.CreateConfiguredStore(
-            fixture.Server.Endpoint,
+            externalServer.Endpoint,
             "external-smoke"
         );
         var key = new ZLinkStoreKey("external/endpoint");
@@ -27,6 +29,8 @@ public sealed class EtcdProviderSmokeTests(EtcdRuntimeTestFixture fixture)
         );
         var found = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key));
         Assert.Equal(new byte[] { 7, 4, 2 }, found.Value.Bytes.ToArray());
+        await using var fixtureStore = fixture.Server.CreateStore("external-smoke");
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await fixtureStore.ReadAsync(key));
     }
 
     [SkippableFact]
