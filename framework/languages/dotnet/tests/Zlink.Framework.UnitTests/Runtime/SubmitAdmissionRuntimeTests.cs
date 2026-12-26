@@ -114,7 +114,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
     {
         using var context = Systems.Zlink.Zlink.CreateContext();
         var expected = new ZlinkSubmitException(code);
-        var socket = new RefusedRequestSocket(context, expected);
+        using var socket = new RefusedRequestSocket(context, expected);
         await using var node = new ZLinkManagedMeshNode(
             context,
             "typed-completion",
@@ -214,7 +214,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
     {
         using var context = Systems.Zlink.Zlink.CreateContext();
         var expected = new ZlinkSubmitException(code);
-        var socket = new RefusedRequestSocket(context, expected);
+        using var socket = new RefusedRequestSocket(context, expected);
         await using var node = new ZLinkManagedMeshNode(
             context,
             "typed-admission",
@@ -240,7 +240,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
             RequestOperation,
             RequestSubmitOperation
     {
-        private readonly IRouterSocket _inner = context.CreateRouterSocket();
+        private IRouterSocket? _inner = context.CreateRouterSocket();
         internal Message? Payload { get; private set; }
         internal int Submissions { get; private set; }
 
@@ -262,8 +262,10 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
             throw failure;
         }
 
-        public RouterSocketOptions Options => _inner.Options;
-        CommonSocketOptions ISocket.Options => _inner.Options;
+        public RouterSocketOptions Options =>
+            Volatile.Read(ref _inner)?.Options
+            ?? throw new ObjectDisposedException(nameof(RefusedRequestSocket));
+        CommonSocketOptions ISocket.Options => Options;
 
         public void Bind(string address) => throw new NotSupportedException();
 
@@ -307,11 +309,13 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
         public void SetReceiveFlowState(ReceiveFlowState state) =>
             throw new NotSupportedException();
 
-        public void Close() => _inner.Close();
+        public void Close() => TakeInner()?.Close();
 
-        public void Dispose() => _inner.Dispose();
+        public void Dispose() => TakeInner()?.Dispose();
 
-        public ValueTask DisposeAsync() => _inner.DisposeAsync();
+        public ValueTask DisposeAsync() => TakeInner()?.DisposeAsync() ?? ValueTask.CompletedTask;
+
+        private IRouterSocket? TakeInner() => Interlocked.Exchange(ref _inner, null);
     }
 
     [Fact]
