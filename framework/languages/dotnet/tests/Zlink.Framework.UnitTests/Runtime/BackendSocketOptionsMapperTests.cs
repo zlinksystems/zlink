@@ -74,4 +74,27 @@ public sealed class BackendSocketOptionsMapperTests
         Assert.Equal(value, socket.Options.TcpNoDelay);
         Assert.Equal(value, socket.Options.Immediate);
     }
+
+    [Fact]
+    public void Apply_MapsZeroMaxMessageSizeToCoreUnlimited()
+    {
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var socket = context.CreateDealerSocket();
+        socket.Options.MaxMessageSize = 4096;
+
+        ZLinkBackendSocketOptionsMapper.Apply(socket.Options, new ZLinkSocketConfig(0));
+
+        Assert.Equal(-1L, socket.Options.MaxMessageSize);
+    }
+
+    [Fact]
+    public void Apply_AppliesPositiveMaxMessageSize()
+    {
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var socket = context.CreateDealerSocket();
+
+        ZLinkBackendSocketOptionsMapper.Apply(socket.Options, new ZLinkSocketConfig(8192));
+
+        Assert.Equal(8192L, socket.Options.MaxMessageSize);
+    }
 }
