@@ -426,7 +426,8 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
       },
       runtime::mesh_request_surface_t::none, true));
 
-    assert (source.pending_operation_count () == 13u);
+    wait_until ([&] { return source.pending_operation_count () == 13u; },
+                [&] { pump_node (source); });
 
     const auto started = std::chrono::steady_clock::now ();
     source.publish_draining ().result ().value ();
