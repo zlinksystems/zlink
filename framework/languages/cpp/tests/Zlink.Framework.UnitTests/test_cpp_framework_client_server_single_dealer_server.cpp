@@ -2,6 +2,8 @@
 
 #include "client_server_single_dealer_test_support.hpp"
 
+#include <google/protobuf/wrappers.pb.h>
+
 #include <algorithm>
 
 namespace
@@ -1393,6 +1395,190 @@ TEST (ClientServerSingleDealer,
         mon.close ();
         dealer.close ();
         server.close ();
+    }
+}
+
+// Spec 00-foundation/06-framework-api.ko.md §4 + 03-client-server-channel.ko.md §9:
+// Without configured max_message_size, Server and Client do not impose a 16 MiB default cap.
+// A 17 MiB send, request, and reply must arrive byte-for-byte intact on both Store and Manual paths.
+TEST (ClientServerSingleDealer, Transfers17MiBSendRequestAndReplyWithoutConfiguredMaxMessageSize)
+{
+    constexpr std::size_t payload_size = 17u * 1024u * 1024u;
+
+    const auto make_pattern = [] (std::size_t multiplier, std::size_t shift, std::size_t offset) {
+        auto bytes = std::make_shared<std::string> ();
+        bytes->resize (payload_size);
+        for (std::size_t i = 0; i < payload_size; ++i) {
+            (*bytes)[i] = static_cast<char> ((i * multiplier + (i >> shift) + offset) & 0xFFu);
+        }
+        return bytes;
+    };
+
+    struct large_payload_state_t
+    {
+        static std::optional<std::size_t> first_mismatch (const std::string &expected,
+                                                          const std::string &actual) noexcept
+        {
+            const auto common = std::min (expected.size (), actual.size ());
+            for (std::size_t i = 0; i < common; ++i) {
+                if (expected[i] != actual[i])
+                    return i;
+            }
+            return expected.size () == actual.size () ? std::nullopt
+                                                      : std::optional<std::size_t> (common);
+        }
+
+        std::shared_ptr<const std::string> expected_send;
+        std::shared_ptr<const std::string> expected_request;
+        std::shared_ptr<const std::string> reply_payload;
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool send_received = false;
+        std::size_t send_size = 0;
+        std::optional<std::size_t> send_mismatch;
+        bool request_received = false;
+        std::size_t request_size = 0;
+        std::optional<std::size_t> request_mismatch;
+    };
+
+    struct large_send_handler_t
+    {
+        using message_type = google::protobuf::BytesValue;
+        explicit large_send_handler_t (large_payload_state_t &state) : state (state) {}
+
+        void handle (const google::protobuf::BytesValue &msg)
+        {
+            const auto &actual = msg.value ();
+            const auto mismatch =
+              large_payload_state_t::first_mismatch (*state.expected_send, actual);
+            {
+                std::lock_guard lock (state.mutex);
+                state.send_size = actual.size ();
+                state.send_mismatch = mismatch;
+                state.send_received = true;
+            }
+            state.changed.notify_all ();
+        }
+
+        large_payload_state_t &state;
+    };
+
+    struct large_request_handler_t
+    {
+        using request_type = google::protobuf::BytesValue;
+        using reply_type = google::protobuf::BytesValue;
+        explicit large_request_handler_t (large_payload_state_t &state) : state (state) {}
+
+        google::protobuf::BytesValue handle (const google::protobuf::BytesValue &req)
+        {
+            const auto &actual = req.value ();
+            const auto mismatch =
+              large_payload_state_t::first_mismatch (*state.expected_request, actual);
+            {
+                std::lock_guard lock (state.mutex);
+                state.request_size = actual.size ();
+                state.request_mismatch = mismatch;
+                state.request_received = true;
+            }
+            google::protobuf::BytesValue reply;
+            reply.set_value (*state.reply_payload);
+            return reply;
+        }
+
+        large_payload_state_t &state;
+    };
+
+    const auto expected_send = make_pattern (131u, 10u, 0x00u);
+    const auto expected_request = make_pattern (137u, 9u, 0x33u);
+    const auto expected_reply = make_pattern (197u, 8u, 0x5Au);
+
+    for (const bool use_store : {true, false}) {
+        SCOPED_TRACE (use_store ? "store-backed" : "manual");
+        const std::string channel_name = use_store ? "cs-17m-store" : "cs-17m-manual";
+        auto store = use_store ? std::make_shared<fw::runtime::in_memory_location_store_t> ()
+                               : std::shared_ptr<fw::runtime::in_memory_location_store_t>{};
+        auto state = std::make_shared<large_payload_state_t> ();
+        state->expected_send = expected_send;
+        state->expected_request = expected_request;
+        state->reply_payload = expected_reply;
+
+        auto srv = fw::app_t::create ();
+        srv.add_zlink_framework (
+          [store, state, &channel_name] (fw::zlink_framework_options_t &options) {
+              if (store)
+                  options.add_location_store (store);
+              options.services ().add_factory<large_payload_state_t> (
+                [state] (fw::service_provider_t &) { return state; },
+                fw::service_lifetime_t::singleton);
+              options.add_client_server_channel (channel_name)
+                .server ()
+                .listen ()
+                .add_send_handler<large_send_handler_t, google::protobuf::BytesValue> ()
+                .add_request_handler<large_request_handler_t, google::protobuf::BytesValue,
+                                     google::protobuf::BytesValue> ();
+          });
+        auto prov_srv = srv.advanced ().services ().build_provider ();
+        running_app_t run_srv (srv);
+        ASSERT_TRUE (run_srv.wait_ready ());
+        const auto ep = prov_srv.get_required<fw::framework_runtime_t> ()
+                          .listener_status (fw::listener_kind_t::client_server, channel_name)
+                          .endpoint;
+
+        auto client = fw::app_t::create ();
+        client.add_zlink_framework (
+          [store, &ep, &channel_name] (fw::zlink_framework_options_t &options) {
+              if (store) {
+                  options.add_location_store (store);
+                  options.add_client_server_channel (channel_name).client ();
+              } else {
+                  options.add_client_server_channel (channel_name).client ().connect (ep);
+              }
+          });
+        auto prov_cli = client.advanced ().services ().build_provider ();
+        running_app_t run_cli (client);
+        ASSERT_TRUE (run_cli.wait_ready ());
+
+        auto &cs_runtime = prov_cli.get_required<fw::client_server_runtime_t> ();
+        ASSERT_TRUE (wait_until ([&] {
+            const auto snap = cs_runtime.snapshot (channel_name);
+            return snap.is_ready && snap.ready_target_count == 1u;
+        }));
+
+        auto &channels = prov_cli.get_required<fw::channel_client_t> ();
+
+        google::protobuf::BytesValue send_msg;
+        send_msg.set_value (*expected_send);
+        const auto sent = channels.send (channel_name, send_msg).async ().result ();
+        ASSERT_TRUE (sent) << (sent.error () ? sent.error ()->what () : "17 MiB send failed");
+        {
+            std::unique_lock lock (state->mutex);
+            ASSERT_TRUE (state->changed.wait_for (lock, 15s, [&] { return state->send_received; }))
+              << "timed out waiting for 17 MiB send handler";
+            EXPECT_EQ (payload_size, state->send_size);
+            EXPECT_FALSE (state->send_mismatch.has_value ())
+              << "17 MiB send payload mismatch at byte " << state->send_mismatch.value_or (0);
+        }
+
+        google::protobuf::BytesValue req_msg;
+        req_msg.set_value (*expected_request);
+        const auto reply = channels.request (channel_name, req_msg)
+                             .timeout (15s)
+                             .async<google::protobuf::BytesValue> ()
+                             .result ();
+        ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "17 MiB request failed");
+        {
+            std::lock_guard lock (state->mutex);
+            ASSERT_TRUE (state->request_received);
+            EXPECT_EQ (payload_size, state->request_size);
+            EXPECT_FALSE (state->request_mismatch.has_value ())
+              << "17 MiB request payload mismatch at byte " << state->request_mismatch.value_or (0);
+        }
+        const auto &reply_bytes = reply.value ().value ();
+        EXPECT_EQ (payload_size, reply_bytes.size ());
+        const auto reply_mismatch =
+          large_payload_state_t::first_mismatch (*expected_reply, reply_bytes);
+        EXPECT_FALSE (reply_mismatch.has_value ())
+          << "17 MiB reply payload mismatch at byte " << reply_mismatch.value_or (0);
     }
 }
 

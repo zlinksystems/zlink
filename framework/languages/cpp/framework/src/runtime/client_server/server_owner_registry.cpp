@@ -4,8 +4,6 @@
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/transport/listener_identity.hpp"
 
-#include <limits>
-
 namespace zlink::framework::runtime::client_server
 {
 
@@ -60,11 +58,10 @@ server_owner_registry_t::start (const channel_snapshot_t &channel,
                 .to_bytes ();
         descriptor.weight = static_cast<std::uint32_t> (channel.server.service_weight);
         descriptor.security_identity = transport::default_security_identity;
-        const auto max_bytes = channel.server.max_message_size
-                                 ? channel.server.max_message_size->bytes ()
-                                 : std::numeric_limits<std::int32_t>::max ();
-        descriptor.effective_max_message_bytes = static_cast<std::uint32_t> (
-          !manual && max_bytes <= 0 ? std::numeric_limits<std::int32_t>::max () : max_bytes);
+        const auto max_bytes =
+          channel.server.max_message_size ? channel.server.max_message_size->bytes () : 0;
+        descriptor.effective_max_message_bytes =
+          max_bytes > 0 ? static_cast<std::uint32_t> (max_bytes) : 0u;
         descriptor.advertised_endpoint = detail::client_server_bind_endpoint (channel.server);
         const auto advertise = _advertise_hosts.find (channel.name);
         if (advertise != _advertise_hosts.end ())
