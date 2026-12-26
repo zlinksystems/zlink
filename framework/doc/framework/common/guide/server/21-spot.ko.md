@@ -118,6 +118,10 @@ handler는 대상 Spot을 첫 인자로 받는다. channel handler와 달리 **�
 반환값이 없는 handler는 `send`로 온 메시지를 받고, 값을 돌려주는 handler는 그 값이 응답이
 된다. 두 handler는 같은 Spot에서 **한 번에 하나씩** 실행된다.
 
+handler가 DB나 다른 node의 답을 기다리는 동안 같은 Spot의 다음 message도 기다린다. 기다리는 동안 다른 message를 먼저
+처리하게 하려면 `Yield`를 쓴다. `Yield`는 **handler 실행 한 번에 한 번만** 쓸 수 있고, 두 번째는 오류로 끝난다
+([실행 모델 §5.1](32-execution-model.ko.md#io-worker-wait)).
+
 ### 3.3 등록
 
 mesh node가 Object Server 역할을 한 번 고르고, 그 위에 Spot factory를 등록한다.

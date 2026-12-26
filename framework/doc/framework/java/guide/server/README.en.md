@@ -138,37 +138,38 @@ endpoints and real-time connections run in the same process.
 | 2 | [Interactive Tour](02-tour.en.md) | Step through how each feature behaves, using a single MORPG |
 | 3 | [Quickstart](../../quickstart.en.md) | Install, a minimal project where two processes call each other, first-run checks |
 | 4 | [Core Concepts](03-concepts.en.md) | What a channel, a Spot, an Actor and a session each are |
-| 5 | [Channel Messaging](20-channel-messaging.en.md) | The path that calls by name — registering and calling |
-| 6 | [Spot](21-spot.en.md) | Creating and calling a shared place by id |
-| 7 | [Actor](22-actor.en.md) | Creating and calling one entity by id |
-| 8 | [STREAM](23-stream.en.md) | A client outside the mesh attaching over one connection |
-| 9 | [Session and Actor](24-actor-session.en.md) | Binding one connection to one Actor |
-| 10 | [Location](25-location.en.md) | Looking up the node something is on by id |
-| 11 | [Monitoring](26-monitoring.en.md) | A placeholder in the feature guide — no body yet |
-| 12 | [The Execution Model](32-execution-model.en.md) | Two queues, the serialization scope, the turn |
-| 13 | [Backpressure](33-backpressure.en.md) | When arrival outruns processing, and the options that affect it |
-| 14 | [Activation and Lifetime](34-activation-lifetime.en.md) | Creation time per kind, lifecycle callbacks, injection lifetime |
-| 15 | [Actor Membership](35-actor-membership.en.md) | Moving between Spots, reservations and limits |
-| 16 | [Timers and Workers](36-timer-worker.en.md) | Periodic execution, running outside the line, giving the turn back |
-| 17 | [Relocation](37-relocation.en.md) | What survives a move, the adapter, the unit |
-| 18 | [How Channels Work](30-channel-patterns.en.md) | Pattern differences, target selection, pub/sub, connection and discovery |
-| 19 | [Handlers and Message Processing](31-handler-dispatch.en.md) | Registration variants, filters, codecs, handler kinds |
-| 20 | [How STREAM Works](38-stream-boundary.en.md) | Startup checks, error ownership, reply tokens, execution mode |
-| 21 | [How Session Binding Works](39-session-binding.en.md) | How many bindings, route refresh, disconnect, failures |
-| 22 | [Operations and Lifecycle](12-operations.en.md) | Runtime metrics, relocate, drain, readiness wiring |
-| 23 | [Login Bursts and Admission Limits](40-login-admission.en.md) | Choose authentication concurrency and wait caps from backend throughput |
-| 24 | [Options](16-options.en.md) | The option list, the defaults and when to change them |
-| 25 | [Picking a Sample](14-samples.en.md) | Choosing which sample to read first and how to run it |
-| 26 | [Reading Along: Bingo](50-bingo.en.md) | Authentication, matching, rooms, timers, multicast and cleanup in code order |
-| 27 | [Reading Along: TicTacToe](51-tictactoe.en.md) | Manual connection and registration, an Actor join onto another node |
-| 28 | [Reading Along: SupportChat](52-supportchat.en.md) | Several Actors on one session, metadata relay, the idle timer |
-| 29 | [Reading Along: DeliveryDispatch](53-deliverydispatch.en.md) | One-way sends, deadline records and reassignment, customer pushes |
-| 30 | [Reading Along: ShoppingMall](54-shoppingmall.en.md) | The owner Instance Spot, replay, next step and expected version |
-| 31 | [Reading Along: GameQuest](55-gamequest.en.md) | A per-player owner, best-effort pushes and reconciliation |
-| 32 | [Reading Along: ZoneWorld](56-zoneworld.en.md) | Capacity placement, boundary joins and relocation, fanout and observation |
-| 33 | [E2E Testing](15-e2e-testing.en.md) | Verifying the whole system with the client library |
-| 34 | [Key Type Index](13-interface-catalog.en.md) | The contract interfaces indexed by their verification code |
-| 35 | [Monitoring](26-monitoring.en.md) | Awaiting rewrite — status snapshots and diagnostics |
+| 5 | [What It Does and Doesn't Do](04-capabilities.en.md) | Where to start, size limits, required stores, guarantees |
+| 6 | [Channel Messaging](20-channel-messaging.en.md) | The path that calls by name — registering and calling |
+| 7 | [Spot](21-spot.en.md) | Creating and calling a shared place by id |
+| 8 | [Actor](22-actor.en.md) | Creating and calling one entity by id |
+| 9 | [STREAM](23-stream.en.md) | A client outside the mesh attaching over one connection |
+| 10 | [Session and Actor](24-actor-session.en.md) | Binding one connection to one Actor |
+| 11 | [Location](25-location.en.md) | Looking up the node something is on by id |
+| 12 | [Monitoring](26-monitoring.en.md) | A placeholder in the feature guide — no body yet |
+| 13 | [The Execution Model](32-execution-model.en.md) | Two queues, the serialization scope, the turn |
+| 14 | [Backpressure](33-backpressure.en.md) | When arrival outruns processing, and the options that affect it |
+| 15 | [Activation and Lifetime](34-activation-lifetime.en.md) | Creation time per kind, lifecycle callbacks, injection lifetime |
+| 16 | [Actor Membership](35-actor-membership.en.md) | Moving between Spots, reservations and limits |
+| 17 | [Timers and Workers](36-timer-worker.en.md) | Periodic execution, running outside the line, giving the turn back |
+| 18 | [Relocation](37-relocation.en.md) | What survives a move, the adapter, the unit |
+| 19 | [How Channels Work](30-channel-patterns.en.md) | Pattern differences, target selection, pub/sub, connection and discovery |
+| 20 | [Handlers and Message Processing](31-handler-dispatch.en.md) | Registration variants, filters, codecs, handler kinds |
+| 21 | [How STREAM Works](38-stream-boundary.en.md) | Startup checks, error ownership, reply tokens, execution mode |
+| 22 | [How Session Binding Works](39-session-binding.en.md) | How many bindings, route refresh, disconnect, failures |
+| 23 | [Operations and Lifecycle](12-operations.en.md) | Runtime metrics, relocate, drain, readiness wiring |
+| 24 | [Login Bursts and Admission Limits](40-login-admission.en.md) | Choose authentication concurrency and wait caps from backend throughput |
+| 25 | [Options](16-options.en.md) | The option list, the defaults and when to change them |
+| 26 | [Picking a Sample](14-samples.en.md) | Choosing which sample to read first and how to run it |
+| 27 | [Reading Along: Bingo](50-bingo.en.md) | Authentication, matching, rooms, timers, multicast and cleanup in code order |
+| 28 | [Reading Along: TicTacToe](51-tictactoe.en.md) | Manual connection and registration, an Actor join onto another node |
+| 29 | [Reading Along: SupportChat](52-supportchat.en.md) | Several Actors on one session, metadata relay, the idle timer |
+| 30 | [Reading Along: DeliveryDispatch](53-deliverydispatch.en.md) | One-way sends, deadline records and reassignment, customer pushes |
+| 31 | [Reading Along: ShoppingMall](54-shoppingmall.en.md) | The owner Instance Spot, replay, next step and expected version |
+| 32 | [Reading Along: GameQuest](55-gamequest.en.md) | A per-player owner, best-effort pushes and reconciliation |
+| 33 | [Reading Along: ZoneWorld](56-zoneworld.en.md) | Capacity placement, boundary joins and relocation, fanout and observation |
+| 34 | [E2E Testing](15-e2e-testing.en.md) | Verifying the whole system with the client library |
+| 35 | [Key Type Index](13-interface-catalog.en.md) | The contract interfaces indexed by their verification code |
+| 36 | [Monitoring](26-monitoring.en.md) | Awaiting rewrite — status snapshots and diagnostics |
 
 The file number identifies the same chapter regardless of language. This table owns the
 reading order.

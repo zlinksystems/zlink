@@ -98,6 +98,21 @@ A stream node opens a port and takes one session type. It is a registration of i
 --8<-- "framework/languages/node/tutorial/Server/main.ts:stream-register"
 ```
 
+### 3.4 Receiving Large Messages {#max-message-size}
+
+One message from a client can be up to **64 KiB** by default. Above that, the server closes the connection, and the client
+sees only the close, with no error code. To receive larger data such as files or images, raise `maxMessageSize` when you
+register the stream node.
+
+```typescript
+const stream = builder.addStreamNode('client-stream');
+stream.configureSocket().maxMessageSize = 4 * 1024 * 1024;
+stream.bind('ws://127.0.0.1:7721').registerSession(GameSessionFactory);
+```
+
+`0` removes the limit. On a port open to the internet, set **the largest size you actually send** instead of `0`, because this
+value decides how much server memory one client can use. Messages the server sends to a client have no such limit.
+
 ## 4. The Attaching Side — a Client Outside the Mesh
 
 !!! info "The attaching process"

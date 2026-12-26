@@ -108,6 +108,22 @@ stream node는 포트를 열고 session type 하나를 받는다. mesh node와�
 `Context.Client.Send(...)`는 callback 밖에서도, 여러 thread에서 동시에 호출할 수 있다. 서로 다른 실행 문맥의 send 사이에는 도착 순서를 보장하지 않으므로 순서가 필요하면 한 실행 문맥에서 앞 call의 `Async()`가 끝난 뒤 보낸다.
 Framework는 session마다 DI scope를 하나 만들고 session이 끝날 때 dispose한다. handler에 주입한 scoped service(예: `DbContext`)는 연결이 유지되는 동안 같은 instance이므로, 요청마다 새 scope가 필요하면 `IServiceScopeFactory`로 handler 안에서 만든다([STREAM session 인터페이스 §1](../../../common/spec/server/languages/dotnet/interfaces/07-stream-session.ko.md#1-stream-server-session)).
 
+### 3.4 큰 message를 받을 때 {#max-message-size}
+
+client가 보내는 message 하나는 기본 **64 KiB**까지 받는다. 넘으면 server가 그 연결을 끊고, client는 오류 코드 없이 연결
+종료만 본다. 파일이나 이미지처럼 큰 자료를 받으려면 stream node를 등록할 때 `MaxMessageSize`를 올린다.
+
+```csharp
+options
+    .AddStreamNode("client-stream")
+    .Bind("tcp://127.0.0.1:7301")
+    .MaxMessageSize(4 * 1024 * 1024)
+    .AddSession<GameSession>();
+```
+
+`0`은 상한을 두지 않는다. 인터넷에 열린 포트에서는 `0`보다 **실제로 보낼 가장 큰 크기**를 정한다. client 하나가 server의
+메모리를 얼마나 쓸 수 있는지를 이 값이 정하기 때문이다. server가 client에 보내는 message에는 이 상한이 없다.
+
 ## 4. 접속하는 쪽 — mesh 밖의 client
 
 !!! info "접속하는 쪽 process"

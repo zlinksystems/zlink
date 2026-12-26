@@ -10,7 +10,7 @@ title: "3. 핵심 개념 · C#/.NET"
 # 3. 핵심 개념
 
 <!-- framework-adapter-nav:start -->
-[가이드 홈](README.ko.md) | [이전: .NET Quickstart — 설치부터 첫 요청까지](../../quickstart.ko.md) | [다음: Channel 메시징](20-channel-messaging.ko.md)
+[가이드 홈](README.ko.md) | [이전: .NET Quickstart — 설치부터 첫 요청까지](../../quickstart.ko.md) | [다음: 되는 것과 안 되는 것](04-capabilities.ko.md)
 <!-- framework-adapter-nav:end -->
 
 <!-- language-switch:start -->

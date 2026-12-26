@@ -87,6 +87,10 @@ on that Spot's state directly.**
 A handler with no return value receives a message that arrived by `send`; a handler that returns
 a value makes that value the response. Within one room the two handlers run **one at a time**.
 
+While a handler waits for a DB or for another node's reply, the next message for the same Spot waits too. Use `Yield` to let
+other messages run during the wait. **One handler run can use `Yield` once**; a second one fails with an error
+([Execution model §5.1](32-execution-model.en.md#io-worker-wait)).
+
 ### 3.3 Registration
 
 The mesh node picks the Object Server role once, and the Spot factory is registered on it.

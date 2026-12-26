@@ -95,6 +95,20 @@ stream node는 포트를 열고 session type 하나를 받는다. mesh node와�
 --8<-- "framework/languages/java/tutorial/kotlin/Server/src/main/kotlin/systems/zlink/tutorial/server/ServerApplication.kt:stream-register"
 ```
 
+### 3.4 큰 message를 받을 때 {#max-message-size}
+
+client가 보내는 message 하나는 기본 **64 KiB**까지 받는다. 넘으면 server가 그 연결을 끊고, client는 오류 코드 없이 연결
+종료만 본다. 파일이나 이미지처럼 큰 자료를 받으려면 stream node를 등록할 때 `maxMessageSize`를 올린다.
+
+```kotlin
+val stream = options.addStreamNode("client-stream")
+stream.configureSocket().maxMessageSize = 4L * 1024 * 1024
+stream.bind("tcp://127.0.0.1:7621").registerSession<GameSession>()
+```
+
+`0`은 상한을 두지 않는다. 인터넷에 열린 포트에서는 `0`보다 **실제로 보낼 가장 큰 크기**를 정한다. client 하나가 server의
+메모리를 얼마나 쓸 수 있는지를 이 값이 정하기 때문이다. server가 client에 보내는 message에는 이 상한이 없다.
+
 ## 4. 접속하는 쪽 — mesh 밖의 client
 
 !!! info "접속하는 쪽 process"

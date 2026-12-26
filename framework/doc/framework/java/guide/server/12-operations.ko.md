@@ -432,6 +432,21 @@ lease 만료 뒤에야 성공할 수 있다. 그 lifecycle은 다시 해제 대�
 Shutdown이 기한 안에 정리를 마쳤는지는 termination 결과로 확인한다. Process가 종료되었거나
 shutdown을 호출했다는 사실만으로 즉시 재시작할 수 있다고 판단하지 않는다.
 
+### 8.3 절전이나 오래 멈춘 뒤 깨어날 때 {#resume-after-pause}
+
+노트북의 절전, 가상 머신의 일시 정지, 디버거의 중단점처럼 process 전체가 멈췄다 깨어나는 경우다. Location Store를 쓰는
+host는 기본값에서 **8초** 넘게 멈췄다 깨어나면 바로 일을 이어 가지 않는다. 멈춘 동안 다른 node가 자기 Spot과 Actor를
+다시 만들었을 수 있기 때문이다.
+
+1. 새 handler 실행을 잠시 막고 Location Store와 다른 node에 확인한다. 확인은 길어도 15초 안에 끝난다.
+2. 등록이 아직 유효하면 Spot과 Actor를 그대로 두고 이어 간다.
+3. 등록이 만료됐으면 가지고 있던 **Spot과 Actor를 모두 버리고** 다시 참여한다. 메모리에만 있던 상태는 사라진다.
+   등록의 유효 시간은 `ownerLeaseTtl`이고 기본값은 30초다.
+
+STREAM 연결도 끊어질 수 있다. client는 다시 연결하고 로그인부터 다시 한다. 절전하는 PC에 설치하는 앱은 깨어났을 때 잃으면
+안 되는 상태를 자기 저장소에 기록해 두고, Spot과 Actor를 만들 때 그 기록에서 읽는다. 판정 규칙은
+[Location runtime §5.1](../../../common/spec/server/05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)에 있다.
+
 ## 9. 관련 문서
 
 - 이 챕터 계약의 실행 검증 예문: [주요 타입 사용 색인](13-interface-catalog.ko.md) — 검증 클래스 `FrameworkRuntimeContracts`

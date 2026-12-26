@@ -98,6 +98,21 @@ A stream node opens a port and takes one session type. It is a registration of i
 --8<-- "framework/languages/cpp/tutorial/Server/main.cpp:stream-register"
 ```
 
+### 3.4 Receiving Large Messages {#max-message-size}
+
+One message from a client can be up to **64 KiB** by default. Above that, the server closes the connection, and the client
+sees only the close, with no error code. To receive larger data such as files or images, raise `max_message_size` when you
+register the stream node.
+
+```cpp
+auto stream = options.add_stream_node ("client-stream");
+stream.configure_socket ().max_message_size = 4 * 1024 * 1024;
+stream.bind ("tcp://127.0.0.1:7421").register_session<game_session_t> ();
+```
+
+`0` removes the limit. On a port open to the internet, set **the largest size you actually send** instead of `0`, because this
+value decides how much server memory one client can use. Messages the server sends to a client have no such limit.
+
 ## 4. The Attaching Side — a Client Outside the Mesh
 
 !!! info "The attaching process"

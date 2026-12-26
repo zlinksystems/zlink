@@ -98,6 +98,21 @@ A stream node opens a port and takes one session type. It is a registration of i
 --8<-- "framework/languages/java/tutorial/kotlin/Server/src/main/kotlin/systems/zlink/tutorial/server/ServerApplication.kt:stream-register"
 ```
 
+### 3.4 Receiving Large Messages {#max-message-size}
+
+One message from a client can be up to **64 KiB** by default. Above that, the server closes the connection, and the client
+sees only the close, with no error code. To receive larger data such as files or images, raise `maxMessageSize` when you
+register the stream node.
+
+```kotlin
+val stream = options.addStreamNode("client-stream")
+stream.configureSocket().maxMessageSize = 4L * 1024 * 1024
+stream.bind("tcp://127.0.0.1:7621").registerSession<GameSession>()
+```
+
+`0` removes the limit. On a port open to the internet, set **the largest size you actually send** instead of `0`, because this
+value decides how much server memory one client can use. Messages the server sends to a client have no such limit.
+
 ## 4. The Attaching Side — a Client Outside the Mesh
 
 !!! info "The attaching process"

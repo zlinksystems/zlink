@@ -452,6 +452,21 @@ that cleanup, leaving the active claim until lease renewal stops and the lease e
 termination result to confirm that cleanup finished within the shutdown deadline. Process exit or a
 shutdown call alone does not guarantee that an immediate restart can claim the same RoutingId.
 
+### 8.3 Waking After Sleep or a Long Pause {#resume-after-pause}
+
+This covers a whole process that stops and wakes up: a sleeping laptop, a paused virtual machine, a debugger breakpoint.
+With the defaults, a host that uses a Location Store does not simply carry on after a pause longer than **8 seconds**. Another
+node may have re-created its Spots and Actors in the meantime.
+
+1. It holds back new handler runs and checks with the Location Store and the other nodes. The check ends within 15 seconds.
+2. If its registration is still valid, it keeps its Spots and Actors and carries on.
+3. If the registration expired, it **discards all of its Spots and Actors** and joins again. State held only in memory is lost.
+   A registration stays valid for `OwnerLeaseTtl`, 30 seconds by default.
+
+STREAM connections may drop as well. The client reconnects and logs in again. An app installed on a PC that sleeps should record
+the state it cannot lose in its own storage, and read it back when it creates a Spot or an Actor. The exact rules are in
+[Location runtime §5.1](../../../common/spec/server/05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin).
+
 ## 9. Related Documents
 
 - Runnable verification examples for this chapter's contract: `13. Interface Catalog`
