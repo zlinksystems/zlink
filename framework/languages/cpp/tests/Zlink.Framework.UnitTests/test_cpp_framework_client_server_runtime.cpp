@@ -511,8 +511,7 @@ bool verify_gated_owner_control ()
     });
     const auto deadline = std::chrono::steady_clock::now () + 10s;
     bool ready = app.is_ready ();
-    while (!ready && app_exit_code.load () == -1
-           && std::chrono::steady_clock::now () < deadline) {
+    while (!ready && app_exit_code.load () == -1 && std::chrono::steady_clock::now () < deadline) {
         std::this_thread::sleep_for (1ms);
         ready = app.is_ready ();
     }
@@ -2342,9 +2341,8 @@ void verify_request_waits_for_startup_publication ()
         client.request_stop ();
         client_thread.join ();
     });
-    require_observation ([&] {
-        return client.is_ready () && runtime.snapshot ("startup").ready_target_count == 1;
-    });
+    require_observation (
+      [&] { return client.is_ready () && runtime.snapshot ("startup").ready_target_count == 1; });
 
     auto request = channels.request_to_channel ("startup", other_owner_request_t{})
                      .timeout (5s)
