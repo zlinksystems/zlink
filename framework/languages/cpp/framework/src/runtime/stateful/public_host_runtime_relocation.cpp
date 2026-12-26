@@ -567,6 +567,33 @@ task_t<bool> public_host_runtime_t::has_finishing_relocation_target ()
     });
 }
 
+task_t<void> public_host_runtime_t::await_finishing_relocation_targets (
+  std::chrono::steady_clock::time_point deadline_at)
+{
+    for (;;) {
+        std::vector<task_t<void>> terminals;
+        co_await _relocation_session_terminal_lane.run_task ([this, &terminals] {
+            for (const auto &[key, attempt] : _relocation_target_attempts) {
+                (void) key;
+                if (relocation_target_holds_publication (attempt))
+                    terminals.push_back (attempt.terminal->task ());
+            }
+        });
+        if (terminals.empty ())
+            co_return;
+        for (auto &terminal : terminals) {
+            if (deadline_at == std::chrono::steady_clock::time_point::max ()) {
+                co_await terminal;
+            } else {
+                const auto waited =
+                  co_await runtime::observe_until (std::move (terminal), deadline_at);
+                if (!waited)
+                    waited.value ();
+            }
+        }
+    }
+}
+
 bool public_host_runtime_t::has_pending_relocation_requests (const actor_ref_t &actor)
 {
     using stateful::object_kind_t;

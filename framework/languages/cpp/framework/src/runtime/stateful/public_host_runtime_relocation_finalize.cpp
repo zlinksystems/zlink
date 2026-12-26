@@ -166,6 +166,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     }
 
     stateful::stateful_error_t committed = stateful::stateful_error_t::none;
+    bool local_restore_completed = false;
     std::exception_ptr commit_failure;
     // Membership §4.2 step 7: normalize a request-free Join before its callback.
     // Location §9.3: accepted replies retain their own rows after dispatch opens.
@@ -182,7 +183,12 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             }
             catch (...) {
                 commit_failure = std::current_exception ();
-                throw;
+                // Store already committed this target (membership §4.2). Keep
+                // local restore completion running while the owner lease is
+                // live; only abort local activation after execution authority
+                // is lost.
+                if (!target_owner_lease_live (attempt))
+                    throw;
             }
         };
     } else if (canonical_application_join) {
@@ -228,9 +234,40 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
                           before_actor_join_completion, actor_join_dispatch_open)
                       : _objects.commit_relocation_restore_aggregate (attempt.targets,
                                                                       attempt.restore_identity);
+        local_restore_completed = committed == stateful::stateful_error_t::none
+                                  || committed == stateful::stateful_error_t::already_exists;
     }
     catch (...) {
         commit_failure = std::current_exception ();
+    }
+    if (!commit_failure && !local_restore_completed) {
+        co_await discard_attempt ();
+        co_return false;
+    }
+    if (local_restore_completed) {
+        if (attempt.spot_restore) {
+            // The committed raw owner supplies the saved and relayed prefix to the
+            // same execution gate that admits new native Spot messages.
+            const auto &spot = stateful::relocation_primary (attempt.targets);
+            if (auto gate = co_await _relocation_gate (spot)) {
+                attempt.spot_restore->bound.store (false, std::memory_order_release);
+                (void) co_await dispatch_stateful_owner (spot, _relocation_resume, std::move (gate),
+                                                         attempt.spot_restore);
+            }
+        }
+
+        // Relocation flow §4.6: the targets are Ready here, so the host that opened them notifies
+        // the queues they restored. The Join still orders its Actor's first handler.
+        for (const auto &target : attempt.targets) {
+            auto notified = std::make_shared<task_t<bool>> (notify_stateful_owner (target));
+            detail::observe_task_completion (
+              *notified, [self = shared_from_this (), notified] (const result_t<bool> &result) {
+                  self->_options.mesh.runtime_failures->capture ([&] { (void) result.value (); });
+              });
+        }
+        if (committed == stateful::stateful_error_t::none && !actor_join_dispatch_open)
+            record_relocation_target_resume (attempt.sources.front ().kind,
+                                             attempt.authority_committed_at);
     }
     if (commit_failure) {
         bool retryable = false;
@@ -244,45 +281,27 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             retryable = false;
         }
         if (retryable && can_retry_committed_relocation_target (attempt)) {
+            if (local_restore_completed) {
+                // Local restore already completed; retry normalization only.
+                co_await _relocation_session_terminal_lane.run_task ([&] {
+                    const auto found = _relocation_target_attempts.find (key);
+                    if (found != _relocation_target_attempts.end ()
+                        && !relocation_target_terminal (found->second))
+                        found->second.phase = relocation_target_phase_t::dispatch_open;
+                });
+            }
             _options.mesh.runtime_failures->report_diagnostic (commit_failure);
             co_return false;
         }
         // Location Store already committed this target; stop retries without
-        // discarding local actor materialization (membership §4.2).
-        (void) co_await retire_committed_relocation_target (key, attempt, true);
+        // discarding local actor materialization (membership §4.2). When local
+        // restore already ran, its completion path owns recovery cleanup.
+        (void) co_await retire_committed_relocation_target (key, attempt, !local_restore_completed);
         std::rethrow_exception (commit_failure);
-    }
-    if (committed != stateful::stateful_error_t::none
-        && committed != stateful::stateful_error_t::already_exists) {
-        co_await discard_attempt ();
-        co_return false;
-    }
-    if (attempt.spot_restore) {
-        // The committed raw owner supplies the saved and relayed prefix to the
-        // same execution gate that admits new native Spot messages.
-        const auto &spot = stateful::relocation_primary (attempt.targets);
-        if (auto gate = co_await _relocation_gate (spot)) {
-            attempt.spot_restore->bound.store (false, std::memory_order_release);
-            (void) co_await dispatch_stateful_owner (spot, _relocation_resume, std::move (gate),
-                                                     attempt.spot_restore);
-        }
-    }
-
-    // Relocation flow §4.6: the targets are Ready here, so the host that opened them notifies
-    // the queues they restored. The Join still orders its Actor's first handler.
-    for (const auto &target : attempt.targets) {
-        auto notified = std::make_shared<task_t<bool>> (notify_stateful_owner (target));
-        detail::observe_task_completion (
-          *notified, [self = shared_from_this (), notified] (const result_t<bool> &result) {
-              self->_options.mesh.runtime_failures->capture ([&] { (void) result.value (); });
-          });
     }
 
     if (actor_join_dispatch_open)
         co_return true;
-    if (committed == stateful::stateful_error_t::none)
-        record_relocation_target_resume (attempt.sources.front ().kind,
-                                         attempt.authority_committed_at);
     co_return co_await finish_relocation_target (key, attempt, !normalize_before_join);
 }
 

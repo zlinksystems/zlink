@@ -560,6 +560,9 @@ task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::begin_reloc
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Actor maintenance inventory is already sealed");
         native_seal_acquired = true;
+        // Wait for any already-admitted incoming target attempt that holds
+        // publication to finish before post-seal preflight runs (host §7.1).
+        co_await native->await_finishing_relocation_targets (deadline_at);
         co_return co_await state->lane.run_task (
           [state, inventory = std::move (*inventory)] () mutable {
               filter_local_actor_inventory_on_lane (*state, inventory);

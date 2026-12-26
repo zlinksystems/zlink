@@ -173,8 +173,63 @@ bool spot_node_runtime_t::commit_relocation_materialization (
         return false;
     if (!owner_fences.empty () && !authority_store)
         return false;
+    bool skip_before_join_normalization = false;
     for (const auto &[key, target] : owner_fences) {
-        const auto authority = authority_store->read (target.kind, target.key);
+        std::optional<runtime::stateful::authority_relocation_reference_t> authority;
+        std::exception_ptr read_failure;
+        try {
+            authority = authority_store->read (target.kind, target.key);
+        }
+        catch (const framework_exception_t &error) {
+            if (target.kind != runtime::stateful::object_kind_t::actor
+                || detail::is_transient_error (error.kind ()))
+                throw;
+            read_failure = std::current_exception ();
+        }
+        if (read_failure) {
+            // The host already adopted the committed authority fence before
+            // entering materialization commit (membership §4.2). While the
+            // owner lease remains live, finish local restore completion and
+            // report the permanent read failure instead of leaving the object
+            // recovering.
+            const auto adopted =
+              _state->lane
+                .run ([&] () -> std::optional<std::pair<std::uint64_t, std::uint64_t>> {
+                    const auto fence = _state->actor_authority_fences.find (key);
+                    if (fence == _state->actor_authority_fences.end ()
+                        || fence->second.authority_owner_generation
+                             < target.authority_owner_generation
+                        || fence->second.owner_lease_generation == 0)
+                        return std::nullopt;
+                    return std::pair{fence->second.authority_owner_generation,
+                                     fence->second.owner_lease_generation};
+                })
+                .get ();
+            if (!adopted)
+                std::rethrow_exception (read_failure);
+            const auto live = _state->location_lifecycle
+                                ? authority_store->owner_lease_live (
+                                    {_state->location_lifecycle->execution_runtime ().owner_id (),
+                                     static_cast<std::int64_t> (adopted->second)})
+                                : std::optional<bool>{};
+            if (live && !*live)
+                std::rethrow_exception (read_failure);
+            _state->lane
+              .run ([&] {
+                  for (auto &completion : actor_join_completions) {
+                      if (completion.actor.actor_id ().value () == target.key
+                          && completion.actor.object_generation () == target.object_generation) {
+                          completion.target_authority_owner_generation = adopted->first;
+                          completion.target_owner_lease_generation = adopted->second;
+                          break;
+                      }
+                  }
+              })
+              .get ();
+            _state->runtime_failures ()->report (read_failure);
+            skip_before_join_normalization = true;
+            continue;
+        }
         if (!authority || authority->target.kind != target.kind
             || authority->target.key != target.key
             || authority->target.object_generation != target.object_generation
@@ -258,7 +313,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
           .get ();
         state->complete_relocation_ready (spot_relocation_ready_outcome_t::relocated);
     }
-    if (before_actor_join_completion)
+    if (before_actor_join_completion && !skip_before_join_normalization)
         before_actor_join_completion ();
     for (auto &completion : actor_join_completions) {
         if (actor_transfer_marker_enabled ()) {

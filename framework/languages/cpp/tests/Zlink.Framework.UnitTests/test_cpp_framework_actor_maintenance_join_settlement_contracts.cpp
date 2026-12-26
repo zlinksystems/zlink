@@ -3,6 +3,7 @@
 #include "../support/actor_maintenance_join_actors.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/spot_node_runtime_test_access.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -572,6 +573,23 @@ TEST (ActorMaintenanceJoinSettlementContracts, PostCommitReadPermanentFailureSto
     const std::size_t target_instances =
       target_state->lane.run ([&] { return target_state->actor_instances.size (); }).get ();
     EXPECT_EQ (target_instances, 1u);
+
+    const auto target_native = fw::detail::spot_node_runtime_t (target_state).native_node ();
+    ASSERT_NE (target_native, nullptr);
+    const auto inventory =
+      target_native->objects ()
+        .try_begin_maintenance_inventory (true, std::chrono::steady_clock::now () + 2s)
+        .result ();
+    ASSERT_TRUE (inventory);
+    ASSERT_TRUE (inventory.value ().has_value ());
+    const auto &items = *inventory.value ();
+    const auto actor_entry = std::find_if (items.begin (), items.end (), [] (const auto &item) {
+        return item.owner.kind == fw::runtime::stateful::object_kind_t::actor
+               && item.owner.key == actor_id;
+    });
+    ASSERT_NE (actor_entry, items.end ());
+    EXPECT_EQ (actor_entry->state, fw::runtime::stateful::object_state_t::ready);
+    target_native->objects ().end_maintenance_inventory ().result ().value ();
 
     const auto stopped = target.app.shutdown (5s).result ();
     ASSERT_TRUE (stopped);
@@ -1351,11 +1369,33 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     EXPECT_EQ (target_instances, 0u);
     EXPECT_EQ (source_instances, 1u);
 
-    const auto store_row = shared->read (contract_actor_store_key ()).result ();
-    ASSERT_TRUE (store_row);
-    ASSERT_TRUE (std::holds_alternative<fw::store_found_t> (store_row.value ()));
-    const auto &raw_bytes = std::get<fw::store_found_t> (store_row.value ()).value.bytes;
-    const auto doc = nlohmann::json::parse (raw_bytes);
+    // Aggregate commit makes the new owner authoritative immediately; verify the
+    // logical authority view right away, then wait for raw participant row
+    // normalization to clear the committed aggregate marker.
+    const auto authority_read = source_services.get_required<fw::location_repository_t> ()
+                                  .read_authority (fw::runtime::actor_authority_key (actor_id))
+                                  .result ();
+    ASSERT_TRUE (authority_read);
+    const auto *authority = std::get_if<fw::authority_snapshot_t> (&authority_read.value ());
+    ASSERT_NE (authority, nullptr);
+    EXPECT_EQ (authority->allocation.target.node_rid.value (), first_rid);
+    EXPECT_GE (authority->authority_owner_generation, 3u);
+
+    nlohmann::json doc;
+    ASSERT_TRUE (contract_wait_until (
+      [&] {
+          const auto store_row = shared->read (contract_actor_store_key ()).result ();
+          if (!store_row || !std::holds_alternative<fw::store_found_t> (store_row.value ()))
+              return false;
+          doc =
+            nlohmann::json::parse (std::get<fw::store_found_t> (store_row.value ()).value.bytes);
+          return (!doc.contains ("aggregate") || doc["aggregate"].is_null ())
+                 && doc["allocation"]["descriptor"]["routingIdHex"].get<std::string> ()
+                      == zlink::routing_id_t::from (first_rid).to_hex ()
+                 && std::stoull (doc["authorityOwnerGeneration"].get<std::string> ()) >= 3u;
+      },
+      5s))
+      << doc.dump ();
     EXPECT_EQ (doc["allocation"]["descriptor"]["routingIdHex"].get<std::string> (),
                zlink::routing_id_t::from (first_rid).to_hex ());
     EXPECT_GE (std::stoull (doc["authorityOwnerGeneration"].get<std::string> ()), 3u);
@@ -1376,6 +1416,144 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     }
     ASSERT_TRUE (probe) << (probe.error () ? probe.error ()->what () : "");
     EXPECT_EQ (probe.value ().value, 88);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      HostRelocationWaitsForFinishingIncomingJoinTargetBeforePostSealPreflight)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto target_store = std::make_shared<hold_commit_store_t> (shared);
+    struct release_guard_t
+    {
+        hold_commit_store_t &s;
+        ~release_guard_t () { s.release (); }
+    };
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+
+    host_t source, target;
+    release_callbacks_t release{*evidence};
+    release_guard_t release_commit{*target_store};
+    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+               entry_kind_t::member, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto actor_created = source_services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (actor_created);
+
+    configure (target, evidence, second_rid, target_store, relocations, default_follow_duration, 0,
+               true, entry_kind_t::member, 1);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (
+      peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (peer_ready (target_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+
+    ASSERT_TRUE (set_published_placement_weight (source_services, 0, &target_services));
+    auto spot_created = target_services.get_required<fw::spot_manager_t> ()
+                          .get_or_create (fw::spot_id_t (local_spot), room_type)
+                          .timeout (wait_budget)
+                          .async ()
+                          .result ();
+    ASSERT_TRUE (spot_created) << (spot_created.error () ? spot_created.error ()->what () : "");
+    ASSERT_TRUE (set_published_placement_weight (source_services, 10, &target_services));
+
+    auto sent = source_services.get_required<fw::actor_client_t> ()
+                  .send (fw::actor_id_t (actor_id), move_t{local_spot})
+                  .async ()
+                  .result ();
+    ASSERT_TRUE (sent) << (sent.error () ? sent.error ()->what () : "");
+    ASSERT_TRUE (contract_wait_task (target_store->held (), 10s));
+
+    const auto target_state = spot_state_of (target);
+    ASSERT_NE (target_state, nullptr);
+    const auto target_native = fw::detail::spot_node_runtime_t (target_state).native_node ();
+    ASSERT_NE (target_native, nullptr);
+    const auto spot_object =
+      target_native->objects ().find (fw::runtime::stateful::object_kind_t::user_spot, local_spot);
+    ASSERT_TRUE (spot_object);
+
+    auto reloc_task =
+      target.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 10s});
+    ASSERT_TRUE (contract_wait_until (
+      [&] { return target_state->relocation_admission_sealed.load (std::memory_order_acquire); },
+      10s));
+
+    // Simulate a committed incoming target attempt whose terminal has not yet
+    // completed when inventory quiescence returns.
+    auto [finishing_terminal, unused_delivery] =
+      fw::runtime::host::public_host_runtime_test_access_t::track_previous_target (
+        *target_native, *spot_object, false);
+    (void) unused_delivery;
+    struct terminal_guard_t
+    {
+        std::shared_ptr<fw::task_completion_source_t<void>> terminal;
+        ~terminal_guard_t ()
+        {
+            if (terminal)
+                terminal->complete (fw::result_t<void>::success ());
+        }
+    } guard{finishing_terminal};
+
+    target_store->release ();
+    std::this_thread::sleep_for (80ms);
+    EXPECT_FALSE (reloc_task.await_ready ())
+      << "post-seal preflight must wait for finishing incoming target instead of returning "
+         "operation_in_progress";
+
+    finishing_terminal->complete (fw::result_t<void>::success ());
+    guard.terminal.reset ();
+
+    ASSERT_TRUE (contract_wait_until (
+      [&] {
+          return target.app.runtime_state () == fw::framework_runtime_state_t::relocating
+                 || reloc_task.await_ready ();
+      },
+      10s));
+    if (target.app.runtime_state () == fw::framework_runtime_state_t::relocating)
+        signal_spot_relocation_ready (target, local_spot);
+    const auto relocated = reloc_task.result ();
+    ASSERT_TRUE (relocated);
+    EXPECT_EQ (relocated.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (relocated.value ().reason);
+    EXPECT_EQ (relocated.value ().reason, fw::relocation_reason_t::none);
+
+    // Aggregate commit makes the new owner authoritative immediately; verify the
+    // logical authority view right away, then wait for raw participant row
+    // normalization to clear the committed aggregate marker.
+    const auto authority_read = source_services.get_required<fw::location_repository_t> ()
+                                  .read_authority (fw::runtime::actor_authority_key (actor_id))
+                                  .result ();
+    ASSERT_TRUE (authority_read);
+    const auto *authority = std::get_if<fw::authority_snapshot_t> (&authority_read.value ());
+    ASSERT_NE (authority, nullptr);
+    EXPECT_EQ (authority->allocation.target.node_rid.value (), first_rid);
+    EXPECT_GE (authority->authority_owner_generation, 3u);
+
+    nlohmann::json doc;
+    ASSERT_TRUE (contract_wait_until (
+      [&] {
+          const auto store_row = shared->read (contract_actor_store_key ()).result ();
+          if (!store_row || !std::holds_alternative<fw::store_found_t> (store_row.value ()))
+              return false;
+          doc =
+            nlohmann::json::parse (std::get<fw::store_found_t> (store_row.value ()).value.bytes);
+          return (!doc.contains ("aggregate") || doc["aggregate"].is_null ())
+                 && doc["allocation"]["descriptor"]["routingIdHex"].get<std::string> ()
+                      == zlink::routing_id_t::from (first_rid).to_hex ()
+                 && std::stoull (doc["authorityOwnerGeneration"].get<std::string> ()) >= 3u;
+      },
+      5s))
+      << doc.dump ();
+    EXPECT_EQ (doc["allocation"]["descriptor"]["routingIdHex"].get<std::string> (),
+               zlink::routing_id_t::from (first_rid).to_hex ());
+    EXPECT_GE (std::stoull (doc["authorityOwnerGeneration"].get<std::string> ()), 3u);
 }
 
 TEST (ActorMaintenanceJoinSettlementContracts,

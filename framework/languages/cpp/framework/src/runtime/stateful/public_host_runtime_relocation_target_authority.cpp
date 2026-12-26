@@ -274,17 +274,23 @@ bool public_host_runtime_t::normalize_relocation_target (const relocation_target
            && finish (representative);
 }
 
+bool public_host_runtime_t::target_owner_lease_live (
+  const relocation_target_attempt_t &attempt) const noexcept
+{
+    if (!_relocation_authority || attempt.sources.empty ())
+        return false;
+    const auto live =
+      _relocation_authority->owner_lease_live (relocation_target_fence (attempt).target_owner);
+    return !live || *live;
+}
+
 bool public_host_runtime_t::can_retry_committed_relocation_target (
   const relocation_target_attempt_t &attempt) const noexcept
 {
     if (_options.mesh.shutdown_admission_seal
         && _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
         return false;
-    if (!_relocation_authority || attempt.sources.empty ())
-        return false;
-    const auto live =
-      _relocation_authority->owner_lease_live (relocation_target_fence (attempt).target_owner);
-    return !live || *live;
+    return target_owner_lease_live (attempt);
 }
 
 task_t<bool> public_host_runtime_t::retire_committed_relocation_target (
