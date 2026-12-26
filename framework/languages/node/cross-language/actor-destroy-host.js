@@ -6,13 +6,44 @@ const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../packages/framework/dist');
 const nestjs = require('../packages/nestjs/dist');
-const { ZLinkRedisLocationStore } = require('../packages/framework-locations-redis/dist');
 const {
   DEFAULT_REQUEST_TIMEOUT_MS
 } = require('../packages/framework/dist/contracts/Configuration/Registration');
 const { ActorDestroyStore } = require('./actor-destroy-store');
 const { observeDestroySubmissions } = require('./actor-destroy-wire');
 const { until } = require('./outage-control');
+
+function createLocationStore(args) {
+  const etcdEndpoints = args['etcd-endpoints'];
+  if (etcdEndpoints !== undefined) {
+    const endpoints = etcdEndpoints
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    if (endpoints.length === 0) {
+      throw new Error('--etcd-endpoints must contain at least one endpoint');
+    }
+    const namespace = args['etcd-namespace'];
+    if (!namespace || !namespace.trim()) {
+      throw new Error('--etcd-namespace is required when --etcd-endpoints is set');
+    }
+    const { ZLinkEtcdLocationStore } = require('../packages/framework-locations-etcd/dist');
+    return new ZLinkEtcdLocationStore({ endpoints, namespace });
+  }
+  const redisEndpoint = args['redis-endpoint'];
+  if (!redisEndpoint) {
+    throw new Error('--etcd-endpoints or --redis-endpoint is required');
+  }
+  const keyPrefix = args['redis-key-prefix'];
+  if (!keyPrefix) {
+    throw new Error('--redis-key-prefix is required when --redis-endpoint is set');
+  }
+  const { ZLinkRedisLocationStore } = require('../packages/framework-locations-redis/dist');
+  return new ZLinkRedisLocationStore({
+    url: `redis://${redisEndpoint}`,
+    keyPrefix: `${keyPrefix}:location`
+  });
+}
 
 const ACTOR_TYPE = 'cross-lang-actor-destroy-type';
 const DESTROY_EVENTS = {
@@ -67,10 +98,7 @@ async function actorDestroyHost(owner, args, required, appendEvent, writeReady) 
       .join('');
     appendEvent(`actor-destroy|run=${escapeField(runId)}|event=${event}|timeUs=${timeUs}${suffix}`);
   };
-  const delegate = new ZLinkRedisLocationStore({
-    url: `redis://${required('redis-endpoint')}`,
-    keyPrefix: `${required('redis-key-prefix')}:location`
-  });
+  const delegate = createLocationStore(args);
   const store = new ActorDestroyStore(delegate, args, owner, emit);
   const restoreSubmissionObserver =
     !owner && scenario === 'admissionCheck' ? observeDestroySubmissions(emit) : undefined;
