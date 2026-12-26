@@ -491,7 +491,7 @@ void verify_discard_does_not_erase_newer_generation_mappings ()
         .get ();
     bool type_mismatch = false;
     try {
-        (void) spot_node_runtime_t (node)
+        (void) zlink::framework::detail::spot_node_runtime_t (node)
           .get_or_create_spot_async ("type-b", spot_id_t ("shared-id"), {}, 2)
           .result ()
           .value ();

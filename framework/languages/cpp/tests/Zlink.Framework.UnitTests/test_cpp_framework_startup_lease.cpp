@@ -840,8 +840,7 @@ TEST (ZLinkFrameworkStartupLease, UnansweredPublicationStartsPreparingAndRecover
         // which marks owner_lease_healthy() false while leaving the claimed owner lease valid.
         EXPECT_FALSE (runtime->owner_lease_healthy ());
         EXPECT_EQ (runtime->last_error (), "Location descriptor publication timed out");
-        if (std::string_view (kind) == "MeshNode")
-            EXPECT_FALSE (runtime->owner_lease_usable ());
+        EXPECT_FALSE (runtime->owner_lease_usable ());
         EXPECT_EQ (1, attempts->load ());
         std::promise<void> serving;
         auto ready = serving.get_future ();
