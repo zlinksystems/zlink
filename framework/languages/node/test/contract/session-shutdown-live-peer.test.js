@@ -9,7 +9,8 @@ const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
 
 const SHUTDOWN_DEADLINE_MS = 5_000;
-const SHORT_SHUTDOWN_DEADLINE_MS = 500;
+const SHORT_SHUTDOWN_DEADLINE_MS = 600;
+const SHORT_SHUTDOWN_HOLD_MS = 150;
 const FAST_SHUTDOWN_BOUND_MS = 3_500;
 const READY_TIMEOUT_MS = 10_000;
 const ACTOR_ID = 'player';
@@ -243,6 +244,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     let actorReadyPeerCount = 0;
     let nextQueryId = 0;
     let expectedClose = false;
+    let forcedKillRequested = false;
     let unexpectedChildExitError;
     const queries = new Map();
     const childReady = deferred();
@@ -271,6 +273,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     actorChild.once('disconnect', () => {
       if (!expectedClose) {
         const error = new Error('actor child IPC channel disconnected unexpectedly');
+        unexpectedChildExitError ??= error;
         childReady.reject(error);
         rejectAllQueries(error);
       }
@@ -279,8 +282,8 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       const error = new Error(
         `actor child exited unexpectedly (code=${code}, signal=${signal})`
       );
-      if (!expectedClose || (code !== 0 && signal === null)) {
-        unexpectedChildExitError = error;
+      if (!expectedClose || (!forcedKillRequested && (code !== 0 || signal !== null))) {
+        unexpectedChildExitError ??= error;
         childReady.reject(error);
       }
       rejectAllQueries(error);
@@ -295,6 +298,10 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         return;
       }
       if (msg?.type === 'peer_count') {
+        if (msg.err !== undefined) {
+          unexpectedChildExitError ??= new Error(`actor child check_peer failed: ${msg.err}`);
+          return;
+        }
         actorReadyPeerCount = msg.count;
         return;
       }
@@ -330,9 +337,13 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     t.after(async () => {
       expectedClose = true;
       const forceKillTimer = setTimeout(() => {
-        if (actorChild.exitCode === null) actorChild.kill('SIGKILL');
+        if (actorChild.exitCode === null) {
+          forcedKillRequested = true;
+          actorChild.kill('SIGKILL');
+        }
       }, 8_000);
       forceKillTimer.unref();
+      let exitInfo;
       try {
         for (const close of closing.reverse()) {
           await close().catch(() => undefined);
@@ -343,20 +354,32 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
             await sendIpc(actorChild, { type: 'release_disconnect' }).catch(() => undefined);
             await sendIpc(actorChild, { type: 'close' }).catch(() => undefined);
           } else if (actorChild.exitCode === null) {
+            forcedKillRequested = true;
             actorChild.kill('SIGKILL');
           }
           const closeKillTimer = setTimeout(() => {
-            if (actorChild.exitCode === null) actorChild.kill('SIGKILL');
+            if (actorChild.exitCode === null) {
+              forcedKillRequested = true;
+              actorChild.kill('SIGKILL');
+            }
           }, 3_000);
           closeKillTimer.unref();
           try {
-            await exitPromise;
+            exitInfo = await exitPromise;
           } finally {
             clearTimeout(closeKillTimer);
           }
         } finally {
           clearTimeout(forceKillTimer);
         }
+      }
+      if (unexpectedChildExitError !== undefined) {
+        throw unexpectedChildExitError;
+      }
+      if (!forcedKillRequested && (exitInfo.code !== 0 || exitInfo.signal !== null)) {
+        assert.fail(
+          `actor child exited abnormally during cleanup (code=${exitInfo.code}, signal=${exitInfo.signal})`
+        );
       }
     });
 
@@ -641,7 +664,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         const socket = createRouterSocket.apply(this, args);
         const origClose = socket.close;
         t.mock.method(socket, 'close', function () {
-          closeObservations.push(socket.options.linger);
+          closeObservations.push({ linger: socket.options.linger, closedAt: performance.now() });
           return origClose.call(socket);
         });
         return socket;
@@ -660,11 +683,11 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         reason: ZLinkFrameworkTerminationReason.None
       });
       assert.ok(closeObservations.length > 0, 'expected router socket close observation');
-      for (const linger of closeObservations) {
+      for (const obs of closeObservations) {
         assert.equal(
-          linger,
+          obs.linger,
           1_000,
-          `expected 5000ms shutdown deadline to cap router linger at 1000ms, got ${linger}`
+          `expected 5000ms shutdown deadline to cap router linger at 1000ms, got ${obs.linger}`
         );
       }
       await until(
@@ -677,25 +700,53 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
 
       closeObservations = [];
       const eventsShort = [];
-      const shortHost = await startTwoHosts(t, { events: eventsShort });
+      const shortRelayEntered = deferred();
+      const shortRelayRelease = deferred();
+      let heldShortRelay = false;
+      const shortHost = await startTwoHosts(t, {
+        events: eventsShort,
+        async onRelayDispatch(dispatch, payload) {
+          if (!heldShortRelay) {
+            heldShortRelay = true;
+            shortRelayEntered.resolve();
+            await shortRelayRelease.promise;
+          }
+          await dispatch.actor.relay(payload);
+        }
+      });
       await shortHost.client.actor(ACTOR_ID).send({ seq: 0 }).packetName('Relay').submit();
-      await until(() => eventsShort.includes('relay:0'), 'short-deadline warmup relay was not received');
+      await shortRelayEntered.promise;
 
-      const shortResult = await shortHost.sessionHost.shutdown({
+      const shortStartedAt = performance.now();
+      const shortShutdown = shortHost.sessionHost.shutdown({
         deadlineMs: SHORT_SHUTDOWN_DEADLINE_MS
       });
-      assert.deepEqual(shortResult, {
-        outcome: ZLinkFrameworkTerminationOutcome.Stopped,
-        reason: ZLinkFrameworkTerminationReason.None
-      });
+      await wait(SHORT_SHUTDOWN_HOLD_MS);
+      shortRelayRelease.resolve();
+      const shortResult = await shortShutdown;
+      // When remaining < 1000ms, router close uses min(1000ms, remaining) = remaining, so
+      // waiting out the socket linger against a live peer may reach the short deadline.
+      assert.ok(
+        (shortResult.outcome === ZLinkFrameworkTerminationOutcome.Stopped &&
+          shortResult.reason === ZLinkFrameworkTerminationReason.None) ||
+          (shortResult.outcome === ZLinkFrameworkTerminationOutcome.ForceStopped &&
+            shortResult.reason === ZLinkFrameworkTerminationReason.DeadlineExceeded),
+        `unexpected short-deadline shutdown result: ${JSON.stringify(shortResult)}`
+      );
       assert.ok(
         closeObservations.length > 0,
         'expected router socket close observation for short deadline'
       );
-      for (const linger of closeObservations) {
+      const shortDeadlineAt = shortStartedAt + SHORT_SHUTDOWN_DEADLINE_MS;
+      for (const obs of closeObservations) {
+        const expectedRemaining = Math.max(0, shortDeadlineAt - obs.closedAt);
         assert.ok(
-          linger > 0 && linger <= SHORT_SHUTDOWN_DEADLINE_MS,
-          `expected short-deadline router linger in (0, ${SHORT_SHUTDOWN_DEADLINE_MS}], got ${linger}`
+          obs.linger > 0 && obs.linger < SHORT_SHUTDOWN_DEADLINE_MS,
+          `expected router linger strictly below initial deadline ${SHORT_SHUTDOWN_DEADLINE_MS}ms after ${SHORT_SHUTDOWN_HOLD_MS}ms hold, got ${obs.linger}ms`
+        );
+        assert.ok(
+          Math.abs(obs.linger - expectedRemaining) <= 150,
+          `expected router linger (${obs.linger}ms) to track remaining deadline (~${Math.round(expectedRemaining)}ms)`
         );
       }
       await until(
