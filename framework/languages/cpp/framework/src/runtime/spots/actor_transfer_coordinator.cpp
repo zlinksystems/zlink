@@ -1119,6 +1119,20 @@ actor_transfer_coordinator_t::transfer_id (const std::string &actor_key) const
       .get ();
 }
 
+std::optional<std::string>
+actor_transfer_coordinator_t::reserved_source_transfer_id (const std::string &actor_key) const
+{
+    return _lane
+      .run ([&, this] () -> std::optional<std::string> {
+          const auto found = _moves.find (actor_key);
+          if (found == _moves.end () || found->second.phase != actor_move_phase_t::source_reserved
+              || found->second.transfer_id.empty ())
+              return std::nullopt;
+          return found->second.transfer_id;
+      })
+      .get ();
+}
+
 bool actor_transfer_coordinator_t::reserved_with_pending_relocation_request (
   const std::string &actor_key) const
 {

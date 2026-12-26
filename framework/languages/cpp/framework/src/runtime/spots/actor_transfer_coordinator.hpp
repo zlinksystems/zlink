@@ -301,6 +301,7 @@ class actor_transfer_coordinator_t
     task_t<bool> blocks_dispatch_async (std::string actor_key) const;
     std::optional<actor_move_phase_t> phase (const std::string &actor_key) const;
     std::optional<std::string> transfer_id (const std::string &actor_key) const;
+    std::optional<std::string> reserved_source_transfer_id (const std::string &actor_key) const;
     bool reserved_with_pending_relocation_request (const std::string &actor_key) const;
     bool matches_remote_source_transfer (const std::string &actor_key,
                                          const std::string &transfer_id) const;

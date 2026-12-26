@@ -178,6 +178,60 @@ class holding_spot_t final : public fw::spot_t<actor_t>
 };
 
 constexpr auto holding_room_type = "holding-room";
+constexpr auto restoring_room_type = "restoring-room";
+
+class restoring_spot_t final : public fw::spot_t<actor_t>
+{
+  public:
+    restoring_spot_t (fw::spot_context_t context, std::shared_ptr<spot_create_gate_t> gate) :
+        _context (std::move (context)), _gate (std::move (gate))
+    {
+    }
+    fw::spot_context_t &context () noexcept override { return _context; }
+    const fw::spot_context_t &context () const noexcept override { return _context; }
+    void configure () override {}
+    fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
+    {
+        co_return fw::spot_create_response_t::accept ();
+    }
+    fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
+                                                            const fw::message_t &) override
+    {
+        co_return fw::spot_actor_join_result_t::accept ();
+    }
+    fw::task_t<void> on_actor_joined (actor_t &) override { co_return; }
+    fw::task_t<void> on_leave_actor (actor_t &) override { co_return; }
+    fw::task_t<void> wait_restore_gate ()
+    {
+        if (_gate) {
+            _gate->create_calls.fetch_add (1, std::memory_order_acq_rel);
+            if (_gate->hold_next.exchange (false, std::memory_order_acq_rel)) {
+                _gate->entered.complete (fw::result_t<void>::success ());
+                co_await _gate->release.task ();
+            }
+        }
+        co_return;
+    }
+
+  private:
+    fw::spot_context_t _context;
+    std::shared_ptr<spot_create_gate_t> _gate;
+};
+
+class restoring_spot_adapter_t final : public fw::spot_relocation_adapter_t<restoring_spot_t>
+{
+  public:
+    fw::task_t<std::vector<std::byte>> capture (restoring_spot_t &, std::stop_token) override
+    {
+        co_return std::vector<std::byte>{};
+    }
+
+    fw::task_t<void>
+    restore (restoring_spot_t &spot, std::vector<std::byte>, std::stop_token) override
+    {
+        co_await spot.wait_restore_gate ();
+    }
+};
 
 void configure_holding_host (host_t &host,
                              const std::shared_ptr<observations_t> &observations,
@@ -214,6 +268,12 @@ void configure_holding_host (host_t &host,
             return std::make_shared<holding_spot_t> (std::move (context), gate);
         },
         [] (auto &factory) { factory.recreate_on_relocation (); })
+      .add_spot_factory<restoring_spot_t> (
+        restoring_room_type,
+        [gate] (fw::spot_context_t context) {
+            return std::make_shared<restoring_spot_t> (std::move (context), gate);
+        },
+        [] (auto &factory) { factory.template preserve_state_with<restoring_spot_adapter_t> (); })
       .add_actor_factory<actor_t, factory_t> (
         actor_type, std::make_shared<factory_t> (observations),
         [] (auto &factory) { factory.recreate_on_relocation (); });
@@ -2527,6 +2587,298 @@ TEST (ActorMaintenanceJoinSettlementContracts, SourcePreservedResumeRunsWhenHook
         .result ();
     ASSERT_TRUE (found);
     EXPECT_TRUE (found.value ().has_value ());
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts, ReservedActorJoinBarrierBlocksShutdownUntilReleased)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+
+    host_t source;
+    release_callbacks_t release{*evidence};
+    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+               entry_kind_t::member, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto actor_created = source_services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (actor_created);
+    const auto actor_ref = std::get<fw::actor_create_created_t> (actor_created.value ()).actor;
+
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+    fw::detail::spot_node_runtime_t source_spots (source_state);
+    const auto key = std::string (actor_type) + ":" + std::string (actor_id);
+    ASSERT_TRUE (contract_wait_until (
+      [&] {
+          return source_state->lane
+                   .run ([&] { return source_state->actor_spot_ids.contains (key); })
+                   .get ()
+                 && !source_state->actor_transfer_coordinator->phase (key).has_value ();
+      },
+      10s));
+
+    auto reserved = source_spots.reserve_actor_join_barrier (actor_ref);
+    ASSERT_TRUE (reserved) << (reserved.error () ? reserved.error ()->what () : "");
+    auto barrier = reserved.value ();
+    ASSERT_NE (barrier, nullptr);
+    struct barrier_guard_t
+    {
+        std::shared_ptr<fw::detail::deferred_barrier_t> b;
+        bool active = true;
+        ~barrier_guard_t ()
+        {
+            if (active && b)
+                b->cancel ();
+        }
+    } guard{barrier};
+
+    EXPECT_TRUE (source_spots.reserved_actor_transfer_id (actor_ref).has_value ());
+    const auto pending_count =
+      source_state->lane.run ([&] { return source_state->pending_join_delivery_work.size (); })
+        .get ();
+    EXPECT_EQ (pending_count, 1u);
+
+    const auto shutdown_started = std::chrono::steady_clock::now ();
+    auto shutdown_task = source.app.shutdown (5s);
+    ASSERT_TRUE (contract_wait_until ([&] { return source_state->host_draining (); }, 10s));
+
+    std::this_thread::sleep_for (150ms);
+    EXPECT_FALSE (shutdown_task.await_ready ());
+
+    auto rejected_during_shutdown = source_spots.reserve_actor_join_barrier (actor_ref);
+    ASSERT_FALSE (rejected_during_shutdown);
+    EXPECT_EQ (rejected_during_shutdown.error_kind (), fw::framework_error_kind_t::shutting_down);
+
+    guard.active = false;
+    const auto activated = barrier->activate ([] {});
+    ASSERT_TRUE (activated) << (activated.error () ? activated.error ()->what () : "");
+
+    const auto stopped = shutdown_task.result ();
+    const auto elapsed = std::chrono::steady_clock::now () - shutdown_started;
+    ASSERT_TRUE (stopped);
+    EXPECT_LT (elapsed, 3s);
+    EXPECT_FALSE (source_spots.reserved_actor_transfer_id (actor_ref).has_value ());
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      ReservedActorJoinBarrierBlocksExecutorDrainUntilReleased)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+
+    host_t source;
+    release_callbacks_t release{*evidence};
+    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+               entry_kind_t::member, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto actor_created = source_services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (actor_created);
+    const auto actor_ref = std::get<fw::actor_create_created_t> (actor_created.value ()).actor;
+
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+    fw::detail::spot_node_runtime_t source_spots (source_state);
+    const auto key = std::string (actor_type) + ":" + std::string (actor_id);
+    ASSERT_TRUE (contract_wait_until (
+      [&] {
+          return source_state->lane
+                   .run ([&] { return source_state->actor_spot_ids.contains (key); })
+                   .get ()
+                 && !source_state->actor_transfer_coordinator->phase (key).has_value ();
+      },
+      10s));
+
+    auto reserved = source_spots.reserve_actor_join_barrier (actor_ref);
+    ASSERT_TRUE (reserved) << (reserved.error () ? reserved.error ()->what () : "");
+    auto barrier = reserved.value ();
+    ASSERT_NE (barrier, nullptr);
+    struct barrier_guard_t
+    {
+        std::shared_ptr<fw::detail::deferred_barrier_t> b;
+        bool active = true;
+        ~barrier_guard_t ()
+        {
+            if (active && b)
+                b->cancel ();
+        }
+    } guard{barrier};
+
+    std::atomic<bool> drain_done{false};
+    const auto drain_started = std::chrono::steady_clock::now ();
+    std::thread drainer ([&] {
+        source_spots.cancel_pending_work (std::chrono::steady_clock::now () + 5s);
+        drain_done.store (true, std::memory_order_release);
+    });
+    struct thread_joiner_t
+    {
+        std::thread &t;
+        ~thread_joiner_t ()
+        {
+            if (t.joinable ())
+                t.join ();
+        }
+    } joiner{drainer};
+
+    ASSERT_TRUE (contract_wait_until (
+      [&] { return source_state->stopping.load (std::memory_order_acquire); }, 10s));
+
+    std::this_thread::sleep_for (150ms);
+    EXPECT_FALSE (drain_done.load (std::memory_order_acquire));
+
+    auto rejected_during_drain = source_spots.reserve_actor_join_barrier (actor_ref);
+    ASSERT_FALSE (rejected_during_drain);
+    EXPECT_EQ (rejected_during_drain.error_kind (), fw::framework_error_kind_t::shutting_down);
+
+    guard.active = false;
+    const auto activated = barrier->activate ([] {});
+    ASSERT_TRUE (activated) << (activated.error () ? activated.error ()->what () : "");
+
+    drainer.join ();
+    const auto elapsed = std::chrono::steady_clock::now () - drain_started;
+    EXPECT_TRUE (drain_done.load (std::memory_order_acquire));
+    EXPECT_LT (elapsed, 3s);
+    EXPECT_FALSE (source_spots.reserved_actor_transfer_id (actor_ref).has_value ());
+    ASSERT_TRUE (source.app.shutdown (5s).result ());
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts, SpotRestoreReservationRespectsDrainAndSeal)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    auto gate = std::make_shared<spot_create_gate_t> ();
+    gate->hold_next.store (true, std::memory_order_release);
+
+    host_t source;
+    struct gate_release_t
+    {
+        std::shared_ptr<spot_create_gate_t> g;
+        ~gate_release_t () { g->release.complete (fw::result_t<void>::success ()); }
+    } gate_release{gate};
+    release_callbacks_t release{*evidence};
+    configure_holding_host (source, evidence, gate, first_rid, shared, relocations, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+    fw::detail::spot_node_runtime_t source_spots (source_state);
+
+    const auto make_frozen = [] (const std::string &id) {
+        return fw::runtime::stateful::frozen_object_state_t{
+          .owner = {.kind = fw::runtime::stateful::object_kind_t::user_spot,
+                    .key = id,
+                    .object_generation = 1,
+                    .authority_owner_generation = 1,
+                    .mesh_name = mesh_name,
+                    .node_id = first_rid},
+          .stable_type = restoring_room_type,
+          .application_state = {0x01},
+          .pending_application = {},
+          .timers = {}};
+    };
+    const auto make_target = [] (const std::string &id) {
+        return fw::runtime::stateful::object_ref_t{
+          .kind = fw::runtime::stateful::object_kind_t::user_spot,
+          .key = id,
+          .object_generation = 2,
+          .authority_owner_generation = 2,
+          .mesh_name = mesh_name,
+          .node_id = first_rid};
+    };
+
+    auto pre_reserved = source_spots.restore_spot_relocation_state (make_frozen ("pre-seal-spot"),
+                                                                    make_target ("pre-seal-spot"));
+    ASSERT_TRUE (contract_wait_task (gate->entered.task (), 10s));
+
+    source_state->lane
+      .run (
+        [&] { source_state->relocation_admission_sealed.store (true, std::memory_order_release); })
+      .get ();
+
+    auto rejected_sealed = source_spots
+                             .restore_spot_relocation_state (make_frozen ("post-seal-spot"),
+                                                             make_target ("post-seal-spot"))
+                             .result ();
+    ASSERT_FALSE (rejected_sealed);
+    EXPECT_EQ (rejected_sealed.error_kind (), fw::framework_error_kind_t::unavailable);
+    EXPECT_FALSE (source_state->activation_admission->holds (
+      fw::detail::activation_admission_t::spot_key ("post-seal-spot")));
+    EXPECT_FALSE (
+      source_state->lane
+        .run (
+          [&] { return source_state->pending_spot_creations_by_id.contains ("post-seal-spot"); })
+        .get ());
+
+    source_state->lane.run ([&] { source_state->stopping.store (true, std::memory_order_release); })
+      .get ();
+
+    auto rejected_stopping = source_spots
+                               .restore_spot_relocation_state (make_frozen ("post-stop-spot"),
+                                                               make_target ("post-stop-spot"))
+                               .result ();
+    ASSERT_FALSE (rejected_stopping);
+    EXPECT_EQ (rejected_stopping.error_kind (), fw::framework_error_kind_t::shutting_down);
+    EXPECT_FALSE (source_state->activation_admission->holds (
+      fw::detail::activation_admission_t::spot_key ("post-stop-spot")));
+    EXPECT_FALSE (
+      source_state->lane
+        .run (
+          [&] { return source_state->pending_spot_creations_by_id.contains ("post-stop-spot"); })
+        .get ());
+
+    gate->release.complete (fw::result_t<void>::success ());
+    const auto pre_result = pre_reserved.result ();
+    ASSERT_TRUE (pre_result) << (pre_result.error () ? pre_result.error ()->what () : "");
+    EXPECT_TRUE (pre_result.value ());
+
+    // End the uncommitted restore preparation so host shutdown can close it normally.
+    std::shared_ptr<fw::detail::spot_context_state_t> pre_context;
+    source_state->lane
+      .run ([&] {
+          source_state->stopping.store (false, std::memory_order_release);
+          source_state->relocation_admission_sealed.store (false, std::memory_order_release);
+          if (const auto found = source_state->spot_contexts_by_id.find ("pre-seal-spot");
+              found != source_state->spot_contexts_by_id.end ())
+              pre_context = fw::detail::spot_context_access_t::state (found->second);
+      })
+      .get ();
+    if (pre_context)
+        ASSERT_TRUE (pre_context->complete_preparation (false).result ());
+
+    auto shutdown_task = source.app.shutdown (5s);
+    ASSERT_TRUE (contract_wait_until ([&] { return source_state->host_draining (); }, 10s));
+
+    auto rejected_draining = source_spots
+                               .restore_spot_relocation_state (make_frozen ("post-drain-spot"),
+                                                               make_target ("post-drain-spot"))
+                               .result ();
+    ASSERT_FALSE (rejected_draining);
+    EXPECT_EQ (rejected_draining.error_kind (), fw::framework_error_kind_t::shutting_down);
+    EXPECT_FALSE (source_state->activation_admission->holds (
+      fw::detail::activation_admission_t::spot_key ("post-drain-spot")));
+    EXPECT_FALSE (
+      source_state->lane
+        .run (
+          [&] { return source_state->pending_spot_creations_by_id.contains ("post-drain-spot"); })
+        .get ());
+
+    ASSERT_TRUE (shutdown_task.result ());
 }
 
 } // namespace
