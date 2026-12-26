@@ -35,16 +35,10 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
   std::chrono::system_clock::time_point operation_deadline,
   unconfirmed_reservation_tracker_t::handle_t tracked)
 {
-    const auto owns_live = [this] {
-        return !_location_runtime || _location_runtime->owner_lease_usable ();
-    };
+    const auto owns_live = make_target_owns_live ();
     const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
                                            : cleanup_discarded_reservation_fn{};
-    on_owner_lease_ended_fn lease_ended;
-    if (_location_runtime)
-        lease_ended = [runtime = _location_runtime] (owner_lease_ended_listener_t listener) {
-            return runtime->on_owner_lease_ended (std::move (listener));
-        };
+    const auto lease_ended = make_target_on_owner_lease_ended ();
     const auto ops = make_target_reservation_ops (_location_store, owns_live, lease_ended, cleanup);
 
     const auto cancel = [] (framework_error_kind_t kind) {
@@ -159,8 +153,11 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
                  activation_admission = std::move (activation_admission)] (
                   const result_t<actor_create_result_t> &result) mutable {
           activation_admission.reset ();
+          const auto *created_result =
+            result ? std::get_if<actor_create_created_t> (&result.value ()) : nullptr;
           const bool ready =
-            result && !std::holds_alternative<actor_create_rejected_t> (result.value ());
+            created_result
+            && created_result->actor.object_generation () == actor.object_generation ();
           if (!ready)
               node->settle_application_actor_creation (actor, false);
           published->complete (result);

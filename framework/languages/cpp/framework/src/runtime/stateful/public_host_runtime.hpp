@@ -1522,6 +1522,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     struct user_spot_terminal_record_t
     {
         protocol::service_command_t kind = protocol::service_command_t::kUserSpotCreate;
+        std::uint64_t attempt_id = 0;
         std::uint64_t deadline_unix_ms = 0;
         std::vector<std::uint8_t> request_fingerprint;
         // Empty while the operation runs; its one terminal result afterwards.
@@ -1536,7 +1537,19 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
           std::pair<std::shared_ptr<const mesh::service_mailbox_reply_target_t>, std::uint64_t>>
           waiting;
     };
+    using user_spot_create_waiters_t = std::vector<
+      std::pair<std::shared_ptr<const mesh::service_mailbox_reply_target_t>, std::uint64_t>>;
+    bool register_or_join_user_spot_create_attempt_on_lane (
+      const std::string &operation_key,
+      std::uint64_t deadline_unix_ms,
+      std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_source,
+      std::uint64_t correlation,
+      std::uint64_t &attempt_id);
+    void erase_user_spot_create_attempt (const std::string &operation_key,
+                                         std::uint64_t attempt_id,
+                                         user_spot_create_waiters_t *waiting = nullptr);
     std::map<std::string, user_spot_terminal_record_t> _user_spot_terminals;
+    std::uint64_t _next_user_spot_create_attempt_id = 1;
     std::shared_ptr<unconfirmed_reservation_tracker_t> _target_reservation_tracker;
     std::function<bool ()> _target_owns_live;
     std::function<std::function<void ()> (std::function<void ()>)> _target_on_owner_lease_ended;

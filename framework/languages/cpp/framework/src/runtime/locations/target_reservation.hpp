@@ -264,6 +264,12 @@ struct target_settle_context_t
     std::function<task_t<bool> (const authority_snapshot_t &)> submit;
 };
 
+// Returns true when an authority read result represents the active Ready authority
+// owned by the exact reservation fence (matching kind, generations, owner, and target).
+bool matches_own_ready_authority (const std::optional<authority_read_result_t> &authority,
+                                  placement_object_kind_t kind,
+                                  const object_reservation_fence_t &fence) noexcept;
+
 // Settles a target-owned creation result or cancellation batch with NO operation deadline (§7).
 // Races every write, recovery read, and retry delay against on_owner_lease_ended so lease loss
 // exits immediately with settle_outcome_t::lease_ended even if the Store never answers.

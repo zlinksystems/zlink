@@ -111,6 +111,48 @@ std::uint64_t unix_milliseconds_now ()
 }
 } // namespace
 
+bool public_host_runtime_t::register_or_join_user_spot_create_attempt_on_lane (
+  const std::string &operation_key,
+  std::uint64_t deadline_unix_ms,
+  std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_source,
+  std::uint64_t correlation,
+  std::uint64_t &attempt_id)
+{
+    const auto found = _user_spot_terminals.find (operation_key);
+    if (found != _user_spot_terminals.end ()
+        && found->second.kind == protocol::service_command_t::kUserSpotCreate && found->second.reply
+        && std::holds_alternative<std::monostate> (found->second.reply.value ())) {
+        found->second.waiting.emplace_back (std::move (reply_source), correlation);
+        return true;
+    }
+    attempt_id = _next_user_spot_create_attempt_id++;
+    _user_spot_terminals.insert_or_assign (
+      operation_key,
+      user_spot_terminal_record_t{.kind = protocol::service_command_t::kUserSpotCreate,
+                                  .attempt_id = attempt_id,
+                                  .deadline_unix_ms = deadline_unix_ms,
+                                  .request_fingerprint = {},
+                                  .application_reply = std::nullopt,
+                                  .waiting = {}});
+    return false;
+}
+
+void public_host_runtime_t::erase_user_spot_create_attempt (const std::string &operation_key,
+                                                            std::uint64_t attempt_id,
+                                                            user_spot_create_waiters_t *waiting)
+{
+    _user_spot_terminal_lane.run_sync ([&] {
+        const auto found = _user_spot_terminals.find (operation_key);
+        if (found != _user_spot_terminals.end ()
+            && found->second.kind == protocol::service_command_t::kUserSpotCreate
+            && found->second.attempt_id == attempt_id) {
+            if (waiting)
+                *waiting = std::move (found->second.waiting);
+            _user_spot_terminals.erase (found);
+        }
+    });
+}
+
 std::string wire_operation_key (const std::vector<std::uint8_t> &source,
                                 std::uint64_t source_generation,
                                 const protocol::wire_operation_id_t &operation)
@@ -1021,31 +1063,17 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                    protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED);
                     continue;
                 }
-                // Pitfall #8: scope _user_spot_terminals dedup strictly to IN-FLIGHT for
-                // kUserSpotCreate! Erase the entry as soon as creation finishes; persisted
-                // creation-terminal handles repeats (retain replay ONLY for kUserSpotClose).
+                // Scope _user_spot_terminals dedup strictly to IN-FLIGHT for kUserSpotCreate;
+                // erase the entry by attempt_id when creation finishes so persisted creation
+                // terminals handle repeats without affecting concurrent attempts.
                 const auto operation_key =
                   wire_operation_key (request.source_node_routing_id,
                                       request.source_node_generation, request.operation);
-                bool joined_in_flight = false;
-                co_await _user_spot_terminal_lane.run_task ([&] {
-                    const auto found = _user_spot_terminals.find (operation_key);
-                    if (found != _user_spot_terminals.end ()
-                        && found->second.kind == protocol::service_command_t::kUserSpotCreate
-                        && found->second.reply
-                        && std::holds_alternative<std::monostate> (found->second.reply.value ())) {
-                        found->second.waiting.emplace_back (mailbox_record.reply_source (),
-                                                            request.correlation);
-                        joined_in_flight = true;
-                        return;
-                    }
-                    _user_spot_terminals.insert_or_assign (
-                      operation_key, user_spot_terminal_record_t{
-                                       .kind = protocol::service_command_t::kUserSpotCreate,
-                                       .deadline_unix_ms = request.deadline_unix_ms,
-                                       .request_fingerprint = {},
-                                       .application_reply = std::nullopt,
-                                       .waiting = {}});
+                std::uint64_t attempt_id = 0;
+                const bool joined_in_flight = co_await _user_spot_terminal_lane.run_task ([&] {
+                    return register_or_join_user_spot_create_attempt_on_lane (
+                      operation_key, request.deadline_unix_ms, mailbox_record.reply_source (),
+                      request.correlation, attempt_id);
                 });
                 if (joined_in_flight)
                     continue;
@@ -1061,31 +1089,21 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       std::optional<std::vector<std::uint8_t>> creation_payload_frame,
                       std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_source,
                       decltype (local_status) local_status,
-                      std::optional<location_owner_token_t> owner_token,
-                      std::string operation_key) -> task_t<void> {
+                      std::optional<location_owner_token_t> owner_token, std::string operation_key,
+                      std::uint64_t attempt_id) -> task_t<void> {
                     activation_terminal_t preparation_terminal;
                     const auto finish_in_flight =
-                      [self, operation_key, request, reply_source = std::move (reply_source)] (
+                      [self, operation_key, attempt_id, request,
+                       reply_source = std::move (reply_source)] (
                         bool suppress_reply, std::uint32_t terminal_result,
                         std::uint32_t failure_code, protocol::pb::UserSpotCreateResult result,
                         const std::string &spot, std::uint64_t generation,
                         std::optional<protocol::application_payload_t> application_reply =
                           std::nullopt,
                         std::exception_ptr local_cause = {}) {
-                          std::vector<
-                            std::pair<std::shared_ptr<const mesh::service_mailbox_reply_target_t>,
-                                      std::uint64_t>>
-                            waiting;
-                          self->_user_spot_terminal_lane.run_sync ([&] {
-                              const auto found = self->_user_spot_terminals.find (operation_key);
-                              if (found != self->_user_spot_terminals.end ()
-                                  && found->second.kind
-                                       == protocol::service_command_t::kUserSpotCreate) {
-                                  waiting = std::move (found->second.waiting);
-                                  // Always erase finished kUserSpotCreate entry (Pitfall #8).
-                                  self->_user_spot_terminals.erase (found);
-                              }
-                          });
+                          user_spot_create_waiters_t waiting;
+                          self->erase_user_spot_create_attempt (operation_key, attempt_id,
+                                                                &waiting);
                           if (suppress_reply)
                               return;
                           protocol::user_spot_create_reply_t reply{
@@ -1389,10 +1407,23 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                 const auto decoded = mesh_node_host_service_detail::
                                   decode_user_spot_creation_terminal (
                                     settled.terminal->terminal_envelope, request);
-                                if (!decoded
-                                    || decoded->reply.result
-                                         != protocol::pb::USER_SPOT_CREATE_RESULT_CREATED)
-                                    co_await preparation_terminal.finish (false);
+                                const bool is_own_created_ready =
+                                  accepted && decoded
+                                  && decoded->reply.header.terminal_result
+                                       == protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                                  && decoded->reply.result
+                                       == protocol::pb::USER_SPOT_CREATE_RESULT_CREATED
+                                  && decoded->reply.spot_id == request.spot_id
+                                  && decoded->reply.object_generation == exact_ref.object_generation
+                                  && matches_own_ready_authority (settled.authority, key.kind,
+                                                                  fence);
+                                if (is_own_created_ready) {
+                                    if (confirm && *confirm)
+                                        co_await (*confirm) (
+                                          std::get<authority_snapshot_t> (*settled.authority));
+                                    co_return settle_outcome_t::applied;
+                                }
+                                co_await preparation_terminal.finish (false);
                                 if (decoded) {
                                     finish_in_flight (false, decoded->reply.header.terminal_result,
                                                       decoded->reply.header.failure_code,
@@ -1610,19 +1641,15 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 };
                 // Dispatch kUserSpotCreate asynchronously (matching kActorCreate) so a paused
                 // Store write does not head-of-line block concurrent creations for the same SpotId.
-                auto launched = run_user_spot_create (
-                  shared_from_this (), store, materializer, session_route_owner_resolver,
-                  failure_mapper, request, std::move (creation_payload_frame),
-                  mailbox_record.reply_source (), local_status, owner_token, operation_key);
+                auto launched = run_user_spot_create (shared_from_this (), store, materializer,
+                                                      session_route_owner_resolver, failure_mapper,
+                                                      request, std::move (creation_payload_frame),
+                                                      mailbox_record.reply_source (), local_status,
+                                                      owner_token, operation_key, attempt_id);
                 detail::observe_task_completion (
-                  launched,
-                  [self = shared_from_this (), operation_key] (const result_t<void> &outcome) {
-                      self->_user_spot_terminal_lane.run_sync ([&] {
-                          const auto found = self->_user_spot_terminals.find (operation_key);
-                          if (found != self->_user_spot_terminals.end ()
-                              && found->second.kind == protocol::service_command_t::kUserSpotCreate)
-                              self->_user_spot_terminals.erase (found);
-                      });
+                  launched, [self = shared_from_this (), operation_key,
+                             attempt_id] (const result_t<void> &outcome) {
+                      self->erase_user_spot_create_attempt (operation_key, attempt_id);
                       if (!outcome)
                           self->_options.mesh.runtime_failures->report (outcome.exception ());
                   });

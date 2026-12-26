@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -144,13 +145,21 @@ struct lease_lost_signal_t
     std::stop_source stop;
     std::shared_ptr<task_completion_source_t<void>> wake =
       std::make_shared<task_completion_source_t<void>> ();
+    std::mutex unsubscribe_mutex;
     std::function<void ()> unsubscribe;
 
-    ~lease_lost_signal_t ()
+    ~lease_lost_signal_t () { reset (); }
+
+    void reset () noexcept
     {
-        if (unsubscribe) {
+        std::function<void ()> fn;
+        {
+            std::lock_guard lock (unsubscribe_mutex);
+            fn = std::exchange (unsubscribe, {});
+        }
+        if (fn) {
             try {
-                unsubscribe ();
+                fn ();
             }
             catch (...) {
             }
@@ -176,10 +185,17 @@ std::shared_ptr<lease_lost_signal_t> make_lease_lost_signal (const target_reserv
 {
     auto signal = std::make_shared<lease_lost_signal_t> ();
     if (ops.on_owner_lease_ended) {
-        signal->unsubscribe = ops.on_owner_lease_ended ([signal, owns_live = ops.owns_live] {
-            if (!owns_live || !owns_live ())
-                signal->trip ();
-        });
+        std::weak_ptr<lease_lost_signal_t> weak_signal = signal;
+        auto unsub = ops.on_owner_lease_ended (
+          [weak_signal = std::move (weak_signal), owns_live = ops.owns_live] {
+              const auto active = weak_signal.lock ();
+              if (!active)
+                  return;
+              if (!owns_live || !owns_live ())
+                  active->trip ();
+          });
+        std::lock_guard lock (signal->unsubscribe_mutex);
+        signal->unsubscribe = std::move (unsub);
     }
     signal->check_and_trip (ops);
     return signal;
@@ -760,15 +776,43 @@ task_t<target_reserve_outcome_t> reserve_target_creation (target_reserve_context
     }
 }
 
+bool matches_own_ready_authority (const std::optional<authority_read_result_t> &authority,
+                                  placement_object_kind_t kind,
+                                  const object_reservation_fence_t &fence) noexcept
+{
+    if (!authority)
+        return false;
+    const auto *snapshot = std::get_if<authority_snapshot_t> (&*authority);
+    return snapshot && snapshot->allocation.object_kind == kind
+           && snapshot->allocation.state == placement_allocation_state_t::active
+           && snapshot->object_generation == fence.object_generation
+           && snapshot->authority_owner_generation == fence.authority_owner_generation
+           && snapshot->owner.owner_id == fence.target.owner.owner_id
+           && snapshot->owner.lease_generation == fence.target.owner.lease_generation
+           && snapshot->allocation.target.mesh_name == fence.target.mesh_name
+           && snapshot->allocation.target.node_rid.value () == fence.target.node_rid.value ()
+           && snapshot->allocation.target.node_lifecycle_generation
+                == fence.target.node_lifecycle_generation;
+}
+
 task_t<target_settle_result_t> settle_target_creation (target_settle_context_t context)
 {
     const auto delay = context.ops.delay ? context.ops.delay : default_delay;
     if (!is_live (context.ops))
-        co_return target_settle_result_t{settle_outcome_t::reservation_ended, std::nullopt,
+        co_return target_settle_result_t{settle_outcome_t::lease_ended, std::nullopt,
                                          std::nullopt};
     auto lease_lost = make_lease_lost_signal (context.ops);
+    struct lease_lost_guard_t
+    {
+        std::shared_ptr<lease_lost_signal_t> signal;
+        ~lease_lost_guard_t ()
+        {
+            if (signal)
+                signal->reset ();
+        }
+    } lease_lost_guard{lease_lost};
     if (lease_lost->lost.load (std::memory_order_acquire))
-        co_return target_settle_result_t{settle_outcome_t::reservation_ended, std::nullopt,
+        co_return target_settle_result_t{settle_outcome_t::lease_ended, std::nullopt,
                                          std::nullopt};
 
     auto current = context.initial_authority;

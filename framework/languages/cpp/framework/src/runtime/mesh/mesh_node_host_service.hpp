@@ -86,6 +86,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     friend struct mesh_node_host_service_test_access_t;
     struct actor_destroy_callback_gate_t;
     struct node_receive_role_t;
+    struct target_lease_lifetime_t;
 
     task_t<spot_create_result_t>
     create_user_spot (std::shared_ptr<detail::mesh_node_runtime_t> source,
@@ -188,6 +189,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     service_provider_t *_services = nullptr;
     std::shared_ptr<location_repository_t> _location_store;
     location_runtime_t *_location_runtime = nullptr;
+    std::shared_ptr<target_lease_lifetime_t> _target_lease_lifetime;
     std::shared_ptr<unconfirmed_reservation_tracker_t> _unconfirmed_reservations =
       unconfirmed_reservation_tracker_t::create ();
     std::vector<mesh_node_descriptor_key_t> _published_mesh_nodes;
@@ -218,6 +220,10 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
       const std::shared_ptr<detail::mesh_node_builder_state_t> &registration,
       const std::shared_ptr<std::optional<application_job_queue_t::permit_t>> &receive_permit);
     std::optional<location_owner_token_t> current_location_owner () const;
+    void init_target_lease_lifetime ();
+    std::function<bool ()> make_target_owns_live () const;
+    on_owner_lease_ended_fn make_target_on_owner_lease_ended () const;
+    std::function<std::optional<location_owner_token_t> ()> make_target_owner_getter () const;
     bool write_mesh_descriptor_state (framework_runtime_state_t state) noexcept;
     void request_descriptor_publication ();
     task_t<bool> publish_requested_descriptors (location_write_intent_t intent,

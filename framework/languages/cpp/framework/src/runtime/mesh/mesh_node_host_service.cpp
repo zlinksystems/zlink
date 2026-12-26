@@ -227,8 +227,82 @@ bool mesh_node_host_service_t::wait_for_accepted_callbacks_until (
     return settled ();
 }
 
+struct mesh_node_host_service_t::target_lease_lifetime_t
+{
+    explicit target_lease_lifetime_t (location_runtime_t *runtime) : location_runtime (runtime) {}
+
+    bool owns_live () noexcept
+    {
+        std::lock_guard lock (mutex);
+        return alive && (!location_runtime || location_runtime->owner_lease_usable ());
+    }
+
+    std::optional<location_owner_token_t> current_owner () noexcept
+    {
+        std::lock_guard lock (mutex);
+        if (!alive || !location_runtime)
+            return std::nullopt;
+        return location_runtime->current_owner_token ();
+    }
+
+    std::function<void ()> on_owner_lease_ended (owner_lease_ended_listener_t listener)
+    {
+        std::lock_guard lock (mutex);
+        if (!alive || !location_runtime)
+            return [] {};
+        return location_runtime->on_owner_lease_ended (std::move (listener));
+    }
+
+    void close () noexcept
+    {
+        std::lock_guard lock (mutex);
+        alive = false;
+        location_runtime = nullptr;
+    }
+
+    std::mutex mutex;
+    bool alive = true;
+    location_runtime_t *location_runtime = nullptr;
+};
+
+void mesh_node_host_service_t::init_target_lease_lifetime ()
+{
+    _target_lease_lifetime = std::make_shared<target_lease_lifetime_t> (_location_runtime);
+}
+
+std::function<bool ()> mesh_node_host_service_t::make_target_owns_live () const
+{
+    return [weak = std::weak_ptr<target_lease_lifetime_t> (_target_lease_lifetime)] {
+        const auto active = weak.lock ();
+        return active && active->owns_live ();
+    };
+}
+
+on_owner_lease_ended_fn mesh_node_host_service_t::make_target_on_owner_lease_ended () const
+{
+    return [weak = std::weak_ptr<target_lease_lifetime_t> (_target_lease_lifetime)] (
+             owner_lease_ended_listener_t listener) -> std::function<void ()> {
+        const auto active = weak.lock ();
+        return active ? active->on_owner_lease_ended (std::move (listener))
+                      : std::function<void ()>{[] {}};
+    };
+}
+
+std::function<std::optional<location_owner_token_t> ()>
+mesh_node_host_service_t::make_target_owner_getter () const
+{
+    return [weak = std::weak_ptr<target_lease_lifetime_t> (_target_lease_lifetime)] {
+        const auto active = weak.lock ();
+        return active ? active->current_owner () : std::optional<location_owner_token_t>{};
+    };
+}
+
 void mesh_node_host_service_t::stop () noexcept
 {
+    if (_target_lease_lifetime) {
+        _target_lease_lifetime->close ();
+        _target_lease_lifetime.reset ();
+    }
     if (_actor_destroy_gate)
         _runtime_failures->capture ([&] {
             _actor_destroy_gate->stop_and_wait ();
@@ -249,6 +323,9 @@ void mesh_node_host_service_t::stop () noexcept
         _runtime_failures->capture ([&] {
             infrastructure_result ([&] {
                 return _location_runtime->set_descriptor_renewal ({});
+            }).value ();
+            infrastructure_result ([&] {
+                return _location_runtime->set_unconfirmed_reservation_renewal ({});
             }).value ();
         });
     std::shared_ptr<task_completion_source_t<bool>> publication;

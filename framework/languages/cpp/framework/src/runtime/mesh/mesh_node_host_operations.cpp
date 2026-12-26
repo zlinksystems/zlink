@@ -271,16 +271,10 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                                               stable_type, actor_id, target),
           .capacity_bundle = {.actor_slots = 1},
           .operation_deadline = operation_deadline};
-        const auto owns_live = [this] {
-            return !_location_runtime || _location_runtime->owner_lease_usable ();
-        };
+        const auto owns_live = make_target_owns_live ();
         const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
                                                : cleanup_discarded_reservation_fn{};
-        on_owner_lease_ended_fn lease_ended;
-        if (_location_runtime)
-            lease_ended = [runtime = _location_runtime] (owner_lease_ended_listener_t listener) {
-                return runtime->on_owner_lease_ended (std::move (listener));
-            };
+        const auto lease_ended = make_target_on_owner_lease_ended ();
         const auto ops =
           make_target_reservation_ops (_location_store, owns_live, lease_ended, cleanup);
         const auto reserved_outcome = co_await await_result (reserve_target_creation (

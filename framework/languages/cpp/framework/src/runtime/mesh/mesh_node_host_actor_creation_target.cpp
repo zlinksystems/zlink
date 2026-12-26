@@ -435,8 +435,20 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         tracked.mark_creation_finished ();
         if (auto replay =
               decode_actor_creation_terminal_reply (settled.terminal->terminal_envelope, request)) {
-            const bool ready = replay->reply.result == protocol::actor_create_result_t::created;
-            finish (std::move (*replay), ready);
+            const bool is_own_created_ready =
+              accepted && replay->reply.result == protocol::actor_create_result_t::created
+              && replay->reply.actor_id == request.actor_id
+              && replay->reply.object_generation == fence.object_generation
+              && matches_own_ready_authority (settled.authority, key.kind, fence);
+            if (is_own_created_ready) {
+                auto confirm = co_await node->native_node ().prepare_store_ready (
+                  {stateful::object_kind_t::actor, key.global_id, fence.object_generation,
+                   fence.authority_owner_generation, fence.target.mesh_name,
+                   std::string (fence.target.node_rid.value ())});
+                if (confirm)
+                    co_await confirm (std::get<authority_snapshot_t> (*settled.authority));
+            }
+            finish (std::move (*replay), is_own_created_ready);
             co_return;
         }
         finish (actor_create_failure (request.correlation,

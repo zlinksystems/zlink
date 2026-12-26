@@ -416,16 +416,10 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
   std::chrono::system_clock::time_point operation_deadline,
   unconfirmed_reservation_tracker_t::handle_t tracked)
 {
-    const auto owns_live = [this] {
-        return !_location_runtime || _location_runtime->owner_lease_usable ();
-    };
+    const auto owns_live = make_target_owns_live ();
     const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
                                            : cleanup_discarded_reservation_fn{};
-    on_owner_lease_ended_fn lease_ended;
-    if (_location_runtime)
-        lease_ended = [runtime = _location_runtime] (owner_lease_ended_listener_t listener) {
-            return runtime->on_owner_lease_ended (std::move (listener));
-        };
+    const auto lease_ended = make_target_on_owner_lease_ended ();
     const auto ops = make_target_reservation_ops (_location_store, owns_live, lease_ended, cleanup);
 
     const auto deadline =
@@ -569,11 +563,26 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
           target_outcome_unconfirmed_exception_t ());
     if (settled.outcome == settle_outcome_t::terminal_found && settled.terminal) {
         tracked.mark_creation_finished ();
-        co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
+        auto result = actor_result_from_terminal (
           *settled.terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
           [this] (zlink::message_t raw) {
               return message_t::from_raw (std::move (raw), _serializers);
-          }));
+          });
+        const auto *created_result = std::get_if<actor_create_created_t> (&result);
+        const bool is_own_created_ready =
+          accepted && created_result
+          && created_result->actor.actor_id ().value () == actor_id.value ()
+          && created_result->actor.object_generation () == fence.object_generation
+          && matches_own_ready_authority (settled.authority, reserve_key.kind, fence);
+        if (is_own_created_ready && owner) {
+            auto confirm = co_await owner->prepare_store_ready (
+              {stateful::object_kind_t::actor, reserve_key.global_id, fence.object_generation,
+               fence.authority_owner_generation, fence.target.mesh_name,
+               std::string (fence.target.node_rid.value ())});
+            if (confirm)
+                co_await confirm (std::get<authority_snapshot_t> (*settled.authority));
+        }
+        co_return result_t<actor_create_result_t>::success (std::move (result));
     }
     if (settled.outcome != settle_outcome_t::applied) {
         tracked.finish_processing ();

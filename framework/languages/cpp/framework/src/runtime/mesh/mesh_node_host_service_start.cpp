@@ -106,6 +106,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
         _actor_destroy_gate = std::make_shared<actor_destroy_callback_gate_t> ();
         const auto locations = services.get<location_runtime_t> ();
         _location_runtime = locations ? &locations->get () : nullptr;
+        init_target_lease_lifetime ();
         auto store = _location_runtime ? std::shared_ptr<location_repository_t> (
                                            &services.get_required<location_repository_t> (),
                                            [] (location_repository_t *) noexcept {})
@@ -605,33 +606,25 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                   };
             }
             std::function<task_t<void> (discarded_reservation_t)> actor_cleanup_reservation;
-            on_owner_lease_ended_fn actor_on_owner_lease_ended;
-            if (_location_runtime) {
+            if (_location_runtime)
                 actor_cleanup_reservation = _location_runtime->discarded_reservation_cleanup ();
-                actor_on_owner_lease_ended =
-                  [runtime = _location_runtime] (owner_lease_ended_listener_t listener) {
-                      return runtime->on_owner_lease_ended (std::move (listener));
-                  };
-            }
-            const auto target_owns_live = [this] {
-                return !_location_runtime || _location_runtime->owner_lease_usable ();
-            };
+            auto actor_on_owner_lease_ended = make_target_on_owner_lease_ended ();
+            const auto target_owns_live = make_target_owns_live ();
+            const auto target_current_owner = make_target_owner_getter ();
             node->configure_actor_create_operations (
-              [this, weak_node = std::weak_ptr (node), store,
+              [weak_node = std::weak_ptr (node), store,
                weak_registration = std::weak_ptr (registration),
-               cleanup = actor_cleanup_reservation, lease_ended = actor_on_owner_lease_ended] (
+               tracker = _unconfirmed_reservations, owner_getter = target_current_owner,
+               owns_live = target_owns_live, cleanup = actor_cleanup_reservation,
+               lease_ended = actor_on_owner_lease_ended] (
                 const protocol::actor_create_header_t &request,
                 std::vector<std::uint8_t> creation_payload,
                 host::actor_create_operation_target_completion_t completion) {
                   const auto registration = detail::lock_runtime_owner (weak_registration);
                   const auto node = detail::lock_runtime_owner (weak_node);
-                  const auto owns_live = [this] {
-                      return !_location_runtime || _location_runtime->owner_lease_usable ();
-                  };
                   execute_actor_create_operation_target (
-                    node, store, registration, request, std::move (creation_payload),
-                    _unconfirmed_reservations, [this] { return current_location_owner (); },
-                    owns_live, lease_ended, cleanup, completion);
+                    node, store, registration, request, std::move (creation_payload), tracker,
+                    owner_getter, owns_live, lease_ended, cleanup, completion);
               });
             co_await node->start (
               [registration] (const stateful::object_ref_t &participant)
@@ -867,9 +860,9 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
               [this] { request_descriptor_publication (); });
             auto renewal_cleanup = _location_runtime->discarded_reservation_cleanup ();
             co_await _location_runtime->set_unconfirmed_reservation_renewal (
-              [this, tracker = _unconfirmed_reservations, cleanup = std::move (renewal_cleanup)] {
-                  auto pending = tracker->settle_on_renewal (
-                    cleanup, [this] { return current_location_owner (); });
+              [tracker = _unconfirmed_reservations, cleanup = std::move (renewal_cleanup),
+               owner_getter = make_target_owner_getter ()] {
+                  auto pending = tracker->settle_on_renewal (cleanup, owner_getter);
                   detail::observe_task_terminal (pending, [] (const auto &) {});
               });
         }
