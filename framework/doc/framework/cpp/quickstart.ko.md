@@ -26,70 +26,111 @@ cd zlink-cpp-examples/quickstart
 
 - CMake 3.20 이상, C++20 컴파일러. framework가 C++20 coroutine을 사용한다.
   bootstrap이 쓰는 preset을 읽는 [IDE](#7-ide에서-열기) 경로는 3.21 이상이 필요하고, `bootstrap.cmake`는 3.24 이상이다
-- nlohmann_json·Boost·liblz4·libprotobuf·OpenSSL·opentelemetry-cpp
+- 툴체인·런타임 제약은 아래 [prebuilt 제약 조건](#14-툴체인-및-런타임-제약)을 따른다
 
-`zlink`는 아직 공식 vcpkg registry와 ConanCenter에 없다. 이 저장소가 overlay port와 Conan
-recipe를 함께 담고 있으므로 설치 경로는 셋이다. **끝까지 검증한 것은 GitHub Release 경로다.**
-`zlink-cpp-examples`의 `quickstart/`·`tutorial/`·`samples/`에 있는 `bootstrap.cmake`가 이 경로를
-자동화한다.
+`zlink`는 아직 공식 vcpkg registry와 ConanCenter에 없다. 설치 레시피는 `zlink-cpp-examples`
+저장소(`packages/vcpkg`, `packages/conan/zlink-stream-connector`,
+`packages/conan/zlink-framework`, `quickstart/conanfile.txt`)와 GitHub Release 자산인
+`zlink-framework-cpp-<version>-recipes.tar.gz`로 제공된다. 패키지는 client 전용
+`zlink-stream-connector`와 서버·Framework 전체(Core·C++ binding 포함)를 담는
+`zlink-framework`로 나뉜다. 출시 시 `.github/workflows/cpp-packages-check.yml`이 네
+플랫폼(`linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`)에서 vcpkg와 Conan
+설치·빌드·실행을 자동 검증한다.
 
-| 경로 | 지금 상태 |
+| 경로 | 구성 |
 |---|---|
-| GitHub Release | 이 플랫폼의 framework prebuilt 하나를 받아 푼다. Core·C++ binding·framework library·`nlohmann_json`이 한 prefix에 들어 있다 |
-| vcpkg overlay port | 릴리스 브랜치에서 태그 전에 `release-check.sh --write framework cpp`가 갱신한다. 이 문서의 검증 범위 밖이다 |
-| Conan recipe | 릴리스 브랜치에서 태그 전에 `release-check.sh --write framework cpp`가 갱신한다. 이 문서의 검증 범위 밖이다 |
+| vcpkg overlay port | `../packages/vcpkg`에서 `zlink-framework` 또는 `zlink-stream-connector` 설치 |
+| Conan recipe | `../packages/conan/<패키지>`로 `conan create` 후 `conan install` 실행 |
+| GitHub Release | `zlink-framework-cpp-<version>-<플랫폼>.tar.gz` prebuilt 묶음을 받아 푼다(`bootstrap.cmake`가 자동화) |
 
 아카이브 경로의 명령은 프로젝트의
 [`README.md`](../../../languages/cpp/quickstart/README.md)에 있다.
 
 ### 1.1 vcpkg
 
-!!! note "검증 범위 밖"
-
-    이 경로는 릴리스마다 갱신되지만 이 문서가 검증한 경로가 아니다. 첫 설치는
-    [GitHub Release](#13-github-release)로 한다.
+`zlink-cpp-examples/quickstart`에서 다음 명령을 실행한다. `zlink-framework` 포트는
+`zlink-stream-connector`와 서드파티 의존성(`nlohmann-json`, `openssl`, `opentelemetry-cpp`,
+`protobuf`)을 함께 설치한다.
 
 ```bash
-git clone https://github.com/zlinksystems/zlink.git
-vcpkg install zlink zlink-cpp zlink-framework \
-  --overlay-ports=zlink/vcpkg/ports --triplet=x64-linux
+# 서버·Framework 전체 (Core, C++ binding 포함)
+vcpkg install zlink-framework --overlay-ports=../packages/vcpkg
+
+# client 전용 (Stream Connector만 필요한 경우)
+vcpkg install zlink-stream-connector --overlay-ports=../packages/vcpkg
 ```
 
-소비자 프로젝트는 vcpkg toolchain을 사용한다.
+소비자 프로젝트는 vcpkg toolchain으로 구성하고 빌드한다. Windows에서는 `cmake --build`에
+`--config Release`를 붙인다.
 
 ```bash
 cmake -S . -B build \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+cmake --build build --parallel
 ```
 
 ### 1.2 Conan
 
-!!! note "검증 범위 밖"
-
-    이 경로는 릴리스마다 갱신되지만 이 문서가 검증한 경로가 아니다. 첫 설치는
-    [GitHub Release](#13-github-release)로 한다.
+`zlink-cpp-examples/quickstart`에서 다음 명령을 실행한다. `-s:a compiler.cppstd=17`은
+서드파티 의존성을 C++17로 빌드하는 설정이며, 소비자 CMake가 `cxx_std_20`을 지정한다.
+`zlink-framework` 레시피는 서드파티 의존성(`nlohmann_json`, `openssl`, `opentelemetry-cpp`,
+`protobuf`)을 선언하고, `zlink-stream-connector` 레시피는 `nlohmann_json`만 선언한다.
 
 ```bash
-git clone https://github.com/zlinksystems/zlink.git
-conan create zlink/core/packaging/conan --build=missing -s compiler.cppstd=gnu20
-conan create zlink/bindings/cpp/packaging/conan --build=missing -s compiler.cppstd=gnu20
-conan create zlink/framework/languages/cpp/packaging/conan --build=missing -s compiler.cppstd=gnu20
+conan profile detect
+
+# 서버·Framework 전체 (Core, C++ binding 포함)
+conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
+conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build
+cmake -S . -B build \
+  -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 ```
 
-소비자 project의 `conanfile.txt`에 `zlink-framework/0.16.0`을 적고 `conan install`한다.
+`quickstart/conanfile.txt`의 구성은 다음과 같다.
+
+```ini
+[requires]
+zlink-framework/<version>
+
+[generators]
+CMakeDeps
+CMakeToolchain
+```
+
+외부 client만 필요하면 `zlink-stream-connector` 레시피를 사용한다.
+
+```bash
+conan create ../packages/conan/zlink-stream-connector --build=missing -s:a compiler.cppstd=17
+conan install --requires="zlink-stream-connector/<version>" -g CMakeDeps -g CMakeToolchain \
+  --build=missing -s:a compiler.cppstd=17 --output-folder=build
+```
+
+Windows에서는 `cmake --build`에 `--config Release`를 붙인다.
 
 ### 1.3 GitHub Release
 
-세 아카이브를 차례로 빌드해 설치한다 — `core/vX.Y.Z` → `cpp/vX.Y.Z` → `framework-cpp/vA.B.C`.
-순서와 실제 명령은 프로젝트의
+GitHub Release는 플랫폼별 prebuilt 아카이브
+`zlink-framework-cpp-<version>-<플랫폼>.tar.gz`와 패키지 매니저 레시피 묶음
+`zlink-framework-cpp-<version>-recipes.tar.gz`를 함께 제공한다. `bootstrap.cmake`는
+현재 플랫폼의 prebuilt 아카이브를 받아 `.zlink/install/`에 풀며 별도 패키지 매니저 없이
+Core·C++ binding·framework 라이브러리와 서드파티를 단일 prefix에 배치한다.
+
+아카이브 경로의 절차와 명령은 프로젝트의
 [`README.md`](../../../languages/cpp/quickstart/README.md)에 있다.
 
-이 경로에서는 third-party 의존을 직접 설치한다. `nlohmann_json`·Boost·liblz4·libprotobuf·OpenSSL은
-배포판 패키지로 설치하고, `opentelemetry-cpp`는 배포판 패키지가 없어 소스로 빌드한다.
-framework가 링크하는 것은 `opentelemetry-cpp::api` 하나이므로 `-DOTELCPP_WITH_API_ONLY=ON`이면
-헤더만 빌드된다.
+### 1.4 툴체인 및 런타임 제약
 
-### 1.4 필요할 때 추가하는 target
+vcpkg·Conan 패키지와 GitHub Release prebuilt 아카이브는 같은 prebuilt 라이브러리를 설치한다.
+소비자 도구는 다음 조건을 충족해야 한다.
+
+| 플랫폼 | 조건 |
+| --- | --- |
+| Linux | glibc 2.38 이상과 libstdc++(Ubuntu 24.04·Debian 13부터 충족, Clang도 `-stdlib=libc++` 없이 libstdc++ 사용). **GCC 13 이상 필수**: Conan 레시피는 GCC 13 미만을 거부한다(`ConanInvalidConfiguration`). 직접 아카이브를 쓸 때 헤더(`package_requirements.hpp`)는 `_GLIBCXX_RELEASE < 13`에서 경고 메시지를 출력한다 |
+| macOS | macOS 15.0 이상 대상(`CMAKE_OSX_DEPLOYMENT_TARGET`). 13.3 이상 15.0 미만이면 경고만 출력하며 실행은 macOS 15.0 이상에서만 가능하다. 13.3 미만은 헤더가 요구하는 `std::to_chars(double)` 제약으로 실패한다(소스 빌드 포함). Apple Clang / Xcode 16.4의 `libc++`는 C++20 `stop_token`에 `-fexperimental-library`가 필요하며 `zlink::framework`가 이를 `INTERFACE` 옵션으로 전달한다 |
+| Windows | **MSVC `/MD`(dynamic CRT) Release 필수**. vcpkg 포트(`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`, `VCPKG_BUILD_TYPE release`)와 Conan 레시피(`runtime == "dynamic"`, `runtime_type == "Release"`) 모두 `/MT`와 Debug CRT를 거부한다. 직접 아카이브를 쓸 때 헤더는 Debug CRT(`/MDd`, `/MTd`)와 `_ITERATOR_DEBUG_LEVEL != 0`을 오류로 거부하고 `/MT`에는 경고 메시지를 출력한다. 묶음은 `C:\zlink`처럼 경로가 짧은 폴더에 푼다(MSVC 259자 경로 한계 `C1083`) |
+
+### 1.5 필요할 때 추가하는 target
 
 | target | 언제 추가하나 |
 | --- | --- |
@@ -108,7 +149,7 @@ Elastic License 2.0을 따릅니다.
 
 ## 2. 소비자 쪽 CMake
 
-세 단계 설치가 끝나면 소비자 project의 CMake는 다음과 같다.
+설치가 끝나면 소비자 project의 CMake는 다음과 같다.
 
 ```cmake title="CMakeLists.txt"
 --8<-- "framework/languages/cpp/quickstart/CMakeLists.txt"
@@ -161,7 +202,7 @@ cmake --build build --parallel
 curl http://127.0.0.1:5083/hello/world
 ```
 
-§1의 세 단계를 직접 설치했다면 bootstrap 대신 `cmake -S . -B build -DCMAKE_PREFIX_PATH=<framework
+§1의 GitHub Release prebuilt 묶음을 직접 풀었다면 bootstrap 대신 `cmake -S . -B build -DCMAKE_PREFIX_PATH=<framework
 install prefix>`로 구성한다. 응답은 `"hello, world"`, 상태 코드 200이다.
 
 ## 7. IDE에서 열기

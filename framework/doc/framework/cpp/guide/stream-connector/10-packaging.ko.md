@@ -6,13 +6,31 @@
 
 ## 배포 단위
 
+vcpkg와 Conan으로 배포하는 패키지는 두 개다. `zlink::stream_e2e_client`는 별도 패키지가
+아니라 `zlink-stream-connector` 안에 포함된 CMake interface target이다.
+
 | 산출물 | vcpkg 패키지 명 | Conan 패키지 명 | 배포 형식 |
 |--------|----------------|----------------|-----------|
-| core connector | `zlink-stream-connector` | `zlink-stream-connector` | CMake, vcpkg, Conan |
-| e2e client | `zlink-stream-e2e-client` | `zlink-stream-e2e-client` | CMake, vcpkg, Conan |
+| Stream Connector (client 전용) | `zlink-stream-connector` | `zlink-stream-connector` | vcpkg, Conan, GitHub Release prebuilt |
+| Framework 전체 (Core·C++ binding·Stream Connector 포함) | `zlink-framework` | `zlink-framework` | vcpkg, Conan, GitHub Release prebuilt |
 | Unreal plugin | — | — | source plugin + generated ThirdParty package |
 | Godot adapter | — | — | source GDExtension |
 | Axmol adapter | — | — | source package |
+
+---
+
+## 레시피 출처
+
+vcpkg overlay port와 Conan recipe는 `zlink-cpp-examples` 저장소의 다음 경로와 GitHub Release
+자산 `zlink-framework-cpp-<version>-recipes.tar.gz`로 제공된다.
+
+- `packages/vcpkg` (`zlink-stream-connector`, `zlink-framework`)
+- `packages/conan/zlink-stream-connector`
+- `packages/conan/zlink-framework`
+- `quickstart/conanfile.txt`
+
+출시 시 `.github/workflows/cpp-packages-check.yml`이 네 플랫폼(`linux-x64`, `linux-arm64`,
+`macos-arm64`, `windows-x64`)에서 두 패키지 매니저로 설치·빌드·실행을 자동 검증한다.
 
 ---
 
@@ -20,31 +38,23 @@
 
 ### 설치
 
-기본 설치 (TCP, JSON):
+`zlink-cpp-examples/quickstart`에서 실행한다.
 
 ```bash
-vcpkg install zlink-stream-connector
+# client 전용 (Stream Connector)
+vcpkg install zlink-stream-connector --overlay-ports=../packages/vcpkg
+
+# 서버·Framework 전체 (Core, C++ binding, Stream Connector 포함)
+vcpkg install zlink-framework --overlay-ports=../packages/vcpkg
 ```
 
-features를 추가하려면 bracket 표기를 사용한다:
+소비자 프로젝트는 vcpkg toolchain으로 구성하고 빌드한다. Windows에서는 `cmake --build`에
+`--config Release`를 붙인다.
 
 ```bash
-vcpkg install "zlink-stream-connector[tls,websocket,lz4]"
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+cmake --build build --parallel
 ```
-
-e2e client도 함께 설치:
-
-```bash
-vcpkg install zlink-stream-connector zlink-stream-e2e-client
-```
-
-### 지원 features
-
-| feature | 내용 | 의존성 |
-|---------|------|--------|
-| `tls` | TLS over TCP / WSS transport | OpenSSL |
-| `websocket` | WebSocket / WSS transport | (Boost.Beast 포함) |
-| `lz4` | LZ4 패킷 압축 | LZ4 |
 
 ### CMakeLists.txt
 
@@ -58,16 +68,39 @@ target_link_libraries(my_game PRIVATE zlink::stream_connector)
 
 ## Conan
 
+### 설치
+
+`zlink-cpp-examples/quickstart`에서 실행한다. `-s:a compiler.cppstd=17`은 서드파티 의존성을
+C++17로 빌드하는 설정이며, 소비자 CMake가 `target_compile_features(... PRIVATE cxx_std_20)`으로
+C++20을 지정한다. Windows에서는 `cmake --build`에 `--config Release`를 붙인다.
+
+```bash
+conan profile detect
+
+# client 전용 (Stream Connector)
+conan create ../packages/conan/zlink-stream-connector --build=missing -s:a compiler.cppstd=17
+conan install --requires="zlink-stream-connector/<version>" -g CMakeDeps -g CMakeToolchain \
+  --build=missing -s:a compiler.cppstd=17 --output-folder=build
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+서버·Framework 전체가 필요하면 `zlink-framework` 레시피를 사용한다.
+
+```bash
+conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
+conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build
+```
+
 ### conanfile.txt
 
 ```ini
 [requires]
-zlink-stream-connector/0.10.0
+zlink-stream-connector/<version>
 
-[options]
-zlink-stream-connector/*:with_tls=True
-zlink-stream-connector/*:with_websocket=True
-zlink-stream-connector/*:with_lz4=True
+[generators]
+CMakeDeps
+CMakeToolchain
 ```
 
 ### conanfile.py
@@ -76,18 +109,22 @@ zlink-stream-connector/*:with_lz4=True
 from conan import ConanFile
 
 class MyGameConan(ConanFile):
-    requires = "zlink-stream-connector/0.10.0"
-    options = {"zlink-stream-connector/*:with_tls": True,
-               "zlink-stream-connector/*:with_websocket": True}
+    requires = "zlink-stream-connector/<version>"
+    generators = "CMakeDeps", "CMakeToolchain"
 ```
 
-### Conan options
+---
 
-| option | 기본값 | 의미 |
-|--------|--------|------|
-| `with_tls` | `False` | TLS/WSS transport |
-| `with_websocket` | `False` | WebSocket/WSS transport |
-| `with_lz4` | `True` | LZ4 압축 |
+## 툴체인 및 런타임 제약
+
+vcpkg·Conan 패키지와 GitHub Release prebuilt 아카이브는 같은 prebuilt 라이브러리를 설치한다.
+소비자 도구는 다음 조건을 충족해야 한다.
+
+| 플랫폼 | 조건 |
+| --- | --- |
+| Linux | glibc 2.38 이상과 libstdc++(Ubuntu 24.04·Debian 13부터 충족, Clang도 `-stdlib=libc++` 없이 libstdc++ 사용). **GCC 13 이상 필수**: Conan 레시피는 GCC 13 미만을 거부한다(`ConanInvalidConfiguration`). 직접 아카이브를 쓸 때 헤더(`package_requirements.hpp`)는 `_GLIBCXX_RELEASE < 13`에서 경고 메시지를 출력한다 |
+| macOS | macOS 15.0 이상 대상(`CMAKE_OSX_DEPLOYMENT_TARGET`). 13.3 이상 15.0 미만이면 경고만 출력하며 실행은 macOS 15.0 이상에서만 가능하다. 13.3 미만은 헤더가 요구하는 `std::to_chars(double)` 제약으로 실패한다(소스 빌드 포함). Apple Clang / Xcode 16.4의 `libc++`는 C++20 `stop_token`에 `-fexperimental-library`가 필요하며 `zlink::framework`가 이를 `INTERFACE` 옵션으로 전달한다 |
+| Windows | **MSVC `/MD`(dynamic CRT) Release 필수**. vcpkg 포트(`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`, `VCPKG_BUILD_TYPE release`)와 Conan 레시피(`runtime == "dynamic"`, `runtime_type == "Release"`) 모두 `/MT`와 Debug CRT를 거부한다. 직접 아카이브를 쓸 때 헤더는 Debug CRT(`/MDd`, `/MTd`)와 `_ITERATOR_DEBUG_LEVEL != 0`을 오류로 거부하고 `/MT`에는 경고 메시지를 출력한다. 묶음은 `C:\zlink`처럼 경로가 짧은 폴더에 푼다(MSVC 259자 경로 한계 `C1083`) |
 
 ---
 
@@ -131,9 +168,11 @@ target_link_libraries(my_game PRIVATE zlink::stream_connector)
 | target | public include | 용도 |
 |--------|---------------|------|
 | `zlink::stream_connector` | `zlink/stream_connector.hpp` | core connector |
-| `zlink::stream_e2e_client` | `zlink/stream_e2e_client.hpp` | e2e/perf scenario |
+| `zlink::stream_connector_codecs` | `zlink/framework/codecs/json_stream_*.hpp` | codec 확장 |
+| `zlink::stream_connector_throwing` | `zlink/stream_connector_throwing.hpp` | 예외 변환 adapter |
+| `zlink::stream_e2e_client` | `zlink/stream_e2e_client.hpp` | e2e/perf scenario (`zlink-stream-connector` 패키지 내 interface target) |
 
-두 target은 상호 독립적이다. `zlink::stream_e2e_client`는 `zlink::stream_connector`를 public 또는 private dependency로 사용한다.
+위 target은 모두 `zlink_stream_connector_cpp` CMake config에서 제공된다. `zlink::stream_e2e_client`는 `zlink::stream_connector`와 `zlink::stream_connector_codecs`에 의존한다.
 
 ---
 
@@ -186,12 +225,14 @@ module은 `ReadOnlyTargetRules`의 `Platform`, `Architecture`, `Configuration` �
 
 ## 의존성 요약
 
-| 의존성 | 용도 | 기본 포함 |
-|--------|------|-----------|
-| Boost.Asio | 비동기 I/O runtime | 항상 |
-| Boost.Beast | WebSocket | `WITH_WEBSOCKET` |
-| nlohmann/json | JSON codec | 항상 |
-| OpenSSL | TLS/WSS | `WITH_TLS` |
-| LZ4 | 압축 (system LZ4 또는 fallback source) | `WITH_LZ4` |
-| msgpack-cxx | MessagePack codec | `WITH_MESSAGEPACK` |
-| protobuf | Protobuf codec | `WITH_PROTOBUF` |
+vcpkg·Conan 레시피가 소비자에게 요구하는 서드파티 의존성은 다음과 같다.
+
+| 의존성 | vcpkg 포트 | Conan 패키지 | 요구하는 ZLink 패키지 |
+|--------|-----------|--------------|----------------------|
+| `nlohmann_json` | `nlohmann-json` | `nlohmann_json` | `zlink-stream-connector`, `zlink-framework` |
+| `OpenSSL` | `openssl` | `openssl` | `zlink-framework` |
+| `opentelemetry-cpp` | `opentelemetry-cpp` | `opentelemetry-cpp` | `zlink-framework` |
+| `protobuf` | `protobuf` | `protobuf` | `zlink-framework` |
+
+vcpkg에서는 `zlink-framework` 포트가 `zlink-stream-connector` 포트를 의존성으로 선언한다.
+Conan에서는 각 패키지가 필요한 파일을 직접 포함한다.

@@ -27,70 +27,111 @@ release. An older release is the tag `vA.B.C` (`git checkout vA.B.C`). Send issu
 
 - CMake 3.20 or later, a C++20 compiler. The framework uses C++20 coroutines. The
   [IDE](#7-opening-it-in-an-ide) path reads the preset the bootstrap writes and needs 3.21 or later; `bootstrap.cmake` needs 3.24
-- nlohmann_json, Boost, liblz4, libprotobuf, OpenSSL, opentelemetry-cpp
+- Toolchain and runtime constraints are listed in [Toolchain and runtime requirements](#14-toolchain-and-runtime-requirements)
 
-`zlink` is not in the official vcpkg registry or ConanCenter yet. This repository carries an
-overlay port and Conan recipes as well, so there are three installation paths. **The GitHub
-Release path is the one verified end to end**; the `bootstrap.cmake` in `quickstart/`, `tutorial/`
-and `samples/` of `zlink-cpp-examples` automates it.
+`zlink` is not in the official vcpkg registry or ConanCenter yet. The recipes are provided in
+the `zlink-cpp-examples` repository (`packages/vcpkg`, `packages/conan/zlink-stream-connector`,
+`packages/conan/zlink-framework`, `quickstart/conanfile.txt`) and as the GitHub Release asset
+`zlink-framework-cpp-<version>-recipes.tar.gz`. There are two packages: `zlink-stream-connector`
+for external clients, and `zlink-framework` for the full server Framework (including Core and
+the C++ binding). During release, `.github/workflows/cpp-packages-check.yml` automatically
+verifies vcpkg and Conan install, build, and run steps across all four platforms (`linux-x64`,
+`linux-arm64`, `macos-arm64`, `windows-x64`).
 
-| Path | Where it stands |
+| Path | Setup |
 |---|---|
-| GitHub Release | Downloads and extracts this platform's one framework prebuilt. Core, the C++ binding, the framework libraries and `nlohmann_json` share one prefix |
-| vcpkg overlay port | Written by `release-check.sh --write framework cpp` on the release branch before the tag. Outside what this page verifies |
-| Conan recipe | Written by `release-check.sh --write framework cpp` on the release branch before the tag. Outside what this page verifies |
+| vcpkg overlay port | Install `zlink-framework` or `zlink-stream-connector` from `../packages/vcpkg` |
+| Conan recipe | Run `conan create ../packages/conan/<package>` and then `conan install` |
+| GitHub Release | Download and extract `zlink-framework-cpp-<version>-<platform>.tar.gz` (automated by `bootstrap.cmake`) |
 
 The commands of the archive path are in the project's
 [`README.md`](../../../languages/cpp/quickstart/README.md).
 
 ### 1.1 vcpkg
 
-!!! note "Outside the verified path"
-
-    This path is refreshed at every release but is not the one this page verified. Use
-    [GitHub Release](#13-github-release) for a first install.
+Run the commands below from `zlink-cpp-examples/quickstart`. The `zlink-framework` port
+installs `zlink-stream-connector` and its third-party dependencies (`nlohmann-json`, `openssl`,
+`opentelemetry-cpp`, `protobuf`).
 
 ```bash
-git clone https://github.com/zlinksystems/zlink.git
-vcpkg install zlink zlink-cpp zlink-framework \
-  --overlay-ports=zlink/vcpkg/ports --triplet=x64-linux
+# Full server Framework (includes Core and C++ binding)
+vcpkg install zlink-framework --overlay-ports=../packages/vcpkg
+
+# Client only (Stream Connector)
+vcpkg install zlink-stream-connector --overlay-ports=../packages/vcpkg
 ```
 
-The consumer project uses the vcpkg toolchain.
+Configure and build the consumer project with the vcpkg toolchain. On Windows, add
+`--config Release` to `cmake --build`.
 
 ```bash
 cmake -S . -B build \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+cmake --build build --parallel
 ```
 
 ### 1.2 Conan
 
-!!! note "Outside the verified path"
-
-    This path is refreshed at every release but is not the one this page verified. Use
-    [GitHub Release](#13-github-release) for a first install.
+Run the commands below from `zlink-cpp-examples/quickstart`. `-s:a compiler.cppstd=17` builds
+third-party dependencies with C++17 while the consumer CMake sets `cxx_std_20`. The
+`zlink-framework` recipe declares `nlohmann_json`, `openssl`, `opentelemetry-cpp`, and
+`protobuf`; `zlink-stream-connector` declares `nlohmann_json` only.
 
 ```bash
-git clone https://github.com/zlinksystems/zlink.git
-conan create zlink/core/packaging/conan --build=missing -s compiler.cppstd=gnu20
-conan create zlink/bindings/cpp/packaging/conan --build=missing -s compiler.cppstd=gnu20
-conan create zlink/framework/languages/cpp/packaging/conan --build=missing -s compiler.cppstd=gnu20
+conan profile detect
+
+# Full server Framework (includes Core and C++ binding)
+conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
+conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build
+cmake -S . -B build \
+  -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 ```
 
-Put `zlink-framework/0.16.0` in the consumer's `conanfile.txt` and run `conan install`.
+`quickstart/conanfile.txt` contains:
+
+```ini
+[requires]
+zlink-framework/<version>
+
+[generators]
+CMakeDeps
+CMakeToolchain
+```
+
+For an external client alone, use the `zlink-stream-connector` recipe.
+
+```bash
+conan create ../packages/conan/zlink-stream-connector --build=missing -s:a compiler.cppstd=17
+conan install --requires="zlink-stream-connector/<version>" -g CMakeDeps -g CMakeToolchain \
+  --build=missing -s:a compiler.cppstd=17 --output-folder=build
+```
+
+On Windows, add `--config Release` to `cmake --build`.
 
 ### 1.3 GitHub Release
 
-Three archives built and installed in order — `core/vX.Y.Z` → `cpp/vX.Y.Z` →
-`framework-cpp/vA.B.C`. The order and the exact commands are in the project's
+Each GitHub Release publishes the platform-specific prebuilt archive
+`zlink-framework-cpp-<version>-<platform>.tar.gz` and the package manager recipe archive
+`zlink-framework-cpp-<version>-recipes.tar.gz`. `bootstrap.cmake` downloads this platform's
+prebuilt archive and extracts it into `.zlink/install/`, placing Core, the C++ binding, the
+framework libraries, and third-party libraries into one prefix without a package manager.
+
+The procedure and commands for the archive path are in the project's
 [`README.md`](../../../languages/cpp/quickstart/README.md).
 
-On this path the third-party dependencies are installed by hand. `nlohmann_json`, Boost, liblz4,
-libprotobuf and OpenSSL come from distribution packages; `opentelemetry-cpp` has none and is
-built from source. The framework links only `opentelemetry-cpp::api`, so
-`-DOTELCPP_WITH_API_ONLY=ON` is a header-only build.
+### 1.4 Toolchain and runtime requirements
 
-### 1.4 Targets to add when you need them
+The vcpkg and Conan packages and the GitHub Release prebuilt archive install the same prebuilt
+libraries. Consumer toolchains must meet these requirements.
+
+| Platform | Requirement |
+| --- | --- |
+| Linux | glibc 2.38 or later and libstdc++ (Ubuntu 24.04 and Debian 13 are the first releases that provide both; Clang uses libstdc++ without `-stdlib=libc++`). **GCC 13 or later required**: the Conan recipe rejects GCC versions below 13 (`ConanInvalidConfiguration`). With the archive directly, the header (`package_requirements.hpp`) emits a notice when `_GLIBCXX_RELEASE < 13` |
+| macOS | Target macOS 15.0 or later (`CMAKE_OSX_DEPLOYMENT_TARGET`). Between 13.3 and below 15.0, a notice is emitted, but the application can run only on macOS 15.0 or later. Below 13.3, the build fails because the headers require `std::to_chars(double)` (including source builds). Apple Clang / Xcode 16.4 `libc++` requires `-fexperimental-library` for C++20 `stop_token`, which `zlink::framework` propagates as an `INTERFACE` option |
+| Windows | **MSVC `/MD` (dynamic CRT) Release required**. Both the vcpkg port (`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`, `VCPKG_BUILD_TYPE release`) and the Conan recipe (`runtime == "dynamic"`, `runtime_type == "Release"`) reject `/MT` and Debug CRTs. With the archive directly, the header rejects Debug CRTs (`/MDd`, `/MTd`) and `_ITERATOR_DEBUG_LEVEL != 0` with an error and emits a notice for `/MT`. Unpack the archive into a folder with a short path such as `C:\zlink` (MSVC 259-character path limit, `C1083`) |
+
+### 1.5 Targets to add when you need them
 
 | Target | When to add it |
 | --- | --- |
@@ -109,7 +150,7 @@ the Elastic License 2.0.
 
 ## 2. The consumer's CMake
 
-Once the three-stage install is done, this is all the consumer writes.
+Once the installation is done, this is all the consumer writes.
 
 ```cmake title="CMakeLists.txt"
 --8<-- "framework/languages/cpp/quickstart/CMakeLists.txt"
@@ -163,7 +204,7 @@ cmake --build build --parallel
 curl http://127.0.0.1:5083/hello/world
 ```
 
-If you installed the three stages of §1 yourself, configure with
+If you unpacked the GitHub Release prebuilt archive of §1 yourself, configure with
 `cmake -S . -B build -DCMAKE_PREFIX_PATH=<framework install prefix>` instead of the bootstrap.
 The response is `"hello, world"` with status 200.
 
