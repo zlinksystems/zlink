@@ -131,6 +131,7 @@ task_t<void> close_discarded_objects (std::shared_ptr<spot_node_builder_state_t>
     for (auto &spot : *spots) {
         for (auto &completion : spot.completions)
             co_await completion;
+        const auto native = spot.spot->native_spot.lock ();
         const auto closed = co_await runtime::await_result (
           runtime::run_blocking_step<bool> ([target = spot.spot, status = spot.status] {
               auto completion = std::make_shared<task_completion_source_t<bool>> ();
@@ -142,6 +143,8 @@ task_t<void> close_discarded_objects (std::shared_ptr<spot_node_builder_state_t>
                 std::chrono::system_clock::time_point::max (), {}, discard_disposal (status));
               return result;
           }));
+        if (native)
+            (void) native->close ();
         if (!closed)
             report_spot_close_diagnostic (state, std::string (spot.spot->spot_id),
                                           "location_discard_failed", closed.exception ());
@@ -467,6 +470,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
         {
             for (auto &completion : discarded.completions)
                 co_await completion;
+            const auto native = discarded.spot->native_spot.lock ();
             const auto closed = co_await runtime::await_result (
               runtime::run_blocking_step<bool> ([spot = discarded.spot, status = discarded.status] {
                   auto completion = std::make_shared<task_completion_source_t<bool>> ();
@@ -480,6 +484,8 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                     std::chrono::system_clock::time_point::max (), {}, discard_disposal (status));
                   return result;
               }));
+            if (native)
+                (void) native->close ();
             if (!closed)
                 std::rethrow_exception (closed.exception ());
         }

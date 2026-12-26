@@ -523,6 +523,10 @@ spot_context_state_t::discard_preparation (std::shared_ptr<runtime::host::spot_t
                           if (const auto found = owner->native_spots_by_id.find (id_value);
                               found != owner->native_spots_by_id.end () && found->second == native)
                               owner->native_spots_by_id.erase (found);
+                          const auto context_found = owner->spot_contexts_by_id.find (id_value);
+                          const bool owns_context =
+                            context_found != owner->spot_contexts_by_id.end ()
+                            && spot_context_access_t::state (context_found->second) == self;
                           const auto release_context = [self, owner,
                                                         id_value] (const result_t<void> &) {
                               self->state_sync ([&] {
@@ -544,14 +548,16 @@ spot_context_state_t::discard_preparation (std::shared_ptr<runtime::host::spot_t
                           } else {
                               release_context (result_t<void>::success ());
                           }
-                          if (const auto found = owner->spot_names_by_id.find (id_value);
-                              found != owner->spot_names_by_id.end ()
-                              && found->second == self->spot_name)
-                              owner->spot_names_by_id.erase (found);
-                          if (const auto found = owner->spot_ids_by_name.find (self->spot_name);
-                              found != owner->spot_ids_by_name.end ()
-                              && found->second == self->spot_id)
-                              owner->spot_ids_by_name.erase (found);
+                          if (owns_context) {
+                              if (const auto found = owner->spot_names_by_id.find (id_value);
+                                  found != owner->spot_names_by_id.end ()
+                                  && found->second == self->spot_name)
+                                  owner->spot_names_by_id.erase (found);
+                              if (const auto found = owner->spot_ids_by_name.find (self->spot_name);
+                                  found != owner->spot_ids_by_name.end ()
+                                  && found->second == self->spot_id)
+                                  owner->spot_ids_by_name.erase (found);
+                          }
                       })
                       .get ();
                     if (native)

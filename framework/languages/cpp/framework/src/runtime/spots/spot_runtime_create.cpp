@@ -405,7 +405,13 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
                   previous != _state->spot_contexts_by_id.end () && previous->second._state
                   && previous->second._state->is_instance_spot () && previous->second._state->closed
                   && object_generation != 0
-                  && previous->second._state->object_generation != object_generation;
+                  && previous->second._state->object_generation != object_generation
+                  && (previous->second._state->closed == spot_close_reason_t::host_shutdown
+                      || (previous->second._state->serial_queue
+                          && (previous->second._state->serial_queue->closed ()
+                              || previous->second._state->serial_queue->execution_status ()
+                                   == runtime::serial_execution_queue_t::execution_status_t::
+                                     ownership_lost)));
                 if ((previous != _state->spot_contexts_by_id.end () && !replacing_closed_instance
                      && (!retained_queue || !previous->second._state->closed))
                     || (!replacing_closed_instance && _state->native_spots_by_id.contains (id_value)
@@ -528,6 +534,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         std::shared_ptr<local_spot_create_result_t> existing;
         std::shared_ptr<task_completion_source_t<void>> pending;
         std::shared_ptr<task_completion_source_t<void>> completion;
+        std::shared_ptr<service::spot_t> stale_native;
         std::uint64_t reservation = 0;
     };
     const auto qualify_generation = [&] (std::uint64_t generation) {
@@ -555,7 +562,13 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
             const auto &existing_state = existing->second._state;
             const bool stale_closed_instance =
               existing_state && existing_state->is_instance_spot () && existing_state->closed
-              && object_generation != 0 && existing_state->object_generation != object_generation;
+              && object_generation != 0 && existing_state->object_generation != object_generation
+              && (existing_state->closed == spot_close_reason_t::host_shutdown
+                  || (existing_state->serial_queue
+                      && (existing_state->serial_queue->closed ()
+                          || existing_state->serial_queue->execution_status ()
+                               == runtime::serial_execution_queue_t::execution_status_t::
+                                 ownership_lost)));
             if (!stale_closed_instance) {
                 qualify_generation (existing_state->object_generation);
                 const auto existing_name = state->spot_names_by_id.find (id_value);
@@ -570,6 +583,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
                                              spot_context_t (existing_state)});
                 return result;
             }
+            result.stale_native = existing_state->native_spot.lock ();
         }
         if (const auto pending = state->pending_spot_creations_by_id.find (id_value);
             pending != state->pending_spot_creations_by_id.end ()) {
@@ -614,6 +628,9 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
                                          std::nullopt, spot_context_t (created->second._state)});
         });
     }
+
+    if (admission.stale_native)
+        (void) admission.stale_native->close ();
 
     std::exception_ptr failure;
     std::shared_ptr<local_spot_create_result_t> creation;
