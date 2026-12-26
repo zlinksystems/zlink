@@ -522,7 +522,10 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         ZLinkRelocationAdmissionFence? relocationFence
     )
     {
-        using var rollbackBound = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        using var rollbackBound = new ZLinkDeadlineDelay.Cancellation(
+            _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp()) + TimeSpan.FromSeconds(2),
+            _timeProvider
+        );
         try
         {
             if (
@@ -544,6 +547,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             {
                 if (
                     !await _operations.RestoreServing(restoreBound.Token).ConfigureAwait(false)
+                    || restoreBound.IsCancellationRequested
+                    || ShutdownRequested()
                     || !rollbackLease.IsCurrent
                     || !_operations.ReopenRelocationAdmissions(expectedFence, rollbackLease)
                 )

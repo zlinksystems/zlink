@@ -420,30 +420,46 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         }
         catch (ZLinkRetiringPublicationRollbackException publicationFailure)
         {
-            using var lease = _telemetrySubmission.Current;
-            _failureReporter.ReportRuntimeTaskException(
-                nameof(ExecuteRelocationAsync),
-                publicationFailure
-            );
+            var lease = _telemetrySubmission.Current;
+            var ownsTermination = false;
             try
-            {
-                await _lifecycle
-                    .ForceStopAsync(ZLinkDrainForceReason.TeardownFailed, TimeSpan.FromSeconds(2))
-                    .ConfigureAwait(false);
-            }
-            catch (Exception cleanupFailure)
             {
                 _failureReporter.ReportRuntimeTaskException(
                     nameof(ExecuteRelocationAsync),
-                    cleanupFailure
+                    publicationFailure
                 );
+                try
+                {
+                    await _lifecycle
+                        .ForceStopAsync(
+                            ZLinkDrainForceReason.TeardownFailed,
+                            TimeSpan.FromSeconds(2)
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (Exception cleanupFailure)
+                {
+                    _failureReporter.ReportRuntimeTaskException(
+                        nameof(ExecuteRelocationAsync),
+                        cleanupFailure
+                    );
+                }
+                var publicationResult = CompleteForceStoppedRelocation(
+                    mode,
+                    targetApplicationVersion,
+                    ZLinkFrameworkRelocationReason.RelocationFailed,
+                    metricStarted,
+                    shutdownCancellation
+                );
+                ownsTermination =
+                    publicationResult.Reason != ZLinkFrameworkRelocationReason.ShutdownRequested;
+                return publicationResult;
             }
-            return CompleteForceStoppedRelocation(
-                mode,
-                targetApplicationVersion,
-                ZLinkFrameworkRelocationReason.RelocationFailed,
-                metricStarted
-            );
+            finally
+            {
+                if (ownsTermination)
+                    lease.Dispose();
+            }
         }
         catch (Exception error)
         {
@@ -506,26 +522,14 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         if (result is DrainBlocked blocked)
             return CompleteBlocked(mode, targetApplicationVersion, blocked.Reason, metricStarted);
         if (result is ForceStopped forced)
-        {
-            return RunState(() =>
-            {
-                if (_shutdownOperation is not null || shutdownCancellation.IsCancellationRequested)
-                    return CompleteBlockedUnderLock(
-                        mode,
-                        targetApplicationVersion,
-                        ZLinkFrameworkRelocationReason.ShutdownRequested,
-                        metricStarted,
-                        restoreServing: false
-                    );
-                return CompleteForceStoppedRelocationUnderLock(
-                    mode,
-                    targetApplicationVersion,
-                    ZLinkFrameworkRelocationReason.RelocationFailed,
-                    metricStarted,
-                    MapTerminationReason(forced.Reason)
-                );
-            });
-        }
+            return CompleteForceStoppedRelocation(
+                mode,
+                targetApplicationVersion,
+                ZLinkFrameworkRelocationReason.RelocationFailed,
+                metricStarted,
+                shutdownCancellation,
+                MapTerminationReason(forced.Reason)
+            );
         if (result is not Drained)
         {
             var shutdownRequested = RunState(() =>
@@ -700,18 +704,28 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         long targetApplicationVersion,
         ZLinkFrameworkRelocationReason reason,
         ZLinkRuntimeMetrics.ZLinkHostMetricOperation metricStarted,
+        CancellationToken shutdownCancellation,
         ZLinkFrameworkTerminationReason terminationReason =
             ZLinkFrameworkTerminationReason.TeardownFailed
     ) =>
         RunState(() =>
-            CompleteForceStoppedRelocationUnderLock(
+        {
+            if (_shutdownOperation is not null || shutdownCancellation.IsCancellationRequested)
+                return CompleteBlockedUnderLock(
+                    mode,
+                    targetApplicationVersion,
+                    ZLinkFrameworkRelocationReason.ShutdownRequested,
+                    metricStarted,
+                    restoreServing: false
+                );
+            return CompleteForceStoppedRelocationUnderLock(
                 mode,
                 targetApplicationVersion,
                 reason,
                 metricStarted,
                 terminationReason
-            )
-        );
+            );
+        });
 
     private ZLinkFrameworkRelocationResult CompleteForceStoppedRelocationUnderLock(
         ZLinkFrameworkRelocationMode mode,

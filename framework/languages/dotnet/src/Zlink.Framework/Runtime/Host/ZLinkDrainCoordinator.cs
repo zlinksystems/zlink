@@ -539,6 +539,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                             committedUnitCount
                         )
                     );
+                _operation ??= _forceStopOperation;
                 return _forceStopOperation;
             })
             .ConfigureAwait(false);
