@@ -226,7 +226,6 @@ function createFixture({ onTimer }) {
     },
     reportSourceLeaveError(error) {
       leaveFailed.reject(error);
-      leaveEntered.reject(error);
     }
   });
 
@@ -340,11 +339,10 @@ for (const afterWait of [false, true]) {
         returned.resolve();
       });
       callingDone.catch((error) => {
-        entered.reject(error);
-        f.leaveEntered.reject(error);
+        f.leaveFailed.reject(error);
       });
 
-      await entered.promise;
+      await Promise.race([entered.promise, f.leaveFailed.promise]);
       if (afterWait) go.resolve();
 
       await Promise.race([f.leaveEntered.promise, f.leaveFailed.promise]);
