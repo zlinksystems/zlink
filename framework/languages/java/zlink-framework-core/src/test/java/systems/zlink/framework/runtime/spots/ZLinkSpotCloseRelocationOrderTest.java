@@ -47,6 +47,10 @@ final class ZLinkSpotCloseRelocationOrderTest {
     private static final AtomicReference<ZLinkSerialExecutionQueue> INSTANCE_QUEUE =
             new AtomicReference<>();
     private static final AtomicBoolean ON_CLOSING_CALLED = new AtomicBoolean();
+    private static final AtomicReference<CompletableFuture<Void>> ON_CLOSING_ENTERED =
+            new AtomicReference<>();
+    private static final AtomicReference<CompletableFuture<Void>> ON_CLOSING_RELEASE =
+            new AtomicReference<>();
 
     @Test
     void userSpotCloseBehindARelocationEndsUnavailable() throws Exception {
@@ -119,11 +123,77 @@ final class ZLinkSpotCloseRelocationOrderTest {
     }
 
     @Test
+    void userSpotCloseAheadOfARelocationRunsBeforeTheRelocationBoundary() throws Exception {
+        var spotQueue =
+                new ZLinkSerialExecutionQueue(Runnable::run, ZLinkExecutionLanePolicy.spot());
+        var infraQueue =
+                new ZLinkSerialExecutionQueue(Runnable::run, ZLinkExecutionLanePolicy.spot());
+        var serials =
+                new ZLinkSpotSerialExecutor(
+                        spotQueue,
+                        infraQueue,
+                        Runnable::run,
+                        ZLinkUserSpotExecutionMode.PER_ACTOR,
+                        false);
+        var boundaryRef = new CompletableFuture<ZLinkSerialExecutionQueue.RelocationBoundary>();
+        var closeRef = new CompletableFuture<CompletionStage<Void>>();
+        var closeStarted = new CompletableFuture<Void>();
+        var closeRelease = new CompletableFuture<Void>();
+        var committed = new AtomicBoolean();
+
+        try {
+            var handler =
+                    spotQueue.enqueueMessage(
+                            new Object(),
+                            ignored -> false,
+                            () -> {
+                                closeRef.complete(
+                                        serials.enqueueClose(
+                                                () -> {
+                                                    closeStarted.complete(null);
+                                                    return closeRelease.thenRun(
+                                                            () -> committed.set(true));
+                                                },
+                                                committed::get));
+                                var boundary =
+                                        spotQueue.reserveRelocationTurnBoundary().orElseThrow();
+                                boundaryRef.complete(boundary);
+                                return CompletableFuture.completedFuture(null);
+                            },
+                            () -> {},
+                            null);
+
+            var boundary = boundaryRef.get(2, TimeUnit.SECONDS);
+            handler.toCompletableFuture().get(2, TimeUnit.SECONDS);
+            closeStarted.get(2, TimeUnit.SECONDS);
+            assertFalse(
+                    boundary.reached().toCompletableFuture().isDone(),
+                    "Relocation boundary must stay behind a close queued ahead of it");
+
+            closeRelease.complete(null);
+            closeRef.get(2, TimeUnit.SECONDS).toCompletableFuture().get(2, TimeUnit.SECONDS);
+            assertTrue(committed.get());
+            boundary.reached().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            boundary.release();
+            boundary.finished().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        } finally {
+            closeRelease.complete(null);
+            if (boundaryRef.isDone() && !boundaryRef.isCompletedExceptionally()) {
+                boundaryRef.join().release();
+            }
+            spotQueue.close();
+            infraQueue.close();
+        }
+    }
+
+    @Test
     void instanceSpotCloseBehindARelocationEndsUnavailable() throws Exception {
         BOUNDARY.set(new CompletableFuture<>());
         CLOSE_STAGE.set(new CompletableFuture<>());
         INSTANCE_QUEUE.set(null);
         ON_CLOSING_CALLED.set(false);
+        ON_CLOSING_ENTERED.set(new CompletableFuture<>());
+        ON_CLOSING_RELEASE.set(CompletableFuture.completedFuture(null));
 
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
@@ -175,6 +245,58 @@ final class ZLinkSpotCloseRelocationOrderTest {
         }
     }
 
+    @Test
+    void instanceSpotCloseAheadOfARelocationRunsBeforeTheRelocationBoundary() throws Exception {
+        BOUNDARY.set(new CompletableFuture<>());
+        CLOSE_STAGE.set(new CompletableFuture<>());
+        INSTANCE_QUEUE.set(null);
+        ON_CLOSING_CALLED.set(false);
+        var closingEntered = new CompletableFuture<Void>();
+        var closingRelease = new CompletableFuture<Void>();
+        ON_CLOSING_ENTERED.set(closingEntered);
+        ON_CLOSING_RELEASE.set(closingRelease);
+
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addRouteMesh(MESH)
+                .listen("inproc://" + MESH + "-close-first")
+                .setRoutingId(RoutingId.from("close-first-node"))
+                .objects()
+                .server()
+                .addInstanceSpotFactory(
+                        "order", ClosingOrderSpot.class, factory -> factory.disableRelocation());
+
+        try (ZLinkFrameworkRuntime runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            awaitReady(runtime);
+            runtime.route()
+                    .requestToSpot("order-2", new TriggerCloseBeforeBoundary())
+                    .instanceSpot("order")
+                    .inMesh(MESH)
+                    .timeout(WAIT)
+                    .submit(String.class)
+                    .toCompletableFuture()
+                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+
+            var boundary = BOUNDARY.get().get(WAIT.toSeconds(), TimeUnit.SECONDS);
+            closingEntered.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+            assertFalse(
+                    boundary.reached().toCompletableFuture().isDone(),
+                    "Relocation boundary must stay behind a close queued ahead of it");
+
+            closingRelease.complete(null);
+            var close = CLOSE_STAGE.get().get(WAIT.toSeconds(), TimeUnit.SECONDS);
+            assertTrue(close.get(WAIT.toSeconds(), TimeUnit.SECONDS));
+            assertTrue(ON_CLOSING_CALLED.get());
+            boundary.release();
+        } finally {
+            closingRelease.complete(null);
+            var reserved = BOUNDARY.get();
+            if (reserved != null && reserved.isDone() && !reserved.isCompletedExceptionally()) {
+                reserved.join().release();
+            }
+        }
+    }
+
     private static Throwable unwrap(Throwable failure) {
         Throwable current = failure;
         while (current instanceof CompletionException
@@ -202,18 +324,27 @@ final class ZLinkSpotCloseRelocationOrderTest {
 
     public record CloseAfterBoundaryPacket() {}
 
+    public record TriggerCloseBeforeBoundary() {}
+
+    public record CloseBeforeBoundaryPacket() {}
+
     public record ClosingOrderSpot(ZLinkInstanceSpotContext context) implements ZLinkInstanceSpot {
         @Override
         public void configure() {
             context.handlers().addPacket(TriggerHandler.class);
             context.handlers().addPacket(CloseAfterBoundaryHandler.class);
+            context.handlers().addPacket(TriggerCloseBeforeHandler.class);
+            context.handlers().addPacket(CloseBeforeBoundaryHandler.class);
         }
 
         @Override
         public CompletionStage<Void> onClosing(
                 systems.zlink.framework.spots.ZLinkSpotClosingContext closing) {
             ON_CLOSING_CALLED.set(true);
-            return CompletableFuture.completedFuture(null);
+            var entered = ON_CLOSING_ENTERED.get();
+            if (entered != null) entered.complete(null);
+            var release = ON_CLOSING_RELEASE.get();
+            return release != null ? release : CompletableFuture.completedFuture(null);
         }
     }
 
@@ -231,6 +362,20 @@ final class ZLinkSpotCloseRelocationOrderTest {
         }
     }
 
+    public static final class TriggerCloseBeforeHandler
+            implements ZLinkSpotRequestHandler<
+                    ClosingOrderSpot, TriggerCloseBeforeBoundary, String> {
+        @Override
+        public CompletionStage<String> handle(
+                ClosingOrderSpot spot, TriggerCloseBeforeBoundary request) {
+            spot.context()
+                    .outbound()
+                    .sendToSpot(spot.context().spotId(), new CloseBeforeBoundaryPacket())
+                    .submit();
+            return CompletableFuture.completedFuture("ok");
+        }
+    }
+
     public static final class CloseAfterBoundaryHandler
             implements ZLinkSpotPacketHandler<ClosingOrderSpot, CloseAfterBoundaryPacket> {
         @Override
@@ -242,6 +387,21 @@ final class ZLinkSpotCloseRelocationOrderTest {
             var boundary = queue.reserveRelocationTurnBoundary().orElseThrow();
             BOUNDARY.get().complete(boundary);
             CLOSE_STAGE.get().complete(spot.context().close().toCompletableFuture());
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class CloseBeforeBoundaryHandler
+            implements ZLinkSpotPacketHandler<ClosingOrderSpot, CloseBeforeBoundaryPacket> {
+        @Override
+        public CompletionStage<Void> handle(
+                ClosingOrderSpot spot, CloseBeforeBoundaryPacket message) {
+            var context = (DefaultInstanceSpotContext) spot.context();
+            var queue = context.ownerQueue();
+            INSTANCE_QUEUE.set(queue);
+            CLOSE_STAGE.get().complete(spot.context().close().toCompletableFuture());
+            var boundary = queue.reserveRelocationTurnBoundary().orElseThrow();
+            BOUNDARY.get().complete(boundary);
             return CompletableFuture.completedFuture(null);
         }
     }
