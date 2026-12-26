@@ -1392,14 +1392,21 @@ final class ZLinkProviderAuthorityRepository {
                                     .thenComposeAsync(
                                             result ->
                                                     result == StaleAuthorityReclaim.CONFLICT
-                                                            ? releaseEndedReservation(
-                                                                    key,
-                                                                    found.value().version().value(),
-                                                                    cancellation,
-                                                                    request,
-                                                                    requiredOwner,
-                                                                    discarded,
-                                                                    currentOwner)
+                                                            ? isolation
+                                                                    .requireVisible(
+                                                                            key, cancellation)
+                                                                    .thenCompose(
+                                                                            ignored ->
+                                                                                    releaseEndedReservation(
+                                                                                            key,
+                                                                                            found.value()
+                                                                                                    .version()
+                                                                                                    .value(),
+                                                                                            cancellation,
+                                                                                            request,
+                                                                                            requiredOwner,
+                                                                                            discarded,
+                                                                                            currentOwner))
                                                             : completed(
                                                                     result
                                                                             == StaleAuthorityReclaim
@@ -4681,7 +4688,9 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkLocationOwnerToken owner,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         if (cancellation.isCancellationRequested()) return completed(false);
-        return readAuthority(key, cancellation, initialVersion)
+        return isolation
+                .requireVisible(decodeAuthorityKey(key), cancellation)
+                .thenCompose(ignored -> readAuthority(key, cancellation, initialVersion))
                 .thenCompose(
                         read ->
                                 canRebuild(read, initialVersion, reservationId)
