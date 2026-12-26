@@ -7,6 +7,12 @@ internal delegate void ZLinkBackendRequestCallback(
     IReadOnlyList<Message> reply
 );
 
+internal delegate void ZLinkBackendTerminalRequestCallback(
+    RequestResult result,
+    int failureErrno,
+    IReadOnlyList<Message> reply
+);
+
 internal interface IZLinkBackendSpotNode : IAsyncDisposable
 {
     Zlink.Framework.Runtime.Service.ZLinkManagedMeshNode RequestOperations { get; }
@@ -752,7 +758,7 @@ internal interface IZLinkBackendSpotMessageFollower
         byte messageFollowHopCount,
         ulong deadlineUnixMs,
         IReadOnlyList<Message> parts,
-        ZLinkBackendRequestCallback callback,
+        ZLinkBackendTerminalRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
         Pb.MetadataFrame? metadata
