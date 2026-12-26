@@ -22,6 +22,9 @@ import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.actors.ZLinkActorRelocationAdapter;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
+import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
@@ -37,7 +40,14 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchInfo;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -110,11 +120,17 @@ final class SessionRouteOrderGateIntegrationTest {
     private static volatile CompletableFuture<Void> entryJoined;
     private static volatile CompletableFuture<Void> onActorJoinGate;
     private static volatile CompletableFuture<Void> onActorJoinEntered;
+    private static volatile CompletableFuture<Void> heldRelayed;
+    private static volatile CompletableFuture<Void> targetBoundRelaysReached;
+    private static final AtomicInteger TARGET_BOUND_RELAYS = new AtomicInteger();
+    private static final AtomicInteger TARGET_BOUND_RELAY_GOAL = new AtomicInteger();
     private static volatile boolean pushInCallbacks;
     private static volatile boolean failOnJoinedActor;
     private static volatile Supplier<CompletionStage<Void>> extraJoinedWork;
     private static final AtomicReference<ZLinkServiceM6BWireCodec.SessionRelocationSeal> LAST_SEAL =
             new AtomicReference<>();
+    private static final AtomicReference<ZLinkServiceM6BWireCodec.SessionRelocationRoute>
+            LAST_ROUTE = new AtomicReference<>();
     private static final AtomicReference<CompletableFuture<Void>> ALL_MSGS =
             new AtomicReference<>();
     private static final AtomicInteger EXPECTED_MSGS = new AtomicInteger();
@@ -135,10 +151,15 @@ final class SessionRouteOrderGateIntegrationTest {
         entryJoined = new CompletableFuture<>();
         onActorJoinEntered = new CompletableFuture<>();
         onActorJoinGate = CompletableFuture.completedFuture(null);
+        heldRelayed = new CompletableFuture<>();
+        targetBoundRelaysReached = new CompletableFuture<>();
+        TARGET_BOUND_RELAYS.set(0);
+        TARGET_BOUND_RELAY_GOAL.set(0);
         pushInCallbacks = false;
         failOnJoinedActor = false;
         extraJoinedWork = null;
         LAST_SEAL.set(null);
+        LAST_ROUTE.set(null);
         ALL_MSGS.set(new CompletableFuture<>());
         EXPECTED_MSGS.set(0);
         RECEIVED_MSGS.set(0);
@@ -150,9 +171,11 @@ final class SessionRouteOrderGateIntegrationTest {
     void command44ArrivesBeforeOnJoinedActorAndMessagesWaitInOrder() throws Exception {
         resetState();
         onActorJoinGate = new CompletableFuture<>();
+        route44Gate = new CompletableFuture<>();
         joinedGate = new CompletableFuture<>();
         joinCompGate = new CompletableFuture<>();
         EXPECTED_MSGS.set(3);
+        TARGET_BOUND_RELAY_GOAL.set(3);
 
         try (var hostA = startHostA(store);
                 var bound = bindActor(hostA);
@@ -161,7 +184,8 @@ final class SessionRouteOrderGateIntegrationTest {
             String roomId = "order-room";
             await(hostB.spotManager().getOrCreate(roomId, SPOT_TYPE).submit());
 
-            // Pause target admission before Restore so seal installs while we send M_HELD.
+            // Pause target admission before Restore and hold command 44 at the Session owner so
+            // M_HELD is guaranteed to enter the Session's sealed buffer before route 44 applies.
             var scheduled =
                     await(
                             hostA.actorClient()
@@ -173,18 +197,35 @@ final class SessionRouteOrderGateIntegrationTest {
             onActorJoinGate.complete(null);
             await(sealInstalled);
 
-            // Send held message while binding is sealed.
-            await(bound.actor().send(new ClientMsg("M_HELD")).submit());
-
             try {
-                await(joinedEntered);
+                // Send held message while binding is sealed and command 44 is still gated.
+                await(bound.actor().send(new ClientMsg("M_HELD")).submit());
+                await(heldRelayed);
+                assertFalse(
+                        route44Applied.isDone(),
+                        "command 44 must not have been applied while M_HELD was buffered");
+                assertEquals(
+                        0,
+                        TARGET_BOUND_RELAYS.get(),
+                        "M_HELD must stay buffered at Session owner before command 44 applies");
 
-                // Command 44 must arrive and apply before OnJoinedActor finishes.
-                route44Applied.get(2, TimeUnit.SECONDS);
+                // Command 44 must be submitted by target before OnJoinedActor finishes.
+                await(route44Entered);
+                var routeCommand = LAST_ROUTE.get();
+                assertNotNull(routeCommand);
+                assertEquals(
+                        ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.COMMIT,
+                        routeCommand.action());
+                assertEquals(HOST_B_RID, routeCommand.targetNodeRid());
+
+                route44Gate.complete(null);
+                await(route44Applied);
+                await(joinedEntered);
 
                 // Send new messages after command 44 has been applied while OnJoinedActor is held.
                 await(bound.actor().send(new ClientMsg("M_NEW_1")).submit());
                 await(bound.actor().send(new ClientMsg("M_NEW_2")).submit());
+                await(targetBoundRelaysReached);
 
                 // Neither held nor new messages may run before OnJoinedActor exits.
                 assertFalse(
@@ -202,6 +243,7 @@ final class SessionRouteOrderGateIntegrationTest {
                 joinCompGate.complete(null);
                 await(ALL_MSGS.get());
             } finally {
+                route44Gate.complete(null);
                 joinedGate.complete(null);
                 joinCompGate.complete(null);
             }
@@ -324,14 +366,18 @@ final class SessionRouteOrderGateIntegrationTest {
             await(joinCompEntered);
             await(route44Applied);
 
-            // Queue a one-way message and a request after command 44 while onJoinCompleted is held.
+            // Queue a one-way message and a request after command 44 while onJoinCompleted is held,
+            // and wait until hostB actually receives both onto the Actor ingress queue.
+            TARGET_BOUND_RELAYS.set(0);
+            TARGET_BOUND_RELAY_GOAL.set(2);
+            targetBoundRelaysReached = new CompletableFuture<>();
             await(bound.actor().send(new ClientMsg("M_AFTER_44")).submit());
             var queuedRequest =
                     bound.actor()
                             .request(new PingReq("R_AFTER_44"))
                             .submit(String.class)
                             .toCompletableFuture();
-            TimeUnit.MILLISECONDS.sleep(200);
+            await(targetBoundRelaysReached);
 
             // Fail onJoinCompleted so the Actor becomes unavailable after command 44 was applied.
             joinCompGate.completeExceptionally(
@@ -344,14 +390,8 @@ final class SessionRouteOrderGateIntegrationTest {
             var firstStreamError =
                     assertInstanceOf(ZLinkStreamException.class, firstError.getCause());
             assertEquals(ZLinkStreamErrorCode.REMOTE_ERROR, firstStreamError.errorCode());
-            assertTrue(
-                    firstStreamError.getMessage().contains("UNAVAILABLE")
-                            || firstStreamError
-                                    .getMessage()
-                                    .contains("Actor Join completion failed"),
-                    "unexpected stream error: " + firstStreamError.getMessage());
 
-            // A subsequent request must also fail with Unavailable without closing the Session.
+            // A subsequent request must also fail without closing the Session.
             var secondError =
                     assertThrows(
                             ExecutionException.class,
@@ -364,12 +404,21 @@ final class SessionRouteOrderGateIntegrationTest {
             var secondStreamError =
                     assertInstanceOf(ZLinkStreamException.class, secondError.getCause());
             assertEquals(ZLinkStreamErrorCode.REMOTE_ERROR, secondStreamError.errorCode());
-            assertTrue(
-                    secondStreamError.getMessage().contains("UNAVAILABLE")
-                            || secondStreamError
-                                    .getMessage()
-                                    .contains("Actor Join completion failed"),
-                    "unexpected stream error: " + secondStreamError.getMessage());
+
+            // Verify the Framework error kind directly via actorClient as UNAVAILABLE.
+            var directError =
+                    assertThrows(
+                            ExecutionException.class,
+                            () ->
+                                    hostA.actorClient()
+                                            .requestToActor(ACTOR_ID, new PingReq("R_DIRECT"))
+                                            .timeout(TIMEOUT)
+                                            .submit(String.class)
+                                            .toCompletableFuture()
+                                            .get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+            var directFrameworkError =
+                    assertInstanceOf(ZLinkFrameworkException.class, directError.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, directFrameworkError.kind());
 
             assertFalse(
                     events.contains("msg:M_AFTER_44"),
@@ -383,12 +432,29 @@ final class SessionRouteOrderGateIntegrationTest {
                                     message ->
                                             message.contains("packet=ClientMsg")
                                                     && message.contains("action=drop")
-                                                    && message.contains("reason=stale_target"))
+                                                    && message.contains("reason=stale_target")
+                                                    && message.contains(
+                                                            "error_type=ZLinkActorJoinCompletionSealedException"))
                             .count();
             assertEquals(
                     1,
                     droppedOneWayLogs,
                     "dropped one-way must be recorded once in flow: " + flowMessages);
+            long unavailableRequestLogs =
+                    flowMessages.stream()
+                            .filter(
+                                    message ->
+                                            message.contains("packet=PingReq")
+                                                    && message.contains("action=reply_error")
+                                                    && message.contains("reason=stale_target")
+                                                    && message.contains(
+                                                            "error_type=ZLinkActorJoinCompletionSealedException"))
+                            .count();
+            assertEquals(
+                    3,
+                    unavailableRequestLogs,
+                    "queued and subsequent requests must fail with UNAVAILABLE sealed error: "
+                            + flowMessages);
 
             // Authority must remain on target (move is not rolled back).
             var repository = new ZLinkProviderLocationRepository(store);
@@ -444,13 +510,16 @@ final class SessionRouteOrderGateIntegrationTest {
             var sessionOwner = hostA.sessionActors(STREAM, firstSeal.session().sessionRid());
             var secondSealResult =
                     assertThrows(
-                            Exception.class,
+                            ExecutionException.class,
                             () ->
                                     sessionOwner
                                             .applyRelocationSealCommand(secondSeal)
                                             .toCompletableFuture()
                                             .get(2, TimeUnit.SECONDS));
-            assertNotNull(secondSealResult);
+            var secondSealError =
+                    assertInstanceOf(
+                            ZLinkConfigurationException.class, secondSealResult.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, secondSealError.kind());
 
             // Release first command 44; first move completes cleanly and Session stays alive.
             route44Gate.complete(null);
@@ -570,7 +639,105 @@ final class SessionRouteOrderGateIntegrationTest {
                         PlayerFactory.class,
                         factory -> factory.preserveStateWith(EmptyState.class));
         return RuntimeTestSupport.startFixedRidFramework(
-                options, new ZLinkJavaBackendAdapterFactory());
+                options,
+                ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                        new ZLinkJavaBackendAdapterFactory(),
+                        SessionRouteOrderGateIntegrationTest::decorateHostB));
+    }
+
+    private static ZLinkInternalMeshNode decorateHostB(ZLinkInternalMeshNode node) {
+        ZLinkInternalSpotNode decoratedSpotNode = decorateHostBSpotNode(node.spotNode());
+        return (ZLinkInternalMeshNode)
+                Proxy.newProxyInstance(
+                        ZLinkInternalMeshNode.class.getClassLoader(),
+                        new Class<?>[] {ZLinkInternalMeshNode.class},
+                        (proxy, method, args) -> {
+                            if (method.getName().equals("spotNode")) {
+                                return decoratedSpotNode;
+                            }
+                            try {
+                                return method.invoke(node, args);
+                            } catch (InvocationTargetException ex) {
+                                throw ex.getCause();
+                            }
+                        });
+    }
+
+    private static ZLinkInternalSpotNode decorateHostBSpotNode(ZLinkInternalSpotNode spotNode) {
+        return (ZLinkInternalSpotNode)
+                Proxy.newProxyInstance(
+                        ZLinkInternalSpotNode.class.getClassLoader(),
+                        new Class<?>[] {ZLinkInternalSpotNode.class},
+                        (proxy, method, args) -> {
+                            try {
+                                Object result = method.invoke(spotNode, args);
+                                if (result instanceof ZLinkBackendSpot backendSpot
+                                        && (method.getName().equals("createSpot")
+                                                || method.getName().equals("entrySpot"))) {
+                                    return decorateHostBSpot(backendSpot);
+                                }
+                                return result;
+                            } catch (InvocationTargetException ex) {
+                                throw ex.getCause();
+                            }
+                        });
+    }
+
+    private static ZLinkBackendSpot decorateHostBSpot(ZLinkBackendSpot spot) {
+        return (ZLinkBackendSpot)
+                Proxy.newProxyInstance(
+                        ZLinkBackendSpot.class.getClassLoader(),
+                        new Class<?>[] {ZLinkBackendSpot.class},
+                        (proxy, method, args) -> {
+                            if (method.getName().equals("onDispatchEvent")
+                                    && args.length == 1
+                                    && args[0]
+                                            instanceof
+                                            ZLinkInternalAsyncSpotDispatchHandler handler) {
+                                spot.onDispatchEvent(
+                                        new ZLinkInternalAsyncSpotDispatchHandler() {
+                                            @Override
+                                            public CompletionStage<Void> handleAsync(
+                                                    ZLinkBackendSpotDispatchInfo info) {
+                                                return handler.handleAsync(info);
+                                            }
+
+                                            @Override
+                                            public CompletionStage<Void> handleRoute(
+                                                    ZLinkBackendReceived received,
+                                                    CompletableFuture<Void> admission) {
+                                                return handler.handleRoute(received, admission);
+                                            }
+
+                                            @Override
+                                            public Boolean handleTopic(
+                                                    ZLinkBackendTopicMessage message) {
+                                                return handler.handleTopic(message);
+                                            }
+
+                                            @Override
+                                            public CompletionStage<Void> handleActor(
+                                                    List<ZLinkBackendActorReceived> messages,
+                                                    CompletableFuture<Void> requestAdmission) {
+                                                CompletionStage<Void> admitted =
+                                                        handler.handleActor(
+                                                                messages, requestAdmission);
+                                                int count = TARGET_BOUND_RELAYS.incrementAndGet();
+                                                int goal = TARGET_BOUND_RELAY_GOAL.get();
+                                                if (goal > 0 && count >= goal) {
+                                                    targetBoundRelaysReached.complete(null);
+                                                }
+                                                return admitted;
+                                            }
+                                        });
+                                return null;
+                            }
+                            try {
+                                return method.invoke(spot, args);
+                            } catch (InvocationTargetException ex) {
+                                throw ex.getCause();
+                            }
+                        });
     }
 
     private static ZLinkInternalMeshNode decorateHostA(ZLinkInternalMeshNode node) {
@@ -601,6 +768,7 @@ final class SessionRouteOrderGateIntegrationTest {
                                                 args[0];
                                 node.setSessionRelocationRouteHandler(
                                         (source, command) -> {
+                                            LAST_ROUTE.set(command);
                                             route44Entered.complete(null);
                                             return route44Gate.thenCompose(
                                                     ignored ->
@@ -755,7 +923,11 @@ final class SessionRouteOrderGateIntegrationTest {
         @Override
         public CompletionStage<Void> onDispatch(
                 ZLinkSessionDispatchContext dispatch, ZLinkMessage message) {
-            if (dispatch.actor() != null) return dispatch.actor().relay(dispatch, message);
+            if (dispatch.actor() != null) {
+                CompletionStage<Void> relayed = dispatch.actor().relay(dispatch, message);
+                heldRelayed.complete(null);
+                return relayed;
+            }
             return actorManager
                     .getOrCreate(message.decode(Enter.class).actorId(), ACTOR_TYPE)
                     .submit()
