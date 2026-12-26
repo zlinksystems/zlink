@@ -1,6 +1,11 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
+const {
+  ZLinkHostServiceRelocationRuntime,
+  ZLinkSpotSerialExecutor,
+  ZLinkSpotSerialTurnExecutor,
+  ZLinkUserSpotExecutionMode
+} = require('../../packages/framework/dist/internal');
 const {
   ZLinkActorHandoffCoordinator
 } = require('../../packages/framework/dist/runtime/actors/actor-handoff');
@@ -19,7 +24,6 @@ const {
   ZLinkMessageFlowDelivery
 } = require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const { Message } = require('@zlink-systems/zlink');
 
 function deferred() {
   let resolve;
@@ -85,7 +89,7 @@ function encodeBoundSessionState(target) {
 }
 
 function makeSealedTarget(actorId, overrides = {}) {
-  const sessionNodeRid = rid('session-owner');
+  const sessionNodeRid = overrides.sessionNodeRid ?? rid('session-owner');
   return {
     routerChannelId: 'mesh-a',
     targetNodeRid: sessionNodeRid,
@@ -147,7 +151,7 @@ function observeWarnings(observe) {
   const original = prototype.submit;
   prototype.submit = function (lease, record) {
     if ('marker' in record && record.level === 'warn' && record.category === 'relocation') {
-      observe(record.marker, record.error);
+      observe(record.marker, record.error, record.detail);
       return;
     }
     return original.call(this, lease, record);
@@ -157,14 +161,23 @@ function observeWarnings(observe) {
   };
 }
 
+function createRealSpotExecutor(spotId) {
+  return new ZLinkSpotSerialExecutor(
+    new ZLinkSpotSerialTurnExecutor(false),
+    ZLinkUserSpotExecutionMode.PerActor,
+    spotId
+  );
+}
+
 function actorJoinFixture(options = {}) {
   const events = [];
+  const executed = [];
   const actorId = options.actorId ?? 'actor-order';
   const actor = { context: { actorId, meshName: 'mesh-a' } };
   const key = encodeAuthorityKey('actor', actorId);
   const nativeRef = { actorId, generation: 5n, nodeRid: rid('target-node') };
   const authority = makeSnapshot(actorId, 5n, 12n);
-  const sealedTarget = makeSealedTarget(actorId);
+  const sealedTarget = options.sealedTarget ?? makeSealedTarget(actorId);
   const onJoinedEntered = deferred();
   const releaseOnJoined = deferred();
   let stateAborted = 0;
@@ -198,15 +211,22 @@ function actorJoinFixture(options = {}) {
   });
   handoff.beginProvisional(actorId, 5n);
 
-  const admittedOrder = [];
+  const serialExecutor = createRealSpotExecutor(rid('entry-spot'));
   let replayStart;
+  let replayTerminal = Promise.resolve();
   const sessionOwnerReceived = [];
+  const submittedControls = [];
+  let runtime;
 
   const wirePort = {
     async requestSessionRelocationSeal() {
       throw new Error('command 44 target publication must not send command 42');
     },
-    async sendSessionRelocationRoute(meshName, targetNodeRid, route) {
+    async sendSessionRelocationRoute(meshName, targetNodeRid, route, signal) {
+      if (options.useRealSendRoute) {
+        events.push(`command44:attempt:${actorId}`);
+        return runtime.sendSessionRelocationRoute(meshName, targetNodeRid, route, signal);
+      }
       if (options.sendRoute !== undefined) {
         return options.sendRoute({ meshName, targetNodeRid, route, events, handoff, actorId });
       }
@@ -224,12 +244,13 @@ function actorJoinFixture(options = {}) {
     currentOwner: () => ({ ownerId: 'target-owner', leaseGeneration: 14n }),
     routeTransport: {},
     spotManager: () => ({
-      admitSourceActorPacketPrefix(_id, records) {
-        events.push(`queue:merged:${actorId}:${records.length}`);
-        for (const record of records) {
-          admittedOrder.push(record);
-        }
-        return { terminal: Promise.resolve() };
+      admitSourceActorPacketPrefix(id, records) {
+        events.push(`queue:merged:${id}:${records.length}`);
+        return serialExecutor.admitActorPacketPrefix(id, records, async (_serial, parts) => {
+          const payload = Buffer.from(parts[1].data()).toString('utf8');
+          executed.push(payload);
+          events.push(`handler:${payload}`);
+        });
       }
     }),
     actorManager: () => ({
@@ -245,6 +266,9 @@ function actorJoinFixture(options = {}) {
     locationLifecycle: () => undefined,
     authorityStore: () => ({
       async readAuthority() {
+        if (options.readAuthority !== undefined) {
+          return options.readAuthority(authority);
+        }
         return authority;
       }
     }),
@@ -254,7 +278,7 @@ function actorJoinFixture(options = {}) {
     clearRemoteActorPacketTarget() {}
   });
 
-  const runtime = new ZLinkHostServiceRelocationRuntime({
+  runtime = new ZLinkHostServiceRelocationRuntime({
     actorManager: () => ({ getState: () => state }),
     spotManager: () => ({
       formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} },
@@ -280,8 +304,15 @@ function actorJoinFixture(options = {}) {
       }
     }),
     meshNode: () => ({
-      async sendInfrastructureControl() {
-        events.push('sourceLeave:submit');
+      status: () => ({ routingId: rid('target-node'), lifecycleGeneration: 6n }),
+      async sendInfrastructureControl(targetNodeRid, bytes) {
+        submittedControls.push({ targetNodeRid: String(targetNodeRid), bytes });
+        if (options.sendInfrastructureControl !== undefined) {
+          return options.sendInfrastructureControl(targetNodeRid, bytes);
+        }
+        if (String(targetNodeRid) === 'source-node') {
+          events.push('sourceLeave:submit');
+        }
         return SubmitResult.Ok;
       }
     }),
@@ -342,7 +373,7 @@ function actorJoinFixture(options = {}) {
         events.push('publish');
       },
       normalize() {
-        const terminal = transfer.admitRelocationPrefix(
+        replayTerminal = transfer.admitRelocationPrefix(
           actor,
           5n,
           hidden.replayPackets,
@@ -351,7 +382,7 @@ function actorJoinFixture(options = {}) {
         );
         replayStart = hidden.replayStart;
         events.push('route:regular-switched');
-        return terminal;
+        return replayTerminal;
       },
       async openAdmission() {
         events.push('dispatch:open');
@@ -365,7 +396,10 @@ function actorJoinFixture(options = {}) {
         participants: [
           {
             key: key.value,
-            boundSessionState: encodeBoundSessionState(sealedTarget),
+            boundSessionState:
+              options.boundSessionState !== undefined
+                ? options.boundSessionState
+                : encodeBoundSessionState(sealedTarget),
             queuedMessages: []
           }
         ],
@@ -383,16 +417,19 @@ function actorJoinFixture(options = {}) {
 
   return {
     events,
+    executed,
     stage,
     runtime,
+    transfer,
     handoff,
     actorId,
-    admittedOrder,
+    submittedControls,
     sessionOwnerReceived,
     onJoinedEntered: onJoinedEntered.promise,
     releaseOnJoined: () => releaseOnJoined.resolve(),
     stateAborted: () => stateAborted,
-    replayStart: () => replayStart
+    replayStart: () => replayStart,
+    replayTerminal: () => replayTerminal
   };
 }
 
@@ -420,52 +457,73 @@ test('Remote Actor Join sends command 44 after queue merge and route switch whil
     assert.equal(f.sessionOwnerReceived[0].route.route.action, 'commit');
     assert.equal(f.events.includes('dispatch:open'), false);
     assert.equal(f.events.includes('accepted'), false);
+    assert.deepEqual(f.executed, [], 'merged work must wait for activation before running');
 
-    // A message arriving from the Session owner after command 44 and before
-    // dispatch opening must queue behind the merged work and not run early.
-    const packetName = Message.from('header:after-command44');
-    const body = Message.from('after-command44');
-    try {
-      const captured = f.handoff.capture(
-        'remote',
-        f.actorId,
-        [packetName, body],
-        false,
-        undefined,
-        {
-          actorId: f.actorId,
-          nodeRid: rid('target-node'),
-          objectGeneration: 5n,
-          meshName: 'mesh-a'
+    // Send an identifiable Session message through the real target ingress path
+    // while OnJoinedActor is held. It must be confirmed and queued behind the
+    // merged work, with zero handler executions until dispatch opens.
+    let confirmCalls = 0;
+    let prepareSourceCalls = 0;
+    let rejectedCalls = 0;
+    const admitted = deferred();
+    const accepted = f.transfer.captureTargetRequest(
+      'mesh-a',
+      async () => {
+        confirmCalls += 1;
+        return 12n;
+      },
+      'remote',
+      {
+        originalOperation: { high: 1n, low: 2n },
+        target: {
+          actor: {
+            actorId: f.actorId,
+            nodeRid: rid('target-node'),
+            generation: 5n
+          },
+          targetNodeGeneration: 6n,
+          authorityOwnerGeneration: 12n,
+          ownerLeaseGeneration: 14n
         }
-      );
-      assert.ok(captured !== undefined);
-      await captured;
-    } finally {
-      packetName.close();
-      body.close();
-    }
-    assert.equal(f.admittedOrder.length, 2, 'new Session message queues behind merged work');
+      },
+      [Buffer.from('header:after-command44'), Buffer.from('after-command44')],
+      undefined,
+      () => {
+        rejectedCalls += 1;
+      },
+      async () => {
+        prepareSourceCalls += 1;
+      },
+      () => {
+        admitted.resolve();
+      }
+    );
+    assert.equal(accepted, true, 'target ingress must accept the post-command-44 message');
+    await admitted.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(confirmCalls, 1);
+    assert.equal(prepareSourceCalls, 1);
+    assert.equal(rejectedCalls, 0);
+    assert.deepEqual(
+      f.executed,
+      [],
+      'neither merged work nor the new Session message may execute while OnJoinedActor is held'
+    );
     assert.equal(f.events.includes('dispatch:open'), false);
 
     f.releaseOnJoined();
     await finalize;
+    await f.replayTerminal();
 
-    assert.deepEqual(f.events, [
-      'cas',
-      'publish',
-      `queue:merged:${f.actorId}:1`,
-      'route:regular-switched',
-      `command44:${f.actorId}`,
-      'onJoined:enter',
-      `queue:merged:${f.actorId}:1`,
-      'onJoined:exit',
-      'sourceLeave:submit',
-      'publication:clear',
-      'accepted',
-      'dispatch:open'
-    ]);
+    assert.deepEqual(
+      f.executed,
+      ['saved-work', 'after-command44'],
+      'merged work must execute before the new Session message, each exactly once'
+    );
     assert.equal(f.stage.phase, 'open');
+    assert.ok(f.events.indexOf('dispatch:open') < f.events.indexOf('handler:saved-work'));
+    assert.ok(f.events.indexOf('handler:saved-work') < f.events.indexOf('handler:after-command44'));
   } finally {
     f.releaseOnJoined();
     await f.runtime.dispose();
@@ -567,6 +625,7 @@ for (const failureMode of ['reject', 'sync-throw']) {
     });
     try {
       await f.runtime.finalizeTargetStage('mesh-a', `stage-${failureMode}`, f.stage);
+      await f.replayTerminal();
       assert.equal(f.stage.phase, 'open');
       assert.equal(f.stateAborted(), 0);
       assert.ok(f.events.includes(`command44:attempt:${f.actorId}`));
@@ -586,6 +645,197 @@ for (const failureMode of ['reject', 'sync-throw']) {
     }
   });
 }
+
+test('real sendSessionRelocationRoute non-Ok SubmitResult logs one warning and preserves Join Accepted', async () => {
+  const warnings = [];
+  const stopWarnings = observeWarnings((marker, _error, detail) =>
+    warnings.push({ marker, detail })
+  );
+  const f = actorJoinFixture({
+    useRealSendRoute: true,
+    sendInfrastructureControl(targetNodeRid) {
+      if (String(targetNodeRid) === 'session-owner') {
+        return SubmitResult.NotConnected;
+      }
+      return SubmitResult.Ok;
+    }
+  });
+  try {
+    await f.runtime.finalizeTargetStage('mesh-a', 'stage-real-submit-fail', f.stage);
+    await f.replayTerminal();
+
+    const routeSubmits = f.submittedControls.filter(
+      (entry) => entry.targetNodeRid === 'session-owner'
+    );
+    assert.equal(routeSubmits.length, 1, 'rejected command 44 must be submitted exactly once');
+    const routeWarnings = warnings.filter((entry) =>
+      entry.marker.includes('session_route_submit_failed')
+    );
+    assert.equal(routeWarnings.length, 1);
+    assert.equal(routeWarnings[0].detail?.actorId, f.actorId);
+    assert.equal(routeWarnings[0].detail?.submitted, SubmitResult.NotConnected);
+    assert.equal(f.stage.phase, 'open');
+    assert.equal(f.stateAborted(), 0);
+    assert.ok(f.events.includes('accepted'));
+    assert.ok(f.events.includes('dispatch:open'));
+    assert.deepEqual(f.executed, ['saved-work']);
+  } finally {
+    stopWarnings();
+    await f.runtime.dispose();
+  }
+});
+
+test('real sendSessionRelocationRoute non-Ok SubmitResult in a User Spot aggregate warns once and sends remaining routes', async () => {
+  const warnings = [];
+  const stopWarnings = observeWarnings((marker, _error, detail) =>
+    warnings.push({ marker, detail })
+  );
+  const events = [];
+  const submittedTo = [];
+  const spotKey = encodeAuthorityKey('user_spot', 'room-real-partial');
+  const actor1Key = encodeAuthorityKey('actor', 'member-a');
+  const actor2Key = encodeAuthorityKey('actor', 'member-b');
+  const authority = makeSnapshot('room-real-partial', 3n, 21n);
+  const actors = new Map([
+    [
+      'member-a',
+      {
+        authority: makeSnapshot('member-a', 5n, 12n),
+        state: {
+          nativeActorRef: { actorId: 'member-a', generation: 5n, nodeRid: rid('target-node') },
+          locationGeneration: 12n
+        }
+      }
+    ],
+    [
+      'member-b',
+      {
+        authority: makeSnapshot('member-b', 5n, 12n),
+        state: {
+          nativeActorRef: { actorId: 'member-b', generation: 5n, nodeRid: rid('target-node') },
+          locationGeneration: 12n
+        }
+      }
+    ]
+  ]);
+  let runtime;
+  const transfer = new ZLinkActorTransferRuntime({
+    currentOwner: () => ({ ownerId: 'target-owner', leaseGeneration: 14n }),
+    routeTransport: {},
+    spotManager: () => undefined,
+    actorManager: () => ({ getState: (id) => actors.get(id)?.state }),
+    primaryMeshNode: () => ({
+      status: () => ({ routingId: rid('target-node'), lifecycleGeneration: 6n })
+    }),
+    async notifyEntrySpotActorLeft() {},
+    locationLifecycle: () => undefined,
+    authorityStore: () => ({
+      async readAuthority(key) {
+        if (key.value === actor1Key.value) return actors.get('member-a')?.authority;
+        if (key.value === actor2Key.value) return actors.get('member-b')?.authority;
+        return undefined;
+      }
+    }),
+    actorHandoff: new ZLinkActorHandoffCoordinator({ isCurrentActorRef: () => false }),
+    relocationStore: () => undefined,
+    sessionRelocationWire: () => ({
+      async requestSessionRelocationSeal() {
+        throw new Error('unexpected seal');
+      },
+      async sendSessionRelocationRoute(meshName, targetNodeRid, route, signal) {
+        events.push(`command44:${route.actor.actorId}`);
+        return runtime.sendSessionRelocationRoute(meshName, targetNodeRid, route, signal);
+      }
+    }),
+    clearRemoteActorPacketTarget() {}
+  });
+  runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
+    meshNode: () => ({
+      status: () => ({ routingId: rid('target-node'), lifecycleGeneration: 6n }),
+      async sendInfrastructureControl(targetNodeRid) {
+        submittedTo.push(String(targetNodeRid));
+        if (String(targetNodeRid) === 'session-a') {
+          return SubmitResult.Backpressured;
+        }
+        return SubmitResult.Ok;
+      }
+    }),
+    actorTransfer: transfer
+  });
+  runtime.commitTargetReservation = async () => authority;
+  runtime.targetReplyRelayCoordinator = () => ({});
+  runtime.clearTargetRelocationPublication = async () => authority;
+  const stage = {
+    offer: { prepareFingerprint: 'spot-real-partial-fp', reservation: { prepared: {} } },
+    owner: {
+      async publish() {
+        events.push('publish');
+      },
+      async normalize() {
+        events.push('normalize');
+      },
+      async openAdmission() {
+        events.push('dispatch:open');
+      }
+    },
+    staging: {
+      primaryAuthorityKey: spotKey,
+      envelope: {
+        aggregateId: '00000000-0000-0000-0000-000000000104',
+        aggregateGeneration: 1n,
+        participants: [
+          { key: spotKey.value, boundSessionState: Buffer.alloc(0) },
+          {
+            key: actor1Key.value,
+            boundSessionState: encodeBoundSessionState(
+              makeSealedTarget('member-a', { sessionNodeRid: rid('session-a') })
+            )
+          },
+          {
+            key: actor2Key.value,
+            boundSessionState: encodeBoundSessionState(
+              makeSealedTarget('member-b', { sessionNodeRid: rid('session-b') })
+            )
+          }
+        ],
+        memberships: []
+      },
+      hidden: new Map([
+        [spotKey.value, { replayPackets: [] }],
+        [actor1Key.value, { actor: { context: { actorId: 'member-a' } }, replayPackets: [] }],
+        [actor2Key.value, { actor: { context: { actorId: 'member-b' } }, replayPackets: [] }]
+      ])
+    },
+    phase: 'ready',
+    lane: Promise.resolve(),
+    cutoverReceived: true,
+    boundaryRelay: [],
+    releaseJoinAdmission() {},
+    releaseActivation() {}
+  };
+  try {
+    await runtime.finalizeTargetStage('mesh-a', 'stage-spot-real-partial', stage);
+    assert.deepEqual(events, [
+      'publish',
+      'normalize',
+      'command44:member-a',
+      'command44:member-b',
+      'dispatch:open'
+    ]);
+    assert.deepEqual(submittedTo, ['session-a', 'session-b']);
+    const routeWarnings = warnings.filter((entry) =>
+      entry.marker.includes('session_route_submit_failed')
+    );
+    assert.equal(routeWarnings.length, 1);
+    assert.equal(routeWarnings[0].detail?.actorId, 'member-a');
+    assert.equal(routeWarnings[0].detail?.submitted, SubmitResult.Backpressured);
+    assert.equal(stage.phase, 'open');
+  } finally {
+    stopWarnings();
+    await runtime.dispose();
+  }
+});
 
 test('partial command 44 failure in a User Spot aggregate still sends remaining routes and opens dispatch', async () => {
   const warnings = [];
@@ -667,5 +917,113 @@ test('partial command 44 failure in a User Spot aggregate still sends remaining 
   } finally {
     stopWarnings();
     await runtime.dispose();
+  }
+});
+
+test('decodeActorSession failure is not masked as a command 44 send failure', async () => {
+  const warnings = [];
+  const stopWarnings = observeWarnings((marker) => warnings.push(marker));
+  const f = actorJoinFixture({ boundSessionState: Buffer.from('not-json', 'utf8') });
+  try {
+    await assert.rejects(
+      f.runtime.finalizeTargetStage('mesh-a', 'stage-corrupt-session', f.stage),
+      (error) => error.cause instanceof SyntaxError
+    );
+    assert.equal(f.sessionOwnerReceived.length, 0);
+    assert.equal(
+      warnings.some((marker) => marker.includes('session_route_submit_failed')),
+      false
+    );
+  } finally {
+    stopWarnings();
+    await f.runtime.dispose();
+  }
+});
+
+test('incomplete Session route fence propagates instead of logging a command 44 send failure', async () => {
+  const warnings = [];
+  const stopWarnings = observeWarnings((marker) => warnings.push(marker));
+  const f = actorJoinFixture({
+    sealedTarget: makeSealedTarget('actor-order', { bindingGeneration: 0n })
+  });
+  try {
+    await assert.rejects(
+      f.runtime.finalizeTargetStage('mesh-a', 'stage-incomplete-fence', f.stage),
+      (error) => /Session route fence is incomplete/.test(String(error.cause ?? error))
+    );
+    assert.equal(f.sessionOwnerReceived.length, 0);
+    assert.equal(
+      warnings.some((marker) => marker.includes('session_route_submit_failed')),
+      false
+    );
+  } finally {
+    stopWarnings();
+    await f.runtime.dispose();
+  }
+});
+
+test('post-commit authority lookup failure warns separately and preserves Join Accepted', async () => {
+  const warnings = [];
+  const stopWarnings = observeWarnings((marker, _error, detail) =>
+    warnings.push({ marker, detail })
+  );
+  const f = actorJoinFixture({
+    readAuthority() {
+      throw new Error('transient store timeout');
+    }
+  });
+  try {
+    await f.runtime.finalizeTargetStage('mesh-a', 'stage-authority-lookup-fail', f.stage);
+    await f.replayTerminal();
+    assert.equal(f.stage.phase, 'open');
+    assert.equal(f.stateAborted(), 0);
+    assert.equal(f.sessionOwnerReceived.length, 0);
+    assert.ok(f.events.includes('accepted'));
+    assert.ok(f.events.includes('dispatch:open'));
+    const authorityWarnings = warnings.filter((entry) =>
+      entry.marker.includes('session_route_authority_check_failed')
+    );
+    assert.equal(authorityWarnings.length, 1);
+    assert.equal(authorityWarnings[0].detail?.actorId, f.actorId);
+    assert.equal(
+      warnings.some((entry) => entry.marker.includes('session_route_submit_failed')),
+      false
+    );
+  } finally {
+    stopWarnings();
+    await f.runtime.dispose();
+  }
+});
+
+test('post-commit stale authority fence warns separately without sending command 44', async () => {
+  const warnings = [];
+  const stopWarnings = observeWarnings((marker, _error, detail) =>
+    warnings.push({ marker, detail })
+  );
+  const f = actorJoinFixture({
+    readAuthority(authority) {
+      return { ...authority, authorityOwnerGeneration: 99n };
+    }
+  });
+  try {
+    await f.runtime.finalizeTargetStage('mesh-a', 'stage-authority-stale', f.stage);
+    await f.replayTerminal();
+    assert.equal(f.stage.phase, 'open');
+    assert.equal(f.stateAborted(), 0);
+    assert.equal(f.sessionOwnerReceived.length, 0);
+    assert.ok(f.events.includes('accepted'));
+    assert.ok(f.events.includes('dispatch:open'));
+    const authorityWarnings = warnings.filter((entry) =>
+      entry.marker.includes('session_route_authority_check_failed')
+    );
+    assert.equal(authorityWarnings.length, 1);
+    assert.equal(authorityWarnings[0].detail?.actorId, f.actorId);
+    assert.equal(
+      warnings.some((entry) => entry.marker.includes('session_route_submit_failed')),
+      false
+    );
+  } finally {
+    stopWarnings();
+    await f.runtime.dispose();
   }
 });

@@ -246,7 +246,12 @@ import type { ZLinkSpotActivation } from '../spots/spot-activation-state';
 import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import { createProviderInstance } from '../spots/spot-provider';
 import { decodeHandoffBacklog } from '../spots/spot-remote-codec';
-import { committedActorOwnerFence, type ZLinkActorTransferRuntime } from './actor-transfer-runtime';
+import {
+  committedActorOwnerFence,
+  SessionRouteAuthorityCheckError,
+  SessionRoutePreSendError,
+  type ZLinkActorTransferRuntime
+} from './actor-transfer-runtime';
 import { BoundedReplayMap } from './bounded-replay-map';
 import {
   ZLinkRelocationInFlightBudget,
@@ -588,14 +593,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     string,
     TerminalSessionRelocationControl
   >(SERVICE_CONTROL_TERMINAL_CAPACITY);
-  /**
-   * A command 44 submit has no response path. Keep a bounded record of a
-   * rejected one-way attempt without turning the committed relocation into a
-   * retry loop.
-   */
-  private readonly failedSessionRouteSubmits = new BoundedReplayMap<string, SubmitResult>(
-    SERVICE_CONTROL_TERMINAL_CAPACITY
-  );
   private readonly sourceRelocationIds = new Set<string>();
   readonly targetAssemblies = new Map<string, TargetPayloadAssembly>();
   /**
@@ -836,7 +833,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     this.pendingSessionRelocations.clear();
     this.terminalSessionRelocations.clear();
-    this.failedSessionRouteSubmits.clear();
     await this.drainActorJoinSources();
     await this.options.boundSessionRelocation?.clear?.();
     if (errors.length === 1) throw errors[0];
@@ -1592,17 +1588,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     //  Spec 20 §5.1 / config-10 ST-E1C: command 44 is a one-way control with
     //  no response or application ACK. Submit exactly once; a rejected
-    //  submit is retained only as bounded per-attempt state. The receiving
-    //  Session owns seal-timeout cleanup, after which reconnect plus explicit
-    //  bind is the only recovery path -- never a second command 44 send.
+    //  submit is warned once without turning the committed relocation into a
+    //  retry loop. The receiving Session owns seal-timeout cleanup, after
+    //  which reconnect plus explicit bind is the only recovery path -- never
+    //  a second command 44 send.
     const bytes = encodeSessionRelocationRoute(request);
     signal?.throwIfAborted();
     const submitted = await this.sendInfrastructureControl(meshName, targetNodeRid, bytes);
     if (submitted !== SubmitResult.Ok) {
-      this.failedSessionRouteSubmits.remember(
-        sessionRelocationRouteSubmitKey(request, targetNodeRid),
-        submitted
-      );
+      this.diagnostic('warn', '[zlink.runtime.relocation.session_route_submit_failed]', {
+        detail: { actorId: request.actor.actorId, submitted }
+      });
     }
   }
 
@@ -5500,17 +5496,31 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     for (const [key, hidden] of staging.hidden) {
       if (hidden.actor === undefined) continue;
       // The Session seal travels with the relocation envelope, not the Actor.
+      // Decoding and structural fence errors remain outside the best-effort boundary.
       const carried = staging.envelope.participants.find((value) => value.key === key);
+      const sealedSession =
+        carried === undefined ? undefined : decodeActorSession(carried.boundSessionState);
       try {
-        await this.options.actorTransfer.publishRoutedActorOwnership(
-          hidden.actor,
-          carried === undefined ? undefined : decodeActorSession(carried.boundSessionState)
-        );
+        await this.options.actorTransfer.publishRoutedActorOwnership(hidden.actor, sealedSession);
       } catch (error) {
-        // Post-commit Session route delivery does not roll back committed ownership
-        // or block callbacks and dispatch opening: if the Session owner never
-        // receives command 44, it settles on seal timeout while the target remains
-        // owner and opens dispatch.
+        if (error instanceof SessionRoutePreSendError) {
+          throw error;
+        }
+        // Post-commit authority lookup/fence mismatch or command 44 send failure
+        // does not roll back committed ownership or block callbacks and dispatch
+        // opening: if the Session owner never receives command 44, it settles on
+        // seal timeout while the target remains owner and opens dispatch.
+        if (error instanceof SessionRouteAuthorityCheckError) {
+          this.diagnostic(
+            'warn',
+            '[zlink.runtime.relocation.session_route_authority_check_failed]',
+            {
+              detail: { actorId: hidden.actor.context.actorId, key },
+              error
+            }
+          );
+          continue;
+        }
         this.diagnostic('warn', '[zlink.runtime.relocation.session_route_submit_failed]', {
           detail: { actorId: hidden.actor.context.actorId, key },
           error
@@ -8731,13 +8741,6 @@ function controlAckKey(request: ZLinkServiceRelocationControlRequest): string {
 
 function sessionRelocationPendingKey(request: ServiceSessionRelocationSeal): string {
   return sessionRelocationIdentityKey(request);
-}
-
-function sessionRelocationRouteSubmitKey(
-  request: ServiceSessionRelocationRoute,
-  targetNodeRid: RoutingId
-): string {
-  return `${sessionRelocationIdentityKey(request)}:${encodeRoutingIdStorageHex(targetNodeRid)}`;
 }
 
 function sessionRelocationResponseKey(response: ServiceSessionRelocationSealed): string {
