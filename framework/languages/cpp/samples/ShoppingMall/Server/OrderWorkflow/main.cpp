@@ -88,14 +88,11 @@ class order_workflow_spot_t : public instance_spot_t
     task_t<start_order_workflow_res_t> start (const start_order_workflow_req_t &request)
     {
         auto state = _store.update ([&] (nlohmann::json &json) {
-            return run_workflow (json,
-                                 request.order_id,
-                                 source_command_id (request),
-                                 &request,
+            return run_workflow (json, request.order_id, source_command_id (request), &request,
                                  /*max_steps=*/1);
         });
-        const std::string started_line = std::format (
-          "shoppingmall-order started order={} spot={}\n", state.order_id, _order_id);
+        const std::string started_line =
+          std::format ("shoppingmall-order started order={} spot={}\n", state.order_id, _order_id);
         std::cerr << started_line;
         if (state.status != order_status_t::confirmed && state.status != order_status_t::failed) {
             schedule_continue (state.order_id);
@@ -123,10 +120,9 @@ class order_workflow_spot_t : public instance_spot_t
     {
         auto state = _store.update (
           [&] (nlohmann::json &json) { return rebuild_projection (json, request.order_id); });
-        const std::string rebuilt_line = std::format (
-          "shoppingmall order: projection rebuilt order={} status={}\n",
-          state.order_id,
-          state.status);
+        const std::string rebuilt_line =
+          std::format ("shoppingmall order: projection rebuilt order={} status={}\n",
+                       state.order_id, state.status);
         std::cerr << rebuilt_line;
         co_await close_if_terminal (state);
         co_return rebuild_order_projection_res_t{state};
@@ -283,16 +279,12 @@ class planned_relocation_workflow_spot_t final : public spot_t<actor_t>
             /* The target workflow fixture has been recreated by the planned
              * relocation with the same ObjectGeneration.  Replay decides the
              * next action, so InventoryReserved is not attempted again. */
-            const std::string replayed_line = std::format (
-              "shoppingmall-order replayed order={} generation={}\n",
-              order_id,
-              _context.object_generation ());
+            const std::string replayed_line =
+              std::format ("shoppingmall-order replayed order={} generation={}\n", order_id,
+                           _context.object_generation ());
             std::cerr << replayed_line;
             _store.update ([&] (nlohmann::json &state) {
-                return run_workflow (state,
-                                     order_id,
-                                     "continue:planned-relocation",
-                                     nullptr,
+                return run_workflow (state, order_id, "continue:planned-relocation", nullptr,
                                      /*max_steps=*/16);
             });
         }
@@ -304,8 +296,8 @@ class planned_relocation_workflow_spot_t final : public spot_t<actor_t>
     {
         const auto fixture_id = std::string (_context.spot_id ());
         constexpr std::string_view prefix{"shoppingmall.planned-relocation:"};
-        const auto order_id = fixture_id.starts_with (prefix) ? fixture_id.substr (prefix.size ())
-                                                              : std::string{};
+        const auto order_id =
+          fixture_id.starts_with (prefix) ? fixture_id.substr (prefix.size ()) : std::string{};
         const auto ready = !order_id.empty () && _store.read ([&] (const nlohmann::json &state) {
             const auto planned = state["testHooks"]["plannedRelocation"].find (order_id);
             return planned != state["testHooks"]["plannedRelocation"].end ()
@@ -386,20 +378,20 @@ class planned_relocation_handler_t
                 return std::string{};
             }
             const auto fixture = "shoppingmall.planned-relocation:" + request.order_id;
-            state["testHooks"]["plannedRelocation"][request.order_id] = nlohmann::json{
-              {"orderGeneration", generation},
-              {"fixtureSpotId", fixture},
-              {"operation", "requested"},
-              {"replayed", false}};
+            state["testHooks"]["plannedRelocation"][request.order_id] =
+              nlohmann::json{{"orderGeneration", generation},
+                             {"fixtureSpotId", fixture},
+                             {"operation", "requested"},
+                             {"replayed", false}};
             return fixture;
         });
         if (fixture_id.empty ())
             co_return planned_relocation_res_t{};
         try {
-            const auto created = co_await _spots
-                                   .get_or_create (spot_id_t (fixture_id),
-                                                   "shoppingmall.planned.relocation.workflow")
-                                   .async ();
+            const auto created =
+              co_await _spots
+                .get_or_create (spot_id_t (fixture_id), "shoppingmall.planned.relocation.workflow")
+                .async ();
             co_return planned_relocation_res_t{true, created.spot.object_generation ()};
         }
         catch (const framework_exception_t &error) {
@@ -458,8 +450,8 @@ class planned_relocation_service_t final : public hosted_service_t
                     return std::string{};
                 });
                 if (!fixture_id.empty ()) {
-                    const auto peer_deadline = std::chrono::steady_clock::now ()
-                                               + std::chrono::seconds (5);
+                    const auto peer_deadline =
+                      std::chrono::steady_clock::now () + std::chrono::seconds (5);
                     while (
                       !_stopping.load (std::memory_order_acquire)
                       && _mesh->snapshot (sample_names_t::order_workflow_channel)->ready_peer_count
@@ -476,8 +468,8 @@ class planned_relocation_service_t final : public hosted_service_t
                     const auto relocation_started = std::chrono::steady_clock::now ();
                     auto operation = _app.relocate ({.mode = relocation_mode_t::planned_maintenance,
                                                      .deadline = std::chrono::seconds (15)});
-                    const auto readiness_deadline = std::chrono::steady_clock::now ()
-                                                    + std::chrono::seconds (5);
+                    const auto readiness_deadline =
+                      std::chrono::steady_clock::now () + std::chrono::seconds (5);
                     while (!_stopping.load (std::memory_order_acquire)
                            && _runtime->status ().state != framework_runtime_state_t::relocating
                            && std::chrono::steady_clock::now () < readiness_deadline) {
@@ -497,132 +489,18 @@ class planned_relocation_service_t final : public hosted_service_t
                             }
                         }
                     });
-                    const auto result = operation.result ();
-                    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
-                                              std::chrono::steady_clock::now ()
-                                              - relocation_started)
-                                              .count ();
-                    const auto enum_number = [] (auto value) {
-                        return static_cast<int> (value);
-                    };
-                    const auto mode_name = [] (relocation_mode_t value) {
-                        switch (value) {
-                            case relocation_mode_t::planned_maintenance:
-                                return "planned_maintenance";
-                            case relocation_mode_t::rolling_update:
-                                return "rolling_update";
-                        }
-                        return "unknown";
-                    };
-                    const auto outcome_name = [] (relocation_outcome_t value) {
-                        switch (value) {
-                            case relocation_outcome_t::relocated:
-                                return "relocated";
-                            case relocation_outcome_t::blocked:
-                                return "blocked";
-                        }
-                        return "unknown";
-                    };
-                    const auto reason_name = [] (relocation_reason_t value) {
-                        switch (value) {
-                            case relocation_reason_t::none:
-                                return "none";
-                            case relocation_reason_t::target_unavailable:
-                                return "target_unavailable";
-                            case relocation_reason_t::store_unavailable:
-                                return "store_unavailable";
-                            case relocation_reason_t::relocation_disabled:
-                                return "relocation_disabled";
-                            case relocation_reason_t::state_incompatible:
-                                return "state_incompatible";
-                            case relocation_reason_t::deadline_exceeded:
-                                return "deadline_exceeded";
-                            case relocation_reason_t::relocation_failed:
-                                return "relocation_failed";
-                            case relocation_reason_t::runtime_not_ready:
-                                return "runtime_not_ready";
-                            case relocation_reason_t::manual_topology_unsupported:
-                                return "manual_topology_unsupported";
-                            case relocation_reason_t::shutdown_requested:
-                                return "shutdown_requested";
-                            case relocation_reason_t::operation_in_progress:
-                                return "operation_in_progress";
-                        }
-                        return "unknown";
-                    };
-                    if (result.has_value ()) {
-                        const auto &value = result.value ();
-                        std::osyncstream (std::cout)
-                          << "shoppingmall planned relocation result mode=" << mode_name (value.mode)
-                          << "(" << enum_number (value.mode) << ") outcome="
-                          << outcome_name (value.outcome) << "(" << enum_number (value.outcome)
-                          << ") reason=" << reason_name (value.reason) << "("
-                          << enum_number (value.reason) << ") elapsed_ms=" << elapsed_ms << '\n';
-                    } else {
-                        const auto *error = result.error ();
-                        std::string exception_message = error ? error->what () : "unknown exception";
-                        if (!error && result.exception ()) {
-                            try {
-                                std::rethrow_exception (result.exception ());
-                            } catch (const std::exception &exception) {
-                                exception_message = exception.what ();
-                            } catch (...) {
-                                exception_message = "non-standard exception";
-                            }
-                        }
-                        std::string error_kind_name = "unavailable";
-                        int error_kind_number = -1;
-                        if (error) {
-                            const auto error_kind = result.error_kind ();
-                            error_kind_number = enum_number (error_kind);
-                            switch (error_kind) {
-                                case framework_error_kind_t::not_found:
-                                    error_kind_name = "not_found";
-                                    break;
-                                case framework_error_kind_t::already_exists:
-                                    error_kind_name = "already_exists";
-                                    break;
-                                case framework_error_kind_t::type_mismatch:
-                                    error_kind_name = "type_mismatch";
-                                    break;
-                                case framework_error_kind_t::not_configured:
-                                    error_kind_name = "not_configured";
-                                    break;
-                                case framework_error_kind_t::rejected:
-                                    error_kind_name = "rejected";
-                                    break;
-                                case framework_error_kind_t::unavailable:
-                                    error_kind_name = "unavailable";
-                                    break;
-                                case framework_error_kind_t::deadline_exceeded:
-                                    error_kind_name = "deadline_exceeded";
-                                    break;
-                                case framework_error_kind_t::shutting_down:
-                                    error_kind_name = "shutting_down";
-                                    break;
-                                case framework_error_kind_t::protocol_error:
-                                    error_kind_name = "protocol_error";
-                                    break;
-                                case framework_error_kind_t::invalid_operation:
-                                    error_kind_name = "invalid_operation";
-                                    break;
-                                case framework_error_kind_t::data_lost:
-                                    error_kind_name = "data_lost";
-                                    break;
-                                case framework_error_kind_t::internal_failure:
-                                    error_kind_name = "internal_failure";
-                                    break;
-                            }
-                        }
-                        std::osyncstream (std::cerr)
-                          << "shoppingmall planned relocation failed: " << exception_message
-                          << " error_kind=" << error_kind_name << "(" << error_kind_number
-                          << ") elapsed_ms=" << elapsed_ms << '\n';
-                        return;
-                    }
-                    if (result.value ().outcome != relocation_outcome_t::relocated) {
-                        throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                                     "planned relocation did not complete");
+                    const auto result = operation.result ().value ();
+                    const auto elapsed_ms =
+                      std::chrono::duration_cast<std::chrono::milliseconds> (
+                        std::chrono::steady_clock::now () - relocation_started)
+                        .count ();
+                    if (result.outcome != relocation_outcome_t::relocated) {
+                        throw framework_exception_t (
+                          framework_error_kind_t::invalid_operation,
+                          "planned relocation did not complete (outcome="
+                            + std::to_string (static_cast<int> (result.outcome))
+                            + ", reason=" + std::to_string (static_cast<int> (result.reason))
+                            + ", elapsed_ms=" + std::to_string (elapsed_ms) + ")");
                     }
                     std::osyncstream (std::cout)
                       << "shoppingmall-order drained node=" << _instance_id << std::endl;
@@ -630,8 +508,8 @@ class planned_relocation_service_t final : public hosted_service_t
                 }
             }
             catch (const std::exception &error) {
-                const std::string line = std::format (
-                  "shoppingmall planned relocation failed: {}\n", error.what ());
+                const std::string line =
+                  std::format ("shoppingmall planned relocation failed: {}\n", error.what ());
                 std::cerr << line;
                 return;
             }
@@ -684,12 +562,10 @@ int main (int argc, char **argv)
       .listen (instance.route_endpoint);
     workflow_route.objects ()
       .server ()
-      .add_instance_spot_factory<order_workflow_spot_t,
-                                 sample_topology_t,
+      .add_instance_spot_factory<order_workflow_spot_t, sample_topology_t,
                                  workflow_instance_topology_t> (sample_names_t::order_workflow_spot)
       .recreate_on_relocation ()
-      .add_spot_factory<planned_relocation_workflow_spot_t,
-                        sample_topology_t,
+      .add_spot_factory<planned_relocation_workflow_spot_t, sample_topology_t,
                         workflow_instance_topology_t> ("shoppingmall.planned.relocation.workflow")
       .set_execution_mode (user_spot_execution_mode_t::spot_wide)
       .set_relocation_coordination_mode (spot_relocation_coordination_mode_t::application_signaled)
