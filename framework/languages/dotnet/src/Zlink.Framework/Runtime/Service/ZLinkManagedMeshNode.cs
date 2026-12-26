@@ -5804,14 +5804,29 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     reject: error =>
                     {
                         if (operation is { } pending)
+                        {
+                            if (error is not null)
+                                ReportSpotRejection(
+                                    targetSpotId,
+                                    _routingId,
+                                    true,
+                                    error is TimeoutException
+                                        ? Pb.FrameworkErrorCode.WorkerTimedOut
+                                        : Pb.FrameworkErrorCode.RouteNotConnected,
+                                    ZLinkDispatchErrorSurface.SpotRoute,
+                                    error
+                                );
                             _ = CompleteManagedOperationAsync(
                                 pending,
-                                error is TimeoutException
-                                    ? RequestResult.TimedOut
+                                error is TimeoutException ? RequestResult.TimedOut
+                                    : error is not null ? RequestResult.InternalError
                                     : RequestResult.NotFound,
-                                0,
+                                error is not null and not TimeoutException
+                                    ? (int)Pb.FrameworkErrorCode.RouteNotConnected
+                                    : 0,
                                 []
                             );
+                        }
                         else
                             ReportSpotRejection(
                                 targetSpotId,
@@ -9883,8 +9898,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                     ZLinkDispatchErrorSurface.SpotRoute,
                                     error
                                 );
-                            else if (error is TimeoutException)
-                                Reply(RequestResult.TimedOut, 0, Array.Empty<Message>());
+                            else if (error is not null)
+                            {
+                                ReportSpotRejection(
+                                    stateful.TargetSpotId,
+                                    sourceRid,
+                                    true,
+                                    error is TimeoutException
+                                        ? Pb.FrameworkErrorCode.WorkerTimedOut
+                                        : Pb.FrameworkErrorCode.RouteNotConnected,
+                                    ZLinkDispatchErrorSurface.SpotRoute,
+                                    error
+                                );
+                                Reply(
+                                    error is TimeoutException
+                                        ? RequestResult.TimedOut
+                                        : RequestResult.InternalError,
+                                    error is TimeoutException
+                                        ? 0
+                                        : (uint)Pb.FrameworkErrorCode.RouteNotConnected,
+                                    Array.Empty<Message>()
+                                );
+                            }
                             else
                                 Reply(
                                     RequestResult.Conflict,

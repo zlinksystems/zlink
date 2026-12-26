@@ -437,6 +437,160 @@ public sealed class UserSpotStagingIngressTests
     }
 
     [Fact]
+    public async Task Remote_staged_user_spot_request_store_read_failure_is_unavailable_and_reported()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = new ZLinkManagedMeshNode(context, MeshName);
+        await using var target = new ZLinkManagedMeshNode(context, MeshName);
+        using var drops = new IngressDrops(target);
+        var (sourceRid, targetRid, spot, staging) = await StartPairWithStagedUserSpotAsync(
+            source,
+            target
+        );
+        await using var harness = await SpotDispatchHarness.CreateAsync(target, spot);
+        staging.OnConfirmLookup = _ =>
+            () => Task.FromException<bool>(new IOException("Store unavailable"));
+        using var payload = Message.From("store-error-request");
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.MessageFollowRequestToSpot(
+                sourceRid.ToHex(),
+                targetRid,
+                spot.SpotId,
+                SpotGeneration,
+                new MeshOperationId(45, 501),
+                target.Status().LifecycleGeneration,
+                CommittedAuthorityGeneration,
+                OwnerLeaseGeneration,
+                messageFollowHopCount: 1,
+                deadlineUnixMs: FutureDeadlineUnixMs(),
+                [payload],
+                out var operation,
+                TimeSpan.FromSeconds(5),
+                SendFlags.None,
+                metadata: default
+            )
+        );
+
+        var completion = await WaitForCompletionAsync(source, operation);
+        Assert.Equal((int)RequestResult.InternalError, completion.TerminalResult);
+        Assert.Equal((int)Pb.FrameworkErrorCode.RouteNotConnected, completion.FailureErrno);
+        await drops.AssertRequestReportedAsync();
+        drops.AssertNoRequestDrops();
+        Assert.Equal(0, harness.QueuedCount);
+        Assert.Equal(0, harness.ExecutedCount);
+    }
+
+    [Fact]
+    public async Task Local_staged_user_spot_request_store_read_failure_is_unavailable_and_reported()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        using var drops = new IngressDrops(node);
+        var (nodeRid, spot, staging) = StartLocalStagedNode(node);
+        await using var harness = await SpotDispatchHarness.CreateAsync(node, spot);
+        staging.OnConfirmLookup = _ =>
+            () => Task.FromException<bool>(new IOException("Store unavailable"));
+        using var payload = Message.From("store-error-request");
+
+        var error = await Assert.ThrowsAsync<ZLinkRequestTerminalException>(() =>
+            node.RequestToSpotDirectAsync(
+                    nodeRid.ToHex(),
+                    nodeRid,
+                    spot.SpotId,
+                    SpotGeneration,
+                    [payload],
+                    SendFlags.None,
+                    metadata: default,
+                    TimeSpan.FromSeconds(5),
+                    CancellationToken.None
+                )
+                .AsTask()
+        );
+        Assert.Equal(RequestResult.InternalError, error.Result);
+        Assert.Equal((int)Pb.FrameworkErrorCode.RouteNotConnected, error.FailureErrno);
+        await drops.AssertRequestReportedAsync();
+        Assert.Equal(0, harness.QueuedCount);
+        Assert.Equal(0, harness.ExecutedCount);
+    }
+
+    [Fact]
+    public async Task Local_staged_user_spot_request_store_read_timeout_is_reported_without_drop_metric()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        using var drops = new IngressDrops(node);
+        var (nodeRid, spot, staging) = StartLocalStagedNode(node);
+        await using var harness = await SpotDispatchHarness.CreateAsync(node, spot);
+        staging.OnConfirmLookup = _ =>
+            () => Task.FromException<bool>(new TimeoutException("Store read timed out"));
+        using var payload = Message.From("store-timeout-request");
+
+        var error = await Assert.ThrowsAsync<ZLinkRequestTerminalException>(() =>
+            node.RequestToSpotDirectAsync(
+                    nodeRid.ToHex(),
+                    nodeRid,
+                    spot.SpotId,
+                    SpotGeneration,
+                    [payload],
+                    SendFlags.None,
+                    metadata: default,
+                    TimeSpan.FromSeconds(5),
+                    CancellationToken.None
+                )
+                .AsTask()
+        );
+        Assert.Equal(RequestResult.TimedOut, error.Result);
+        Assert.Equal(0, error.FailureErrno);
+        await drops.AssertRequestReportedAsync();
+        Assert.Equal(0, harness.QueuedCount);
+        Assert.Equal(0, harness.ExecutedCount);
+    }
+
+    [Fact]
+    public async Task Remote_staged_user_spot_request_store_read_timeout_is_reported_without_drop_metric()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = new ZLinkManagedMeshNode(context, MeshName);
+        await using var target = new ZLinkManagedMeshNode(context, MeshName);
+        using var drops = new IngressDrops(target);
+        var (sourceRid, targetRid, spot, staging) = await StartPairWithStagedUserSpotAsync(
+            source,
+            target
+        );
+        await using var harness = await SpotDispatchHarness.CreateAsync(target, spot);
+        staging.OnConfirmLookup = _ =>
+            () => Task.FromException<bool>(new TimeoutException("Store read timed out"));
+        using var payload = Message.From("store-timeout-request");
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.MessageFollowRequestToSpot(
+                sourceRid.ToHex(),
+                targetRid,
+                spot.SpotId,
+                SpotGeneration,
+                new MeshOperationId(45, 502),
+                target.Status().LifecycleGeneration,
+                CommittedAuthorityGeneration,
+                OwnerLeaseGeneration,
+                messageFollowHopCount: 1,
+                deadlineUnixMs: FutureDeadlineUnixMs(),
+                [payload],
+                out var operation,
+                TimeSpan.FromSeconds(5),
+                SendFlags.None,
+                metadata: default
+            )
+        );
+        var completion = await WaitForCompletionAsync(source, operation);
+        Assert.Equal((int)RequestResult.TimedOut, completion.TerminalResult);
+        Assert.Equal(0, completion.FailureErrno);
+        await drops.AssertRequestReportedAsync();
+        Assert.Equal(0, harness.QueuedCount);
+        Assert.Equal(0, harness.ExecutedCount);
+    }
+
+    [Fact]
     public async Task Remote_staged_user_spot_message_follow_requires_exact_object_generation()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
@@ -2607,15 +2761,35 @@ public sealed class UserSpotStagingIngressTests
         internal void AssertNoRequestDrops() =>
             Assert.Equal(0, Interlocked.Read(ref _requestDrops));
 
+        internal async Task AssertRequestReportedAsync()
+        {
+            await WaitUntilAsync(() => _logger.Entries.Count == 1);
+            var message = Assert.Single(_logger.Entries).Message;
+            Assert.Contains("zlink.dispatch_error", message, StringComparison.Ordinal);
+            Assert.Contains("action=reply_error", message, StringComparison.Ordinal);
+            Assert.Contains("kind=request", message, StringComparison.Ordinal);
+            AssertNoRequestDrops();
+        }
+
         internal async Task AssertDroppedAsync(int count)
         {
-            await WaitUntilAsync(() => _reasons.Count >= count && _logger.Entries.Count >= count);
+            await WaitUntilAsync(() =>
+                _reasons.Count >= count
+                && _logger.Entries.Count(entry =>
+                    entry.Message.Contains("action=drop", StringComparison.Ordinal)
+                ) >= count
+            );
             AssertNoRequestDrops();
             Assert.Equal(count, _reasons.Count);
             Assert.All(_reasons, value => Assert.Equal("stale_target", value));
-            Assert.Equal(count, _logger.Entries.Count);
+            var dropped = _logger
+                .Entries.Where(entry =>
+                    entry.Message.Contains("action=drop", StringComparison.Ordinal)
+                )
+                .ToArray();
+            Assert.Equal(count, dropped.Length);
             Assert.All(
-                _logger.Entries,
+                dropped,
                 entry =>
                 {
                     Assert.Contains(
