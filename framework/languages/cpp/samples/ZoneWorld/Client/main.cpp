@@ -12,6 +12,7 @@
 #include <iostream>
 #include <regex>
 #include <stdexcept>
+#include <syncstream>
 
 namespace zlink::samples::zoneworld
 {
@@ -243,10 +244,11 @@ se::task_t<bool> run_main (se::coroutine_connector_t &game,
     std::vector<std::string> reported_zones;
     for (const auto &node : nodes.nodes) {
         reported_zones.insert (reported_zones.end (), node.zones.begin (), node.zones.end ());
-        std::cout << "ops-zone-owner node=" << node.node_id << " zones=";
+        std::osyncstream out (std::cout);
+        out << "ops-zone-owner node=" << node.node_id << " zones=";
         for (std::size_t index = 0; index < node.zones.size (); ++index)
-            std::cout << (index == 0 ? "" : ",") << node.zones[index];
-        std::cout << '\n';
+            out << (index == 0 ? "" : ",") << node.zones[index];
+        out << '\n';
     }
     auto expected_zones = std::vector<std::string> (all_zones ().begin (), all_zones ().end ());
     std::sort (reported_zones.begin (), reported_zones.end ());
@@ -262,8 +264,9 @@ se::task_t<bool> run_main (se::coroutine_connector_t &game,
         const auto &target_owner = node_for_zone (nodes, target_zone);
         if (source_owner.node_id == target_owner.node_id)
             continue;
-        std::cout << "ops-bot-boundary bot=" << bot.id << " source=" << source_owner.node_id
-                  << " target=" << target_owner.node_id << '\n';
+        std::osyncstream (std::cout)
+          << "ops-bot-boundary bot=" << bot.id << " source=" << source_owner.node_id
+          << " target=" << target_owner.node_id << '\n';
         break;
     }
     std::cout << "scenario ZW-C1 passed\n";
@@ -521,8 +524,8 @@ se::task_t<bool> run_announce (se::coroutine_connector_t &ops, std::string scena
     const auto announced = co_await ops.request (announce_world_req_t{"third subscriber"})
                              .async<announce_world_res_t> ();
     require (!announced.announcement_id.empty (), "fanout publish did not return an id");
-    std::cout << "announcement-proof id=" << announced.announcement_id << '\n';
-    std::cout << "scenario " << scenario << " passed\n";
+    std::osyncstream (std::cout) << "announcement-proof id=" << announced.announcement_id << '\n';
+    std::osyncstream (std::cout) << "scenario " << scenario << " passed\n";
     co_await ops.close ().async ();
     co_return true;
 }
@@ -573,7 +576,7 @@ se::task_t<bool> run_transition (se::coroutine_connector_t &source,
                                    return node.node_id == target_node_id && !node.connected;
                                })
                                .async ();
-    std::cout << "scenario ZW-B4-C3 armed node=" << target_node_id << std::endl;
+    std::osyncstream (std::cout) << "scenario ZW-B4-C3 armed node=" << target_node_id << std::endl;
 
     (void) co_await disconnected_wait;
     auto expired_wait = source.wait_for<zone_state_notify_t> ()
@@ -620,7 +623,7 @@ se::task_t<bool> run_c2 (se::coroutine_connector_t &ops, const std::string &targ
                                    return node.node_id == target_node_id && !node.connected;
                                })
                                .async ();
-    std::cout << "scenario ZW-C2 armed node=" << target_node_id << std::endl;
+    std::osyncstream (std::cout) << "scenario ZW-C2 armed node=" << target_node_id << std::endl;
     (void) co_await disconnected_wait;
     std::cout << "scenario ZW-C2 passed\n";
     co_await ops.close ().async ();
@@ -650,7 +653,7 @@ se::task_t<bool> run_e5_restore (se::coroutine_connector_t &ops,
     (void) co_await ops.request (watch_nodes_req_t{}).async<watch_nodes_res_t> ();
     auto deadline = std::chrono::steady_clock::now () + observation_timeout;
     auto stopped_wait = ops.wait_for<node_status_notify_t> (observation_timeout).async ();
-    std::cout << "scenario ZW-E5 restore armed" << std::endl;
+    std::osyncstream (std::cout) << "scenario ZW-E5 restore armed" << std::endl;
     for (;;) {
         const auto node = (co_await stopped_wait).payload;
         if (node.node_id == target_node_id && !node.connected)
@@ -662,7 +665,7 @@ se::task_t<bool> run_e5_restore (se::coroutine_connector_t &ops,
     }
     deadline = std::chrono::steady_clock::now () + observation_timeout;
     auto replacement_wait = ops.wait_for<node_status_notify_t> (observation_timeout).async ();
-    std::cout << "scenario ZW-E5 replacement waiting" << std::endl;
+    std::osyncstream (std::cout) << "scenario ZW-E5 replacement waiting" << std::endl;
     for (;;) {
         const auto node = (co_await replacement_wait).payload;
         if (node.node_id == target_node_id && node.registered && node.connected)
@@ -696,9 +699,10 @@ se::task_t<bool> run_fresh_actor_probes (se::coroutine_connector_t &game,
         if (created.error || created.object_generation == 0)
             continue;
         ++accepted;
-        std::cout << "fresh-actor-proof scenario=" << scenario << " actor=" << created.actor_id
-                  << " generation=" << created.object_generation
-                  << " owner=" << created.owner_node_rid << '\n';
+        std::osyncstream (std::cout)
+          << "fresh-actor-proof scenario=" << scenario << " actor=" << created.actor_id
+          << " generation=" << created.object_generation << " owner=" << created.owner_node_rid
+          << '\n';
     }
     require (accepted > 0, "no live host accepted a fresh Actor");
     co_await game.close ().async ();
@@ -726,7 +730,7 @@ se::task_t<bool> run_g4_boundary (se::coroutine_connector_t &game, se::coroutine
                          })
                          .async ();
     game.send (crash_relocation_probe_msg_t{edge.target_x, edge.target_y}).submit ();
-    std::cout << "scenario ZW-G4 armed node=" << target_node_id << std::endl;
+    std::osyncstream (std::cout) << "scenario ZW-G4 armed node=" << target_node_id << std::endl;
     const auto failed = co_await failed_wait;
     require (failed.payload.error == errors_t::unavailable,
              "crashed owner operation did not terminate Unavailable");

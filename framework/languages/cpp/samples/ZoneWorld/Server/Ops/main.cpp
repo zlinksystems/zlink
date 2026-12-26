@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <syncstream>
 #include <thread>
 
 namespace zlink::samples::zoneworld
@@ -243,8 +244,8 @@ class report_node_status_handler_t
     {
         const auto rid = context.source_node_rid.to_string ();
         const auto node = _state.report (report, rid);
-        std::cout << "zoneworld-node-report node=" << node.node_id << " rid=" << rid
-                  << " registered=true" << std::endl;
+        std::osyncstream (std::cout) << "zoneworld-node-report node=" << node.node_id
+                                     << " rid=" << rid << " registered=true" << std::endl;
         const auto pending_notifications = _notifications.take ();
         for (const auto &pending : pending_notifications)
             co_await _consoles.publish (pending);
@@ -265,8 +266,9 @@ class report_spot_event_handler_t
     }
     fw::task_t<void> handle (const report_spot_event_msg_t &report)
     {
-        std::cout << "zoneworld-node-alert node=" << report.node_id << " kind=" << report.kind
-                  << " " << report.detail << std::endl;
+        std::osyncstream (std::cout)
+          << "zoneworld-node-alert node=" << report.node_id << " kind=" << report.kind << " "
+          << report.detail << std::endl;
         co_await _consoles.publish_alert (
           {report.node_id, report.kind, report.detail, report.occurred_at});
     }
@@ -305,7 +307,8 @@ class ops_monitor_service_t final : public fw::hosted_service_t
                 auto expired = _state->expire_reports ();
                 for (auto &node : expired) {
                     if (!node.registered)
-                        std::cout << "zoneworld-node-expired node=" << node.node_id << std::endl;
+                        std::osyncstream (std::cout)
+                          << "zoneworld-node-expired node=" << node.node_id << std::endl;
                     _notifications->push (std::move (node));
                 }
             }
@@ -336,8 +339,9 @@ class ops_monitor_service_t final : public fw::hosted_service_t
             if (peer.state == fw::peer_state_t::ready)
                 live.insert (peer.node_rid.to_string ());
         for (const auto &node : _state->apply_live_rids (std::move (live))) {
-            std::cout << "zoneworld-node-connected node=" << node.node_id
-                      << " connected=" << (node.connected ? "true" : "false") << std::endl;
+            std::osyncstream (std::cout)
+              << "zoneworld-node-connected node=" << node.node_id
+              << " connected=" << (node.connected ? "true" : "false") << std::endl;
             _notifications->push (node);
         }
     }
@@ -521,6 +525,6 @@ int main (int argc, char **argv)
       .bind (configuration.stream_endpoint)
       .register_session<ops_session_t> ();
     app.add_hosted_service (std::make_unique<ops_monitor_service_t> ());
-    std::cout << "zoneworld-role-ready role=ops\n";
+    std::osyncstream (std::cout) << "zoneworld-role-ready role=ops\n";
     return app.run (argc, argv);
 }
