@@ -456,6 +456,30 @@ that cleanup, leaving the active claim until lease renewal stops and the lease e
 termination result to confirm that cleanup finished within the shutdown deadline. Process exit or a
 shutdown call alone does not guarantee that an immediate restart can claim the same RoutingId.
 
+### 8.3 Waking After Sleep or a Long Pause {#resume-after-pause}
+
+This covers a whole process that stops and wakes up: a sleeping laptop, a paused virtual machine, a debugger breakpoint.
+A host that uses a Location Store renews its registration periodically. With the defaults, when more than **8 seconds** pass
+after the start of the previous renewal without the next one starting, the host does not simply carry on when it wakes up. Another
+node may have re-created its Spots and Actors in the meantime. The time counts from the previous renewal, so a pause shorter than
+8 seconds can also qualify.
+
+1. It holds back new handler runs and renews its registration. For each connected node, it waits until the node answers or the
+   connection closes. This check takes at most 15 seconds.
+2. When its registration is valid and nothing else holds it back, it carries on with the Spots and Actors it still has.
+3. If the registration expired or was replaced by another one, it **discards all of its Spots and Actors** and joins again. State
+   held only in memory is lost. A registration stays valid for `ownerLeaseTtl`, 30 seconds by default.
+4. If the registration is valid and only one Spot or Actor moved to another node, it discards only that one.
+
+A host that never paused does the same after a long loss of contact with both the Location Store and the other nodes. Where other
+hosts can take over its Spots and Actors, it holds back new handler runs once 60 seconds (the default) have passed since the start
+of its last successful renewal and no connected node has reported using the same Location Store. If there is still no such node for
+the next 15 seconds, it discards everything, even though it could not confirm that its registration expired.
+
+STREAM connections may drop as well. The client reconnects and logs in again. An app installed on a PC that sleeps should record
+the state it cannot lose in its own storage, and read it back when it creates a Spot or an Actor. The exact rules are in
+[Location runtime §5.1](../../../common/spec/server/05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin).
+
 ## 9. Related Documents
 
 - Runnable verification examples for this chapter's contract: `13. Interface Catalog`

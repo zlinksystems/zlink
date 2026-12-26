@@ -20,6 +20,11 @@ struct provider_location_repository_test_access_t
         return provider_location_repository_t::key_aggregate (suffix);
     }
 
+    static store_key_t isolation_key (const store_key_t &authority)
+    {
+        return provider_location_repository_t::isolation_key (authority);
+    }
+
     static authority_snapshot_t decode_authority (provider_location_repository_t &repository,
                                                   const store_key_t &key,
                                                   const store_found_t &row)
@@ -37,6 +42,20 @@ struct provider_location_repository_test_access_t
     static void wait_isolation_cleanup (provider_location_repository_t &repository)
     {
         repository.wait_isolation_cleanup ();
+    }
+
+    static isolation_attempt_t begin_isolation_attempt (provider_location_repository_t &repository,
+                                                        const store_id_t &store_id)
+    {
+        return repository.begin_isolation_attempt ({}, std::nullopt, store_id);
+    }
+
+    static task_t<store_write_result_t> write_as (provider_location_repository_t &repository,
+                                                  store_write_request_t request,
+                                                  std::optional<isolation_attempt_t> attempt = {})
+    {
+        co_return co_await repository._store.write_as (std::move (request), "compare_exchange", {},
+                                                       std::move (attempt));
     }
 };
 } // namespace zlink::framework::runtime

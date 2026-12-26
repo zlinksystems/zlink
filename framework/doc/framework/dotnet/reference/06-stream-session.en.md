@@ -32,10 +32,23 @@ public void Configure()
 | `.AddHandler<THandler>()` | packet name is derived from the message type | registers an `IZLinkSessionPacketHandler<TSessionContext, TMessage>` implementation |
 | `.AddHandler<THandler>(packetName)` | — | explicitly specifies the packet name |
 
-**Completion.** Registers synchronously with no return value. `TryHandleAsync(dispatch, payload,
-ct)` is the internal entry point that attempts actual dispatch through the registered handler,
-and application code does not call it directly — the Framework's recv loop calls it for every
-packet it receives.
+**Completion.** Registers synchronously with no return value. Registration alone does not run a handler. The
+Framework calls the session's `OnDispatchAsync` for every packet it receives, and **the application calls
+`Context.Handlers.TryHandleAsync(dispatch, payload, ct)` inside it.** The call runs the matching handler and returns
+`true`, or returns `false` when there is none. On `false`, relay the packet to a bound Actor or answer with an error.
+
+```csharp
+public async ValueTask OnDispatchAsync(
+    ZLinkSessionDispatchContext dispatch,
+    ZLinkMessage payload,
+    CancellationToken cancellationToken)
+{
+    if (await Context.Handlers.TryHandleAsync(dispatch, payload, cancellationToken))
+        return;
+
+    // Handle packets that have no registered handler here.
+}
+```
 
 **When to use it.** Register every packet handler this session processes each time
 `Configure()` is called.

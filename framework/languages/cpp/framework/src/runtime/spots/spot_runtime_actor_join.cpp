@@ -779,7 +779,10 @@ task_t<std::uint64_t> spot_node_runtime_t::resolve_wire_actor_join_target_async 
     if (entry) {
         const auto owner =
           services->get_required<runtime::location_runtime_t> ().current_owner_token ();
-        if (!node || node->entry_spot ().spot_id () != fence.spot_id || !owner
+        if (!owner)
+            co_return result_t<std::uint64_t>::failure (framework_error_kind_t::shutting_down,
+                                                        "Location admission is closed");
+        if (!node || node->entry_spot ().spot_id () != fence.spot_id
             || node->status ().routing_id ().to_bytes () != fence.target_node_routing_id
             || node->status ().lifecycle_generation () != fence.target_node_generation
             || fence.object_generation != fence.target_node_generation

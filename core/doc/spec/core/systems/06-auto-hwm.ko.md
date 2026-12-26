@@ -544,9 +544,11 @@ pin lock 아래에서 socket 수명 pin만 모은 뒤 곧바로 pin lock을 놓�
 generation과 다른 경우, 복사한 계획의 입력이 현재 입력과 다른 경우, 기록된 계획에 자동 방향이
 없거나 붙는 방향의 role을 해석할 수 없는 경우, 수동 방향이거나 무제한 수동 HWM이 관여하는 경우, 붙는 방향이
 이미 계획에 들어 있는 경우, registry에 등록되지 않았거나 endpoint 참조가 없는 경우,
-방향 수·수동 예약·최소 합계·데이터 예산·계획 합계에서 overflow나 부족이 생기는 경우,
+방향 수·수동 예약·최소 합계·계획 합계·적용 합계에서 overflow가 생기는 경우,
 context가 종료 중이거나 메모리 할당에 실패한 경우. 자동 방향의 role이 섞여 있는 것은 폴백
-조건이 아니다. §2 분배는 역할별 방향 수로 정확히 다시 계산된다.
+조건이 아니다. §2 분배는 역할별 방향 수로 정확히 다시 계산된다. Budget 부족도 폴백 조건이 아니다.
+부족할 때는 §2대로 모든 자동 방향의 목표가 자기 역할의 하한이고 배정할 남은 byte가 없으므로, 붙는
+방향의 목표, 계획 합계와 부족 flag를 역할별 방향 수로 정확히 정할 수 있다.
 
 **수렴.** 증분 확장이 성공하면 그 자리에서 debounce 마감을 세운다. 마감이 없을 때의 첫
 호출자만 마감을 세우고 timer를 깨우며, 같은 burst의 뒤따르는 attach는 이미 세워진 마감에
@@ -639,6 +641,7 @@ admission 결과, errno)만으로 관찰할 수 있는 동작이며, 각 항목�
 - 유효한 memory limit이나 수동 Core budget은 현재 수동 HWM과 자동 하한의 합보다 작아도 저장되고 재계산이 예약된다. 재계산된 snapshot은 자동 하한을 유지하고 `ZLINK_AUTO_HWM_BUDGET_FLAG_INSUFFICIENT`를 설정한다.
 - Physical memory와 hard limit은 context 시작 시 한 번만 감지한다. 실행 중 값을 바꿔도 현재 context는 재감지하지 않는다.
 - 모든 방향이 자동인 구성에서, 새 pair를 포함한 기록된 하한 예약 합계가 resolved memory limit 이하이면 attach가 성공한다. 현재 profile로 계산한 자동 하한 합계가 budget을 넘으면 재계산된 snapshot은 자동 하한을 유지하며 `ZLINK_AUTO_HWM_BUDGET_FLAG_INSUFFICIENT`를 설정한다.
+- 재계산이 끝난 계획에 자동 pair 하나가 새로 붙고 그 밖의 연결 구성과 입력은 그대로이면, attach가 끝난 뒤의 snapshot과 이어서 `zlink_ctx_auto_hwm_recalculate`를 호출한 뒤의 snapshot은 `effective_core_budget_bytes`, `total_planned_hwm_bytes`와 `ZLINK_AUTO_HWM_BUDGET_FLAG_INSUFFICIENT`가 같다. Budget이 이미 부족할 때와 이 pair 때문에 부족해질 때도 같다. 연결이 줄어 수동 예약과 자동 하한의 합계가 다시 budget 안에 들면, 재계산된 snapshot은 이 flag를 해제한다.
 - 하한 예약 합계가 resolved memory limit을 넘는 새 pair는 등록되지 않는다. 동기 inproc attach는 `ENOBUFS`로 실패하고, network 연결 시도는 publish 없이 종료된다.
 - Auto HWM byte 옵션을 정확히 `sizeof(uint64_t)`가 아닌 크기로 `zlink_ctx_set_data`/`zlink_ctx_get_data` 호출하면 `EINVAL`이고 값이 바뀌지 않는다.
 - 같은 연결 구성과 입력에서 snapshot의 `effective_core_budget_bytes`는 항상 같다(결정적).

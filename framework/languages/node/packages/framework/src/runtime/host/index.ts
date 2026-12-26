@@ -234,6 +234,7 @@ import { rollbackRuntimeStart, stopRuntimeParts } from './runtime-shutdown';
 import {
   publishOwnedSpotRoutes,
   ZLinkHostServiceRelocationRuntime,
+  ZLinkRelocationDisabledError,
   ZLinkRelocationStateIncompatibleError
 } from './service-relocation-host-runtime';
 import { hasObjectClientCapability, ZLinkHostSpotAddressTransport } from './spot-address-transport';
@@ -1338,6 +1339,11 @@ export class ZLinkFrameworkRuntimeHost
             );
           }
           admission?.openMembershipAdmission();
+          if (recheckBlocker === ZLinkFrameworkRelocationReason.RelocationDisabled) {
+            return this.resetBlockedRelocation(
+              blockedRelocation(mode, effectiveTargetApplicationVersion, recheckBlocker)
+            );
+          }
           if (!this.hasLocalStatefulRelocationWork()) {
             continue;
           }
@@ -1409,7 +1415,9 @@ export class ZLinkFrameworkRuntimeHost
             effectiveTargetApplicationVersion,
             drained.error instanceof ZLinkRelocationStateIncompatibleError
               ? ZLinkFrameworkRelocationReason.StateIncompatible
-              : relocationReason(drained.reason)
+              : drained.error instanceof ZLinkRelocationDisabledError
+                ? ZLinkFrameworkRelocationReason.RelocationDisabled
+                : relocationReason(drained.reason)
           )
         );
       }
@@ -1433,7 +1441,9 @@ export class ZLinkFrameworkRuntimeHost
             ? ZLinkFrameworkRelocationReason.DeadlineExceeded
             : error instanceof ZLinkRelocationStateIncompatibleError
               ? ZLinkFrameworkRelocationReason.StateIncompatible
-              : ZLinkFrameworkRelocationReason.RelocationFailed
+              : error instanceof ZLinkRelocationDisabledError
+                ? ZLinkFrameworkRelocationReason.RelocationDisabled
+                : ZLinkFrameworkRelocationReason.RelocationFailed
       );
       if (error instanceof ZLinkRetiringRollbackError) {
         return this.completeRelocation(result);
@@ -2587,7 +2597,8 @@ export class ZLinkFrameworkRuntimeHost
     // A host with no local stateful workload (and no in-flight membership operation)
     // has nothing to move. The public Relocate contract completes that case without
     // requiring a replacement target; the host drain still publishes its retiring state below.
-    if (!this.hasLocalStatefulRelocationWork()) return undefined;
+    const initialWork = this.checkLocalRelocationWork();
+    if (initialWork !== 'continue') return initialWork;
     if (this.options.registration.spotNodes.size === 0) return undefined;
     const location = this.locationOwner.currentRuntime;
     if (location === undefined) return ZLinkFrameworkRelocationReason.StoreUnavailable;
@@ -2597,10 +2608,11 @@ export class ZLinkFrameworkRuntimeHost
       if (isAbortRequested(stopStartingSignal)) {
         return ZLinkFrameworkRelocationReason.ShutdownRequested;
       }
-      if (!this.hasLocalStatefulRelocationWork()) return undefined;
+      const work = this.checkLocalRelocationWork();
+      if (work !== 'continue') return work;
+      let peerReady = false;
       try {
-        if (await this.hasExactAutomaticPeerReadiness(location, targetApplicationVersion))
-          return undefined;
+        peerReady = await this.hasExactAutomaticPeerReadiness(location, targetApplicationVersion);
         storeUnavailable = false;
       } catch {
         storeUnavailable = true;
@@ -2608,7 +2620,9 @@ export class ZLinkFrameworkRuntimeHost
       if (isAbortRequested(stopStartingSignal)) {
         return ZLinkFrameworkRelocationReason.ShutdownRequested;
       }
-      if (!this.hasLocalStatefulRelocationWork()) return undefined;
+      const afterRead = this.checkLocalRelocationWork();
+      if (afterRead !== 'continue') return afterRead;
+      if (peerReady) return undefined;
       await waitForPreflightPoll(
         Math.min(
           this.options.registration.locations.options.pollingIntervalMs ??
@@ -2621,7 +2635,8 @@ export class ZLinkFrameworkRuntimeHost
     if (isAbortRequested(stopStartingSignal)) {
       return ZLinkFrameworkRelocationReason.ShutdownRequested;
     }
-    if (!this.hasLocalStatefulRelocationWork()) return undefined;
+    const finalWork = this.checkLocalRelocationWork();
+    if (finalWork !== 'continue') return finalWork;
     return storeUnavailable
       ? ZLinkFrameworkRelocationReason.StoreUnavailable
       : ZLinkFrameworkRelocationReason.TargetUnavailable;
@@ -2630,7 +2645,8 @@ export class ZLinkFrameworkRuntimeHost
   private async recheckAutomaticPeerReadinessOnce(
     targetApplicationVersion: bigint
   ): Promise<ZLinkFrameworkRelocationReason | undefined> {
-    if (!this.hasLocalStatefulRelocationWork()) return undefined;
+    const work = this.checkLocalRelocationWork();
+    if (work !== 'continue') return work;
     if (this.options.registration.spotNodes.size === 0) return undefined;
     const location = this.locationOwner.currentRuntime;
     if (location === undefined) return ZLinkFrameworkRelocationReason.StoreUnavailable;
@@ -2641,6 +2657,15 @@ export class ZLinkFrameworkRuntimeHost
     } catch {
       return ZLinkFrameworkRelocationReason.StoreUnavailable;
     }
+  }
+
+  private checkLocalRelocationWork():
+    'continue' | ZLinkFrameworkRelocationReason.RelocationDisabled | undefined {
+    if (!this.hasLocalStatefulRelocationWork()) return undefined;
+    if (this.serviceRelocation.hasDisabledRelocationObject()) {
+      return ZLinkFrameworkRelocationReason.RelocationDisabled;
+    }
+    return 'continue';
   }
 
   private hasLocalStatefulRelocationWork(): boolean {
@@ -3675,6 +3700,7 @@ export class ZLinkFrameworkRuntimeHost
       admission: this.admission,
       errorSink: this.runtimeOrPreStartErrorSink,
       peerAdmissionSealed: (meshName: string) => this.admission.isSealed(meshName),
+      preSubmitAbortSignal: () => this.shutdownRequested.signal,
       routeActorJoinIngress: (
         meshName: string,
         ...args: Parameters<
@@ -4476,7 +4502,10 @@ export {
   ZLinkRetiringRollbackError,
   ZLinkRouteMeshRuntimeCoordinator
 } from './route-mesh-runtime';
-export { ZLinkRelocationStateIncompatibleError } from './service-relocation-host-runtime';
+export {
+  ZLinkRelocationDisabledError,
+  ZLinkRelocationStateIncompatibleError
+} from './service-relocation-host-runtime';
 export {
   ZLinkHostSpotAddressTransport,
   type ZLinkHostSpotAddressTransportOptions

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/owner_lease_options.hpp"
 #include "metric_test_reader.hpp"
 #include "metric_test_store.hpp"
 #include <zlink/framework.hpp>
@@ -113,7 +114,8 @@ void contract ()
     auto app = app_t::create ();
     app.add_zlink_framework ([] (auto &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (std::make_shared<metric_test::store_t> ());
         options.add_route_mesh ("provider-mesh")
           .listen ("tcp://127.0.0.1:0")

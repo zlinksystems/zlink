@@ -34,7 +34,7 @@ ZLinkMeshNodeBuilder play = options.addRouteMesh("play")
 | `.setActivationConcurrency(max)` | Framework 기본값 | activation admission 동시 실행 상한 |
 | `.setDefaultRequestTimeout(timeout)` | 이 MeshNode의 request 기본 timeout | messaging-execution category의 `requestToNode`/`requestToChannel`이 `.timeout(...)`을 생략했을 때 사용하는 값 |
 | `.setInstanceSpotIdleTimeout(timeout)` | `Duration.ZERO`(정리하지 않음) | Instance Spot idle 회수 시간 |
-| `.configureRouterSocket()` | `ZLinkMeshNodeSocketConfig` 기본값 | 이 MeshNode ROUTER 소켓의 HWM·buffer·timeout(`maxMessageSize` 기본 `16_777_216L` 등) |
+| `.configureRouterSocket()` | `ZLinkMeshNodeSocketConfig` 기본값 | 이 MeshNode ROUTER 소켓의 HWM·buffer·timeout |
 | `.configureSpotPublisher()` | `ZLinkSpotPublisherConfig` 기본값 | Logical Multicast publisher socket의 HWM·timeout·linger |
 | `.objects()` | — | Object role 등록으로 진입. Object role 등록 항목을 참고 |
 | `.channelName(channelName)` | — | 이 MeshNode의 RouteMesh Channel role 등록으로 진입. RouteMesh Channel 등록 항목을 참고 |

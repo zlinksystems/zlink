@@ -770,6 +770,8 @@ provided by monitoring.
 - Messages divide among Servers in proportion to weight, and the framework contains no selection code for
   ClientServer.
 - A selected local Server handler also runs through actual transport.
+- Between a Server and a Client that set no size, a send, a request and a reply with a 17 MiB payload arrive with their
+  content intact.
 
 **Restart and Failure**
 

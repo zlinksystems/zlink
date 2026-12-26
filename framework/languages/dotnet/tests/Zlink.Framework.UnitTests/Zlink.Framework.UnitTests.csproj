@@ -126,6 +126,7 @@
         <Compile Include="Runtime/RequestAdmissionObservationTests.cs"/>
         <Compile Include="Runtime/SpotRequestSourceDiscoveryTests.cs"/>
         <Compile Include="Runtime/SourceRequestOwnerContractTests.cs"/>
+        <Compile Include="Runtime/PeerOwnerStoreOutageTests.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.HostReady.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.SealTimeout.cs"/>
@@ -197,8 +198,11 @@
         <Compile Include="Runtime/ActorHandoffDrainTests.cs"/>
         <Compile Include="Runtime/JoinCallbackSendTests.cs"/>
         <Compile Include="Runtime/JoinPostCommitCallbackFailureTests.cs"/>
+        <Compile Include="Runtime/SessionRouteBeforeCallbacksTests.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionRouteOrder.cs"/>
         <Compile Include="Runtime/JoinCommitGenerationTests.cs"/>
         <Compile Include="Runtime/RemoteActorSourceLeaveTests.cs"/>
+        <Compile Include="Runtime/ActorJoinFailureErrorKindTests.cs"/>
         <Compile Include="Runtime/ActorJoinPrewarmRegistryTests.cs"/>
         <Compile Include="Runtime/ActorHandlerActivationTests.cs"/>
         <Compile Include="Runtime/ActorClientTests.cs"/>
@@ -320,6 +324,7 @@
         <Compile Include="Runtime/InMemoryLocationCreationContentionTests.cs"/>
         <Compile Include="Runtime/LocationLifecycleTests.cs"/>
         <Compile Include="Runtime/LocationLifecycleTests.ActorIncarnation.cs"/>
+        <Compile Include="Runtime/LocationLifecycleTests.CommittedAdoption.cs"/>
         <Compile Include="Runtime/LayeringConvergenceTests.cs"/>
         <Compile Include="Runtime/LocationResolverTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
@@ -476,6 +481,7 @@
         <Compile Include="Runtime/ActorLeaveStoreFailureTests.cs"/>
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
         <Compile Include="Runtime/CommittedJoinCallbackTests.cs"/>
+        <Compile Include="Runtime/ActorCommittedJoinAdoptionTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationLifecycleConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationClosingRaceTests.cs"/>
@@ -497,6 +503,7 @@
         <Compile Include="Runtime/SpotContextCloseTurnSerializationTests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.Closing.cs"/>
+        <Compile Include="Runtime/SpotCloseConformanceTests.IdleClosing.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.JoinFailures.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.Shutdown.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.SuccessorAdmission.cs"/>
@@ -526,6 +533,9 @@
         <Compile Include="Runtime/WorkerPoolTests.cs"/>
         <Compile Include="Runtime/BlockingSubmitContractTests.cs"/>
         <Compile Include="Runtime/WeightContractTests.cs"/>
+        <Compile Include="Runtime/HostRelocationDisabledPreflightTests.cs"/>
+        <Compile Include="Runtime/SourceLeaveTurnSerializationTests.cs"/>
+        <Compile Include="Runtime/SpotSubscriptionRelocationReadyTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
         <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>

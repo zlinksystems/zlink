@@ -432,26 +432,15 @@ task_t<void> stateful_object_runtime_t::confirm_location_ready (
 
 task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
 stateful_object_runtime_t::discard_location_execution (
-  runtime::serial_execution_queue_t::execution_admission_t lost, isolated_authorities_t isolated)
+  runtime::serial_execution_queue_t::execution_admission_t lost)
 {
-    return _lane.run_task ([this, lost = std::move (lost), isolated = std::move (isolated)] {
+    return _lane.run_task ([this, lost = std::move (lost)] {
         std::vector<std::pair<authority_key_t, authority_snapshot_t>> authorities;
-        std::vector<std::uint64_t> creating;
-        bool unresolved = false;
         for (auto &[_, object] : _objects) {
             auto key = object.reference.kind == object_kind_t::actor
                          ? actor_authority_key (object.reference.key)
                          : spot_authority_key (object.reference.key);
-            if (isolated && !isolated->contains (key.value))
-                continue;
             const auto gate = object.execution_gate.lock ();
-            if (isolated) {
-                const auto state = state_on_lane (object);
-                if (state == object_state_t::creating)
-                    creating.push_back (object.attempt);
-                else if (!gate || state != object_state_t::ready)
-                    unresolved = true;
-            }
             if (!gate
                 || lost (*gate)
                      != runtime::serial_execution_queue_t::execution_status_t::ownership_lost)
@@ -465,91 +454,53 @@ stateful_object_runtime_t::discard_location_execution (
                 object.location_fence.reset ();
             }
         }
-        // Revoke each existing creation reservation before a late factory can commit it.
-        for (const auto attempt : creating)
-            if (abort_create_on_lane (attempt) != stateful_error_t::none)
-                unresolved = true;
-        if (unresolved)
-            throw framework_exception_t (framework_error_kind_t::unavailable,
-                                         "Isolated authority still has a local transition");
         return authorities;
     });
 }
 
-task_t<void> stateful_object_runtime_t::recover_location_execution (
-  std::shared_ptr<stateful_object_runtime_t> self,
-  std::function<task_t<runtime::serial_execution_queue_t::execution_operation_t> (
-    authority_key_t, authority_snapshot_t, std::function<task_t<void> (authority_snapshot_t)>)>
-    recover,
-  std::chrono::steady_clock::time_point observed_at)
+task_t<std::set<std::string>>
+stateful_object_runtime_t::isolate_location_execution (isolated_authorities_t isolated,
+                                                       runtime::isolation_attempt_t attempt)
 {
-    using operation_t = runtime::serial_execution_queue_t::execution_operation_t;
-    auto operations = co_await self->_lane.run_task ([self, recover = std::move (recover),
-                                                      observed_at] {
-        std::vector<
-          std::pair<object_record_t *, std::shared_ptr<task_completion_source_t<operation_t>>>>
-          pending;
-        auto operations = std::make_shared<std::vector<task_t<operation_t>>> ();
-        for (auto &[_, object] : self->_objects) {
+    return _lane.run_task ([this, isolated = std::move (isolated), attempt = std::move (attempt)] {
+        if (!attempt.active ())
+            return *isolated;
+        std::set<std::string> unresolved;
+        std::vector<std::uint64_t> creating;
+        std::vector<object_ref_t> without_gate;
+        for (auto &[_, object] : _objects) {
+            const auto key = object.reference.kind == object_kind_t::actor
+                               ? actor_authority_key (object.reference.key)
+                               : spot_authority_key (object.reference.key);
+            if (!isolated->contains (key.value))
+                continue;
+            if (attempt.created_after_start (object.creation_sequence)) {
+                unresolved.insert (key.value);
+                continue;
+            }
             const auto gate = object.execution_gate.lock ();
-            if (!gate || gate->closed ())
-                continue;
-            const auto ready_at = gate->execution_ready_at ();
-            if (!ready_at || *ready_at >= observed_at
-                || self->state_on_lane (object) != object_state_t::ready)
-                continue;
-            if (auto existing = gate->pending_execution_operation ()) {
-                operations->push_back (std::move (*existing));
-                continue;
+            if (gate) {
+                gate->cancel_pending (
+                  runtime::serial_execution_queue_t::execution_status_t::ownership_lost);
+                // The isolation owns removal, so a later discard must not release this row.
+                object.location_fence.reset ();
             }
-            if (!object.location_fence) {
-                assert (object.location_fence && "Ready object has no confirmed Location fence");
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-                std::abort ();
-#endif
-                gate->set_execution_operation (task_t<operation_t> (result_t<operation_t>::success (
-                  {runtime::serial_execution_queue_t::execution_status_t::ownership_lost,
-                   observed_at})));
+            const auto state = state_on_lane (object);
+            if (state == object_state_t::creating)
+                creating.push_back (object.attempt);
+            if (state == object_state_t::ready && gate)
                 continue;
-            }
-            auto completion = std::make_shared<task_completion_source_t<operation_t>> ();
-            gate->set_execution_operation (completion->task ());
-            operations->push_back (completion->task ());
-            pending.emplace_back (&object, std::move (completion));
+            unresolved.insert (key.value);
+            if (state == object_state_t::ready && object.reference.kind != object_kind_t::actor)
+                without_gate.push_back (object.reference);
         }
-        for (auto &[object, completion] : pending) {
-            auto operation = recover (
-              (object->reference.kind == object_kind_t::actor
-                 ? actor_authority_key (object->reference.key)
-                 : spot_authority_key (object->reference.key)),
-              *object->location_fence,
-              [self, reference = object->reference] (authority_snapshot_t snapshot) {
-                  return self->confirm_location_ready (reference, std::move (snapshot), {}, {});
-              });
-            detail::observe_task_terminal (
-              operation, [completion] (const result_t<operation_t> &result) mutable {
-                  completion->complete (result);
-              });
-        }
-        return operations;
-    });
-    result_t<void> terminal = result_t<void>::success ();
-    for (auto &operation : *operations) {
-        const auto completed = co_await runtime::await_result (std::move (operation));
-        if (!completed)
-            terminal = detail::propagate_failure<void> (completed, "Location recovery failed");
-    }
-    terminal.value ();
-}
-
-task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
-stateful_object_runtime_t::execution_gate (object_ref_t object) const
-{
-    return _lane.run_task ([this, object = std::move (object)] {
-        const auto found = _objects.find (key_for (object));
-        return found != _objects.end () && found->second.reference == object
-                 ? found->second.execution_gate.lock ()
-                 : std::shared_ptr<runtime::serial_execution_queue_t>{};
+        // Revoke each existing creation reservation before a late factory can commit it.
+        for (const auto attempt : creating)
+            static_cast<void> (abort_create_on_lane (attempt));
+        // A Spot whose gate is gone ended its local Close, which leaves this record behind.
+        for (const auto &spot : without_gate)
+            static_cast<void> (close_spot_on_lane (spot));
+        return unresolved;
     });
 }
 
@@ -1168,21 +1119,25 @@ std::pair<stateful_error_t, bool> stateful_object_runtime_t::close_spot (const o
 task_t<std::pair<stateful_error_t, bool>>
 stateful_object_runtime_t::close_spot_async (const object_ref_t &spot)
 {
-    return _lane.run_task ([this, spot] () -> std::pair<stateful_error_t, bool> {
-        stateful_error_t error = stateful_error_t::none;
-        const auto *record = find_closeable_spot_locked (spot, error);
-        if (!record)
-            return {error, false};
-        for (auto &candidate : _candidates) {
-            if (candidate.mesh_name == record->reference.mesh_name
-                && candidate.node_id == record->reference.node_id && candidate.active_count != 0) {
-                --candidate.active_count;
-                break;
-            }
+    return _lane.run_task ([this, spot] { return close_spot_on_lane (spot); });
+}
+
+std::pair<stateful_error_t, bool>
+stateful_object_runtime_t::close_spot_on_lane (const object_ref_t &spot)
+{
+    stateful_error_t error = stateful_error_t::none;
+    const auto *record = find_closeable_spot_locked (spot, error);
+    if (!record)
+        return {error, false};
+    for (auto &candidate : _candidates) {
+        if (candidate.mesh_name == record->reference.mesh_name
+            && candidate.node_id == record->reference.node_id && candidate.active_count != 0) {
+            --candidate.active_count;
+            break;
         }
-        erase_object_on_lane (key_for (spot));
-        return {stateful_error_t::none, true};
-    });
+    }
+    erase_object_on_lane (key_for (spot));
+    return {stateful_error_t::none, true};
 }
 
 

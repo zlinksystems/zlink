@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "../support/opaque_store_descriptor_fixture.hpp"
 #include "runtime/configuration/service_scope.hpp"
@@ -51,7 +52,7 @@ void expect_cleanup3462_capacity_returned (bool active)
 {
     in_memory_location_store_t opaque;
     provider_location_repository_t repository (opaque);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = std::get<owner_lease_claimed_t> (
                          repository.claim_owner_lease ("cleanup-owner", 60s).result ().value ())
                          .token;
@@ -141,7 +142,7 @@ void expect_cleanup3462_descriptor_deadline (bool expire)
 {
     unanswered_descriptor_store_t opaque (unanswered_descriptor_store_t::phase_t::initial_read);
     provider_location_repository_t repository (opaque);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = std::get<owner_lease_claimed_t> (
                          repository.claim_owner_lease ("deadline-owner", 60s).result ().value ())
                          .token;
@@ -483,7 +484,9 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = 30s;
     options.configure_locations ().owner_lease_ttl = 60s;
-    options.configure_locations ().owner_lease_fencing_margin = 1ms;
+    options.configure_locations ().owner_isolation_timeout = 120s;
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (std::make_shared<in_memory_location_store_t> ());
     options.add_route_mesh ("shutdown-descriptor-deadline")
       .listen ("tcp://127.0.0.1:0")
@@ -536,7 +539,9 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
         auto &options = app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 30s;
         options.configure_locations ().owner_lease_ttl = 60s;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_isolation_timeout = 120s;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (std::make_shared<pending_mesh_draining_store_t> (probe));
         options.add_route_mesh ("shutdown-descriptor-handoff")
           .listen ("tcp://127.0.0.1:0")

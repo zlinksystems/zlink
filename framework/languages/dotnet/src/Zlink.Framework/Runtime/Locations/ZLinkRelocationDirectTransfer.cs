@@ -120,6 +120,8 @@ internal sealed class ZLinkRelocationChunkAssembler : IDisposable
 
     internal uint ChecksumCrc32c { get; }
 
+    internal int AppendedChunkCount => AwaitStateLane(_lane.RunAsync(() => _chunks.Count));
+
     internal Task<ZLinkRelocationEnvelope> Completed => _completed.Task;
 
     internal void Fail(Exception failure) =>

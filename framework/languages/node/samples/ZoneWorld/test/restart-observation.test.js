@@ -58,7 +58,16 @@ async function fixture(diagnostics) {
       const header = wire.decodeStreamWireHeader(decoded.header);
       requests.push(header.name);
       const payload = JSON.parse(Buffer.from(decoded.payload).toString());
-      if (header.name === 'NodeDiagnosticsReq' && replacementReady) {
+      if (header.name === 'WatchNodesReq') {
+        push(
+          frame(
+            wire.ZlinkStreamMessageKind.Response,
+            'WatchNodesRes',
+            { nodes: [] },
+            header.requestSeq
+          )
+        );
+      } else if (header.name === 'NodeDiagnosticsReq' && replacementReady) {
         push(
           frame(
             wire.ZlinkStreamMessageKind.Response,
@@ -186,6 +195,7 @@ for (const diagnostics of [
   test(`E5 consumes old ready before stopped and preserves diagnostics assertion: ${JSON.stringify(diagnostics)}`, async () => {
     const server = await fixture(diagnostics);
     try {
+      assert.equal(server.requests[0], 'WatchNodesReq');
       await server.status({});
       assert.equal(server.instance.receivedCount('NodeStatusNotify'), 1);
       await server.status({ connected: false });

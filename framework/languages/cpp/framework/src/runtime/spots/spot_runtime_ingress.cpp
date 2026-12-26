@@ -137,6 +137,19 @@ bool valid_handoff_rid (const zlink::routing_id_t &rid) noexcept
                         [] (auto byte) { return byte != 0; });
 }
 
+// Single decision owner for rejecting unhosted Actor delivery without implicit Entry Spot creation.
+std::optional<framework_error_kind_t> unhosted_actor_rejection_kind (
+  const runtime::protocol::actor_route_fence_t *admitted_message_follow_target,
+  const zlink::routing_id_t &inbound_source_node_rid,
+  bool allow_implicit_entry_creation) noexcept
+{
+    if (admitted_message_follow_target != nullptr)
+        return framework_error_kind_t::unavailable;
+    if (!allow_implicit_entry_creation || valid_handoff_rid (inbound_source_node_rid))
+        return framework_error_kind_t::not_found;
+    return std::nullopt;
+}
+
 std::optional<zlink::routing_id_t>
 handoff_routing_id (const std::map<std::string, std::string> &metadata, const std::string &key)
 {
@@ -447,7 +460,8 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
   std::shared_ptr<actor_dispatch_admission_token_t> admission_token,
   std::shared_ptr<runtime::serial_application_record_t> application_record,
   spot_handler_registry_t::actor_queue_dispatch_t actor_queue_dispatch,
-  std::optional<handoff_identity_t> accepted_handoff)
+  std::optional<handoff_identity_t> accepted_handoff,
+  bool allow_implicit_entry_creation)
 {
     // This member coroutine can be entered through a short-lived runtime
     // wrapper. Keep the node state in the frame for the terminal path below:
@@ -548,7 +562,8 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
                transfer_owner_reservation = std::move (transfer_owner_reservation),
                transferred_owner_byte_cost, admission_token = std::move (admission_token),
                application_record = std::move (application_record),
-               accepted_handoff = std::move (accepted_handoff)] () mutable {
+               accepted_handoff = std::move (accepted_handoff),
+               allow_implicit_entry_creation] () mutable {
                   return runtime.relay_actor_packet (
                     actor, std::move (actor_context), stream_message_kind_t::request,
                     runtime::protocol::session_disconnected_packet_name, body, services,
@@ -558,7 +573,7 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
                     std::move (transfer_owner_reservation), transferred_owner_byte_cost,
                     std::move (admission_token), std::move (application_record),
                     spot_handler_registry_t::actor_queue_dispatch_t::acquire,
-                    std::move (accepted_handoff));
+                    std::move (accepted_handoff), allow_implicit_entry_creation);
               });
         }();
         co_return co_await relayed;
@@ -1039,11 +1054,15 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
     auto materialization = std::move (materialized.value ());
     auto factory = std::move (materialization.factory);
     const auto initial_location = materialization.found_location;
-    if (!initial_location && admitted_message_follow_target != nullptr) {
-        if (message_kind == stream_message_kind_t::send)
-            report_rejection ();
-        co_return result_t<std::optional<zlink::message_t>>::failure (
-          framework_error_kind_t::unavailable, "actor is not hosted on this node");
+    if (!initial_location) {
+        if (const auto rejection = unhosted_actor_rejection_kind (admitted_message_follow_target,
+                                                                  inbound_source_node_rid,
+                                                                  allow_implicit_entry_creation)) {
+            if (message_kind == stream_message_kind_t::send)
+                report_rejection ();
+            co_return result_t<std::optional<zlink::message_t>>::failure (
+              *rejection, "actor is not hosted on this node");
+        }
     }
 
     /* Same double-checked registration as the join paths. */

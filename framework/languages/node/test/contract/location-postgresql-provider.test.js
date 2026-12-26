@@ -339,7 +339,6 @@ check('PostgreSQL reports unavailable and corrupt Store clocks as failure', asyn
   await assert.rejects(read(f.location, 'x'), failure);
   await assert.rejects(write(f.location, []), failure);
   await assert.rejects(f.location.scan({ prefix: '', limit: 1 }), failure);
-  await assert.rejects(f.relocation.read(key('x')), failure);
 });
 
 check(

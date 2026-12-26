@@ -11,6 +11,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <syncstream>
 #include <vector>
 
 namespace zlink::samples::zoneworld
@@ -78,13 +79,13 @@ class player_actor_t final : public fw::actor_t
               zone_id,
               pending_initial_entry ? "true" : "false",
               is_bot ? "true" : "false");
-            std::cerr << line;
+            std::osyncstream (std::cerr) << line << std::flush;
             if (pending_initial_entry && !is_bot) {
                 co_await _context.bound_session ()
                   .send (join_world_res_t{player_id, zone_id, x, y, std::nullopt})
                   .async ();
-                std::cout << "zoneworld-join-response player=" << player_id << " zone=" << zone_id
-                          << std::endl;
+                std::osyncstream (std::cout) << "zoneworld-join-response player=" << player_id
+                                             << " zone=" << zone_id << std::endl;
             }
             pending_join = false;
             initial_entry = false;
@@ -93,7 +94,7 @@ class player_actor_t final : public fw::actor_t
             const std::string line = std::format ("zoneworld-join-failed player={} kind={}\n",
                                                   player_id,
                                                   static_cast<int> (failed->error_kind));
-            std::cerr << line;
+            std::osyncstream (std::cerr) << line << std::flush;
             const auto error = framework_error_name (failed->error_kind);
             if (pending_crash_probe && !is_bot) {
                 co_await _context.bound_session ()
@@ -108,7 +109,7 @@ class player_actor_t final : public fw::actor_t
             pending_crash_probe = false;
         } else if (const auto *rejected = std::get_if<fw::actor_join_rejected_t> (&completion)) {
             const std::string line = std::format ("zoneworld-join-rejected player={}\n", player_id);
-            std::cerr << line;
+            std::osyncstream (std::cerr) << line << std::flush;
             auto reason = std::string (reject_reason_t::zone_maintenance);
             if (rejected->reply) {
                 reason = rejected->reply->decode<enter_zone_res_t> ().error.value_or (reason);

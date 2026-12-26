@@ -161,7 +161,9 @@ class mesh_node_runtime_t
            host::public_host_runtime_t::native_spot_target_t native_spot_target = {},
            runtime::mesh::service_mailbox_t::application_dispatch_t relocation_resume = {});
     static void request_stop (const std::shared_ptr<mesh_node_runtime_t> &node);
-    void stop ();
+    void disable_shutdown_linger () noexcept;
+    void
+    stop (std::optional<std::chrono::steady_clock::time_point> shutdown_deadline = std::nullopt);
     void cancel_pending_dispatch_waits () noexcept;
     void signal_dispatch_activity ();
     void bind_serializers (serializer_registry_t &serializers) noexcept;
@@ -428,11 +430,13 @@ class mesh_node_runtime_t
      * unwind before the first resume (arguments must survive suspension). */
     task_t<void> retire_application_actor_session (runtime::stateful::stream_binding_t binding,
                                                    zlink::routing_id_t session_rid,
-                                                   std::chrono::milliseconds timeout);
+                                                   std::chrono::milliseconds timeout,
+                                                   bool accept_only = false);
 
     task_t<void> notify_application_actor_disconnected (const actor_ref_t &actor,
                                                         runtime::stateful::stream_binding_t binding,
-                                                        std::chrono::milliseconds timeout);
+                                                        std::chrono::milliseconds timeout,
+                                                        bool accept_only = false);
     result_t<operation_completion_t>
     wait_for_completion (const host::pending_operation_t &operation,
                          std::chrono::milliseconds timeout,

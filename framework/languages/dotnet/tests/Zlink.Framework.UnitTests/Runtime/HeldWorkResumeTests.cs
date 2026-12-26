@@ -158,6 +158,51 @@ public sealed class HeldWorkResumeTests
         Assert.Equal(0, host.Calls);
     }
 
+    // Location runtime §5: a lifecycle turn completes while the gate is paused once an Instance
+    // Spot's activation preparation has finished its first message, while accepted application
+    // work remains held until reopen or stop.
+    [Fact]
+    public async Task LifecycleFlushCompletesWhilePausedAfterInstanceActivationOpens()
+    {
+        await using var host = await RecoveryHost.StartAsync(
+            ZLinkUserSpotExecutionMode.SpotWide,
+            instance: true
+        );
+        await FlushAsync(host.Spot);
+        var firstMessage = NewSignal();
+        await host.Spot._serial.PrepareActivationAsync(
+            _ => ValueTask.CompletedTask,
+            CancellationToken.None
+        );
+        host.Spot._serial.OpenAfterActivation(firstMessage.Task);
+        Task work;
+        using (host.Runtime.EnterOperation())
+        {
+            await host.PauseAsync();
+            work = host
+                .Spot._serial.ExecuteAsync(
+                    (_, _) =>
+                    {
+                        host.Called();
+                        return ValueTask.CompletedTask;
+                    },
+                    CancellationToken.None
+                )
+                .AsTask();
+        }
+        firstMessage.TrySetResult();
+
+        await FlushAsync(host.Spot);
+        Assert.False(work.IsCompleted);
+        Assert.Equal(0, host.Calls);
+
+        await host.Runtime.ForceStopAsync(CancellationToken.None).AsTask().WaitAsync(Limit * 2);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => work.WaitAsync(Limit));
+        Assert.True(work.IsCompleted);
+        Assert.Equal(0, host.Calls);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

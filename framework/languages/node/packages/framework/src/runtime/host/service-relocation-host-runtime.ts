@@ -1,5 +1,5 @@
 import { BOUNDS, COMMANDS } from '../protocol/generated/service_wire_validator.generated';
-import { awaitWithAbort } from '../abort';
+import { awaitWithAbort, isAbortError } from '../abort';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -315,6 +315,13 @@ export class ZLinkRelocationStateIncompatibleError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ZLinkRelocationStateIncompatibleError';
+  }
+}
+
+export class ZLinkRelocationDisabledError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ZLinkRelocationDisabledError';
   }
 }
 
@@ -689,7 +696,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       routingIdsEqual(value.rid, input.target.targetNodeRid)
     );
     if (target === undefined) {
-      throw new Error(
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
         `Actor '${input.state.actorId}' Join target '${String(input.target.targetNodeRid)}' is not live.`
       );
     }
@@ -697,7 +705,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       input.target.targetNodeGeneration !== undefined &&
       target.lifecycleGeneration !== input.target.targetNodeGeneration
     ) {
-      throw new Error(
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
         `Actor '${input.state.actorId}' Join target generation changed after admission.`
       );
     }
@@ -808,8 +817,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     this.targetStages.clear();
     this.terminalTargets.clear();
+    const stoppedAssemblyError = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ShuttingDown,
+      'Relocation runtime stopped.'
+    );
     for (const pending of this.targetAssemblies.values()) {
-      pending.assembly.fail('Relocation runtime stopped.');
+      pending.assembly.fail(stoppedAssemblyError);
     }
     this.targetAssemblies.clear();
     this.targetReadyFailures.clear();
@@ -853,14 +866,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
   /** Host shutdown waits for the existing attempt terminal before releasing its lease. */
   async drainTargetAttempts(): Promise<void> {
-    this.targetPreparationStop.abort(
-      new ZLinkFrameworkException(
-        ZLinkFrameworkErrorKind.ShuttingDown,
-        'Relocation target is shutting down.'
-      )
+    const shuttingDownError = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ShuttingDown,
+      'Relocation target is shutting down.'
     );
+    this.targetPreparationStop.abort(shuttingDownError);
     for (const pending of this.targetAssemblies.values()) {
-      pending.assembly.fail('Relocation target is shutting down.');
+      pending.assembly.fail(shuttingDownError);
     }
     await Promise.allSettled(
       [...this.targetPrepareOperations.values()].map((value) => value.promise)
@@ -6535,18 +6547,56 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     };
   }
 
-  private spotKind(
-    meshName: string,
-    activation: ZLinkSpotActivation
-  ): 'user_spot' | 'instance_spot' | undefined {
+  hasDisabledRelocationObject(): boolean {
+    const spotManager = this.options.spotManager();
+    if (spotManager !== undefined) {
+      for (const meshName of this.options.registration.spotNodes.keys()) {
+        for (const activation of spotManager.relocationActivations(meshName)) {
+          if (spotManager.isSpotClosing(meshName, activation.spotId)) continue;
+          if (this.spotFactoryRegistration(meshName, activation)?.relocation.kind === 'disabled') {
+            return true;
+          }
+        }
+      }
+    }
+    const actorManager = this.options.actorManager();
+    if (actorManager !== undefined) {
+      for (const state of actorManager.snapshotStates()) {
+        if (state.actor === undefined || state.isClosingConfirmed) continue;
+        const actorType = state.actorType;
+        if (actorType === undefined) continue;
+        const meshRegistration =
+          state.meshName !== undefined
+            ? this.options.registration.spotNodes.get(state.meshName)
+            : [...this.options.registration.spotNodes.values()].find((node) =>
+                Object.hasOwn(node.actorFactoryRegistrations ?? {}, actorType)
+              );
+        if (
+          meshRegistration?.actorFactoryRegistrations?.[actorType]?.relocation.kind === 'disabled'
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private spotFactoryRegistration(meshName: string, activation: ZLinkSpotActivation) {
     const node = this.options.registration.spotNodes.get(meshName);
     const registrations =
       activation.domain.kind === 'user'
         ? node?.spotFactoryRegistrations
         : node?.instanceSpotFactoryRegistrations;
-    return Object.values(registrations ?? {}).some(
+    return Object.values(registrations ?? {}).find(
       (value) => value.implementation === activation.spotType
-    )
+    );
+  }
+
+  private spotKind(
+    meshName: string,
+    activation: ZLinkSpotActivation
+  ): 'user_spot' | 'instance_spot' | undefined {
+    return this.spotFactoryRegistration(meshName, activation) !== undefined
       ? activation.domain.kind === 'user'
         ? 'user_spot'
         : 'instance_spot'
@@ -6582,7 +6632,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     signal?: AbortSignal
   ): Promise<Uint8Array> {
     if (policy.kind === 'disabled') {
-      throw new Error(
+      throw new ZLinkRelocationDisabledError(
         `Relocation is disabled for '${(value as { constructor?: { name?: string } }).constructor?.name ?? 'object'}'.`
       );
     }
@@ -8415,7 +8465,7 @@ function wireIdText(value: { readonly high: bigint; readonly low: bigint }): str
 export class ServiceRelocationDataLostError extends Error {}
 
 /** The local source lifecycle ended a pending relocation operation. */
-class ServiceRelocationRuntimeStoppedError extends Error {
+export class ServiceRelocationRuntimeStoppedError extends Error {
   constructor() {
     super('Relocation runtime stopped.');
     this.name = 'AbortError';
@@ -8426,6 +8476,9 @@ class ServiceRelocationRuntimeStoppedError extends Error {
 export function relocationFailedFailureCode(error: unknown): number {
   if (error instanceof ServiceRelocationDataLostError) {
     return frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.DataLost);
+  }
+  if (error instanceof ServiceRelocationRuntimeStoppedError || isAbortError(error)) {
+    return frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.ShuttingDown);
   }
   if (!(error instanceof ZLinkFrameworkException)) {
     return frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.InternalFailure);

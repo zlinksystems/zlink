@@ -123,9 +123,15 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (markers.Count != 0)
         {
             var keys = markers.Select(marker => marker.Authority).ToHashSet();
+            ZLinkAuthorityKey? firstIsolated = null;
             foreach (var participant in participants)
-                if (keys.Contains(participant))
-                    throw ZLinkLocationStoreFailure.IsolatedAuthority(participant);
+                if (keys.Remove(participant))
+                {
+                    await NotifyAuthorityInvalidatedAsync(participant).ConfigureAwait(false);
+                    firstIsolated ??= participant;
+                }
+            if (firstIsolated is { } isolated)
+                throw ZLinkLocationStoreFailure.IsolatedAuthority(isolated);
         }
         return revision;
     }
@@ -317,29 +323,45 @@ internal sealed partial class ZLinkProviderLocationRepository
         Key(IsolationPrefix + authority.Value[AuthorityCanonicalPreimagePrefix.Length..]);
 
     // A revision check already covers all participants of a bulk operation or release.
-    // For a single authority, test its marker directly without scanning the domain.
-    private static ZLinkStoreWriteRequest FenceAuthorityMutations(ZLinkStoreWriteRequest request)
+    // Otherwise test the isolation marker for every authority key referenced by
+    // conditions or mutations in the same atomic batch without scanning the domain.
+    internal static ZLinkStoreWriteRequest FenceAuthorityMutations(ZLinkStoreWriteRequest request)
     {
-        List<ZLinkStoreCondition>? conditions = null;
+        if (request.Mutations.Count == 0)
+            return request;
+        HashSet<ZLinkStoreKey>? guarded = null;
+        foreach (var condition in request.Conditions)
+        {
+            if (condition is ZLinkStoreCondition.SumAtMost)
+                continue;
+            var key = ZLinkStoreBatchKeys.ForCondition(condition)[0];
+            if (key == IsolationRevisionKey)
+                return request;
+            if (key.Value.StartsWith(AuthorityCanonicalPreimagePrefix, StringComparison.Ordinal))
+                (guarded ??= []).Add(IsolationKey(key));
+        }
         foreach (var mutation in request.Mutations)
         {
             var key = ZLinkStoreBatchKeys.ForMutation(mutation);
-            if (!key.Value.StartsWith(AuthorityCanonicalPreimagePrefix, StringComparison.Ordinal))
-                continue;
-            if (
-                conditions is null
-                && request.Conditions.Any(condition =>
-                    condition is ZLinkStoreCondition.Version version
-                        && version.Key == IsolationRevisionKey
-                    || condition is ZLinkStoreCondition.Missing missing
-                        && missing.Key == IsolationRevisionKey
-                )
-            )
-                return request;
-            conditions ??= [.. request.Conditions];
-            conditions.Add(new ZLinkStoreCondition.Missing(IsolationKey(key)));
+            if (key.Value.StartsWith(AuthorityCanonicalPreimagePrefix, StringComparison.Ordinal))
+                (guarded ??= []).Add(IsolationKey(key));
         }
-        return conditions is null ? request : request with { Conditions = conditions };
+        if (guarded is null)
+            return request;
+        foreach (var mutation in request.Mutations)
+            guarded.Remove(ZLinkStoreBatchKeys.ForMutation(mutation));
+        foreach (var condition in request.Conditions)
+        {
+            if (condition is ZLinkStoreCondition.Missing missing)
+                guarded.Remove(missing.Key);
+        }
+        if (guarded.Count == 0)
+            return request;
+        var conditions = new List<ZLinkStoreCondition>(request.Conditions.Count + guarded.Count);
+        conditions.AddRange(request.Conditions);
+        foreach (var marker in guarded)
+            conditions.Add(new ZLinkStoreCondition.Missing(marker));
+        return request with { Conditions = conditions };
     }
 
     private static bool FitsProviderBatch(ZLinkStoreWriteRequest request)
@@ -466,6 +488,24 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
     }
 
+    private async ValueTask NotifyAuthorityInvalidatedAsync(ZLinkAuthorityKey authority)
+    {
+        if (AuthorityInvalidatedAsync is { } invalidate)
+            await invalidate(authority).ConfigureAwait(false);
+    }
+
+    private async ValueTask InvalidateIsolatedAuthorityAsync(
+        IsolationMarker marker,
+        ZLinkStoreVersion markerVersion,
+        DateTimeOffset storeNow,
+        CancellationToken cancellationToken
+    )
+    {
+        await NotifyAuthorityInvalidatedAsync(marker.Authority).ConfigureAwait(false);
+        await RecordIsolationTimeAsync(marker, markerVersion, storeNow, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     // A surviving marker closes lookup and recovery even if an external writer
     // replaced the bytes or deleted the authority without completing its release.
     private async ValueTask EnsureAuthorityNotIsolatedAsync(
@@ -479,7 +519,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (existing is not ZLinkStoreReadResult.Found isolated)
             return;
         var retained = DecodeIsolation(markerKey, isolated.Value);
-        await RecordIsolationTimeAsync(
+        await InvalidateIsolatedAuthorityAsync(
                 retained,
                 isolated.Value.Version,
                 isolated.Value.StoreNow,
@@ -571,10 +611,13 @@ internal sealed partial class ZLinkProviderLocationRepository
                     markerVersion = retained.Value.Version;
                     commitTime = retained.Value.StoreNow;
                 }
-                await RecordIsolationTimeAsync(marker, markerVersion, commitTime, cancellationToken)
+                await InvalidateIsolatedAuthorityAsync(
+                        marker,
+                        markerVersion,
+                        commitTime,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
-                if (AuthorityObservedAsync is { } observe)
-                    await observe(marker.Authority, null).ConfigureAwait(false);
                 throw;
             }
         }

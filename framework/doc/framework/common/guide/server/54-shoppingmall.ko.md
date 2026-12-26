@@ -19,7 +19,8 @@ ShoppingMall 샘플의 역할과 코드 위치, 주요 메시지 흐름, 실행 
 주문 하나는 `OrderId`를 id로 하는 Instance Spot이 소유한다. API는 HTTP를 종단하고 주문 상태를
 직접 바꾸지 않으며, 같은 id로 요청을 보내기만 한다. Spot 안의 코드는 event stream을 다시 읽어
 현재 단계를 알아내고 다음 단계 하나를 실행한 뒤 event를 기록한다 — 조율 상태, 스케줄러, outbox
-같은 별도 계층이 없다.
+같은 별도 계층이 없다. outbox의 일은 application의 event 저장소가 맡고, 재고·결제와 조회 모델로 이어지는 재시도도
+application이 한다([시나리오의 비교 표](../../../common/sample/event/shoppingmall.ko.md)).
 
 <iframe class="zlink-diagram" src="/common/diagrams/14-shoppingmall.html" title="ShoppingMall 샘플 토폴로지" loading="lazy" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/14-shoppingmall.html" target="_blank">↗ 크게 보기</a></p>

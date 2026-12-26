@@ -129,8 +129,12 @@ void app_t::_apply_zlink_framework ()
     assembly.bind_spot_runtime (mesh, monitoring_state);
     assembly.register_spot_services (mesh);
     const auto location_owner = detail::location_owner_node_rid (mesh_node_registrations);
-    if (location_runtime)
+    if (location_runtime) {
+        location_runtime->configure_host (std::any_of (
+          mesh_node_registrations.begin (), mesh_node_registrations.end (),
+          [] (const auto &node) { return node->object_role == object_role_t::server; }));
         add_hosted_service (std::make_unique<runtime::location_host_service_t> (location_owner));
+    }
     std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_nodes;
     const auto callback_registrations = mesh_node_registrations;
     runtime::mesh_node_host_service_t *mesh_node_service = nullptr;

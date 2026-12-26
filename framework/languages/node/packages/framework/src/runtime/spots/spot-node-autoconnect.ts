@@ -6,13 +6,20 @@ import type { ZLinkPeerLocationResolver } from '../../contracts/Locations/Resolv
 import type { ZLinkDomainLocationStore as ZLinkLocationStore } from '../locations/domain-store-contract';
 import type { ZLinkMeshNodeDescriptor, ZLinkPeerLocation } from '../../contracts/Locations/Rows';
 import { ZLinkLocationAutoConnectType } from '../../contracts/Locations/Values';
-import { ZLinkFrameworkRuntimeState, ZLinkLocationRole } from '../../contracts';
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
+  ZLinkFrameworkRuntimeState,
+  ZLinkLocationRole
+} from '../../contracts';
 import type { ZLinkSpotNodeOptions } from '../configuration';
 import type { ZLinkBackendMeshNode } from '../backend/contracts';
 import { startOutsideStateLane, ZLinkStateLane } from '../execution/state-lane';
 import { toBackendRoutingId as toBackendRoutingId } from '../routing-id';
 import { discoveryAvailabilityForRuntimeState } from '../foundation/runtime-state-projections';
 import { MeshPeerRuntimeState } from '../foundation/service-runtime-contracts';
+import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
+import { listAllMeshNodeDescriptors } from '../locations/location-store-pages';
 import {
   ZLinkLocationRuntime,
   ZLinkOwnerLeaseTracker,
@@ -21,7 +28,8 @@ import {
   type ZLinkAutoConnectLocal,
   type ZLinkAutoConnectTarget,
   type ZLinkLocationEventSink,
-  type ZLinkLocationRuntimeStores
+  type ZLinkLocationRuntimeStores,
+  type ZLinkRequestSourceFence
 } from '../locations';
 
 export interface ZLinkSpotNodeLocationAutoConnectContext {
@@ -33,6 +41,7 @@ export interface ZLinkSpotNodeLocationAutoConnectContext {
   readonly requestSources: ZLinkRequestSourceResolver;
   readonly events?: ZLinkLocationEventSink;
   readonly changeStampStore?: Pick<ZLinkLocationStore, 'getMeshNodeChangeStamp'>;
+  readonly detachPeerOwnerReadObserver?: () => void;
 }
 
 type ObserveLiveDescriptors = (
@@ -51,16 +60,63 @@ export function createSpotNodeLocationAutoConnectContext(
   stores: ZLinkLocationRuntimeStores,
   options: ZLinkLocationOptionOverrides,
   events?: ZLinkLocationEventSink,
-  observeLiveDescriptors?: ObserveLiveDescriptors
+  observeLiveDescriptors?: ObserveLiveDescriptors,
+  localOwner?: (meshName: string) => ZLinkRequestSourceFence | undefined
 ): ZLinkSpotNodeLocationAutoConnectContext {
+  const runtimeHooks = runtime as {
+    hasStoreTimeReached?(storeTime: Date): boolean;
+  };
+  const hasStoreTimeReached = (storeTime: Date) =>
+    runtimeHooks.hasStoreTimeReached?.(storeTime) ?? false;
   const leaseTracker = new ZLinkOwnerLeaseTracker({
     store: stores.ownerLeaseStore,
-    options
+    options,
+    hasStoreTimeReached
   });
+  // Some unit tests pass an empty stores stub when only configuring mesh publication.
+  const locationStore = stores.locationStore as
+    ZLinkLocationRuntimeStores['locationStore'] | undefined;
+  const ownerLeaseStore = stores.ownerLeaseStore as
+    ZLinkLocationRuntimeStores['ownerLeaseStore'] | undefined;
   const requestSources = new ZLinkRequestSourceResolver({
-    listLiveMeshNodes: (meshName, signal) => runtime.listLiveMeshNodes(meshName, signal),
-    remainingOwnerTokenLeaseMs: (owner, signal) => runtime.remainingOwnerTokenLeaseMs(owner, signal)
+    listMeshNodes: async (meshName, signal) => {
+      if (locationStore === undefined) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'Location Store is required to list MeshNode descriptors.'
+        );
+      }
+      const rows = await listAllMeshNodeDescriptors(locationStore, meshName, signal);
+      return rows.map((row) => ({
+        ...row,
+        endpoint: normalizeEndpoint(row.endpoint)
+      }));
+    },
+    readOwnerLease: (ownerId, signal) => {
+      if (ownerLeaseStore === undefined) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'Owner lease Store is required to verify MeshNode descriptors.'
+        );
+      }
+      return ownerLeaseStore.readOwnerLease(ownerId, signal);
+    },
+    hasStoreTimeReached,
+    ...(localOwner === undefined ? {} : { localOwner })
   });
+  let detachPeerOwnerReadObserver: (() => void) | undefined;
+  if (locationStore?.setPeerOwnerReadObserver !== undefined) {
+    locationStore.setPeerOwnerReadObserver(requestSources);
+    detachPeerOwnerReadObserver = () => {
+      if (
+        locationStore.getPeerOwnerReadObserver !== undefined &&
+        locationStore.getPeerOwnerReadObserver() !== requestSources
+      ) {
+        return;
+      }
+      locationStore.setPeerOwnerReadObserver?.(undefined);
+    };
+  }
   return {
     runtime,
     stores,
@@ -69,6 +125,7 @@ export function createSpotNodeLocationAutoConnectContext(
     resolver: meshDescriptorPeerResolver(requestSources, observeLiveDescriptors),
     requestSources,
     events,
+    detachPeerOwnerReadObserver,
     // The opaque provider has no cross-process change notification primitive.
     // A process-local inherited stamp would hide descriptors written by peers,
     // so RouteMesh discovery polls the authoritative descriptor scan.

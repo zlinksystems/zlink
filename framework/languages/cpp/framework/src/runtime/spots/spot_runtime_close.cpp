@@ -100,7 +100,12 @@ void spot_context_state_t::close_now (
                 return result;
             if (node.get () != owner.get ())
                 return result;
-            if (closed) {
+            const auto current = owner->spot_contexts_by_id.find (std::string (spot_id));
+            // A failed local Close leaves the Spot registered, and only that Close can run again.
+            const bool retry = reason == spot_close_reason_t::host_shutdown && closed == reason
+                               && current != owner->spot_contexts_by_id.end ()
+                               && spot_context_access_t::state (current->second).get () == this;
+            if (closed && !retry) {
                 result.path = close_path_t::failed;
                 return result;
             }
@@ -110,7 +115,10 @@ void spot_context_state_t::close_now (
                 return result;
             result.path = close_path_t::start;
             result.kind = metric_spot_kind (*this);
-            result.token = reserve_close_core (*owner, close_reservation_kind_t::explicit_close);
+            result.token =
+              reserve_close_core (*owner, reason == spot_close_reason_t::relocation_out
+                                            ? close_reservation_kind_t::relocation_out
+                                            : close_reservation_kind_t::explicit_close);
             if (reason == spot_close_reason_t::host_shutdown) {
                 result.authority_begin = local_close_step ();
             } else if (is_instance_spot () && owner->begin_instance_spot_close) {
@@ -1058,10 +1066,12 @@ spot_node_runtime_t::prepare_spot_dispatch (
               framework_error_kind_t::unavailable, "Spot route owner is no longer registered");
         if (route) {
             const auto lifecycle = context->node ? context->node->location_lifecycle : nullptr;
-            const auto queue = context->ensure_spot_serial_executor ()->spot_queue ();
-            const auto lease = lifecycle
-                                 ? lifecycle->execution_runtime ().bound_execution_owner (*queue)
-                                 : std::optional<location_owner_token_t>{};
+            const auto lease = lifecycle ? lifecycle->execution_runtime ().current_owner_token ()
+                                         : std::optional<location_owner_token_t>{};
+            // §5.1: a host that is closed for the moment takes no new operation.
+            if (lifecycle && !lease)
+                throw detail::make_framework_origin_exception (
+                  framework_error_kind_t::shutting_down, "Location admission is closed");
             if (!context->accepts_route_fence (*route, lease))
                 throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                                "Spot route fence is stale");

@@ -120,6 +120,24 @@ int verify_channel_configuration ()
         return 131;
     }
     zlink::framework::capability_builder_t loose_capability;
+    if (loose_capability.snapshot ().max_message_size.has_value ()) {
+        return 132;
+    }
+    bool negative_max_message_size_failed = false;
+    try {
+        loose_capability.max_message_size (zlink::byte_size_t::bytes (-1));
+    }
+    catch (const std::invalid_argument &) {
+        negative_max_message_size_failed = true;
+    }
+    if (!negative_max_message_size_failed) {
+        return 133;
+    }
+    loose_capability.max_message_size (zlink::byte_size_t::bytes (0));
+    if (!loose_capability.snapshot ().max_message_size
+        || loose_capability.snapshot ().max_message_size->bytes () != 0) {
+        return 134;
+    }
     loose_capability.bind ("tcp://127.0.0.1:7051")
       .connect ("tcp://127.0.0.1:7052")
       .set_routing_id (zlink::routing_id_t::from ("loose-capability"))

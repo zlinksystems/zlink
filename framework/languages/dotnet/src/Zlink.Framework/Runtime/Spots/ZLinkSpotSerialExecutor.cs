@@ -190,7 +190,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                         preparation.Prepared.TrySetException(failure);
                     }
                     var turn = ZLinkSerialTurn.Current!;
-                    await turn.YieldFrameworkCallAsync(
+                    await turn.SuspendWithoutResumeAsync(
                             async token =>
                             {
                                 var finish = await preparation.Terminal.Task.ConfigureAwait(false);
@@ -1429,6 +1429,9 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     internal bool HasClosingSeal =>
         Volatile.Read(ref _relocationBarrier)
             is { Kind: ZLinkExecutionSealKind.Close or ZLinkExecutionSealKind.Quiescent };
+
+    // Lock-free snapshot for any active Close, Quiescent, or Relocation barrier.
+    internal bool HasAnyBarrier => Volatile.Read(ref _relocationBarrier) is not null;
 
     internal long LastApplicationWorkCompletedAt =>
         Volatile.Read(ref _lastApplicationWorkCompletedAt);

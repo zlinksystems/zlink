@@ -148,7 +148,7 @@ void verify_local_node_submit_bridge ()
       std::unique_ptr<zlink::framework::location_repository_t> (owned_store.release ()));
     services.add_singleton<zlink::framework::runtime::location_runtime_t> (
       std::make_unique<zlink::framework::runtime::location_runtime_t> (location_store));
-    location_store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    location_store.configure_release_wait (std::chrono::milliseconds::zero ());
     register_mesh_location_resolvers (services);
     auto provider = services.build_provider ();
     // The MeshNode publishes its descriptor under an owner lease, so the
@@ -322,7 +322,7 @@ void verify_direct_target_falls_through_absent_location_store_entry ()
       std::unique_ptr<zlink::framework::location_repository_t> (owned_store.release ()));
     services.add_singleton<zlink::framework::runtime::location_runtime_t> (
       std::make_unique<zlink::framework::runtime::location_runtime_t> (location_store));
-    location_store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    location_store.configure_release_wait (std::chrono::milliseconds::zero ());
     register_mesh_location_resolvers (services);
     auto provider = services.build_provider ();
     provider.get_required<zlink::framework::runtime::location_runtime_t> ().start (
@@ -385,7 +385,7 @@ void verify_request_to_never_admitted_target_reports_not_found ()
       std::unique_ptr<zlink::framework::location_repository_t> (owned_store.release ()));
     services.add_singleton<zlink::framework::runtime::location_runtime_t> (
       std::make_unique<zlink::framework::runtime::location_runtime_t> (location_store));
-    location_store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    location_store.configure_release_wait (std::chrono::milliseconds::zero ());
     register_mesh_location_resolvers (services);
     auto provider = services.build_provider ();
     provider.get_required<zlink::framework::runtime::location_runtime_t> ().start (

@@ -171,7 +171,6 @@ export async function runHost(
       },
       (): Promise<void> => app.close(),
       (): Promise<void> => location.dispose(),
-      (): Promise<void> => relocation.dispose(),
       (): Promise<void> => diagnostics.shutdown()
     ];
     for (const release of cleanup) {

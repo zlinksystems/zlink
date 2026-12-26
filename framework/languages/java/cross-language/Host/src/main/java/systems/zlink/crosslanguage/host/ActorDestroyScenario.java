@@ -32,9 +32,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -64,7 +62,6 @@ public final class ActorDestroyScenario {
     private final String actorId;
     private final String mesh;
     private final String scenario;
-    private final Map<String, CompletableFuture<?>> destroys = new HashMap<>();
     private final List<CompletableFuture<?>> operations = new ArrayList<>();
     private CompletableFuture<?> creation;
     private ActorRef original;
@@ -184,7 +181,6 @@ public final class ActorDestroyScenario {
             case "hold-cas" -> store.armClosing();
             case "fail-cas" -> store.failClosing();
             case "destroy" -> destroy(arg);
-            case "pending-destroy" -> pendingDestroy(arg);
             case "get-or-create" -> getOrCreate();
             case "pending-create" ->
                     events.emit("createPending", "value", creation != null && !creation.isDone());
@@ -332,10 +328,10 @@ public final class ActorDestroyScenario {
                     case "fail" -> "failedDestroyReturned";
                     default -> "destroyReturned";
                 };
+        if (label.equals("retry") && scenario.equals("f")) store.expectRelease();
         var deadline = Instant.now().plus(REQUEST_TIMEOUT);
         var call = actors.destroy(original).toCompletableFuture();
         if (label.equals("admission")) events.emitAt(deadline, "destroyDeadline");
-        destroys.put(label, call);
         operations.add(
                 call.handle(
                         (result, failure) -> {
@@ -358,16 +354,6 @@ public final class ActorDestroyScenario {
                         }));
     }
 
-    private void pendingDestroy(String label) {
-        var call = destroys.get(label);
-        events.emit(
-                label.equals("duplicate") ? "ownerDuplicatePending" : "destroyPending",
-                "label",
-                label,
-                "value",
-                call != null && !call.isDone());
-    }
-
     private void getOrCreate() {
         store.startingCreation();
         var call =
@@ -376,6 +362,7 @@ public final class ActorDestroyScenario {
         operations.add(
                 call.handle(
                         (result, failure) -> {
+                            store.finishedCreation();
                             if (failure != null) {
                                 events.emit(
                                         "getOrCreateReturned",

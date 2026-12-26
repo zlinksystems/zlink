@@ -4243,6 +4243,19 @@ async function validateActorDestroy(fixture) {
     'request-during-closing-cas-is-unavailable-and-served-after-cas-failure',
     'remote-destroy-releases-closing-after-owner-lease-ends'
   ]);
+  const [, , , expiredOwner, , endedLease] = fixture.scenarios;
+  for (const { name, steps } of [expiredOwner, endedLease]) {
+    assert.deepEqual(steps.flatMap(({ expect }) => expect.releaseBatch ?? []), [{
+      conditions: [
+        'vClosing', 'invalidLeaseForOriginalOwnerToken', 'ownerDescriptorState',
+        'ownerCapacityRecord', 'missingIsolationMarker'
+      ],
+      oldMembershipRemoved: true,
+      oldActiveActorCapacityDelta: -1,
+      otherConditions: []
+    }], `${name}: releaseBatch`);
+  }
+  assert.deepEqual(endedLease.requiredCallerOrder, [['releaseStarted', 'retryDestroyReturned']]);
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const languages = ['cpp', 'dotnet', 'java', 'node'];
   const testPaths = {
@@ -4298,6 +4311,8 @@ async function validateActorDestroy(fixture) {
 }
 
 const actorDestroy = await readFixture('./actor-destroy-v1.json');
+const releaseBatchOf = (fixture, scenario) =>
+  fixture.scenarios[scenario].steps.find(({ expect }) => expect.releaseBatch).expect.releaseBatch;
 await validateActorDestroy(actorDestroy);
 console.log('Actor destroy contract: valid scenarios accepted');
 for (const [name, corrupt] of [
@@ -4305,6 +4320,17 @@ for (const [name, corrupt] of [
   ['missing cell', (f) => { delete f.crossLanguageCells['node:java']; }],
   ['scenario name', (f) => { f.scenarios[0].name = 'invalid'; }],
   ['missing testNames key', (f) => { delete f.scenarios[4].testNames.cpp; }],
+  ...[3, 5].flatMap((scenario) => [
+    ...releaseBatchOf(actorDestroy, scenario).conditions.map((condition, index) => [
+      `scenario ${scenario} without ${condition}`,
+      (f) => { releaseBatchOf(f, scenario).conditions.splice(index, 1); }
+    ]),
+    [`scenario ${scenario} capacity delta`,
+      (f) => { releaseBatchOf(f, scenario).oldActiveActorCapacityDelta = 0; }],
+    [`scenario ${scenario} other condition`,
+      (f) => { releaseBatchOf(f, scenario).otherConditions.push('extra'); }]
+  ]),
+  ['missing release start order', (f) => { delete f.scenarios[5].requiredCallerOrder; }],
   ['contract source text', (f) => { f.contractSources.getOrCreate.startsWith = 'missing contract text'; }]
 ]) {
   const invalid = structuredClone(actorDestroy);

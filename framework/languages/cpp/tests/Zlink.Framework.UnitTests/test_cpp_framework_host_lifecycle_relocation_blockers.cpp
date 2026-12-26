@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/host_lifecycle_degraded_object_spot.hpp"
 #include "../support/host_lifecycle_blocking_stop.hpp"
 #include "../support/host_lifecycle_ready_probe.hpp"
@@ -105,7 +106,7 @@ bool verify_degraded_host_blocks_and_resumes_relocation ()
     locations.owner_lease_renew_interval = std::chrono::milliseconds (10);
     locations.owner_lease_renew_timeout = std::chrono::milliseconds (50);
     locations.owner_lease_ttl = std::chrono::seconds (3);
-    locations.owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    locations.owner_lease_fencing_margin = zlink::framework::test::short_owner_lease_fencing_margin;
     locations.polling_interval = std::chrono::milliseconds (5);
     auto degraded_mesh = options.add_route_mesh ("degraded-relocation-host");
     degraded_mesh.channel_name ("degraded-relocation-channel").server ();
@@ -148,7 +149,7 @@ bool verify_degraded_host_blocks_and_resumes_relocation ()
     auto services = app.advanced ().services ().build_provider ();
     auto &locations_repository = services.get_required<zlink::framework::location_repository_t> ();
     location_store->wait_for_publication ([&] {
-        return !locations_repository.list_mesh_nodes ("degraded-relocation-host")
+        return !locations_repository.list_mesh_nodes_core ("degraded-relocation-host")
                   .result ()
                   .value ()
                   .items.empty ();
@@ -199,7 +200,8 @@ void configure_retry_relocation_app (
                               routing_id = std::move (routing_id)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (location_store);
         options.add_relocation_store (relocation_store);
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
@@ -245,7 +247,8 @@ lone_host_relocation_t relocate_lone_host (std::string routing_id,
                               routing_id = std::move (routing_id)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (
           std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
         options.add_relocation_store (
@@ -500,6 +503,28 @@ bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
         return false;
     }
 
+    // Closed Location admission ends the Store reads with ShuttingDown, but no shutdown was
+    // requested: the host relocation reason stays StoreUnavailable.
+    auto closed_services = source.advanced ().services ().build_provider ();
+    auto &source_repository =
+      closed_services.get_required<zlink::framework::location_repository_t> ();
+    auto closed_access = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+    closed_access->admit = [&source] {
+        return source.runtime_state () != zlink::framework::framework_runtime_state_t::relocating;
+    };
+    source_repository.configure_access (std::move (closed_access));
+    const auto closed =
+      source
+        .relocate ({.mode = zlink::framework::relocation_mode_t::planned_maintenance,
+                    .deadline = std::chrono::seconds (3)})
+        .result ()
+        .value ();
+    source_repository.configure_access ({});
+    closed_services.close ();
+    const bool closed_reported =
+      closed.outcome == zlink::framework::relocation_outcome_t::blocked
+      && closed.reason == zlink::framework::relocation_reason_t::store_unavailable;
+
     const auto second =
       source
         .relocate ({.mode = zlink::framework::relocation_mode_t::planned_maintenance,
@@ -509,7 +534,7 @@ bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
     auto target_services = target.advanced ().services ().build_provider ();
     const auto authority =
       target_services.get_required<zlink::framework::location_repository_t> ()
-        .read_authority (zlink::framework::runtime::spot_authority_key ("retry-unit"))
+        .read_authority_core (zlink::framework::runtime::spot_authority_key ("retry-unit"))
         .result ();
     target_services.close ();
     const auto target_stopped = target.shutdown (std::chrono::seconds (2)).result ().value ();
@@ -517,6 +542,12 @@ bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
     target_thread.join ();
     source_thread.join ();
 
+    if (!closed_reported) {
+        std::cerr << "closed Location admission must return Blocked/StoreUnavailable: outcome="
+                  << static_cast<int> (closed.outcome)
+                  << " reason=" << static_cast<int> (closed.reason) << '\n';
+        return false;
+    }
     if (second.outcome != zlink::framework::relocation_outcome_t::relocated
         || second.reason != zlink::framework::relocation_reason_t::none) {
         std::cerr << "second relocation must restart preflight and relocate: outcome="

@@ -110,7 +110,9 @@ caller가 이미 그 lane 위에 있으면 그 진입은 세지 않는다. 완�
 생기는 최대 하나다. 이 상한은 Framework가 추가하는 실행 자원 이전을 센다. Binding이 정한 알림 게시와
 application이 고른 scheduler·coroutine dispatcher의 게시는 따로 기록하며, §4.4는 caller가 고른 실행
 context를 바꾸지 않는다. 실제 왕복의 전환과 지연에는 이 게시 비용도 들어간다. 소유 turn은 FIFO로 실행되므로 caller 하나가 100건을 연달아 제출하면 100건이 제출 순서대로
-binding에 모두 도달한다.
+binding에 모두 도달한다. 이 순서에는 Global Spot·Actor의
+위치를 찾아야 하는 send가 들지 않으며, 그런 send는
+[Submit과 완료 §4](01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)의 순서 규칙을 따른다.
 
 Send의 완료 경계는 [Submit과 완료 §4](01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)가
 정의하고, 즉시 admission과 HWM pending의 완료 확정은 [Submit과 완료 「10」](01-submit-and-completion.ko.md#10-operation-identity와-완료-자리-구현)이

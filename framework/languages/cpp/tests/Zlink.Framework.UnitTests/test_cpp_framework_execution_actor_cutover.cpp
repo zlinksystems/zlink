@@ -366,7 +366,7 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
     };
 
     auto locations = std::make_shared<runtime::in_memory_location_repository_t> ();
-    locations->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    locations->configure_release_wait (std::chrono::milliseconds::zero ());
     const auto source_owner =
       std::get<owner_lease_claimed_t> (
         locations->claim_owner_lease ("source-owner", 30s).result ().value ())

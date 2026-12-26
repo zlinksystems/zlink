@@ -1,3 +1,4 @@
+import type { RoutingId } from '../../contracts/Common';
 import type { ZLinkStallConfirmation, ZLinkStoreNews } from './execution-right';
 
 /**
@@ -14,6 +15,8 @@ export interface ZLinkMeshStoreContacts {
     confirmation: number,
     news: ZLinkStoreNews | undefined
   ): void;
+  /** Starts non-blocking peer owner verification after admission completes (§4.1). */
+  peerAdmitted?(nodeRid: RoutingId, nodeGeneration: bigint): void;
 }
 
 const STORE_ID_BYTES = 16;

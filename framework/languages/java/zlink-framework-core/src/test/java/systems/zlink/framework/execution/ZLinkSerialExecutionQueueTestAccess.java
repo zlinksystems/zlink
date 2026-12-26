@@ -32,4 +32,13 @@ public final class ZLinkSerialExecutionQueueTestAccess {
                     || queue.publishedApplication != null && !queue.publishedApplication.isEmpty();
         }
     }
+
+    /** Returns the number of accepted application entries waiting in the queue. */
+    public static int pendingApplicationCount(ZLinkSerialExecutionQueue queue) {
+        synchronized (queue) {
+            int published =
+                    queue.publishedApplication == null ? 0 : queue.publishedApplication.size();
+            return queue.applicationPending.size() + published;
+        }
+    }
 }
