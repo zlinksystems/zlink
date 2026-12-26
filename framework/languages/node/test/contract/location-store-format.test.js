@@ -312,7 +312,11 @@ test('repeated format write failure ends with the second failure', async () => {
     throw new Error(`write refused ${attempts}`);
   });
   const repository = new framework.ZLinkLocationStoreRepository(provider);
-  await assert.rejects(repository.ensureStoreFormat(), /write refused 2/);
+  await assert.rejects(repository.ensureStoreFormat(), (error) => {
+    assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
+    assert.match(error.cause?.message ?? '', /write refused 2/);
+    return true;
+  });
   assert.equal(attempts, 2);
   assert.equal(await read(store, FORMAT), undefined);
 });
@@ -327,7 +331,11 @@ test('second format write failure ends the check also after a conflict', async (
     throw new Error(`write refused ${attempts}`);
   });
   const repository = new framework.ZLinkLocationStoreRepository(provider);
-  await assert.rejects(repository.ensureStoreFormat(), /write refused 3/);
+  await assert.rejects(repository.ensureStoreFormat(), (error) => {
+    assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
+    assert.match(error.cause?.message ?? '', /write refused 3/);
+    return true;
+  });
   assert.equal(attempts, 3);
   assert.equal(await read(store, FORMAT), undefined);
 });
