@@ -113,10 +113,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                         StringComparison.Ordinal
                     )
                 )
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.TypeMismatch,
-                        $"Instance Spot '{address.SpotId}' is not registered as '{address.InstanceSpotType}'."
-                    );
+                    throw InstanceSpotTypeMismatch(address.SpotId, address.InstanceSpotType);
 
                 // Normal stop seals admission before waiting for this operation to finish.
                 ThrowIfSpotResolutionShuttingDown();
@@ -199,6 +196,16 @@ internal sealed partial class ZLinkFrameworkRuntime
                 )
                 && existing.State == ZLinkInstanceSpotAuthorityState.Ready
             )
+            {
+                if (
+                    !string.IsNullOrEmpty(address.InstanceSpotType)
+                    && !string.Equals(
+                        existing.StableType,
+                        address.InstanceSpotType,
+                        StringComparison.Ordinal
+                    )
+                )
+                    throw InstanceSpotTypeMismatch(address.SpotId, address.InstanceSpotType);
                 return (
                     address with
                     {
@@ -207,56 +214,67 @@ internal sealed partial class ZLinkFrameworkRuntime
                     },
                     null
                 );
+            }
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Instance Spot '{address.SpotId}' is currently unavailable."
             );
         }
-        if (address.PendingCreationTarget is null)
+        if (row is not null)
         {
-            var source = ResolveActorCreationSource(
-                string.IsNullOrEmpty(address.MeshName) ? null : address.MeshName
-            );
-            address = address with
-            {
-                MeshName =
-                    source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName,
-            };
-        }
-        if (
-            row is null
-            || row.SpotKind != ZLinkSpotKind.Instance
-            || (
-                !string.IsNullOrEmpty(address.InstanceSpotType)
-                && !string.Equals(row.SpotType, address.InstanceSpotType, StringComparison.Ordinal)
+            if (
+                row.SpotKind != ZLinkSpotKind.Instance
+                || (
+                    !string.IsNullOrEmpty(address.InstanceSpotType)
+                    && !string.Equals(
+                        row.SpotType,
+                        address.InstanceSpotType,
+                        StringComparison.Ordinal
+                    )
+                )
             )
-        )
-            return (address, null);
-        return (
-            address,
-            new ZLinkResolvedSpotHandle(
-                new ZLinkSpotHandleSnapshot(
-                    row.MeshName,
-                    row.OwnerNodeRid,
-                    row.SpotId,
-                    row.SpotGeneration,
-                    row.SpotKind,
+                throw InstanceSpotTypeMismatch(address.SpotId, address.InstanceSpotType);
+            return (
+                address,
+                new ZLinkResolvedSpotHandle(
+                    new ZLinkSpotHandleSnapshot(
+                        row.MeshName,
+                        row.OwnerNodeRid,
+                        row.SpotId,
+                        row.SpotGeneration,
+                        row.SpotKind,
+                        row.AuthorityOwnerGeneration,
+                        row.OwnerNodeGeneration,
+                        checked((ulong)row.LeaseGeneration),
+                        row.OwnerId,
+                        row.StoreVersion
+                    ),
                     row.AuthorityOwnerGeneration,
-                    row.OwnerNodeGeneration,
-                    checked((ulong)row.LeaseGeneration),
-                    row.OwnerId,
-                    row.StoreVersion
-                ),
-                row.AuthorityOwnerGeneration,
-                _ => ValueTask.FromResult<(ZLinkSpotHandleSnapshot Snapshot, ulong Version)?>(null),
-                () => rows.InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(address.SpotId))
-            )
-        );
+                    _ =>
+                        ValueTask.FromResult<(ZLinkSpotHandleSnapshot Snapshot, ulong Version)?>(
+                            null
+                        ),
+                    () => rows.InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(address.SpotId))
+                )
+            );
+        }
+        return (address, null);
     }
+
+    private static ZLinkFrameworkException InstanceSpotTypeMismatch(
+        string spotId,
+        string instanceSpotType
+    ) =>
+        new(
+            ZLinkFrameworkErrorKind.TypeMismatch,
+            string.IsNullOrEmpty(instanceSpotType)
+                ? $"Spot '{spotId}' is not an Instance Spot."
+                : $"Instance Spot '{spotId}' is not registered as '{instanceSpotType}'."
+        );
 
     private void ThrowIfSpotResolutionShuttingDown(OperationCanceledException? cancellation = null)
     {
-        if (DrainAdmission.IsTerminallySealed)
+        if (DrainAdmission.IsShuttingDown || DrainAdmission.IsTerminallySealed)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ShuttingDown,
                 "ZLink framework runtime is shutting down.",
@@ -309,13 +327,15 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
-        _ =
-            Registration.Locations.ResolveStore()
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                "Instance Spot activation requires a Location Store."
-            );
-        var source = ResolveActorCreationSource(address.MeshName);
+        ThrowIfSpotResolutionShuttingDown();
+        _ = RequireObjectLocationStore();
+        var source = ResolveActorCreationSource(
+            string.IsNullOrEmpty(address.MeshName) ? null : address.MeshName
+        );
+        address = address with
+        {
+            MeshName = source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName,
+        };
         var resolver =
             Services.GetService(typeof(IZLinkMeshNodeLocationResolver))
                 as IZLinkMeshNodeLocationResolver

@@ -238,17 +238,67 @@ public sealed partial class EntrySpotActorDispatchTests
                 )
                 .Snapshot;
             await store.ReleaseOwnerLeaseAsync(oldOwner);
-            var address = new InstanceSpotIntentAddress("wrong-mesh", "wrong-type", spotId);
             await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await runtime.ResolveSpotHandleAsync(spotId, CancellationToken.None)
             );
+            var oldBefore = Assert.Single(
+                await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                row => row.Rid == oldDescriptor.Rid
+            );
+            var deadline =
+                runtime.Registration.TimeProvider.GetElapsedTime(0)
+                + runtime.Registration.DefaultRequestTimeout;
+
+            var mismatchReads = counter?.AuthorityReads ?? 0;
+            var mismatchOwnerReads = counter?.EndedOwnerReads ?? 0;
+            var mismatch = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await runtime.ResolveInstanceSpotAsync(
+                    new InstanceSpotIntentAddress("wrong-mesh", "wrong-type", spotId),
+                    CancellationToken.None,
+                    deadline
+                )
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.TypeMismatch, mismatch.Kind);
+            if (!inMemory)
+            {
+                Assert.Equal(mismatchReads + 1, counter!.AuthorityReads);
+                Assert.Equal(mismatchOwnerReads + 1, counter.EndedOwnerReads);
+            }
+            Assert.Equal(0, ReclaimedColdSpot.Initializations);
+            var afterMismatch = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+                .Snapshot;
+            Assert.Equal(before.StoreVersion, afterMismatch.StoreVersion);
+            Assert.Equal(before.ObjectGeneration, afterMismatch.ObjectGeneration);
+            var oldAfterMismatch = Assert.Single(
+                await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+                row => row.Rid == oldDescriptor.Rid
+            );
+            Assert.Equal(oldBefore.Capacity.Spots.Active, oldAfterMismatch.Capacity.Spots.Active);
+
+            var omittedReads = counter?.AuthorityReads ?? 0;
+            var omittedOwnerReads = counter?.EndedOwnerReads ?? 0;
+            var omittedResolution = await runtime.ResolveInstanceSpotAsync(
+                new InstanceSpotIntentAddress("wrong-mesh", string.Empty, spotId),
+                CancellationToken.None,
+                deadline
+            );
+            if (!inMemory)
+            {
+                Assert.Equal(omittedReads + 1, counter!.AuthorityReads);
+                Assert.Equal(omittedOwnerReads + 1, counter.EndedOwnerReads);
+            }
+            Assert.Equal("entry", omittedResolution.Address.MeshName);
+            Assert.Equal("Tests.InstanceSpot", omittedResolution.Address.InstanceSpotType);
+            Assert.Null(omittedResolution.Handle);
+
             var authorityReads = counter?.AuthorityReads ?? 0;
             var ownerReads = counter?.EndedOwnerReads ?? 0;
+            var address = new InstanceSpotIntentAddress("wrong-mesh", "Tests.InstanceSpot", spotId);
             var resolution = await runtime.ResolveInstanceSpotAsync(
                 address,
                 CancellationToken.None,
-                runtime.Registration.TimeProvider.GetElapsedTime(0)
-                    + runtime.Registration.DefaultRequestTimeout
+                deadline
             );
             if (!inMemory)
             {
