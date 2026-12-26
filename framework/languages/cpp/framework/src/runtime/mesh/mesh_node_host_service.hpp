@@ -9,6 +9,7 @@
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
 #include <runtime/locations/location_repository.hpp>
+#include "runtime/locations/target_reservation.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 
 #include <zlink/framework/contracts/configuration/module.hpp>
@@ -85,6 +86,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     friend struct mesh_node_host_service_test_access_t;
     struct actor_destroy_callback_gate_t;
     struct node_receive_role_t;
+    struct target_lease_lifetime_t;
 
     task_t<spot_create_result_t>
     create_user_spot (std::shared_ptr<detail::mesh_node_runtime_t> source,
@@ -106,9 +108,9 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                                                 std::optional<message_t> request,
                                                 std::chrono::milliseconds timeout,
                                                 creation_operation_identity_t operation);
-    //  Empty when the target answered routeNotConnected: it has no Entry Spot accepting the
-    //  type and ended the creation before the factory (Actor model §6.3). The caller then
-    //  excludes that target and chooses another candidate.
+    //  Target-owned Actor creation: source does not reserve; target reserves itself
+    //  and settles the creation terminal. Returns empty when target answered
+    //  routeNotConnected (exclude host run), or stale outcome via optional sentinel.
     task_t<std::optional<actor_create_result_t>>
     complete_remote_actor_creation (std::shared_ptr<detail::mesh_node_runtime_t> source,
                                     mesh_node_descriptor_t target,
@@ -116,22 +118,25 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                                     std::chrono::system_clock::time_point operation_deadline,
                                     actor_id_t actor_id,
                                     std::string stable_type,
-                                    object_creation_key_t reserve_key,
-                                    object_reservation_fence_t fence,
-                                    creation_operation_identity_t operation);
+                                    std::vector<std::uint8_t> creation_payload,
+                                    std::string content_type,
+                                    creation_operation_identity_t operation,
+                                    bool &stale_authority_retry);
     // The reference parameters and target_runtime point into the caller's coroutine frame: the caller
     // must co_await this task at once (mesh_node_host_operations.cpp does), never store or detach it.
-    task_t<actor_create_result_t> create_reserved_local_actor (
+    task_t<actor_create_result_t> create_local_actor (
       std::vector<std::shared_ptr<detail::mesh_node_runtime_t>>::iterator target_runtime,
       const mesh_node_descriptor_t &target,
       actor_id_t &actor_id,
       std::string &stable_type,
-      const pending_object_creation_t &pending,
+      std::vector<std::uint8_t> creation_payload,
+      std::string content_type,
       std::chrono::milliseconds timeout,
       const object_creation_key_t &reserve_key,
       const object_reservation_fence_t &fence,
       const creation_operation_identity_t &operation,
-      std::chrono::system_clock::time_point operation_deadline);
+      std::chrono::system_clock::time_point operation_deadline,
+      unconfirmed_reservation_tracker_t::handle_t tracked);
     task_t<actor_create_result_t>
     complete_local_actor_creation (task_t<zlink::framework::detail::actor_join_reply_t> joining,
                                    mesh_node_descriptor_t target,
@@ -140,8 +145,10 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                                    std::string stable_type,
                                    object_creation_key_t reserve_key,
                                    object_reservation_fence_t fence,
+                                   authority_snapshot_t creating_snapshot,
                                    creation_operation_identity_t operation,
-                                   std::chrono::system_clock::time_point operation_deadline);
+                                   std::chrono::system_clock::time_point operation_deadline,
+                                   unconfirmed_reservation_tracker_t::handle_t tracked);
     task_t<std::optional<actor_ref_t>> find_actor (actor_id_t actor_id);
     task_t<std::optional<spot_ref_t>> find_actor_spot (actor_id_t actor_id);
     task_t<std::shared_ptr<detail::mesh_node_runtime_t>>
@@ -183,6 +190,9 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     service_provider_t *_services = nullptr;
     std::shared_ptr<location_repository_t> _location_store;
     location_runtime_t *_location_runtime = nullptr;
+    std::shared_ptr<target_lease_lifetime_t> _target_lease_lifetime;
+    std::shared_ptr<unconfirmed_reservation_tracker_t> _unconfirmed_reservations =
+      unconfirmed_reservation_tracker_t::create ();
     std::vector<mesh_node_descriptor_key_t> _published_mesh_nodes;
     std::vector<mesh_node_descriptor_t> _published_mesh_descriptors;
     // Meshes with option changes that the Store has not confirmed.
@@ -211,6 +221,11 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
       const std::shared_ptr<detail::mesh_node_builder_state_t> &registration,
       const std::shared_ptr<std::optional<application_job_queue_t::permit_t>> &receive_permit);
     std::optional<location_owner_token_t> current_location_owner () const;
+    void init_target_lease_lifetime ();
+    std::function<bool ()> make_target_owns_live (
+      std::optional<location_owner_token_t> expected_owner = std::nullopt) const;
+    on_owner_lease_ended_fn make_target_on_owner_lease_ended () const;
+    std::function<std::optional<location_owner_token_t> ()> make_target_owner_getter () const;
     bool write_mesh_descriptor_state (framework_runtime_state_t state) noexcept;
     void request_descriptor_publication ();
     task_t<bool> publish_requested_descriptors (location_write_intent_t intent,

@@ -288,12 +288,14 @@ bool verify_remote_actor_create_target_owns_completion ()
       wait_until ([&] { return late_callback_started.load (); }, std::chrono::seconds (2));
     const auto creating = location_repository.read_authority (late_key).result ().value ();
     const auto *creating_snapshot = std::get_if<authority_snapshot_t> (&creating);
+    // Target-owned creation (§7) keeps pending_creation on authority without storing a
+    // separate creation-request record in Location Store.
     const bool pending_request =
       creating_snapshot && creating_snapshot->pending_creation
-      && location_repository.read_creation_request (*creating_snapshot->pending_creation)
-           .result ()
-           .value ()
-           .has_value ();
+      && !location_repository.read_creation_request (*creating_snapshot->pending_creation)
+            .result ()
+            .value ()
+            .has_value ();
     const bool actor_was_live = configuration_actor_t::live_count.load () == live_actors + 1;
     const auto &late_failure = late_creation.result ();
     const auto authority_missing = [&] {

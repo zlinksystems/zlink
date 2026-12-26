@@ -7,7 +7,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
-#include "runtime/mesh/mesh_node_host_service_internal.hpp"
+#include "../support/service_control_fixture.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
@@ -142,43 +142,6 @@ struct lobby_counts_t
     std::atomic<int> factory_created = 0;
     std::atomic<int> created = 0;
     std::atomic<int> joined = 0;
-};
-
-// Keeps the content type of every stored creation request.
-class request_store_t final : public fw::location_store_t
-{
-  public:
-    fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
-    {
-        return _inner.read (std::move (key));
-    }
-    fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
-    {
-        return _inner.scan (std::move (request));
-    }
-    fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
-    {
-        for (const auto &mutation : request.mutations) {
-            const auto *put = std::get_if<fw::store_put_t> (&mutation);
-            if (!put || put->key.value.find ("creation-request") == std::string::npos)
-                continue;
-            const auto payload = fw::runtime::protocol::decode_application_payload (
-              {reinterpret_cast<const std::uint8_t *> (put->bytes.data ()), put->bytes.size ()});
-            std::lock_guard lock (_mutex);
-            _content_type = std::string (payload.content_type ());
-        }
-        return _inner.write (std::move (request));
-    }
-    std::string take_content_type ()
-    {
-        std::lock_guard lock (_mutex);
-        return std::exchange (_content_type, "no creation request");
-    }
-
-  private:
-    fw::runtime::in_memory_location_store_t _inner;
-    std::mutex _mutex;
-    std::string _content_type = "no creation request";
 };
 
 class member_t final : public fw::actor_t
@@ -684,7 +647,8 @@ class ActorProtobufContentType : public testing::Test
       std::make_shared<std::atomic<int>> (0);
     std::shared_ptr<lobby_counts_t> owner_lobby = std::make_shared<lobby_counts_t> ();
     std::shared_ptr<lobby_counts_t> caller_lobby = std::make_shared<lobby_counts_t> ();
-    std::shared_ptr<request_store_t> locations = std::make_shared<request_store_t> ();
+    std::shared_ptr<fw::runtime::in_memory_location_store_t> locations =
+      std::make_shared<fw::runtime::in_memory_location_store_t> ();
     std::shared_ptr<fw::relocation_store_t> relocations =
       std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t owner, caller;
@@ -820,21 +784,22 @@ TEST_F (ActorProtobufContentType, NamedRelayRequestsWithTheReceivedMessage)
 // on_create, so relaying that message through join_spot keeps its codec on the wire.
 TEST_F (ActorProtobufContentType, CreationRequestsNameTheirCodec)
 {
+    ASSERT_NO_FATAL_FAILURE (place_room_and_members_apart ());
+    ASSERT_NO_FATAL_FAILURE (record_arriving_joins ());
     int sequence = 0;
-    for (const std::string value : {filled, ""}) {
+    const auto check = [&] (const auto &request, const std::string &expected) {
         const auto id = std::to_string (++sequence);
-        (void) locations->take_content_type ();
-        ASSERT_TRUE (create_actor (owner_services, "member-" + id, wrapped<text_t> (value)));
-        EXPECT_EQ (protobuf_content, locations->take_content_type ())
-          << "Actor, " << described (value);
-        ASSERT_TRUE (create_room ("room-" + id, wrapped<text_t> (value)));
-        EXPECT_EQ (protobuf_content, locations->take_content_type ())
-          << "Spot, " << described (value);
-    }
-    ASSERT_TRUE (create_actor (owner_services, "json-member", record_t{1}));
-    EXPECT_EQ (json_content, locations->take_content_type ()) << "Actor, JSON";
-    ASSERT_TRUE (create_room ("json-room", record_t{1}));
-    EXPECT_EQ (json_content, locations->take_content_type ()) << "Spot, JSON";
+        ASSERT_TRUE (create_actor (owner_services, "member-" + id, request));
+        ASSERT_EQ (no_error, send (owner_services, "member-" + id, move_t{actor_create_request}));
+        EXPECT_EQ (expected, arriving_joins->next ()) << "Actor";
+        ASSERT_TRUE (create_room ("room-" + id, request));
+        ASSERT_TRUE (create_actor (owner_services, "relay-" + id, record_t{1}));
+        ASSERT_EQ (no_error, send (owner_services, "relay-" + id, move_t{spot_create_request}));
+        EXPECT_EQ (expected, arriving_joins->next ()) << "Spot";
+    };
+    for (const std::string value : {filled, ""})
+        ASSERT_NO_FATAL_FAILURE (check (wrapped<text_t> (value), arriving_protobuf (value)));
+    ASSERT_NO_FATAL_FAILURE (check (record_t{1}, arriving_json ()));
 }
 
 TEST_F (ActorProtobufContentType, LocalActorCreationKeepsContentType)
@@ -887,31 +852,17 @@ TEST_F (ActorProtobufContentType, UserSpotCreationKeepsContentType)
                described (evidence->kept (evidence->join_request).decode<text_t> ().value ()));
 }
 
-TEST (CreationIntentCodec, DecodeKeepsCustomAndDefaultContentType)
+TEST (CreationRequestCodec, DecodeKeepsCustomAndDefaultContentType)
 {
-    namespace detail = fw::runtime::mesh_node_host_service_detail;
-    const std::string custom_type = "application/x-custom-creation";
-    const std::vector<std::uint8_t> body{0x01, 0x02, 0x03};
-    const auto encoded_custom = detail::encode_creation_intent (custom_type, body);
-    const auto decoded_custom = detail::decode_creation_intent (encoded_custom);
-    ASSERT_TRUE (decoded_custom.has_value ());
-    EXPECT_EQ (custom_type, decoded_custom->content_type);
-    ASSERT_EQ (body.size (), decoded_custom->body.size ());
-    EXPECT_EQ (std::byte{0x01}, decoded_custom->body[0]);
-    EXPECT_EQ (std::byte{0x02}, decoded_custom->body[1]);
-    EXPECT_EQ (std::byte{0x03}, decoded_custom->body[2]);
-
-    const auto encoded_default = detail::encode_creation_intent ("", body);
-    const auto decoded_default = detail::decode_creation_intent (encoded_default);
-    ASSERT_TRUE (decoded_default.has_value ());
-    EXPECT_EQ (json_content, decoded_default->content_type);
-    ASSERT_EQ (body.size (), decoded_default->body.size ());
-
-    const auto encoded_empty_proto = detail::encode_creation_intent (protobuf_content, {});
-    const auto decoded_empty_proto = detail::decode_creation_intent (encoded_empty_proto);
-    ASSERT_TRUE (decoded_empty_proto.has_value ());
-    EXPECT_EQ (protobuf_content, decoded_empty_proto->content_type);
-    EXPECT_TRUE (decoded_empty_proto->body.empty ());
+    namespace protocol = fw::runtime::protocol;
+    for (const std::string type :
+         {"application/x-custom-creation", json_content, protobuf_content}) {
+        const protocol::actor_create_header_t request{
+          19,       {20, 21}, {1}, 22, "actor-1",
+          "player", 27,       {2}, 25, {std::string (protocol::kCreationRequestPacketName), type}};
+        const auto encoded = protocol::encode_actor_create_header (request);
+        EXPECT_EQ (request, fw::test::decode_actor_create_header (encoded));
+    }
 }
 
 // A Join whose content type nobody knows is a request that only C++ hosts understand, and no

@@ -139,11 +139,11 @@ struct public_host_runtime_test_access_t
         host._lifecycle_configuration_lane
           .run_task ([&] {
               host._actor_create_target =
-                [target = std::move (host._actor_create_target),
-                 calls = std::move (calls)] (const protocol::actor_create_header_t &request,
-                                             actor_create_operation_target_completion_t done) {
+                [target = std::move (host._actor_create_target), calls = std::move (calls)] (
+                  const protocol::actor_create_header_t &request, std::vector<std::uint8_t> payload,
+                  actor_create_operation_target_completion_t done) {
                     ++*calls;
-                    target (request, std::move (done));
+                    target (request, std::move (payload), std::move (done));
                 };
           })
           .result ()
@@ -394,5 +394,46 @@ struct public_host_runtime_test_access_t
 
     static bool relocation_due (const public_host_runtime_t &host,
                                 std::chrono::steady_clock::time_point now);
+
+    // User Spot creation in-flight attempt tracking helpers.
+    using user_spot_create_waiters_t = public_host_runtime_t::user_spot_create_waiters_t;
+    static bool register_or_join_user_spot_create_attempt (
+      public_host_runtime_t &host,
+      const std::string &operation_key,
+      std::uint64_t deadline_unix_ms,
+      std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_source,
+      std::uint64_t correlation,
+      std::uint64_t &attempt_id)
+    {
+        return host._user_spot_terminal_lane
+          .run ([&] {
+              return host.register_or_join_user_spot_create_attempt_on_lane (
+                operation_key, deadline_unix_ms, std::move (reply_source), correlation, attempt_id);
+          })
+          .get ();
+    }
+
+    static void erase_user_spot_create_attempt (
+      public_host_runtime_t &host,
+      const std::string &operation_key,
+      std::uint64_t attempt_id,
+      public_host_runtime_t::user_spot_create_waiters_t *waiting = nullptr)
+    {
+        host.erase_user_spot_create_attempt (operation_key, attempt_id, waiting);
+    }
+
+    static std::optional<std::size_t> user_spot_create_waiter_count (public_host_runtime_t &host,
+                                                                     const std::string &op_key)
+    {
+        return host._user_spot_terminal_lane
+          .run ([&] () -> std::optional<std::size_t> {
+              const auto found = host._user_spot_terminals.find (op_key);
+              if (found == host._user_spot_terminals.end ()
+                  || found->second.kind != protocol::service_command_t::kUserSpotCreate)
+                  return std::nullopt;
+              return found->second.waiting.size ();
+          })
+          .get ();
+    }
 };
 } // namespace zlink::framework::runtime::host

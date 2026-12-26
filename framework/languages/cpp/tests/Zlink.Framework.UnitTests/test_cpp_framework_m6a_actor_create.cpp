@@ -80,8 +80,10 @@ void verify_actor_create_command_49_roundtrip ()
       22,
       "actor-1",
       "player",
-      {"reservation-1", "store-1", 23, 24, bytes ("target"), 25, "owner-1", 26, 1},
-      27};
+      27,
+      bytes ("target"),
+      25,
+      {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
     assert (::zlink::framework::test::decode_actor_create_header (
               protocol::encode_actor_create_header (request))
             == request);
@@ -110,9 +112,14 @@ void verify_actor_create_command_49_roundtrip ()
 
     const auto rejected = project (
       {{19, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
-       protocol::actor_create_result_t::rejected});
+       protocol::actor_create_result_t::rejected,
+       bytes ("target"),
+       "actor-1",
+       23});
     assert (rejected.result == protocol::actor_create_result_t::rejected);
-    assert (rejected.node_routing_id.empty ());
+    assert (rejected.node_routing_id == bytes ("target"));
+    assert (rejected.actor_id == "actor-1");
+    assert (rejected.object_generation == 23);
 }
 
 void verify_actor_create_retries_until_route_is_admitted ()
@@ -135,7 +142,7 @@ void verify_actor_create_retries_until_route_is_admitted ()
     std::promise<completion_t> completion_promise;
     auto completion = completion_promise.get_future ();
     auto submitted = source.request_actor_create (
-      target_descriptor.node_routing_id, std::move (request), 2s,
+      target_descriptor.node_routing_id, std::move (request), {}, 2s,
       foundation::completion_sink_t::with_reply (
         [&completion_promise] (foundation::operation_terminal_t terminal,
                                foundation::completion_payload_t payload) {
@@ -222,7 +229,7 @@ void verify_actor_create_intent_removal_ends_operation ()
         std::atomic<unsigned> completions{0};
         const auto deadline = std::chrono::steady_clock::now () + 2s;
         assert (await_task (source.request_actor_create (
-          remote.node_routing_id, actor_create_request (local, remote, "intent-actor"), 2s,
+          remote.node_routing_id, actor_create_request (local, remote, "intent-actor"), {}, 2s,
           [&] (auto terminal, auto) {
               assert (completions.fetch_add (1) == 0);
               promise.set_value (terminal);
@@ -273,7 +280,7 @@ void verify_actor_create_readiness_deadline_is_timed_out ()
     auto completion = completion_promise.get_future ();
     const auto submitted_at = std::chrono::steady_clock::now ();
     auto submitted = source.request_actor_create (
-      target_descriptor.node_routing_id, std::move (request), 50ms,
+      target_descriptor.node_routing_id, std::move (request), {}, 50ms,
       [&completion_promise] (
         foundation::operation_terminal_t terminal,
         ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
@@ -316,7 +323,7 @@ void verify_actor_create_from_dispatch_thread_does_not_block ()
 
     const auto submitted_at = std::chrono::steady_clock::now ();
     auto submitted = source.request_actor_create (
-      target_descriptor.node_routing_id, std::move (request), 500ms,
+      target_descriptor.node_routing_id, std::move (request), {}, 500ms,
       [&callback_called, &callback_terminal] (foundation::operation_terminal_t terminal,
                                               ::zlink::framework::result_t<zlink::message_t>) {
           callback_terminal.store (terminal, std::memory_order_release);

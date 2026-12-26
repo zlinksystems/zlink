@@ -957,16 +957,14 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationKeepsRequestBytesInSeparateRec
     EXPECT_EQ (snapshot->allocation.state, placement_allocation_state_t::reserved);
     ASSERT_TRUE (snapshot->pending_creation);
     EXPECT_EQ (snapshot->pending_creation->reservation_id, reservation->fence.reservation_id);
-    EXPECT_EQ (snapshot->pending_creation->request_content_reference, "record-v1");
-    EXPECT_EQ (snapshot->pending_creation->request_sha256, sha256 (request.creation_request));
-    EXPECT_EQ (snapshot->pending_creation->request_encoded_size, 7u);
+    // Target-owned creation (§7): creation request bytes travel on cmd 47/49 frame 2
+    // and are not persisted as a separate creation-request record in Location Store.
+    EXPECT_TRUE (snapshot->pending_creation->request_content_reference.empty ());
+    EXPECT_EQ (snapshot->pending_creation->request_encoded_size, 0u);
     const store_key_t request_key{std::string ("creation-request") + '\0'
                                   + reservation->fence.reservation_id};
-    const auto stored_request = provider.read (request_key).result ().value ();
-    const auto *stored_bytes = std::get_if<store_found_t> (&stored_request);
-    ASSERT_NE (stored_bytes, nullptr);
-    EXPECT_EQ (stored_bytes->value.bytes, request.creation_request);
-    EXPECT_FALSE (stored_bytes->value.expires_at);
+    EXPECT_TRUE (
+      std::holds_alternative<store_missing_t> (provider.read (request_key).result ().value ()));
 
     const auto reservation_rows =
       provider
@@ -997,25 +995,13 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationKeepsRequestBytesInSeparateRec
                                      ready->ready.store_version, authority_delete_t{})
         .result ()
         .value ()));
+    // Target-owned creation (§7): reserve does not persist creation-request metadata or rows,
+    // so owner cleanup removes the reserved authority cleanly without touching any request key.
     const auto corrupt =
       std::get<object_reserved_t> (repository.reserve (request).result ().value ());
     const store_key_t corrupt_request_key{std::string ("creation-request") + '\0'
                                           + corrupt.fence.reservation_id};
-    const store_key_t authority_key{std::string ("authority") + '\0' + "actor" + '\0'
-                                    + request.key.global_id};
-    const auto found = std::get<store_found_t> (provider.read (authority_key).result ().value ());
-    std::string encoded (reinterpret_cast<const char *> (found.value.bytes.data ()),
-                         found.value.bytes.size ());
-    const auto reference = encoded.find ("record-v1");
-    ASSERT_NE (reference, std::string::npos);
-    encoded.replace (reference, std::string_view ("record-v1").size (), "unrecognized");
-    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
-      provider
-        .write ({{store_version_condition_t{authority_key, found.value.version}},
-                 {store_put_t{authority_key, bytes (encoded), std::nullopt}}})
-        .result ()
-        .value ()));
-    ASSERT_TRUE (std::holds_alternative<store_found_t> (
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (
       provider.read (corrupt_request_key).result ().value ()));
     EXPECT_EQ (repository.remove_all_by_owner (owner->token).result ().value (), 1);
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (

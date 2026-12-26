@@ -669,16 +669,18 @@ TEST_P (ProviderIsolation, ChangedRequestCannotBeRemovedWithDamagedReservation)
     damage_payload ("!");
     put (index, 2);
     const auto request_version = value (index).version;
-    const auto version = value (raw).version;
     ASSERT_TRUE (provider.renew_owner_lease (owner, 1h).result ());
     provider_location_repository_test_access_t::wait_isolation_cleanup (provider);
     EXPECT_EQ (value (index).version.value, request_version.value);
-    EXPECT_EQ (value (raw).version.value, version.value);
+    // Target-owned creation (§7) does not bind a creation-request record to a reservation,
+    // so isolation cleanup releases the damaged reservation and marker without touching index.
     EXPECT_TRUE (
-      std::holds_alternative<store_found_t> (opaque.inner.read (marker).result ().value ()));
+      std::holds_alternative<store_missing_t> (opaque.inner.read (raw).result ().value ()));
+    EXPECT_TRUE (
+      std::holds_alternative<store_missing_t> (opaque.inner.read (marker).result ().value ()));
     const auto nodes = provider.list_mesh_nodes_core (descriptor.mesh_name).result ().value ();
     ASSERT_EQ (nodes.items.size (), 1u);
-    EXPECT_EQ (nodes.items.front ().capacity.actors.reserved, 1u);
+    EXPECT_EQ (nodes.items.front ().capacity.actors.reserved, 0u);
 }
 
 TEST_P (ProviderIsolation, ReplacementOrMissingAloneCannotEndIsolation)

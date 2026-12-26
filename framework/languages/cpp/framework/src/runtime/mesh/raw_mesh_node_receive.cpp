@@ -459,10 +459,10 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                   protocol::read_bound_session_bind (control.bound_session_bind ()).actor);
             } else if (control.has_actor_create ()) {
                 const auto request = protocol::read_actor_create (control.actor_create ());
-                fenced = matches_source (request) && is_local (request.reservation);
+                fenced = matches_source (request) && is_local (request);
             } else if (control.has_user_spot_create ()) {
                 const auto request = protocol::read_user_spot_create (control.user_spot_create ());
-                fenced = matches_source (request) && is_local (request.reservation);
+                fenced = matches_source (request) && is_local (request);
             } else if (control.has_user_spot_close ()) {
                 const auto request = protocol::read_user_spot_close (control.user_spot_close ());
                 fenced = matches_source (request) && is_local (request.target);

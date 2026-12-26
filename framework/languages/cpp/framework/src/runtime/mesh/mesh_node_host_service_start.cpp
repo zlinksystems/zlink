@@ -106,6 +106,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
         _actor_destroy_gate = std::make_shared<actor_destroy_callback_gate_t> ();
         const auto locations = services.get<location_runtime_t> ();
         _location_runtime = locations ? &locations->get () : nullptr;
+        init_target_lease_lifetime ();
         auto store = _location_runtime ? std::shared_ptr<location_repository_t> (
                                            &services.get_required<location_repository_t> (),
                                            [] (location_repository_t *) noexcept {})
@@ -246,9 +247,35 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                     }
                     std::optional<protocol::application_payload_t> application_reply;
                     if (created->reply) {
-                        application_reply = protocol::application_payload_t{
-                          stable_type, "application/octet-stream",
-                          detail::message_to_raw (*created->reply, *serializers).to_bytes ()};
+                        std::optional<std::string> encode_error;
+                        try {
+                            application_reply = protocol::application_payload_t{
+                              stable_type, "application/octet-stream",
+                              detail::message_to_raw (*created->reply, *serializers).to_bytes ()};
+                        }
+                        catch (const std::exception &error) {
+                            encode_error =
+                              std::string ("User Spot creation reply encoding failed: ")
+                              + error.what ();
+                        }
+                        catch (...) {
+                            encode_error = "User Spot creation reply encoding failed";
+                        }
+                        if (encode_error) {
+                            // 01-location-runtime §7: post-callback reply encoding failure must
+                            // discard the staged object and record typed Failed once (NOT
+                            // pre-callback abort). Re-throw as non-framework std::runtime_error.
+                            if (preparation_terminal)
+                                (void) co_await await_result (preparation_terminal (false));
+                            co_await registration->spot_state->lane.run_task ([&] {
+                                const auto found =
+                                  registration->spot_state->native_spots_by_id.find (native_id);
+                                if (found != registration->spot_state->native_spots_by_id.end ()
+                                    && found->second == native_spot)
+                                    registration->spot_state->native_spots_by_id.erase (found);
+                            });
+                            throw std::runtime_error (std::move (*encode_error));
+                        }
                     }
                     co_return host::user_spot_materialize_result_t{
                       created->state == spot_create_state_t::created
@@ -580,15 +607,26 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                       }
                   };
             }
+            std::function<task_t<void> (discarded_reservation_t)> actor_cleanup_reservation;
+            if (_location_runtime)
+                actor_cleanup_reservation = _location_runtime->discarded_reservation_cleanup ();
+            auto actor_on_owner_lease_ended = make_target_on_owner_lease_ended ();
+            const auto target_owns_live = make_target_owns_live ();
+            const auto target_current_owner = make_target_owner_getter ();
             node->configure_actor_create_operations (
               [weak_node = std::weak_ptr (node), store,
-               weak_registration = std::weak_ptr (registration)] (
+               weak_registration = std::weak_ptr (registration),
+               tracker = _unconfirmed_reservations, owner_getter = target_current_owner,
+               owns_live = target_owns_live, cleanup = actor_cleanup_reservation,
+               lease_ended = actor_on_owner_lease_ended] (
                 const protocol::actor_create_header_t &request,
+                std::vector<std::uint8_t> creation_payload,
                 host::actor_create_operation_target_completion_t completion) {
                   const auto registration = detail::lock_runtime_owner (weak_registration);
                   const auto node = detail::lock_runtime_owner (weak_node);
-                  execute_actor_create_operation_target (node, store, registration, request,
-                                                         completion);
+                  execute_actor_create_operation_target (
+                    node, store, registration, request, std::move (creation_payload), tracker,
+                    owner_getter, owns_live, lease_ended, cleanup, completion);
               });
             co_await node->start (
               [registration] (const stateful::object_ref_t &participant)
@@ -623,6 +661,9 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                 _listener_statuses->update (listener_kind_t::route_mesh, node->mesh_name (),
                                             status.local_endpoint ());
             }
+            node->native_node ().configure_target_reservation_hooks (
+              _unconfirmed_reservations, target_owns_live, std::move (actor_on_owner_lease_ended),
+              std::move (actor_cleanup_reservation));
             node->native_node ().objects ().configure_relocation_state (
               [weak_registration = std::weak_ptr (registration)] (
                 const stateful::object_ref_t &spot, const std::string &stable_type,
@@ -816,9 +857,17 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                   request_descriptor_publication ();
               });
         }
-        if (_location_runtime)
+        if (_location_runtime) {
             co_await _location_runtime->set_descriptor_renewal (
               [this] { request_descriptor_publication (); });
+            auto renewal_cleanup = _location_runtime->discarded_reservation_cleanup ();
+            co_await _location_runtime->set_unconfirmed_reservation_renewal (
+              [tracker = _unconfirmed_reservations, cleanup = std::move (renewal_cleanup),
+               owner_getter = make_target_owner_getter ()] {
+                  auto pending = tracker->settle_on_renewal (cleanup, owner_getter);
+                  detail::observe_task_terminal (pending, [tracker] (const auto &) {});
+              });
+        }
         for (std::size_t index = 0; index < _nodes.size (); ++index) {
             const auto node = _nodes[index];
             const auto registration = _registrations[index];

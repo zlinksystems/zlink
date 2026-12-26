@@ -57,6 +57,7 @@
 namespace zlink::framework::runtime
 {
 class live_location_reader_t;
+class unconfirmed_reservation_tracker_t;
 struct serial_application_target_t;
 }
 
@@ -409,13 +410,18 @@ struct actor_create_operation_result_t
 {
     protocol::actor_create_reply_t reply;
     std::optional<protocol::application_payload_t> application_reply;
+    // Set when target owner lease or lifecycle ended before outcome confirmation (§7).
+    // Remote transport dispatch suppresses the wire reply completely.
+    bool suppress_reply = false;
 };
 
 using actor_create_operation_target_completion_t =
   std::function<void (actor_create_operation_result_t)>;
 
-using actor_create_operation_target_t = std::function<void (
-  const protocol::actor_create_header_t &, actor_create_operation_target_completion_t)>;
+using actor_create_operation_target_t =
+  std::function<void (const protocol::actor_create_header_t &,
+                      std::vector<std::uint8_t> creation_payload,
+                      actor_create_operation_target_completion_t)>;
 
 using actor_create_operation_completion_t =
   std::function<void (foundation::operation_terminal_t,
@@ -733,6 +739,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     configure_user_spot_operations (std::shared_ptr<zlink::framework::location_repository_t> store,
                                     user_spot_materializer_t materializer,
                                     user_spot_closer_t closer = {});
+    // Shared target-owned creation hooks for User Spot cmd 47 (Location Runtime §7, §7.1).
+    void configure_target_reservation_hooks (
+      std::shared_ptr<unconfirmed_reservation_tracker_t> tracker,
+      std::function<bool ()> owns_live,
+      std::function<std::function<void ()> (std::function<void ()>)> on_owner_lease_ended,
+      std::function<task_t<void> (discarded_reservation_t)> cleanup_reservation);
     void configure_spot_route_fence_resolver (spot_route_fence_resolver_t resolver);
     using actor_left_target_t = std::function<task_t<void> (
       protocol::actor_left_command_t, std::vector<std::uint8_t>, std::uint64_t)>;
@@ -854,10 +866,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<std::size_t> release_ended_instance_spots ();
     task_t<bool> create_user_spot_remote (const zlink::routing_id_t &target_node,
                                           protocol::user_spot_create_header_t request,
+                                          std::vector<std::uint8_t> creation_payload,
                                           std::chrono::milliseconds timeout,
                                           user_spot_create_completion_t completion);
     task_t<bool> create_actor_remote (zlink::routing_id_t target_node,
                                       protocol::actor_create_header_t request,
+                                      std::vector<std::uint8_t> creation_payload,
                                       std::chrono::milliseconds timeout,
                                       actor_create_operation_completion_t completion);
     task_t<bool> close_user_spot_remote (const zlink::routing_id_t &target_node,
@@ -1514,6 +1528,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     struct user_spot_terminal_record_t
     {
         protocol::service_command_t kind = protocol::service_command_t::kUserSpotCreate;
+        std::uint64_t attempt_id = 0;
         std::uint64_t deadline_unix_ms = 0;
         std::vector<std::uint8_t> request_fingerprint;
         // Empty while the operation runs; its one terminal result afterwards.
@@ -1528,7 +1543,23 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
           std::pair<std::shared_ptr<const mesh::service_mailbox_reply_target_t>, std::uint64_t>>
           waiting;
     };
+    using user_spot_create_waiters_t = std::vector<
+      std::pair<std::shared_ptr<const mesh::service_mailbox_reply_target_t>, std::uint64_t>>;
+    bool register_or_join_user_spot_create_attempt_on_lane (
+      const std::string &operation_key,
+      std::uint64_t deadline_unix_ms,
+      std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_source,
+      std::uint64_t correlation,
+      std::uint64_t &attempt_id);
+    void erase_user_spot_create_attempt (const std::string &operation_key,
+                                         std::uint64_t attempt_id,
+                                         user_spot_create_waiters_t *waiting = nullptr);
     std::map<std::string, user_spot_terminal_record_t> _user_spot_terminals;
+    std::uint64_t _next_user_spot_create_attempt_id = 1;
+    std::shared_ptr<unconfirmed_reservation_tracker_t> _target_reservation_tracker;
+    std::function<bool ()> _target_owns_live;
+    std::function<std::function<void ()> (std::function<void ()>)> _target_on_owner_lease_ended;
+    std::function<task_t<void> (discarded_reservation_t)> _target_cleanup_reservation;
     std::function<void ()> _maintenance_closing;
 
     mutable runtime::state_lane_t _relocation_session_terminal_lane;

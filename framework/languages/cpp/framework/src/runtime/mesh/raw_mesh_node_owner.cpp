@@ -1959,6 +1959,7 @@ task_t<bool> raw_mesh_node_owner_t::request_to_actor (
 task_t<bool> raw_mesh_node_owner_t::request_user_spot_create (
   const std::vector<std::uint8_t> &target_routing_id,
   protocol::user_spot_create_header_t request,
+  std::vector<std::uint8_t> creation_payload,
   std::chrono::milliseconds timeout,
   foundation::operation_registry_t::callback_t callback)
 {
@@ -1966,22 +1967,29 @@ task_t<bool> raw_mesh_node_owner_t::request_user_spot_create (
     const auto local = _topology.local_descriptor ();
     if (request.source_node_routing_id != local.node_routing_id
         || request.source_node_generation != local.lifecycle_generation
-        || request.reservation.target_node_routing_id != target_routing_id) {
+        || request.target_node_routing_id != target_routing_id
+        || request.target_node_generation == 0) {
         throw std::invalid_argument ("User Spot create source or target fence is inconsistent");
     }
-    // Submit/completion §5: the reservation's owner generation G admits the request.
-    const auto target_generation = request.reservation.target_node_generation;
+    if (creation_payload.size () > protocol::kMaxCreationRequestPayloadBytes)
+        throw std::invalid_argument ("User Spot creation request exceeds 1 MiB");
+    if (request.payload_descriptor.packet_name.empty ())
+        request.payload_descriptor.packet_name = std::string (protocol::kCreationRequestPacketName);
+    if (request.payload_descriptor.content_type.empty ())
+        request.payload_descriptor.content_type = "application/octet-stream";
+    const auto target_generation = request.target_node_generation;
+    const auto payload_size = creation_payload.size ();
     co_return co_await request_infrastructure (
       target_routing_id,
-      [request = std::move (request)] (std::uint64_t correlation) mutable {
+      [request = std::move (request), payload_size] (std::uint64_t correlation) mutable {
           request.correlation = correlation;
-          return protocol::encode_user_spot_create_header (request);
+          return protocol::encode_user_spot_create_header (request, payload_size);
       },
       [] (std::vector<zlink::message_t> parts, std::uint64_t correlation) {
           return protocol::complete_service_infrastructure_reply (
             protocol::service_command_t::kUserSpotCreate, correlation, std::move (parts));
       },
-      deadline, std::move (callback), target_generation);
+      deadline, std::move (callback), target_generation, {}, std::move (creation_payload));
 }
 
 task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_bound_session_result (
@@ -2182,6 +2190,7 @@ bool raw_mesh_node_owner_t::reply_bound_session_bind (
 task_t<bool>
 raw_mesh_node_owner_t::request_actor_create (std::vector<std::uint8_t> target_routing_id,
                                              protocol::actor_create_header_t request,
+                                             std::vector<std::uint8_t> creation_payload,
                                              std::chrono::milliseconds timeout,
                                              foundation::operation_registry_t::callback_t callback)
 {
@@ -2189,22 +2198,30 @@ raw_mesh_node_owner_t::request_actor_create (std::vector<std::uint8_t> target_ro
     const auto local = _topology.local_descriptor ();
     if (request.source_node_routing_id != local.node_routing_id
         || request.source_node_generation != local.lifecycle_generation
-        || request.reservation.target_node_routing_id != target_routing_id)
+        || request.target_node_routing_id != target_routing_id
+        || request.target_node_generation == 0)
         throw std::invalid_argument ("Actor create source or target fence is inconsistent");
+    if (creation_payload.size () > protocol::kMaxCreationRequestPayloadBytes)
+        throw std::invalid_argument ("Actor creation request exceeds 1 MiB");
+    if (request.payload_descriptor.packet_name.empty ())
+        request.payload_descriptor.packet_name = std::string (protocol::kCreationRequestPacketName);
+    if (request.payload_descriptor.content_type.empty ())
+        request.payload_descriptor.content_type = "application/octet-stream";
 
     if (target_routing_id == local.node_routing_id) {
+        const auto payload_size = creation_payload.size ();
         co_return co_await request_infrastructure (
           target_routing_id,
-          [request = std::move (request)] (std::uint64_t correlation) mutable {
+          [request = std::move (request), payload_size] (std::uint64_t correlation) mutable {
               request.correlation = correlation;
-              return protocol::encode_actor_create_header (request);
+              return protocol::encode_actor_create_header (request, payload_size);
           },
           [target_routing_id] (std::vector<zlink::message_t> parts, std::uint64_t correlation) {
               return protocol::complete_service_infrastructure_reply (
                 protocol::service_command_t::kActorCreate, correlation, std::move (parts),
                 target_routing_id);
           },
-          deadline, std::move (callback));
+          deadline, std::move (callback), 0, {}, std::move (creation_payload));
     }
 
     const auto operations = _operations;
@@ -2214,6 +2231,7 @@ raw_mesh_node_owner_t::request_actor_create (std::vector<std::uint8_t> target_ro
     detail::backend::raw_message_t request_parts;
     bool registered = false;
     auto terminal_wake = std::make_shared<task_completion_source_t<void>> ();
+    const auto target_generation = request.target_node_generation;
     {
         std::lock_guard lifecycle_lock (_lifecycle_mutex);
         port = _port;
@@ -2221,7 +2239,9 @@ raw_mesh_node_owner_t::request_actor_create (std::vector<std::uint8_t> target_ro
             correlation = take_reply_route_id_locked ();
             id = operation_id (local.lifecycle_generation, correlation);
             request.correlation = correlation;
-            request_parts = {protocol::encode_actor_create_header (request)};
+            request_parts = {
+              protocol::encode_actor_create_header (request, creation_payload.size ()),
+              std::move (creation_payload)};
         }
     }
     if (!port) {
@@ -2248,7 +2268,7 @@ raw_mesh_node_owner_t::request_actor_create (std::vector<std::uint8_t> target_ro
             protocol::service_command_t::kActorCreate, correlation, std::move (parts),
             target_routing_id);
       },
-      deadline, terminal_wake->task (), {}, {}, {}, request.reservation.target_node_generation);
+      deadline, terminal_wake->task (), {}, {}, {}, target_generation);
 }
 
 task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
@@ -2605,7 +2625,8 @@ task_t<bool> raw_mesh_node_owner_t::request_infrastructure (
   foundation::operation_registry_t::clock_t::time_point deadline,
   foundation::operation_registry_t::callback_t callback,
   std::uint64_t target_lifecycle_generation,
-  infrastructure_submit_t submit)
+  infrastructure_submit_t submit,
+  std::optional<std::vector<std::uint8_t>> payload_frame)
 {
     std::shared_ptr<detail::backend::raw_route_port_t> port;
     std::uint64_t correlation = 0;
@@ -2632,17 +2653,21 @@ task_t<bool> raw_mesh_node_owner_t::request_infrastructure (
     }
     auto dispatch = [this, target_routing_id, header, decode_reply, deadline,
                      port = std::move (port), local, correlation, id, ended,
-                     target_lifecycle_generation] () mutable -> task_t<bool> {
+                     target_lifecycle_generation,
+                     payload_frame = std::move (payload_frame)] () mutable -> task_t<bool> {
         if (ended->task ().await_ready ())
             co_return true;
         if (foundation::operation_registry_t::clock_t::now () >= deadline) {
             (void) _operations->fail (id, foundation::operation_terminal_t::timed_out);
             co_return true;
         }
+        detail::backend::raw_message_t request_parts{header (correlation)};
+        if (payload_frame)
+            request_parts.push_back (std::move (*payload_frame));
         if (target_routing_id == local.node_routing_id) {
             const auto accepted = _mailbox.try_enqueue (service_mailbox_record_t::from_parts (
               owner_key (local.node_routing_id), service_mailbox_domain_t::infrastructure,
-              detail::backend::materialize_binding_parts ({header (correlation)}),
+              detail::backend::materialize_binding_parts (std::move (request_parts)),
               local.node_routing_id, correlation));
             if (!accepted)
                 (void) _operations->fail (id, foundation::operation_terminal_t::transport_failed);
@@ -2651,7 +2676,6 @@ task_t<bool> raw_mesh_node_owner_t::request_infrastructure (
             co_return accepted;
         }
         const auto operations = _operations;
-        detail::backend::raw_message_t request_parts{header (correlation)};
         const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
           deadline - foundation::operation_registry_t::clock_t::now ());
         if (remaining <= std::chrono::milliseconds::zero ())

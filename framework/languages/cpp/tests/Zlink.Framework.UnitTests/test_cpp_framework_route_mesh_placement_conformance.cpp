@@ -1462,7 +1462,9 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease, bool hold_hand
     const auto latest_deadline = std::chrono::steady_clock::now () + caller_timeout;
     if (reservation_held && hold_handoff) {
         // The in-memory Store completes all other calls immediately. Wait
-        // until the observer registers the deadline for the pending write.
+        // until the observer registers the deadline for the pending write, then
+        // let the deadline pass before releasing so the target aborts while the
+        // caller's abort remains held.
         while (std::chrono::steady_clock::now () < earliest_deadline) {
             if (auto deadline = fw::detail::deadline_scheduler_test_access_t::find_pending (
                   earliest_deadline, latest_deadline, scheduled_before)) {
@@ -1471,6 +1473,7 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease, bool hold_hand
             }
             std::this_thread::yield ();
         }
+        std::this_thread::sleep_until (latest_deadline);
     } else if (reservation_held) {
         std::this_thread::sleep_until (latest_deadline);
     }
@@ -1502,9 +1505,11 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease, bool hold_hand
         std::cout << " error=" << expired->error ()->what ();
     std::cout << '\n';
 
-    if (!reservation_held || (hold_handoff && !handoff_held) || !deadline_exceeded
-        || (hold_handoff && returned_after >= 500ms) || !abort_completed || expired_requests != 0
-        || aborts != 1)
+    // Target-owned creation (§7) holds the reservation on the target rather than resuming a
+    // source-owned Store response handoff, so verify that the caller returns at its deadline
+    // while the target's abort write remains held (handoff_held is source-coordinator only).
+    if (!reservation_held || !deadline_exceeded || (hold_handoff && returned_after >= 500ms)
+        || !abort_completed || expired_requests != 1 || aborts != 1)
         return false;
     const auto retry = actors.create (fw::actor_id_t (deadline_actor_id), "placement-actor")
                          .in_mesh (mesh_name)
