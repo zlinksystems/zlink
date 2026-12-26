@@ -219,12 +219,15 @@ bool mesh_node_host_service_t::wait_for_accepted_callbacks_until (
                    && node->active_completion_waiters () == 0;
         });
     };
-    while (!settled () && std::chrono::steady_clock::now () < deadline) {
+    for (;;) {
+        if (settled ())
+            return true;
+        if (std::chrono::steady_clock::now () >= deadline)
+            return false;
         _dispatch_gate_changed.wait_until (
           lock,
           std::min (deadline, std::chrono::steady_clock::now () + std::chrono::milliseconds (1)));
     }
-    return settled ();
 }
 
 void mesh_node_host_service_t::stop () noexcept

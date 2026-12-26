@@ -7,6 +7,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -2258,8 +2259,95 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         std::unique_lock lock (evidence->mutex);
         ASSERT_TRUE (
           evidence->changed.wait_for (lock, 10s, [&] { return !evidence->completions.empty (); }));
-        ASSERT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions[0]))
-          << "expected Accepted for pre-admitted Join overlapping Shutdown";
+        const auto &completion = evidence->completions[0];
+        std::string detail;
+        if (const auto *failed = std::get_if<fw::actor_join_failed_t> (&completion)) {
+            detail = "Failed(error_kind=" + std::to_string (static_cast<int> (failed->error_kind))
+                     + ", op=" + std::to_string (failed->operation_id_high) + ":"
+                     + std::to_string (failed->operation_id_low) + ")";
+        } else if (const auto *rejected = std::get_if<fw::actor_join_rejected_t> (&completion)) {
+            detail = "Rejected(has_reply=" + std::to_string (rejected->reply.has_value ())
+                     + ", op=" + std::to_string (rejected->operation_id_high) + ":"
+                     + std::to_string (rejected->operation_id_low) + ")";
+        } else {
+            detail = "variant_index=" + std::to_string (completion.index ());
+        }
+        ASSERT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (completion))
+          << "expected Accepted for pre-admitted Join overlapping Shutdown, got " << detail;
+    }
+    const auto stopped = shutdown_task.result ();
+    ASSERT_TRUE (stopped);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      PreAdmittedJoinCompletesAfterDrainingMarkersPublishedDuringHandler)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    auto hold = std::make_shared<handler_hold_t> ();
+    evidence->after_move_deferred = [hold] { hold->enter_and_wait (); };
+
+    host_t source;
+    struct hold_release_t
+    {
+        std::shared_ptr<handler_hold_t> h;
+        ~hold_release_t () { h->release (); }
+    } hold_release{hold};
+    release_callbacks_t release{*evidence};
+    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+               entry_kind_t::member, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto spot_created = source_services.get_required<fw::spot_manager_t> ()
+                          .get_or_create (fw::spot_id_t (previous_spot), room_type)
+                          .timeout (wait_budget)
+                          .async ()
+                          .result ();
+    ASSERT_TRUE (spot_created) << (spot_created.error () ? spot_created.error ()->what () : "");
+    auto actor_created = source_services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (actor_created);
+
+    auto sent = source_services.get_required<fw::actor_client_t> ()
+                  .send (fw::actor_id_t (actor_id), move_t{previous_spot})
+                  .async ()
+                  .result ();
+    ASSERT_TRUE (sent) << (sent.error () ? sent.error ()->what () : "");
+    ASSERT_TRUE (hold->wait_entered (10s));
+
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+    auto &location_runtime = source_services.get_required<fw::runtime::location_runtime_t> ();
+    auto shutdown_task = source.app.shutdown (5s);
+    ASSERT_TRUE (contract_wait_until (
+      [&] { return source_state->host_draining () && location_runtime.draining (); }, 10s));
+
+    hold->release ();
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (
+          evidence->changed.wait_for (lock, 10s, [&] { return !evidence->completions.empty (); }));
+        const auto &completion = evidence->completions[0];
+        std::string detail;
+        if (const auto *failed = std::get_if<fw::actor_join_failed_t> (&completion)) {
+            detail = "Failed(error_kind=" + std::to_string (static_cast<int> (failed->error_kind))
+                     + ", op=" + std::to_string (failed->operation_id_high) + ":"
+                     + std::to_string (failed->operation_id_low) + ")";
+        } else if (const auto *rejected = std::get_if<fw::actor_join_rejected_t> (&completion)) {
+            detail = "Rejected(has_reply=" + std::to_string (rejected->reply.has_value ())
+                     + ", op=" + std::to_string (rejected->operation_id_high) + ":"
+                     + std::to_string (rejected->operation_id_low) + ")";
+        } else {
+            detail = "variant_index=" + std::to_string (completion.index ());
+        }
+        ASSERT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (completion))
+          << "expected Accepted for pre-admitted Join after draining markers, got " << detail;
     }
     const auto stopped = shutdown_task.result ();
     ASSERT_TRUE (stopped);
