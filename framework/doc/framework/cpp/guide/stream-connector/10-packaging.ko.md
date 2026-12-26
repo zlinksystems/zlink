@@ -39,8 +39,9 @@ vcpkg overlay port와 Conan recipe는 `zlink-cpp-examples` 저장소의 다음 �
 
 ### 설치
 
-`vcpkg install`은 `zlink-cpp-examples/quickstart`에서 실행하거나 `--overlay-ports`에
-`zlink-cpp-examples/packages/vcpkg` 경로를 지정한다.
+`vcpkg install` 실행 시 `--overlay-ports`에 `zlink-cpp-examples/packages/vcpkg` 경로를
+반드시 지정한다(`zlink-cpp-examples/quickstart`에서는 `--overlay-ports=../packages/vcpkg`,
+다른 위치에서는 해당 경로에 맞춰 지정).
 
 ```bash
 # client 전용 (Stream Connector)
@@ -56,18 +57,18 @@ CONFIG REQUIRED)`를 쓰는 별도 client 프로젝트에서 구성하고 빌드
 `cmake --build`에 `--config Release`를 붙인다.
 
 ```bash
-cmake -S <client 프로젝트> -B build-connector \
+cmake -S <client 프로젝트> -B build-vcpkg-connector \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-cmake --build build-connector --parallel
+cmake --build build-vcpkg-connector --parallel
 ```
 
 `zlink-framework`를 설치했다면 `zlink-cpp-examples/quickstart`를 별도 빌드 폴더로 구성하고
 빌드할 수 있다.
 
 ```bash
-cmake -S <zlink-cpp-examples>/quickstart -B build-framework \
+cmake -S <zlink-cpp-examples>/quickstart -B build-vcpkg-framework \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-cmake --build build-framework --parallel
+cmake --build build-vcpkg-framework --parallel
 ```
 
 ### CMakeLists.txt
@@ -100,23 +101,23 @@ conan profile detect
 conan create <zlink-cpp-examples>/packages/conan/zlink-stream-connector \
   --build=missing -s:a compiler.cppstd=17
 conan install --requires="zlink-stream-connector/<version>" -g CMakeDeps -g CMakeToolchain \
-  --build=missing -s:a compiler.cppstd=17 --output-folder=build-connector
-cmake -S <client 프로젝트> -B build-connector \
-  -DCMAKE_TOOLCHAIN_FILE=build-connector/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build-connector --parallel
+  --build=missing -s:a compiler.cppstd=17 --output-folder=build-conan-connector
+cmake -S <client 프로젝트> -B build-conan-connector \
+  -DCMAKE_TOOLCHAIN_FILE=build-conan-connector/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-conan-connector --parallel
 ```
 
 **서버·Framework 전체 (`zlink-framework`).** `conan install .`은 `zlink-framework/<version>`이
 적힌 `zlink-cpp-examples/quickstart`에서 Framework를 설치하는 명령이다. 출력·빌드 폴더를
-client와 구분한다(`build-framework`).
+vcpkg 및 client와 구분한다(`build-conan-framework`).
 
 ```bash
 cd <zlink-cpp-examples>/quickstart
 conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
-conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build-framework
-cmake -S . -B build-framework \
-  -DCMAKE_TOOLCHAIN_FILE=build-framework/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build-framework --parallel
+conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build-conan-framework
+cmake -S . -B build-conan-framework \
+  -DCMAKE_TOOLCHAIN_FILE=build-conan-framework/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-conan-framework --parallel
 ```
 
 ### conanfile.txt

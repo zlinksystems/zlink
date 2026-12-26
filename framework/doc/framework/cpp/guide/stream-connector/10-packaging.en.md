@@ -41,8 +41,9 @@ build, and run steps for vcpkg and Conan across the supported platforms (`linux-
 
 ### Installation
 
-Run `vcpkg install` from `zlink-cpp-examples/quickstart`, or pass the path to
-`zlink-cpp-examples/packages/vcpkg` via `--overlay-ports`.
+Run `vcpkg install` with `--overlay-ports` pointing to `zlink-cpp-examples/packages/vcpkg`
+(inside `zlink-cpp-examples/quickstart`, pass `--overlay-ports=../packages/vcpkg`; from
+another directory, adjust the path).
 
 ```bash
 # Client only (Stream Connector)
@@ -58,18 +59,18 @@ separate client project that uses `find_package(zlink_stream_connector_cpp CONFI
 Windows, add `--config Release` to `cmake --build`.
 
 ```bash
-cmake -S <client project> -B build-connector \
+cmake -S <client project> -B build-vcpkg-connector \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-cmake --build build-connector --parallel
+cmake --build build-vcpkg-connector --parallel
 ```
 
 When `zlink-framework` is installed, configure and build `zlink-cpp-examples/quickstart` in a
 separate build folder.
 
 ```bash
-cmake -S <zlink-cpp-examples>/quickstart -B build-framework \
+cmake -S <zlink-cpp-examples>/quickstart -B build-vcpkg-framework \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-cmake --build build-framework --parallel
+cmake --build build-vcpkg-framework --parallel
 ```
 
 ### CMakeLists.txt
@@ -102,23 +103,23 @@ conan profile detect
 conan create <zlink-cpp-examples>/packages/conan/zlink-stream-connector \
   --build=missing -s:a compiler.cppstd=17
 conan install --requires="zlink-stream-connector/<version>" -g CMakeDeps -g CMakeToolchain \
-  --build=missing -s:a compiler.cppstd=17 --output-folder=build-connector
-cmake -S <client project> -B build-connector \
-  -DCMAKE_TOOLCHAIN_FILE=build-connector/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build-connector --parallel
+  --build=missing -s:a compiler.cppstd=17 --output-folder=build-conan-connector
+cmake -S <client project> -B build-conan-connector \
+  -DCMAKE_TOOLCHAIN_FILE=build-conan-connector/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-conan-connector --parallel
 ```
 
 **Full server Framework (`zlink-framework`).** `conan install .` installs the Framework inside
 `zlink-cpp-examples/quickstart`, whose `conanfile.txt` requests `zlink-framework/<version>`.
-Use a separate output and build folder (`build-framework`).
+Use a separate output and build folder (`build-conan-framework`).
 
 ```bash
 cd <zlink-cpp-examples>/quickstart
 conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
-conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build-framework
-cmake -S . -B build-framework \
-  -DCMAKE_TOOLCHAIN_FILE=build-framework/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build-framework --parallel
+conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build-conan-framework
+cmake -S . -B build-conan-framework \
+  -DCMAKE_TOOLCHAIN_FILE=build-conan-framework/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-conan-framework --parallel
 ```
 
 ### conanfile.txt
