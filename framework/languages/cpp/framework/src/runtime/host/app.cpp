@@ -432,13 +432,18 @@ try {
         std::signal (SIGBREAK, handle_process_signal);
 #endif
 
+        if (_state->runtime_state.load (std::memory_order_acquire)
+            == framework_runtime_state_t::stopped)
+            return 0;
+
         provider.emplace (_state->services.build_provider ());
         bool stop_before_start = false;
         {
             std::lock_guard lock (_state->termination_teardown_mutex);
             if (_state->runtime_state.load (std::memory_order_acquire)
-                  == framework_runtime_state_t::stopped
-                || _state->stop_requested.load (std::memory_order_acquire)) {
+                == framework_runtime_state_t::stopped)
+                return 0;
+            if (_state->stop_requested.load (std::memory_order_acquire)) {
                 stop_before_start = true;
             } else {
                 _state->teardown.expect_locked ();
