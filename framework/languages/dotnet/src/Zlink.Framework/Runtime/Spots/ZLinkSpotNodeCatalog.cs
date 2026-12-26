@@ -326,18 +326,21 @@ internal sealed class ZLinkSpotNodeCatalog(
             terminal = outcomes.FirstOrDefault(static outcome =>
                 outcome.Result.Outcome == ZLinkRelocationUnitOutcome.TerminalFailure
             );
-        var commitKnowledge =
-            outcomes.Any(static outcome =>
-                outcome.Result.CommitKnowledge == ZLinkRelocationCommitKnowledge.Unknown
-            )
-                ? ZLinkRelocationCommitKnowledge.Unknown
-            : committedUnitCount != 0 ? ZLinkRelocationCommitKnowledge.Committed
-            : ZLinkRelocationCommitKnowledge.NotCommitted;
+        var commitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted;
+        foreach (var outcome in outcomes)
+            commitKnowledge = ZLinkRelocationDrainAggregation.CombineCommitKnowledge(
+                commitKnowledge,
+                outcome.Result.CommitKnowledge,
+                committedUnitCount
+            );
         var cancellation = outcomes
             .Select(static outcome => outcome.Cancellation)
             .FirstOrDefault(static error => error is not null);
-        if (cancellation is not null && !authorityError && committedUnitCount == 0)
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cancellation).Throw();
+        ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
+            cancellation,
+            authorityError,
+            committedUnitCount
+        );
         return new ZLinkSpotDrainResult(
             outcomes.All(static outcome =>
                 outcome.Result.Outcome

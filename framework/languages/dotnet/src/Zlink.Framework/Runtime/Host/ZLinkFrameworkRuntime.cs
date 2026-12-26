@@ -413,7 +413,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             drained &= result.Completed;
             terminalReason ??= result.TerminalReason;
             committedUnitCount = checked(committedUnitCount + result.CommittedUnitCount);
-            commitKnowledge = CombineCommitKnowledge(
+            commitKnowledge = ZLinkRelocationDrainAggregation.CombineCommitKnowledge(
                 commitKnowledge,
                 result.CommitKnowledge,
                 committedUnitCount
@@ -421,8 +421,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             sourceTerminalized &= result.SourceTerminalized;
             authorityError |= result.AuthorityError;
         }
-        if (cancellation is not null && !authorityError && committedUnitCount == 0)
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cancellation).Throw();
+        ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
+            cancellation,
+            authorityError,
+            committedUnitCount
+        );
         return new ZLinkSpotDrainResult(
             drained,
             committedUnitCount,
@@ -431,25 +434,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             sourceTerminalized,
             authorityError
         );
-    }
-
-    private static ZLinkRelocationCommitKnowledge CombineCommitKnowledge(
-        ZLinkRelocationCommitKnowledge left,
-        ZLinkRelocationCommitKnowledge right,
-        ulong committedUnitCount
-    )
-    {
-        if (
-            left == ZLinkRelocationCommitKnowledge.Unknown
-            || right == ZLinkRelocationCommitKnowledge.Unknown
-        )
-            return ZLinkRelocationCommitKnowledge.Unknown;
-        return
-            left == ZLinkRelocationCommitKnowledge.Committed
-            || right == ZLinkRelocationCommitKnowledge.Committed
-            || committedUnitCount != 0
-            ? ZLinkRelocationCommitKnowledge.Committed
-            : ZLinkRelocationCommitKnowledge.NotCommitted;
     }
 
     internal async ValueTask<ZLinkRelocationWorkloadDrainResult> DrainRelocationWorkloadsAsync(

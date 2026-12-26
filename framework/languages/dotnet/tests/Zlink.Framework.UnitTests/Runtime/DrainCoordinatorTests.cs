@@ -1499,13 +1499,27 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             TimeSpan.FromSeconds(1)
         );
 
-        var forced = Assert.IsType<ForceStopped>(result);
-        Assert.Equal(ZLinkDrainForceReason.RelocationFailed, forced.Reason);
-        Assert.True(forced.HasCommitted);
-        Assert.Equal<ulong>(1, forced.CommittedUnitCount);
+        var errored = Assert.IsType<RelocationErrored>(result);
+        Assert.Equal(ZLinkDrainForceReason.RelocationFailed, errored.Reason);
+        Assert.True(errored.HasCommitted);
+        Assert.Equal<ulong>(1, errored.CommittedUnitCount);
         Assert.DoesNotContain("restore-serving", probe.Events);
         Assert.DoesNotContain("reopen-admission", probe.Events);
+        Assert.DoesNotContain("stop-runtime", probe.Events);
+        Assert.DoesNotContain("stop-auto-connect", probe.Events);
+        Assert.DoesNotContain("cleanup-owner", probe.Events);
+        Assert.DoesNotContain("stop-location", probe.Events);
         Assert.True(admission.IsDraining);
+
+        var shutdownResult = await coordinator.DrainAsync(
+            ZLinkFrameworkLifecycleIntent.Shutdown,
+            TimeSpan.FromSeconds(1)
+        );
+        Assert.IsType<Drained>(shutdownResult);
+        Assert.Equal(1, probe.Events.Count(static e => e == "stop-auto-connect"));
+        Assert.Equal(1, probe.Events.Count(static e => e == "cleanup-owner"));
+        Assert.Equal(1, probe.Events.Count(static e => e == "stop-runtime"));
+        Assert.Equal(1, probe.Events.Count(static e => e == "stop-location"));
     }
 
     [Fact]

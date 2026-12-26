@@ -43,6 +43,12 @@ internal sealed record ForceStopped(
 
 internal sealed record DrainBlocked(ZLinkFrameworkRelocationReason Reason) : ZLinkDrainResult;
 
+internal sealed record RelocationErrored(
+    ZLinkDrainForceReason Reason,
+    bool HasCommitted = false,
+    ulong CommittedUnitCount = 0
+) : ZLinkDrainResult;
+
 internal readonly record struct ZLinkUnfinishedOperation(string Name, string Owner);
 
 internal enum ZLinkDrainExecutionDisposition
@@ -431,6 +437,12 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                 ZLinkDrainExecutionDisposition.Blocked => new DrainBlocked(
                     executionResult.BlockedReason ?? ZLinkFrameworkRelocationReason.RelocationFailed
                 ),
+                ZLinkDrainExecutionDisposition.ForceStop
+                    when intent == ZLinkFrameworkLifecycleIntent.Relocate => new RelocationErrored(
+                    executionResult.ForceReason ?? ZLinkDrainForceReason.RelocationFailed,
+                    executionResult.HasCommitted,
+                    executionResult.CommittedUnitCount
+                ),
                 ZLinkDrainExecutionDisposition.ForceStop => await ForceStopAsync(
                         executionResult.ForceReason ?? ZLinkDrainForceReason.TeardownFailed,
                         deadline,
@@ -481,7 +493,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                 .ConfigureAwait(false);
         }
 
-        if (result is DrainBlocked)
+        if (result is DrainBlocked or RelocationErrored)
         {
             await _lane.RunAsync(() => _operation = null).ConfigureAwait(false);
             return result;

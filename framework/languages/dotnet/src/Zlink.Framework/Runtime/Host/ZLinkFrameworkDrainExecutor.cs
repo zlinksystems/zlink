@@ -387,6 +387,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 // The reply deadline belongs to Shutdown: a relocated host still answers the
                 // requests it accepted, and a later Shutdown brings its own deadline.
                 _operations.SealRelocatedAdmissions(deadlineToken);
+                if (ShutdownRequested())
+                    return ShutdownBlocked();
                 relocationDetached?.Invoke();
                 return Result(null);
             }

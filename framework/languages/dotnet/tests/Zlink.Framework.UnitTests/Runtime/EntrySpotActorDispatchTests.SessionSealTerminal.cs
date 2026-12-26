@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
@@ -608,5 +609,466 @@ public sealed partial class EntrySpotActorDispatchTests
             IReadOnlyList<ZLinkAcceptedWorkRecord> held,
             CancellationToken cancellationToken
         ) => commitTarget.RelayCommittedAsync(reservation, relocation, held, cancellationToken);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Two_actors_authority_exhaustion_and_cancellation_preserve_error_with_shell_commits(
+        int shellCommitted
+    )
+    {
+        var node = new CapturingSpotNode();
+        var actorADone = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var cancellation = new CancellationTokenSource();
+        const string actorBKey = "authority\0actor\0actor-b";
+        var actorAAuthorityKey = ZLinkAuthorityKeyCodec.EncodeActor("actor-a");
+        InterceptingActorAuthorityStore? storeWrapper = null;
+        ZLinkMeshNodeDescriptor? targetDescriptor = null;
+        var (runtime, actorARef) = await CreateStartedRuntimeAsync(
+            node,
+            actorRelocationEnabled: true,
+            locationStoreWrapper: inner =>
+            {
+                storeWrapper = new InterceptingActorAuthorityStore(inner);
+                return storeWrapper;
+            },
+            meshResolverWrapper: inner => new SingleTargetMeshResolver(
+                inner,
+                () => targetDescriptor
+            )
+        );
+        try
+        {
+            var authorityStore = RequireLocationStore(runtime);
+            var actorBRef = await CreateTrackedLocalActorOwnershipAsync(
+                authorityStore,
+                runtime.LocationLifecycle!.OwnerToken,
+                runtime.LocationLifecycle.ActorOwnership,
+                actorARef with
+                {
+                    ActorId = "actor-b",
+                },
+                CancellationToken.None
+            );
+            _ = RegisterProbeActor(runtime, actorARef);
+            _ = RegisterProbeActor(runtime, actorBRef);
+            var sourceDescriptor = (
+                await authorityStore.ListMeshNodesAsync("entry", default, default)
+            ).Items.Single(item => item.Rid == node.RoutingId);
+            targetDescriptor = CreateActorTargetDescriptor(sourceDescriptor);
+            var runtimeRepository = Assert.IsType<ZLinkProviderLocationRepository>(
+                runtime.Registration.Locations.ResolveStore()
+            );
+            var previousObserved = runtimeRepository.AuthorityObservedAsync;
+            runtimeRepository.AuthorityObservedAsync = async (key, version) =>
+            {
+                if (key == actorAAuthorityKey)
+                {
+                    actorADone.TrySetResult();
+                    throw new ZLinkAuthorityGenerationExhaustedException(
+                        "authority generation exhausted"
+                    );
+                }
+                if (previousObserved is not null)
+                    await previousObserved(key, version).ConfigureAwait(false);
+            };
+            storeWrapper!.OnRead = async (key, ct) =>
+            {
+                if (key.Value == actorBKey)
+                {
+                    await actorADone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    cancellation.Cancel();
+                    ct.ThrowIfCancellationRequested();
+                }
+                return null;
+            };
+
+            var workloads = await ExecuteWithShellCommitsAsync(
+                runtime,
+                shellCommitted,
+                cancellation.Token
+            );
+
+            Assert.False(workloads.Completed);
+            Assert.True(workloads.AuthorityError);
+            Assert.Equal((ulong)shellCommitted, workloads.CommittedUnitCount);
+            Assert.Equal(ZLinkRelocationCommitKnowledge.Unknown, workloads.CommitKnowledge);
+            Assert.False(workloads.SourceTerminalized);
+            Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, workloads.TerminalReason);
+
+            await AssertRelocationEndsInErrorWithoutRestoreAsync(workloads);
+        }
+        finally
+        {
+            await runtime.StopAsync(default);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Two_actors_commit_and_cancellation_preserve_commit_count_with_shell_commits(
+        int shellCommitted
+    )
+    {
+        var node = new CapturingSpotNode();
+        var actorBEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var actorARetired = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var cancellation = new CancellationTokenSource();
+        const string actorBKey = "authority\0actor\0actor-b";
+        InterceptingActorAuthorityStore? storeWrapper = null;
+        ZLinkMeshNodeDescriptor? targetDescriptor = null;
+        var (runtime, actorARef) = await CreateStartedRuntimeAsync(
+            node,
+            actorRelocationEnabled: true,
+            locationStoreWrapper: inner =>
+            {
+                storeWrapper = new InterceptingActorAuthorityStore(inner);
+                return storeWrapper;
+            },
+            meshResolverWrapper: inner => new SingleTargetMeshResolver(
+                inner,
+                () => targetDescriptor
+            )
+        );
+        try
+        {
+            var authorityStore = RequireLocationStore(runtime);
+            var actorBRef = await CreateTrackedLocalActorOwnershipAsync(
+                authorityStore,
+                runtime.LocationLifecycle!.OwnerToken,
+                runtime.LocationLifecycle.ActorOwnership,
+                actorARef with
+                {
+                    ActorId = "actor-b",
+                },
+                CancellationToken.None
+            );
+            _ = RegisterProbeActor(runtime, actorARef);
+            _ = RegisterProbeActor(runtime, actorBRef);
+            var sourceDescriptor = (
+                await authorityStore.ListMeshNodesAsync("entry", default, default)
+            ).Items.Single(item => item.Rid == node.RoutingId);
+            targetDescriptor = CreateActorTargetDescriptor(sourceDescriptor);
+
+            var actorAState = runtime.GetOrCreateActorState(actorARef.ActorId);
+            actorAState.Handoff.BeginCapture();
+            actorAState.Handoff.SealCapture();
+            _ = actorAState.Handoff.FreezeCaptureCommitBoundary();
+            _ = actorAState.Handoff.CutoverCaptureToMessageFollow(
+                0,
+                actorARef,
+                actorARef with
+                {
+                    NodeRid = targetDescriptor.Rid,
+                },
+                "entry",
+                sourceNodeGeneration: 1,
+                targetNodeGeneration: targetDescriptor.LifecycleGeneration,
+                sourceAuthorityOwnerGeneration: 1,
+                targetAuthorityOwnerGeneration: 2,
+                sourceOwnerLeaseGeneration: 1,
+                targetOwnerLeaseGeneration: (ulong)targetDescriptor.LeaseGeneration,
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.True(actorAState.Handoff.IsSourceMigrationInProgress);
+
+            storeWrapper!.OnRead = async (key, ct) =>
+            {
+                if (key.Value == actorBKey)
+                {
+                    actorBEntered.TrySetResult();
+                    await actorARetired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    cancellation.Cancel();
+                    ct.ThrowIfCancellationRequested();
+                }
+                return null;
+            };
+
+            var drainTask = ExecuteWithShellCommitsAsync(
+                    runtime,
+                    shellCommitted,
+                    cancellation.Token
+                )
+                .AsTask();
+            await actorBEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            actorAState.RetireMigratedActorInstance(actorARef);
+            actorARetired.TrySetResult();
+
+            var workloads = await drainTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.False(workloads.Completed);
+            Assert.False(workloads.AuthorityError);
+            Assert.Equal((ulong)shellCommitted + 1UL, workloads.CommittedUnitCount);
+            Assert.Equal(ZLinkRelocationCommitKnowledge.Unknown, workloads.CommitKnowledge);
+            Assert.False(workloads.SourceTerminalized);
+            Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, workloads.TerminalReason);
+
+            await AssertRelocationEndsInErrorWithoutRestoreAsync(workloads);
+        }
+        finally
+        {
+            await runtime.StopAsync(default);
+        }
+    }
+
+    [Fact]
+    public async Task Two_actors_cancellation_only_rethrows_cancellation()
+    {
+        var node = new CapturingSpotNode();
+        using var cancellation = new CancellationTokenSource();
+        var entered = 0;
+        var bothEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        const string actorAKey = "authority\0actor\0actor-a";
+        const string actorBKey = "authority\0actor\0actor-b";
+        InterceptingActorAuthorityStore? storeWrapper = null;
+        ZLinkMeshNodeDescriptor? targetDescriptor = null;
+        var (runtime, actorARef) = await CreateStartedRuntimeAsync(
+            node,
+            actorRelocationEnabled: true,
+            locationStoreWrapper: inner =>
+            {
+                storeWrapper = new InterceptingActorAuthorityStore(inner);
+                return storeWrapper;
+            },
+            meshResolverWrapper: inner => new SingleTargetMeshResolver(
+                inner,
+                () => targetDescriptor
+            )
+        );
+        try
+        {
+            var authorityStore = RequireLocationStore(runtime);
+            var actorBRef = await CreateTrackedLocalActorOwnershipAsync(
+                authorityStore,
+                runtime.LocationLifecycle!.OwnerToken,
+                runtime.LocationLifecycle.ActorOwnership,
+                actorARef with
+                {
+                    ActorId = "actor-b",
+                },
+                CancellationToken.None
+            );
+            _ = RegisterProbeActor(runtime, actorARef);
+            _ = RegisterProbeActor(runtime, actorBRef);
+            var sourceDescriptor = (
+                await authorityStore.ListMeshNodesAsync("entry", default, default)
+            ).Items.Single(item => item.Rid == node.RoutingId);
+            targetDescriptor = CreateActorTargetDescriptor(sourceDescriptor);
+            storeWrapper!.OnRead = async (key, ct) =>
+            {
+                if (key.Value == actorAKey || key.Value == actorBKey)
+                {
+                    if (Interlocked.Increment(ref entered) == 2)
+                    {
+                        cancellation.Cancel();
+                        bothEntered.TrySetResult();
+                    }
+                    await bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    ct.ThrowIfCancellationRequested();
+                }
+                return null;
+            };
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await ExecuteWithShellCommitsAsync(runtime, 0, cancellation.Token)
+            );
+        }
+        finally
+        {
+            await runtime.StopAsync(default);
+        }
+    }
+
+    private static ValueTask<ZLinkRelocationWorkloadDrainResult> ExecuteWithShellCommitsAsync(
+        ZLinkFrameworkRuntime runtime,
+        int shellCommitted,
+        CancellationToken cancellationToken
+    )
+    {
+        var coordinator = new ZLinkRelocationWorkloadCoordinator(
+            (phase, _) =>
+                ValueTask.FromResult(
+                    phase == ZLinkSpotRelocationPhase.PerActorShells
+                        ? new ZLinkSpotDrainResult(
+                            true,
+                            (ulong)shellCommitted,
+                            null,
+                            shellCommitted != 0
+                                ? ZLinkRelocationCommitKnowledge.Committed
+                                : ZLinkRelocationCommitKnowledge.NotCommitted,
+                            true
+                        )
+                        : new ZLinkSpotDrainResult(
+                            true,
+                            0,
+                            null,
+                            ZLinkRelocationCommitKnowledge.NotCommitted,
+                            true
+                        )
+                ),
+            runtime.DrainActorsAsync
+        );
+        return coordinator.DrainAsync(
+            new ZLinkRelocationWorkloadDrainControl(
+                static () => false,
+                cancellationToken,
+                DateTimeOffset.UtcNow.AddSeconds(5)
+            )
+        );
+    }
+
+    private static async Task AssertRelocationEndsInErrorWithoutRestoreAsync(
+        ZLinkRelocationWorkloadDrainResult workloads
+    )
+    {
+        var restoreServingCalls = 0;
+        var reopenAdmissionCalls = 0;
+        var operations = new ZLinkDrainExecutionOperations(
+            HasAutoConnect: false,
+            HasLocationRuntime: false,
+            QuiesceServingChannels: static _ => ValueTask.FromResult(true),
+            MarkDraining: static _ => ValueTask.FromResult(true),
+            RestoreServing: _ =>
+            {
+                restoreServingCalls++;
+                return ValueTask.FromResult(true);
+            },
+            SealApplicationAdmissions: static (_, _) => { },
+            SealRelocatedAdmissions: static _ => { },
+            PublishDrainingToPeers: static () => { },
+            WaitForAcceptedOperations: static () => Task.CompletedTask,
+            WaitForAcceptedActorHandoffs: static _ => Task.CompletedTask,
+            DrainSpots: static (_, _, _, _) =>
+                ValueTask.FromResult(
+                    new ZLinkSpotDrainResult(
+                        true,
+                        0,
+                        null,
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        true
+                    )
+                ),
+            DrainRelocationWorkloads: _ => ValueTask.FromResult(workloads),
+            DrainStreamSessions: static (_, _) => ValueTask.FromResult(true),
+            FreezeOwnerWrites: static _ => ValueTask.CompletedTask,
+            CleanupOwner: static _ => ValueTask.CompletedTask,
+            GetRemainderCounts: static () => new ZLinkDrainRemainderCounts(0, 0, 0, 0),
+            StopRuntime: static (_, _, _) => ValueTask.CompletedTask,
+            ForceStopRuntime: static _ => ValueTask.CompletedTask,
+            StopAutoConnect: static _ => ValueTask.CompletedTask,
+            StopLocation: static _ => ValueTask.CompletedTask,
+            CaptureRelocationFence: static () => new ZLinkRelocationAdmissionFence(1),
+            AcquireRelocationRollback: static _ => new ZLinkRelocationRollbackLease(),
+            ReopenRelocationAdmissions: (_, _) =>
+            {
+                reopenAdmissionCalls++;
+                return true;
+            }
+        );
+        using var executor = new ZLinkFrameworkDrainExecutor(
+            new AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) }
+        );
+        using var drain = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        using var maintenance = new ZLinkFrameworkMaintenanceRuntime(
+            new AuditRuntimeFailureReporter(),
+            drain,
+            new ZLinkFrameworkHostLifecycleState(),
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            static _ => ValueTask.FromResult(true),
+            static (_, _) => throw new NotSupportedException()
+        );
+        maintenance.MarkServing();
+        var relocateResult = await maintenance.RelocateAsync(
+            new ZLinkFrameworkRelocationOptions
+            {
+                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+            }
+        );
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, relocateResult.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, relocateResult.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Error, maintenance.Status.State);
+        Assert.Equal(0, restoreServingCalls);
+        Assert.Equal(0, reopenAdmissionCalls);
+    }
+
+    private static ZLinkMeshNodeDescriptor CreateActorTargetDescriptor(
+        ZLinkMeshNodeDescriptor source
+    ) =>
+        source with
+        {
+            Rid = RoutingId.From("target-actor-node"),
+            LifecycleGeneration = checked(source.LifecycleGeneration + 1),
+            OwnerId = "target-actor-owner",
+            LeaseGeneration = Math.Max(1, source.LeaseGeneration),
+            EntrySpotId = "entry-target",
+            ApplicationVersion = 0,
+            State = ZLinkFrameworkRuntimeState.Serving,
+            ObjectRole = ZLinkMeshNodeObjectRole.Server,
+            PlacementWeight = Math.Max(1, source.PlacementWeight),
+            DescriptorRevision = checked(source.DescriptorRevision + 1),
+        };
+
+    private sealed class InterceptingActorAuthorityStore(IZLinkLocationStore inner)
+        : IZLinkLocationStore
+    {
+        public Func<
+            ZLinkStoreKey,
+            CancellationToken,
+            ValueTask<ZLinkStoreReadResult?>
+        >? OnRead { get; set; }
+
+        public async ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken ct = default
+        )
+        {
+            if (OnRead is { } onRead)
+            {
+                var intercepted = await onRead(key, ct).ConfigureAwait(false);
+                if (intercepted is not null)
+                    return intercepted;
+            }
+            return await inner.ReadAsync(key, ct).ConfigureAwait(false);
+        }
+
+        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken ct = default
+        ) => inner.WriteAsync(request, ct);
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken ct = default
+        ) => inner.ScanAsync(request, ct);
+    }
+
+    private sealed class SingleTargetMeshResolver(
+        IZLinkMeshNodeLocationResolver inner,
+        Func<ZLinkMeshNodeDescriptor?> target
+    ) : IZLinkMeshNodeLocationResolver
+    {
+        public async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
+            string meshName,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (target() is { } descriptor)
+                return [descriptor];
+            return await inner
+                .ListLiveMeshNodesAsync(meshName, cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
 }
