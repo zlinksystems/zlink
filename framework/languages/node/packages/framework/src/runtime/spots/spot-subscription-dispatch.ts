@@ -1,3 +1,4 @@
+import { runSpotHandlerWithDeferredJoins } from '../actors/actor-join-deferred-scope';
 import {
   projectServiceMetadata,
   type ServiceMetadataWire
@@ -247,16 +248,18 @@ export class ZLinkSpotSubscriptionDispatch {
               this.options.providerResolver
             );
             try {
-              await handler.handle(spot, event, {
-                channelName: envelope.header.channelName,
-                contentType: envelope.header.contentType,
-                packetName: envelope.packetName!,
-                topic: message.topic,
-                source: subSource,
-                metadata,
-                correlationId: envelope.header.correlationId ?? undefined,
-                receivedAt
-              });
+              await runSpotHandlerWithDeferredJoins(spot, () =>
+                handler.handle(spot, event, {
+                  channelName: envelope.header.channelName,
+                  contentType: envelope.header.contentType,
+                  packetName: envelope.packetName!,
+                  topic: message.topic,
+                  source: subSource,
+                  metadata,
+                  correlationId: envelope.header.correlationId ?? undefined,
+                  receivedAt
+                })
+              );
             } catch (error) {
               this.options.dispatchErrors?.report({
                 surface: ZLinkDispatchErrorSurface.SpotSubscription,

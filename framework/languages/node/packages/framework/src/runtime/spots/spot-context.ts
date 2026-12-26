@@ -24,6 +24,8 @@ import { DefaultZLinkWorkerCall, ZLinkWorkerRuntime } from '../workers';
 import { createUnavailableRelocationReadyCall } from './spot-activation-state';
 import { createTimerDiagnostics, type ZLinkSpotTimerRegistry } from './spot-timer';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
+import type { ZLinkSpotSerialExecutor } from './spot-serial-executor';
+import { RESERVE_ACTOR_JOIN } from '../actors/actor-join-deferred-scope';
 
 interface ZLinkEntrySpotContextOptions {
   readonly spotId: SpotId;
@@ -33,6 +35,7 @@ interface ZLinkEntrySpotContextOptions {
   readonly outbound: ZLinkSpotOutbound;
   readonly timers: ZLinkSpotTimerRegistry;
   readonly serial: ZLinkSpotSerialTurnExecutor;
+  readonly serialExecutor: ZLinkSpotSerialExecutor;
   readonly getEntrySpot: () => ZLinkEntrySpot;
   readonly spotNodeName: string;
   readonly providerResolver?: ZLinkProviderResolver;
@@ -53,6 +56,7 @@ interface ZLinkSpotContextOptions {
   readonly outbound: ZLinkSpotOutbound;
   readonly timers: ZLinkSpotTimerRegistry;
   readonly serial: ZLinkSpotSerialTurnExecutor;
+  readonly serialExecutor: ZLinkSpotSerialExecutor;
   readonly getSpot: () => ZLinkSpot | undefined;
   readonly nodeRid?: RoutingId;
   readonly nodeRidProvider?: () => RoutingId | undefined;
@@ -69,6 +73,7 @@ export function createEntrySpotContext(
   options: ZLinkEntrySpotContextOptions
 ): ZLinkEntrySpotContext {
   return withImmutableSpotIdentity({
+    [RESERVE_ACTOR_JOIN]: reserveMemberJoin(options.serialExecutor),
     meshName: options.spotNodeName,
     spotId: options.spotId,
     objectGeneration: options.objectGeneration,
@@ -122,6 +127,7 @@ export function createEntrySpotContext(
 
 export function createSpotContext(options: ZLinkSpotContextOptions): ZLinkSpotContext {
   return withImmutableSpotIdentity({
+    [RESERVE_ACTOR_JOIN]: reserveMemberJoin(options.serialExecutor),
     meshName: options.meshName,
     spotId: options.spotId,
     objectGeneration: options.objectGeneration,
@@ -197,7 +203,7 @@ export function createSpotContext(options: ZLinkSpotContextOptions): ZLinkSpotCo
 }
 
 export function createInstanceSpotContext(
-  options: Omit<ZLinkSpotContextOptions, 'handlers' | 'leaveActor'> & {
+  options: Omit<ZLinkSpotContextOptions, 'handlers' | 'leaveActor' | 'serialExecutor'> & {
     readonly handlers: ZLinkInstanceSpotHandlerRegistry;
   }
 ): ZLinkInstanceSpotContext {
@@ -251,6 +257,12 @@ export function createInstanceSpotContext(
       )
   };
   return withImmutableSpotIdentity(common);
+}
+
+function reserveMemberJoin(
+  serialExecutor: ZLinkSpotSerialExecutor
+): ZLinkSpotSerialExecutor['reserveDeferredJoin'] {
+  return (actorId, execute, fail) => serialExecutor.reserveDeferredJoin(actorId, execute, fail);
 }
 
 function contextNodeRid(nodeRid: RoutingId | undefined): RoutingId {
