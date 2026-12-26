@@ -142,11 +142,15 @@ test('ClientServer with unset maxMessageSize delivers 17 MiB send, request, and 
 
     const client = clientApp.get(nestjs.ZLINK_CHANNEL_CLIENT);
 
-    await client.sendToChannel(CHANNEL_NAME, new LargeSend(sendPayload)).submit();
+    const sendDone = Promise.all([
+      client.sendToChannel(CHANNEL_NAME, new LargeSend(sendPayload)).submit(),
+      sendReceived.promise
+    ]);
+    sendDone.catch(() => {});
     let timer;
     try {
       await Promise.race([
-        sendReceived.promise,
+        sendDone,
         new Promise((_, reject) => {
           timer = setTimeout(
             () => reject(new Error('Timed out waiting for 17 MiB send delivery.')),
@@ -158,11 +162,14 @@ test('ClientServer with unset maxMessageSize delivers 17 MiB send, request, and 
       clearTimeout(timer);
     }
 
-    const reply = await client
-      .requestToChannel(CHANNEL_NAME, new LargeRequest(requestPayload))
-      .timeout(REQUEST_TIMEOUT_MS)
-      .submit();
-    await requestReceived.promise;
+    requestReceived.promise.catch(() => {});
+    const [reply] = await Promise.all([
+      client
+        .requestToChannel(CHANNEL_NAME, new LargeRequest(requestPayload))
+        .timeout(REQUEST_TIMEOUT_MS)
+        .submit(),
+      requestReceived.promise
+    ]);
     assertExactPayload(reply.data, replyPayload, replyDigest, 'client reply');
 
     assert.equal(
@@ -170,9 +177,12 @@ test('ClientServer with unset maxMessageSize delivers 17 MiB send, request, and 
       framework.ZLinkFrameworkRuntimeState.Serving
     );
   } finally {
-    if (clientApp !== undefined) {
-      await clientApp.close();
+    try {
+      if (clientApp !== undefined) {
+        await clientApp.close();
+      }
+    } finally {
+      await server.close();
     }
-    await server.close();
   }
 });
