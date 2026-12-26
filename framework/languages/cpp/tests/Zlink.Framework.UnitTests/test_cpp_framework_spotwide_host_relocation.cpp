@@ -1140,6 +1140,26 @@ TEST (SpotWideHostRelocation, ObserverFollowsRelocatedUserSpotAndInvalidatesRout
     };
     auto spy = std::make_shared<invalidation_spy_t> (observer_authority);
     observer_spot->bind_spot_location_resolver (spy);
+    auto observer_native = observer_spot->native_node ();
+    ASSERT_TRUE (observer_native);
+    std::mutex notices_mutex;
+    std::condition_variable notices_changed;
+    std::vector<fw::runtime::protocol::message_follow_notice_t> notices;
+    observer_native->configure_message_follow_handler (
+      [&, observer_spot] (const fw::runtime::protocol::message_follow_notice_t &notice) mutable {
+          {
+              std::lock_guard lock (notices_mutex);
+              notices.push_back (notice);
+              notices_changed.notify_all ();
+          }
+          observer_spot->invalidate_message_follow_route (notice);
+      });
+    fw::test::scope_exit_t reset_notice_handler ([observer_native, observer_spot] {
+        observer_native->configure_message_follow_handler (
+          [observer_spot] (const fw::runtime::protocol::message_follow_notice_t &notice) mutable {
+              observer_spot->invalidate_message_follow_route (notice);
+          });
+    });
     auto observer_channel =
       fw::detail::channel_runtime_t::from (observer.app.advanced ().zlink ().message_bus ());
     observer_channel.bind_spot_address_resolver (spy);
@@ -1179,6 +1199,38 @@ TEST (SpotWideHostRelocation, ObserverFollowsRelocatedUserSpotAndInvalidatesRout
     ASSERT_TRUE (first) << (first.error () ? first.error ()->what () : "");
     EXPECT_EQ (source_requests.load (), 1u);
     EXPECT_EQ (target_requests.load (), 1u);
+    {
+        std::unique_lock lock (notices_mutex);
+        ASSERT_TRUE (
+          notices_changed.wait_for (lock, wait_budget, [&] { return !notices.empty (); }));
+        const auto &notice = notices.front ();
+        const auto *source_fence =
+          std::get_if<fw::runtime::protocol::spot_route_fence_t> (&notice.source);
+        const auto *target_fence =
+          std::get_if<fw::runtime::protocol::spot_route_fence_t> (&notice.target);
+        ASSERT_NE (source_fence, nullptr);
+        ASSERT_NE (target_fence, nullptr);
+        EXPECT_EQ (source_fence->spot_id, room_id);
+        EXPECT_EQ (source_fence->target_node_routing_id,
+                   zlink::routing_id_t::from (source_rid).to_bytes ());
+        EXPECT_NE (source_fence->object_generation, 0u);
+        EXPECT_NE (source_fence->target_node_generation, 0u);
+        EXPECT_NE (source_fence->authority_owner_generation, 0u);
+        EXPECT_NE (source_fence->owner_lease_generation, 0u);
+        EXPECT_EQ (target_fence->spot_id, room_id);
+        EXPECT_EQ (target_fence->object_generation, source_fence->object_generation);
+        EXPECT_EQ (target_fence->target_node_routing_id,
+                   zlink::routing_id_t::from (target_rid).to_bytes ());
+        EXPECT_NE (target_fence->target_node_generation, 0u);
+        EXPECT_GT (target_fence->authority_owner_generation,
+                   source_fence->authority_owner_generation);
+        EXPECT_NE (target_fence->owner_lease_generation, 0u);
+        EXPECT_EQ (notice.hop_count, 1u);
+        EXPECT_EQ (notice.queued_messages, 1u);
+        EXPECT_GT (notice.queued_bytes, 0u);
+        EXPECT_TRUE (notice.original_operation.high != 0 || notice.original_operation.low != 0);
+        EXPECT_NE (notice.original_reply_route_id, 0u);
+    }
     {
         std::unique_lock lock (spy->mutex);
         ASSERT_TRUE (

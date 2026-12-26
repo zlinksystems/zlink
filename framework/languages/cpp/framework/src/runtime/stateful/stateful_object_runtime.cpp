@@ -42,10 +42,17 @@ bool stateful_object_runtime_t::object_key_t::operator< (const object_key_t &oth
     return std::tie (kind, key) < std::tie (other.kind, other.key);
 }
 
-stateful_object_runtime_t::stateful_object_runtime_t () = default;
+stateful_object_runtime_t::stateful_object_runtime_t ()
+{
+    _message_follow_cleanup->owner = this;
+}
 
 stateful_object_runtime_t::~stateful_object_runtime_t ()
 {
+    {
+        std::lock_guard lock (_message_follow_cleanup->mutex);
+        _message_follow_cleanup->owner = nullptr;
+    }
     retire_population_metrics_async ().get ();
     _lane.close ();
 }

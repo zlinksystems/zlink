@@ -688,6 +688,26 @@ TEST_F (InstanceSpotHostRelocation, ObserverFollowsRelocatedInstanceSpotAndInval
     };
     auto spy = std::make_shared<invalidation_spy_t> (observer_resolver);
     observer_spot->bind_spot_location_resolver (spy);
+    auto observer_native = observer_spot->native_node ();
+    ASSERT_TRUE (observer_native);
+    std::mutex notices_mutex;
+    std::condition_variable notices_changed;
+    std::vector<wire::message_follow_notice_t> notices;
+    observer_native->configure_message_follow_handler (
+      [&, observer_spot] (const wire::message_follow_notice_t &notice) mutable {
+          {
+              std::lock_guard lock (notices_mutex);
+              notices.push_back (notice);
+              notices_changed.notify_all ();
+          }
+          observer_spot->invalidate_message_follow_route (notice);
+      });
+    fw::test::scope_exit_t reset_notice_handler ([observer_native, observer_spot] {
+        observer_native->configure_message_follow_handler (
+          [observer_spot] (const wire::message_follow_notice_t &notice) mutable {
+              observer_spot->invalidate_message_follow_route (notice);
+          });
+    });
     auto observer_client = observer.app.advanced ().zlink ().route_client (
       observer_services.get_required<fw::serializer_registry_t> ());
     ASSERT_TRUE (observer_client.send_to_spot (spot_id, event_t{5}).async ().result ());
@@ -698,6 +718,41 @@ TEST_F (InstanceSpotHostRelocation, ObserverFollowsRelocatedInstanceSpotAndInval
     ASSERT_TRUE (before) << (before.error () ? before.error ()->what () : "");
     ASSERT_EQ (before.value ().value, 5);
 
+    // Malformed target fences must be rejected before cache invalidation.
+    const auto cached_before_move =
+      observer_resolver.resolve_spot_address ({}, spot_id, true).result ();
+    ASSERT_TRUE (cached_before_move && cached_before_move.value ());
+    const wire::spot_route_fence_t valid_source_fence{
+      spot_id,
+      cached_before_move.value ()->object_generation,
+      cached_before_move.value ()->node_rid.to_bytes (),
+      cached_before_move.value ()->node_generation,
+      cached_before_move.value ()->authority_owner_generation,
+      static_cast<std::uint64_t> (cached_before_move.value ()->owner.lease_generation)};
+    const wire::spot_route_fence_t valid_target_fence{
+      spot_id,
+      valid_source_fence.object_generation,
+      zlink::routing_id_t::from (target_rid).to_bytes (),
+      valid_source_fence.target_node_generation + 1,
+      valid_source_fence.authority_owner_generation + 1,
+      valid_source_fence.owner_lease_generation + 1};
+    {
+        auto missing_rid = valid_target_fence;
+        missing_rid.target_node_routing_id.clear ();
+        observer_spot->invalidate_message_follow_route (
+          {valid_source_fence, missing_rid, 1, 1, 1, {1, 1}, 1});
+        auto zero_node_gen = valid_target_fence;
+        zero_node_gen.target_node_generation = 0;
+        observer_spot->invalidate_message_follow_route (
+          {valid_source_fence, zero_node_gen, 1, 1, 1, {1, 1}, 1});
+        auto zero_lease_gen = valid_target_fence;
+        zero_lease_gen.owner_lease_generation = 0;
+        observer_spot->invalidate_message_follow_route (
+          {valid_source_fence, zero_lease_gen, 1, 1, 1, {1, 1}, 1});
+        std::lock_guard lock (spy->mutex);
+        EXPECT_TRUE (spy->invalidated.empty ());
+    }
+
     ASSERT_NO_FATAL_FAILURE (relocate ());
     ASSERT_TRUE (target_spot);
     const auto first = observer_client.request_to_spot (spot_id, request_t{})
@@ -707,6 +762,36 @@ TEST_F (InstanceSpotHostRelocation, ObserverFollowsRelocatedInstanceSpotAndInval
     ASSERT_TRUE (first) << (first.error () ? first.error ()->what () : "");
     EXPECT_EQ (first.value ().value, 5);
     EXPECT_EQ (target_spot->requests.load (), 1u);
+    {
+        std::unique_lock lock (notices_mutex);
+        ASSERT_TRUE (
+          notices_changed.wait_for (lock, wait_budget, [&] { return !notices.empty (); }));
+        const auto &notice = notices.front ();
+        const auto *source_fence = std::get_if<wire::spot_route_fence_t> (&notice.source);
+        const auto *target_fence = std::get_if<wire::spot_route_fence_t> (&notice.target);
+        ASSERT_NE (source_fence, nullptr);
+        ASSERT_NE (target_fence, nullptr);
+        EXPECT_EQ (source_fence->spot_id, spot_id);
+        EXPECT_EQ (source_fence->target_node_routing_id,
+                   zlink::routing_id_t::from (source_rid).to_bytes ());
+        EXPECT_NE (source_fence->object_generation, 0u);
+        EXPECT_NE (source_fence->target_node_generation, 0u);
+        EXPECT_NE (source_fence->authority_owner_generation, 0u);
+        EXPECT_NE (source_fence->owner_lease_generation, 0u);
+        EXPECT_EQ (target_fence->spot_id, spot_id);
+        EXPECT_EQ (target_fence->object_generation, source_fence->object_generation);
+        EXPECT_EQ (target_fence->target_node_routing_id,
+                   zlink::routing_id_t::from (target_rid).to_bytes ());
+        EXPECT_NE (target_fence->target_node_generation, 0u);
+        EXPECT_GT (target_fence->authority_owner_generation,
+                   source_fence->authority_owner_generation);
+        EXPECT_NE (target_fence->owner_lease_generation, 0u);
+        EXPECT_EQ (notice.hop_count, 1u);
+        EXPECT_EQ (notice.queued_messages, 1u);
+        EXPECT_GT (notice.queued_bytes, 0u);
+        EXPECT_TRUE (notice.original_operation.high != 0 || notice.original_operation.low != 0);
+        EXPECT_NE (notice.original_reply_route_id, 0u);
+    }
     {
         std::unique_lock lock (spy->mutex);
         ASSERT_TRUE (

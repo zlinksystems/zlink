@@ -414,7 +414,8 @@ void spot_node_runtime_t::invalidate_message_follow_route (
     if (!source || !target || source->spot_id != target->spot_id || source->object_generation == 0
         || source->object_generation != target->object_generation
         || source->target_node_routing_id.empty () || source->target_node_generation == 0
-        || source->owner_lease_generation == 0
+        || source->owner_lease_generation == 0 || target->target_node_routing_id.empty ()
+        || target->target_node_generation == 0 || target->owner_lease_generation == 0
         || target->authority_owner_generation <= source->authority_owner_generation)
         return;
     const auto resolver = _state->lane.run ([&] { return _state->spot_location_resolver; }).get ();

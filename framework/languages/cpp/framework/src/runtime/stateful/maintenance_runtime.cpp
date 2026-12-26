@@ -746,6 +746,8 @@ void maintenance_runtime_t::retain_message_follow (
     auto tracking = _shutdown_tracking;
     const auto cutover_terminal_at = state->cutover_terminal_at;
     auto token = std::move (state->pending_unit_token);
+    const auto cleanup_follow =
+      _objects.message_follow_expiry_callback (state->seal_attempt.seal.token);
     const auto deadline = state->follow_deadline;
     const auto now = std::chrono::steady_clock::now ();
     auto retention = std::make_shared<task_t<void>> (
@@ -756,7 +758,10 @@ void maintenance_runtime_t::retain_message_follow (
     detail::observe_task_terminal (
       *retention,
       [retention, tracking, cutover_terminal_at, metrics = _metrics, kind = state->source.kind,
-       token = std::move (token)] (const result_t<void> &result) mutable {
+       token = std::move (token),
+       cleanup_follow = std::move (cleanup_follow)] (const result_t<void> &result) mutable {
+          if (cleanup_follow)
+              cleanup_follow ();
           {
               std::lock_guard lock (tracking->metric_mutex);
               if (result && tracking->route_convergence_metric) {
