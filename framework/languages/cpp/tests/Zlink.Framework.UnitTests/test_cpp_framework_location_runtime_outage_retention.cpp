@@ -349,13 +349,21 @@ void StoreOutage::discard_all (bool shared, bool rejoin)
     // Teardown waits for every started Close to settle, then clears the map on its lane.
     const auto closes_settled = [&] {
         return node->lane.run_sync ([&] {
-            for (std::size_t i = 0; i < contexts.size (); ++i)
-                if (contexts[i]->closed.has_value () && !close_settled[i]->load ())
+            if (!std::ranges::all_of (node->isolated_cleanups,
+                                      [] (const auto &entry) { return entry.second.expired (); }))
+                return false;
+            for (const auto &settled : close_settled)
+                if (!settled->load ())
                     return false;
             return true;
         });
     };
-    EXPECT_TRUE (wait (closes_settled));
+    const bool all_closes_settled = wait (closes_settled);
+    EXPECT_TRUE (all_closes_settled);
+    while (!all_closes_settled && !closes_settled ()) {
+        scheduler->run_all ();
+        std::this_thread::sleep_for (1ms);
+    }
     node->lane.run_sync ([&] {
         for (const auto &context : contexts)
             context->node.reset ();

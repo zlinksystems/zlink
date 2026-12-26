@@ -109,13 +109,23 @@ class IsolatedHandler : public authority_fixture_t<isolated_t>
             std::exchange (finish_handler, {}) ();
         provider_location_repository_test_access_t::wait_isolation_cleanup (provider);
         // Selection submits local Close work that can outlive the renewal.
-        EXPECT_TRUE (run_until ([&] { return cleanup_ended (); }));
+        const bool cleanup_finished = run_until ([&] { return cleanup_ended (); });
+        EXPECT_TRUE (cleanup_finished);
+        while (!cleanup_finished && !cleanup_ended ()) {
+            scheduler->run_all ();
+            std::this_thread::sleep_for (1ms);
+        }
         for (const auto &context : {spot, other}) {
             std::vector<task_t<void>> completions;
             if (const auto executor = context->spot_serial_executor)
                 executor->close (&completions);
-            for (auto &completion : completions)
-                EXPECT_TRUE (scheduler->run_until (completion, auto_connect_wait));
+            for (auto &completion : completions) {
+                const bool completion_finished =
+                  scheduler->run_until (completion, auto_connect_wait);
+                EXPECT_TRUE (completion_finished);
+                if (!completion_finished)
+                    scheduler->run_until (completion);
+            }
         }
         scheduler->retire ();
         cleanup_executor->drain ();
