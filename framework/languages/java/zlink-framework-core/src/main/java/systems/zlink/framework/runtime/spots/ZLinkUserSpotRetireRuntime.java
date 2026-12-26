@@ -484,7 +484,16 @@ public final class ZLinkUserSpotRetireRuntime {
         Objects.requireNonNull(onPreflightPassed, "onPreflightPassed");
         var targetPolicy =
                 new ZLinkRelocationTargetPolicy(
-                        mode, applicationVersion, maintenanceWave, targetApplicationVersion);
+                        mode,
+                        applicationVersion,
+                        maintenanceWave,
+                        targetApplicationVersion,
+                        candidate -> {
+                            var node = spots.routeMeshNodesByName.get(candidate.meshName());
+                            return node != null
+                                    && node.isCanonicalRelocationTargetAdmitted(
+                                            candidate.rid(), candidate.lifecycleGeneration());
+                        });
         ZLinkStoreCancellation cancellation = () -> !Instant.now().isBefore(deadline);
         return new ZLinkRelocationPreflight<>(
                         new HostWorkload(spots, actors, registrations, closePlacement),

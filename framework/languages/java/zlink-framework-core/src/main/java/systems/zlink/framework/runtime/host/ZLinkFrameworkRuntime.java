@@ -16,6 +16,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.locations.ZLinkLocationReadiness;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkLocationRuntimeQuery;
+import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.monitoring.ZLinkClientServerRuntime;
 import systems.zlink.framework.monitoring.ZLinkFanoutRuntime;
 import systems.zlink.framework.monitoring.ZLinkFrameworkRuntimeStatus;
@@ -43,6 +44,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher.RoutingIdCollisionException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreNewsMesh;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
@@ -1958,34 +1960,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                             .thenAccept(
                                                     nodes -> {
                                                         boolean found =
-                                                                nodes.stream()
-                                                                        .anyMatch(
-                                                                                node ->
-                                                                                        node.state()
-                                                                                                        == ZLinkFrameworkRuntimeState
-                                                                                                                .SERVING
-                                                                                                && !node.rid()
-                                                                                                        .equals(
-                                                                                                                registration
-                                                                                                                        .routingId())
-                                                                                                && node
-                                                                                                                .applicationVersion()
-                                                                                                        == targetVersion
-                                                                                                && this
-                                                                                                        .registration
-                                                                                                        .maintenanceWave()
-                                                                                                        .map(
-                                                                                                                source ->
-                                                                                                                        node.maintenanceWave()
-                                                                                                                                .map(
-                                                                                                                                        target ->
-                                                                                                                                                !target
-                                                                                                                                                        .equals(
-                                                                                                                                                                source))
-                                                                                                                                .orElse(
-                                                                                                                                        true))
-                                                                                                        .orElse(
-                                                                                                                true));
+                                                                hasRelocationTarget(
+                                                                        registration,
+                                                                        nodes,
+                                                                        targetVersion);
                                                         if (!found) {
                                                             throw new systems.zlink.framework
                                                                     .runtime.spots
@@ -2001,6 +1979,28 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                     }));
         }
         return result;
+    }
+
+    private boolean hasRelocationTarget(
+            MeshNodeRegistration mesh, List<ZLinkMeshNodeDescriptor> nodes, long targetVersion) {
+        var local = meshNodes.nodesByName().get(mesh.meshName());
+        if (local == null) {
+            return false;
+        }
+        var wave = registration.maintenanceWave();
+        for (var node : nodes) {
+            if (node.state() == ZLinkFrameworkRuntimeState.SERVING
+                    && node.objectRole() == ZLinkMeshNodeObjectRole.SERVER
+                    && !node.rid().equals(mesh.routingId())
+                    && node.applicationVersion() == targetVersion
+                    && (wave.isEmpty() || !wave.equals(node.maintenanceWave()))
+                    && node.placementWeight() > 0
+                    && local.isCanonicalRelocationTargetAdmitted(
+                            node.rid(), node.lifecycleGeneration())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ZLinkFrameworkRelocationReason relocationReason(

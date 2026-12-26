@@ -17,7 +17,8 @@ final class ZLinkRelocationTargetSelector {
             Predicate<ZLinkMeshNodeDescriptor> capability,
             Predicate<ZLinkMeshNodeDescriptor> capacity,
             String unavailableMessage) {
-        List<ZLinkMeshNodeDescriptor> candidates = descriptors.stream().filter(base).toList();
+        List<ZLinkMeshNodeDescriptor> candidates =
+                descriptors.stream().filter(base).filter(policy.admitted()).toList();
         requireCandidates(
                 candidates, unavailableMessage, ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE);
         candidates = candidates.stream().filter(policy::acceptsVersion).toList();

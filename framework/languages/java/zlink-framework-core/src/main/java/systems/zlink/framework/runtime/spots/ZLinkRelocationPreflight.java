@@ -14,10 +14,9 @@ import java.util.function.Supplier;
  * Checks the relocation workload of a host and fixes its inventory (Host relocation §4, §7).
  *
  * <p>The check runs while the host accepts work, so units appear, disappear and change under it. A
- * unit that passed is not checked again. Rounds continue while each one leaves fewer new units than
- * the round before, so they end however fast work arrives. Placement then closes, the placements
- * accepted before that end, and the units that are left are checked. The list read after that is
- * complete: nothing can be added to it.
+ * unit that passed is skipped for the rest of the open rounds. Rounds continue while each leaves
+ * fewer new units than the previous round. After placement closes and accepted work settles, every
+ * remaining unit is checked against current targets (§5.1).
  *
  * @param <U> a unit; equality includes everything that its check depends on
  */
@@ -95,13 +94,17 @@ final class ZLinkRelocationPreflight<U> {
         return settledWorkload()
                 .thenCompose(
                         units -> {
-                            List<U> pending = pending(units);
-                            return pending.isEmpty()
-                                    ? (units.isEmpty()
-                                            ? CompletableFuture.completedFuture(units)
-                                            : start(targetPreflight).thenApply(ignored -> units))
-                                    : checkAll(pending, this::settledWorkload)
-                                            .thenCompose(ignored -> start(this::closedRound));
+                            if (units.isEmpty()) return CompletableFuture.completedFuture(units);
+                            return start(targetPreflight)
+                                    .thenRun(() -> targetChecked = true)
+                                    .thenCompose(ignored -> checkAll(units, this::settledWorkload))
+                                    .thenCompose(ignored -> settledWorkload())
+                                    .thenCompose(
+                                            current ->
+                                                    pending(current).isEmpty()
+                                                            ? CompletableFuture.completedFuture(
+                                                                    current)
+                                                            : start(this::closedRound));
                         });
     }
 

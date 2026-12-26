@@ -26,16 +26,25 @@ final class ZLinkRelocationPreflightTest {
     private final CompletableFuture<Void> cancellation = new CompletableFuture<>();
 
     @Test
-    void unitThatAppearsDuringTheCheckIsCheckedOnceAndListed() {
+    void openAndClosedRoundsFollowTheInventory() {
         host.units.addAll(List.of("a", "b"));
         host.onCheck =
                 unit -> {
-                    if (unit.equals("a")) host.units.add("late");
+                    if (!host.closed && unit.equals("a")) host.units.add("late");
                 };
 
         assertEquals(List.of("a", "b", "late"), run().join());
         assertEquals(
-                List.of("target", "check:a", "check:b", "check:late", "close", "target"),
+                List.of(
+                        "target",
+                        "check:a",
+                        "check:b",
+                        "check:late",
+                        "close",
+                        "target",
+                        "check:a",
+                        "check:b",
+                        "check:late"),
                 host.events);
     }
 
@@ -51,7 +60,8 @@ final class ZLinkRelocationPreflightTest {
                 };
 
         assertEquals(List.of("b"), run().join());
-        assertEquals(List.of("target", "check:a", "check:b", "close", "target"), host.events);
+        assertEquals(
+                List.of("target", "check:a", "check:b", "close", "target", "check:b"), host.events);
     }
 
     @Test
@@ -99,7 +109,8 @@ final class ZLinkRelocationPreflightTest {
                         "check:actor",
                         "check:room[actor]",
                         "close",
-                        "target"),
+                        "target",
+                        "check:room[actor]"),
                 host.events);
     }
 
@@ -113,7 +124,14 @@ final class ZLinkRelocationPreflightTest {
 
         assertEquals(List.of("unit-0", "unit-1"), run().join());
         assertEquals(
-                List.of("target", "check:unit-0", "close", "check:unit-1", "target"), host.events);
+                List.of(
+                        "target",
+                        "check:unit-0",
+                        "close",
+                        "target",
+                        "check:unit-0",
+                        "check:unit-1"),
+                host.events);
     }
 
     @Test
@@ -129,7 +147,8 @@ final class ZLinkRelocationPreflightTest {
 
         assertEquals(List.of("a", "accepted"), inventory.join());
         assertEquals(
-                List.of("target", "check:a", "close", "check:accepted", "target"), host.events);
+                List.of("target", "check:a", "close", "target", "check:a", "check:accepted"),
+                host.events);
     }
 
     @Test
@@ -139,7 +158,9 @@ final class ZLinkRelocationPreflightTest {
         host.onClose = () -> host.unsettled.replaceAll(unit -> "moved");
 
         assertEquals(List.of("a", "moved"), run().join());
-        assertEquals(List.of("target", "check:a", "close", "check:moved", "target"), host.events);
+        assertEquals(
+                List.of("target", "check:a", "close", "target", "check:a", "check:moved"),
+                host.events);
     }
 
     @Test
@@ -154,7 +175,7 @@ final class ZLinkRelocationPreflightTest {
                 };
 
         assertEquals(List.of("b"), run().join());
-        assertEquals(List.of("close", "target", "check:a", "check:b", "target"), host.events);
+        assertEquals(List.of("close", "target", "check:a", "check:b"), host.events);
     }
 
     @Test
@@ -181,7 +202,7 @@ final class ZLinkRelocationPreflightTest {
         host.onClose = () -> host.units.add("created");
 
         assertEquals(List.of("created"), run().join());
-        assertEquals(List.of("target", "close", "check:created", "target"), host.events);
+        assertEquals(List.of("target", "close", "target", "check:created"), host.events);
     }
 
     @Test
@@ -255,7 +276,7 @@ final class ZLinkRelocationPreflightTest {
                         .join();
 
         assertEquals(List.of("settled"), result);
-        assertEquals(List.of("target", "close", "check:settled", "target"), settlingHost.events);
+        assertEquals(List.of("target", "close", "target", "check:settled"), settlingHost.events);
     }
 
     @Test

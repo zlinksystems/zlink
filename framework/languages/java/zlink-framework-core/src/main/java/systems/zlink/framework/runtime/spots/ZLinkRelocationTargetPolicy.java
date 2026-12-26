@@ -5,15 +5,18 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 record ZLinkRelocationTargetPolicy(
         ZLinkFrameworkRelocationMode mode,
         long sourceApplicationVersion,
         Optional<String> sourceMaintenanceWave,
-        long targetApplicationVersion) {
+        long targetApplicationVersion,
+        Predicate<ZLinkMeshNodeDescriptor> admitted) {
     ZLinkRelocationTargetPolicy {
         Objects.requireNonNull(mode, "mode");
         Objects.requireNonNull(sourceMaintenanceWave, "sourceMaintenanceWave");
+        Objects.requireNonNull(admitted, "admitted");
         if (sourceApplicationVersion < 0 || targetApplicationVersion < 0) {
             throw new IllegalArgumentException("application versions must not be negative");
         }
