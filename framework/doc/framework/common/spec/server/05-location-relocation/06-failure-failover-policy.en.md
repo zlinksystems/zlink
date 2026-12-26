@@ -197,7 +197,7 @@ operation finishes.
 | Explicit failure before relay-ready reply becomes accepted | Discards the target instance and temporary queue, keeps source owner/membership and queue. Doesn't automatically select a different target. |
 | After relay-ready acceptance but before owner commit | A cutover-submit result alone does not restore source. Complete-relay verification and the `Preserve` fence under [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover) decide authority and source resumption. |
 | No Store change result received | Doesn't guess success or failure — re-reads the same authority record to confirm the actual owner. |
-| After the owner-change commit, same target process running | Doesn't roll back to the source. Can retry the lifecycle callback or dispatch switchover on the same target within the deadline. |
+| After the owner-change commit, same target process running | Doesn't roll back to the source. Can retry the lifecycle callback or dispatch switchover on the same target within the deadline. The exception is `OnInitializeAsync`, which isn't called again when it ends with an exception ([common relocation §4.6](04-relocation-flow.en.md#46-target-opens-the-queue-progressively-starting-with-existing-work)). |
 | Target process terminated after the owner-change commit | The Location Store keeps the target owner, but the object becomes `Unavailable`. A different runtime doesn't take over the relocation. |
 | Source or target process terminated during the operation | Doesn't select a different target, resume relocation after a process restart, or roll back to the source. |
 

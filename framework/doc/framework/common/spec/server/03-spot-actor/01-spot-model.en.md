@@ -401,7 +401,9 @@ When the relocation target rebuilds the User Spot instance, the factory creates
 the instance and then `Configure` and `OnInitializeAsync` run. There is no
 creation request, so `OnCreateAsync` does not run. `OnInitializeAsync` runs
 while the target admission seal still excludes external ingress, and the target
-becomes Ready only after that callback completes. This applies the §5.1 callback
+becomes Ready only after that callback completes.
+[Common relocation §4.6](../05-location-relocation/04-relocation-flow.en.md#46-target-opens-the-queue-progressively-starting-with-existing-work)
+defines what happens when the callback ends with an exception. This applies the §5.1 callback
 table's "completes the application initialization of a created Spot instance" to
 an instance recreated by relocation as well — skipping the initialization the
 application put there (an event replay, say) makes the target reach Ready in a
