@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -7,6 +8,7 @@ using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
+using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
@@ -27,6 +29,69 @@ public sealed class BoundSessionShutdownNotificationTests
     private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ObserveTimeout = TimeSpan.FromSeconds(10);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Graceful_shutdown_delivers_accepted_relay_before_single_disconnect_and_clears_binding(
+        bool autoConnect
+    )
+    {
+        var probe = new Probe();
+        var locations = new ZLinkInMemoryProviderLocationStore();
+        using var owner = BuildOwnerHost(probe, locations);
+        await owner.StartAsync();
+        using var gateway = await StartGatewayAsync(owner, locations, autoConnect: autoConnect);
+        try
+        {
+            var actorId = "actor-" + Guid.NewGuid().ToString("N");
+            await using var client = await ConnectAndBindAsync(gateway, actorId);
+            var actors = owner.Services.GetRequiredService<IZLinkActorClient>();
+            var gatewayFramework = gateway.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+
+            // Confirm the actor is bound and reachable before starting shutdown.
+            await actors
+                .RequestToActor(actorId, new Ping())
+                .Async<Ack>()
+                .AsTask()
+                .WaitAsync(ObserveTimeout);
+
+            // Submit an accepted relay immediately before graceful shutdown starts.
+            await client.Send(new RelayNote(1)).Async().AsTask().WaitAsync(ObserveTimeout);
+            await probe.RelayEntered.Task.WaitAsync(ObserveTimeout);
+
+            var result = await gatewayFramework
+                .ShutdownAsync(ShutdownTimeout)
+                .AsTask()
+                .WaitAsync(ObserveTimeout);
+
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
+            Assert.Equal(ZLinkFrameworkTerminationReason.None, result.Reason);
+
+            await probe.Disconnected.Task.WaitAsync(ObserveTimeout);
+            var actorContext = Volatile.Read(ref probe.ActorContext);
+            Assert.NotNull(actorContext);
+            Assert.Equal(1, Volatile.Read(ref probe.DisconnectCount));
+
+            var events = probe.Timeline.ToArray();
+            var relayIndex = Array.IndexOf(events, "relay-1");
+            var disconnectIndex = Array.IndexOf(events, "disconnect");
+            Assert.True(
+                relayIndex >= 0 && disconnectIndex >= 0 && relayIndex < disconnectIndex,
+                $"Expected relay-1 before disconnect, saw: [{string.Join(", ", events)}]"
+            );
+
+            var absent = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await actorContext.BoundSession.DisconnectAsync()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, absent.Kind);
+        }
+        finally
+        {
+            await gateway.StopAsync();
+            await owner.StopAsync();
+        }
+    }
 
     [Fact]
     public async Task Graceful_shutdown_completes_when_remote_actor_does_not_reply_to_closing_disconnect()
@@ -394,7 +459,8 @@ public sealed class BoundSessionShutdownNotificationTests
     private static async Task<IHost> StartGatewayAsync(
         IHost owner,
         ZLinkInMemoryProviderLocationStore locations,
-        bool blockSessionDisconnect = false
+        bool blockSessionDisconnect = false,
+        bool autoConnect = false
     )
     {
         var ownerEndpoint = owner
@@ -409,7 +475,8 @@ public sealed class BoundSessionShutdownNotificationTests
             options.AddLocationStore(locations);
             var mesh = options.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0");
             mesh.Objects().Client();
-            mesh.PeerConnections.Connect(ownerEndpoint);
+            if (!autoConnect)
+                mesh.PeerConnections.Connect(ownerEndpoint);
             options
                 .AddStreamNode("clients")
                 .Bind("tcp://127.0.0.1:0")
@@ -439,6 +506,10 @@ public sealed class BoundSessionShutdownNotificationTests
 
     public sealed record Login(string ActorId);
 
+    public sealed record Ping;
+
+    public sealed record RelayNote(int Sequence);
+
     public sealed record HoldTurn;
 
     public sealed class Probe
@@ -447,8 +518,12 @@ public sealed class BoundSessionShutdownNotificationTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseHold { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource RelayEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Disconnected { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ConcurrentQueue<string> Timeline { get; } = new();
+        public IZLinkActorContext? ActorContext;
         public int DisconnectCount;
     }
 
@@ -457,12 +532,16 @@ public sealed class BoundSessionShutdownNotificationTests
         public IZLinkActorContext Context { get; } = context;
     }
 
-    public sealed class TestActorFactory : IZLinkActorFactory<TestActor>
+    public sealed class TestActorFactory(Probe probe) : IZLinkActorFactory<TestActor>
     {
         public ValueTask<TestActor> CreateAsync(
             IZLinkActorContext context,
             CancellationToken ct = default
-        ) => ValueTask.FromResult(new TestActor(context));
+        )
+        {
+            Volatile.Write(ref probe.ActorContext, context);
+            return ValueTask.FromResult(new TestActor(context));
+        }
 
         async ValueTask<IZLinkActor> IZLinkActorFactory.CreateAsync(
             IZLinkActorContext context,
@@ -522,6 +601,8 @@ public sealed class BoundSessionShutdownNotificationTests
 
         public void Configure()
         {
+            Context.Handlers.AddActorPacket<PingHandler, TestActor>();
+            Context.Handlers.AddActorPacket<RelayNoteHandler, TestActor>();
             Context.Handlers.AddActorPacket<HoldTurnHandler, TestActor>();
         }
 
@@ -531,12 +612,42 @@ public sealed class BoundSessionShutdownNotificationTests
         public ValueTask OnDisconnectActorAsync(TestActor actor, CancellationToken ct)
         {
             Interlocked.Increment(ref probe.DisconnectCount);
+            probe.Timeline.Enqueue("disconnect");
             probe.Disconnected.TrySetResult();
             return ValueTask.CompletedTask;
         }
 
         public ValueTask OnLeaveActorAsync(TestActor actor, CancellationToken ct) =>
             ValueTask.CompletedTask;
+    }
+
+    public sealed class PingHandler
+        : IZLinkEntrySpotActorRequestHandler<EntrySpot, TestActor, Ping, Ack>
+    {
+        public ValueTask<Ack> HandleAsync(
+            EntrySpot spot,
+            TestActor actor,
+            IZLinkMessageContext context,
+            Ping request,
+            CancellationToken ct
+        ) => ValueTask.FromResult(new Ack());
+    }
+
+    public sealed class RelayNoteHandler(Probe probe)
+        : IZLinkEntrySpotActorSendHandler<EntrySpot, TestActor, RelayNote>
+    {
+        public ValueTask HandleAsync(
+            EntrySpot spot,
+            TestActor actor,
+            IZLinkMessageContext context,
+            RelayNote message,
+            CancellationToken ct
+        )
+        {
+            probe.Timeline.Enqueue($"relay-{message.Sequence}");
+            probe.RelayEntered.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
     }
 
     public sealed class HoldTurnHandler(Probe probe)
