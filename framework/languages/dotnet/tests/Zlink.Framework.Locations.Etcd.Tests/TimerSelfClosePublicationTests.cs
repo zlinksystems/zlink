@@ -5,10 +5,10 @@ using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Timers;
 
-namespace Zlink.Framework.Locations.Redis.Tests;
+namespace Zlink.Framework.Locations.Etcd.Tests;
 
-[Collection(RedisTestCollection.Name)]
-public sealed class TimerSelfClosePublicationTests(RedisTestFixture redis)
+[Collection(EtcdRuntimeTestCollection.Name)]
+public sealed class TimerSelfClosePublicationTests(EtcdRuntimeTestFixture etcd)
 {
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TimerPeriod = TimeSpan.FromMilliseconds(100);
@@ -24,9 +24,9 @@ public sealed class TimerSelfClosePublicationTests(RedisTestFixture redis)
         bool dueDuringInitialization
     )
     {
-        Assert.True(redis.RedisAvailable, redis.SkipReason);
+        Assert.True(etcd.Available, etcd.SkipReason);
         var probe = new Probe(selfClose, dueDuringInitialization);
-        var store = new PublicationStore(redis.CreateStore(), probe);
+        var store = new PublicationStore(etcd.CreateStore(), probe);
         var services = new ServiceCollection();
         services.AddSingleton(probe);
         services.AddZLinkFramework(options =>

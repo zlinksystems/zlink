@@ -1,7 +1,7 @@
 using System.Text;
 using Zlink.Framework.Runtime.Spots;
 
-namespace Zlink.Framework.Locations.Redis.Tests;
+namespace Zlink.Framework.Locations.Etcd.Tests;
 
 public sealed class SpotIdContractTests
 {

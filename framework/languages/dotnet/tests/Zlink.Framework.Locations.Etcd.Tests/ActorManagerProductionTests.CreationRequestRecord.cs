@@ -7,7 +7,7 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 
-namespace Zlink.Framework.Locations.Redis.Tests;
+namespace Zlink.Framework.Locations.Etcd.Tests;
 
 public sealed partial class ActorManagerProductionTests
 {

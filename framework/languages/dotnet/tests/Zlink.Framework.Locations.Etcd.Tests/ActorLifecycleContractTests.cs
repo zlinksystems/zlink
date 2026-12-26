@@ -1,7 +1,7 @@
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
 
-namespace Zlink.Framework.Locations.Redis.Tests;
+namespace Zlink.Framework.Locations.Etcd.Tests;
 
 public sealed class ActorLifecycleContractTests
 {

@@ -1,27 +1,20 @@
-extern alias redisprovider;
+extern alias etcdprovider;
 
 using System.Security.Cryptography;
 using System.Text;
 using Zlink.Framework.Runtime.Locations;
-using ZLinkLocationStoreLimits = redisprovider::Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 
-namespace Zlink.Framework.Locations.Redis.Tests;
+namespace Zlink.Framework.Locations.Etcd.Tests;
 
-[Collection(RedisTestCollection.Name)]
-public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixture)
+[Collection(EtcdRuntimeTestCollection.Name)]
+public sealed class EtcdProviderRepositoryAuthorityTests(EtcdRuntimeTestFixture fixture)
 {
     [SkippableFact]
     public async Task SeparateRepositoriesShareCreationAndRelocationAuthority()
     {
-        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
-        await using var sourceStore = fixture.CreateStore(out var keyPrefix);
-        await using var targetStore = new ZLinkRedisLocationStore(
-            new ZLinkRedisLocationOptions
-            {
-                ConnectionString = fixture.ConnectionString,
-                KeyPrefix = keyPrefix,
-            }
-        );
+        Skip.IfNot(fixture.Available, fixture.SkipReason);
+        await using var sourceStore = fixture.CreateStore(out var ns);
+        await using var targetStore = fixture.CreateStore(ns);
         var source = new ZLinkProviderLocationRepository(sourceStore);
         var target = new ZLinkProviderLocationRepository(targetStore);
         var sourceOwner = await ClaimAsync(source, "source-owner");
@@ -59,7 +52,7 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
                 )
         );
 
-        var request = Reservation($"actor:redis:{Guid.NewGuid():N}", sourceDescriptor, sourceOwner);
+        var request = Reservation($"actor:etcd:{Guid.NewGuid():N}", sourceDescriptor, sourceOwner);
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await target.ReserveAsync(request)
         );
@@ -116,13 +109,13 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
     [InlineData(true)]
     public async Task EndedUserSpotReleasesEndedOwnerMembers(bool liveMember)
     {
-        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
-        await using var redis = fixture.CreateStore(out _);
+        Skip.IfNot(fixture.Available, fixture.SkipReason);
+        await using var etcd = fixture.CreateStore(out _);
         // An ended owner is reclaimed only after the release wait on both the monotonic
         // clock and the Store time (Location runtime §6.1).
         var releaseWait = ZLinkLocationTimeRules.DefaultReleaseWait;
         var monotonic = new MonotonicTimeProvider();
-        var store = new StoreTimeAhead(redis);
+        var store = new StoreTimeAhead(etcd);
         var repository = new ZLinkProviderLocationRepository(store, monotonic, releaseWait);
         var oldOwner = await ClaimAsync(repository, "spot-old-owner");
         var oldDescriptor = SpotDescriptor("source", oldOwner);
@@ -146,7 +139,7 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
                 )
             ).Status
         );
-        var spotId = $"redis-spot-{Guid.NewGuid():N}";
+        var spotId = $"etcd-spot-{Guid.NewGuid():N}";
         var spot = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await repository.ReserveAsync(SpotReservation(spotId, oldDescriptor, oldOwner))
         );
@@ -167,7 +160,7 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
                 )
             )
         );
-        var memberId = $"redis-member-{Guid.NewGuid():N}";
+        var memberId = $"etcd-member-{Guid.NewGuid():N}";
         var (memberDescriptor, memberOwner) = liveMember
             ? (newDescriptor, newOwner)
             : (oldDescriptor, oldOwner);
@@ -367,7 +360,7 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
             new ZLinkCapacityVector(1, 0, null)
         );
 
-    /// <summary>Moves the Store time of every response ahead of the Redis server time.</summary>
+    /// <summary>Moves the Store time of every response ahead of the Etcd server time.</summary>
     private sealed class StoreTimeAhead(IZLinkLocationStore inner) : IZLinkLocationStore
     {
         private TimeSpan _ahead;

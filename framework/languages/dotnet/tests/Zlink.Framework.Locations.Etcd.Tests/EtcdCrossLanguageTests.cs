@@ -1,17 +1,17 @@
-namespace Zlink.Framework.Locations.Redis.Tests;
+namespace Zlink.Framework.Locations.Etcd.Tests;
 
 /// <summary>
-/// The smoke runner executes this provider check against an isolated Redis
+/// The smoke runner executes this provider check against an isolated Etcd
 /// namespace. The provider remains responsible only for the opaque SPI and
 /// does not expose Framework domain DTOs.
 /// </summary>
-[Collection(RedisTestCollection.Name)]
-public sealed class RedisProviderSmokeTests(RedisTestFixture fixture)
+[Collection(EtcdRuntimeTestCollection.Name)]
+public sealed class EtcdProviderSmokeTests(EtcdRuntimeTestFixture fixture)
 {
     [SkippableFact]
     public async Task Dotnet_Opaque_Store_Round_Trip()
     {
-        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
+        Skip.IfNot(fixture.Available, fixture.SkipReason);
         await using var store = fixture.CreateStore();
         var alphaKey = new ZLinkStoreKey("golden/dotnet/alpha");
         var betaKey = new ZLinkStoreKey("golden/dotnet/beta");

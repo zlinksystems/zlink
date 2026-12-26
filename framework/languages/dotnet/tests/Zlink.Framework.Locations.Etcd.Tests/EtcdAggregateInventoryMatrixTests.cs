@@ -2,9 +2,10 @@ using System.Text.Json;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
 
-namespace Zlink.Framework.Locations.Redis.Tests;
+namespace Zlink.Framework.Locations.Etcd.Tests;
 
-public sealed class RedisAggregateInventoryMatrixTests
+[Collection(EtcdRuntimeTestCollection.Name)]
+public sealed class EtcdAggregateInventoryMatrixTests(EtcdRuntimeTestFixture fixture)
 {
     private const string Prefix = "zlink:v11:";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -23,13 +24,13 @@ public sealed class RedisAggregateInventoryMatrixTests
     [InlineData("reordered-page-index")]
     public async Task SharedInventory(string name)
     {
-        var mode = Environment.GetEnvironmentVariable("ZLINK_INVENTORY_MATRIX_MODE");
-        Skip.If(string.IsNullOrEmpty(mode), "Set the inventory matrix mode and Redis namespace.");
+        var mode = Environment.GetEnvironmentVariable("ZLINK_INVENTORY_MATRIX_MODE") ?? "write";
         Assert.Contains(mode, new[] { "write", "read" });
         var keyPrefix = Environment.GetEnvironmentVariable("ZLINK_INVENTORY_MATRIX_PREFIX");
-        Assert.False(string.IsNullOrEmpty(keyPrefix));
-        var path = Environment.GetEnvironmentVariable("ZLINK_INVENTORY_MATRIX_GOLDEN");
-        Assert.False(string.IsNullOrEmpty(path));
+        var rootPath = FindRoot();
+        var path =
+            Environment.GetEnvironmentVariable("ZLINK_INVENTORY_MATRIX_GOLDEN")
+            ?? Path.Combine(rootPath, "framework/runtime/wire/golden/aggregate-storage-v1.json");
         using var golden = JsonDocument.Parse(await File.ReadAllBytesAsync(path));
         var rejected = golden
             .RootElement.GetProperty("rejected")
@@ -61,15 +62,9 @@ public sealed class RedisAggregateInventoryMatrixTests
         var inputs = vector.GetProperty("participantHashInputs");
         var payload = Hex(inputs, "authorityPayloadHex");
         var mutation = Hex(inputs, "membershipMutationHex");
-        var endpoint = Environment.GetEnvironmentVariable("ZLINK_REDIS_TEST_ENDPOINT");
-        Assert.False(string.IsNullOrEmpty(endpoint));
-        await using var store = new ZLinkRedisLocationStore(
-            new ZLinkRedisLocationOptions
-            {
-                ConnectionString = endpoint,
-                KeyPrefix = $"{keyPrefix}:{name}",
-            }
-        );
+        await using var store = keyPrefix is null
+            ? fixture.CreateStore()
+            : fixture.CreateStore($"{keyPrefix}:{name}");
 
         if (mode == "write")
         {
@@ -171,4 +166,16 @@ public sealed class RedisAggregateInventoryMatrixTests
 
     private static byte[] Hex(JsonElement element, string field) =>
         Convert.FromHexString(element.GetProperty(field).GetString()!);
+
+    private static string FindRoot()
+    {
+        for (
+            var directory = new DirectoryInfo(AppContext.BaseDirectory);
+            directory is not null;
+            directory = directory.Parent
+        )
+            if (File.Exists(Path.Combine(directory.FullName, "scripts/etcd/etcd-cluster.mjs")))
+                return directory.FullName;
+        throw new DirectoryNotFoundException("Repository root not found.");
+    }
 }

@@ -1,10 +1,10 @@
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 
-namespace Zlink.Framework.Locations.Redis.Tests;
+namespace Zlink.Framework.Locations.Etcd.Tests;
 
-[Collection(RedisTestCollection.Name)]
-public sealed class EntrySpotStoreParityTests(RedisTestFixture fixture)
+[Collection(EtcdRuntimeTestCollection.Name)]
+public sealed class EntrySpotStoreParityTests(EtcdRuntimeTestFixture fixture)
 {
     private const string EntrySpotId = "play-entry-00000000-0000-4000-8000-000000000001";
     private const string MeshName = "play";
@@ -15,12 +15,12 @@ public sealed class EntrySpotStoreParityTests(RedisTestFixture fixture)
     [InlineData(true)]
     public async Task DescriptorWritesAndSpotReserveAgreeAcrossStores(bool instanceFirst)
     {
-        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
+        Skip.IfNot(fixture.Available, fixture.SkipReason);
         await using var provider = fixture.CreateStore(out _);
         var kind = instanceFirst
             ? ZLinkPlacementObjectKind.InstanceSpot
             : ZLinkPlacementObjectKind.UserSpot;
-        var redis = await WriteSequenceAsync(new ZLinkProviderLocationRepository(provider), kind);
+        var etcd = await WriteSequenceAsync(new ZLinkProviderLocationRepository(provider), kind);
         var memory = await WriteSequenceAsync(new ZLinkInMemoryLocationStore(), kind);
 
         Assert.Equal(
@@ -31,9 +31,9 @@ public sealed class EntrySpotStoreParityTests(RedisTestFixture fixture)
                 ZLinkLocationWriteStatus.Stored,
                 typeof(ZLinkObjectReserveResult.TypeMismatch)
             ),
-            redis
+            etcd
         );
-        Assert.Equal(redis, memory);
+        Assert.Equal(etcd, memory);
     }
 
     private static async Task<(

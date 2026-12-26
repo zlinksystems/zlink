@@ -290,12 +290,12 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
     private static IReadOnlyList<string> DescriptorSources(ZLinkSpotNodeRuntime nodeRuntime)
     {
         var manual = nodeRuntime.Registration.Router?.ManualConnections.Count > 0;
-        var redis =
+        var locationStore =
             nodeRuntime.Registration.Router?.AcquisitionMode
             == ZLinkPeerAcquisitionMode.AutoConnect;
-        return manual && redis ? ["manual_and_redis"]
+        return manual && locationStore ? ["manual_and_location_store"]
             : manual ? ["manual"]
-            : redis ? ["redis"]
+            : locationStore ? ["location_store"]
             : [];
     }
 

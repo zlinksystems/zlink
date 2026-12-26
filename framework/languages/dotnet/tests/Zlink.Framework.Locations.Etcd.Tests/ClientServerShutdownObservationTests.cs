@@ -9,16 +9,16 @@ using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Handlers;
 
-namespace Zlink.Framework.Locations.Redis.Tests;
+namespace Zlink.Framework.Locations.Etcd.Tests;
 
 [CollectionDefinition(Name, DisableParallelization = true)]
-public sealed class ClientServerShutdownCollection : ICollectionFixture<RedisTestFixture>
+public sealed class ClientServerShutdownCollection : ICollectionFixture<EtcdRuntimeTestFixture>
 {
     public const string Name = "ClientServer shutdown observation";
 }
 
 [Collection(ClientServerShutdownCollection.Name)]
-public sealed class ClientServerShutdownObservationTests(RedisTestFixture redis)
+public sealed class ClientServerShutdownObservationTests(EtcdRuntimeTestFixture etcd)
 {
     private const int Iterations = 10;
 
@@ -27,7 +27,7 @@ public sealed class ClientServerShutdownObservationTests(RedisTestFixture redis)
     [InlineData(true)]
     public async Task Awaited_host_shutdown_observes_internal_submit_failures(bool serverFirst)
     {
-        Assert.True(redis.RedisAvailable, redis.SkipReason);
+        Assert.True(etcd.Available, etcd.SkipReason);
         CollectUnobservedTasks();
         var unobserved = new ConcurrentQueue<string>();
         void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
@@ -61,18 +61,9 @@ public sealed class ClientServerShutdownObservationTests(RedisTestFixture redis)
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task RunCycleAsync(bool serverFirst, int iteration)
     {
-        var store = redis.CreateStore(out var prefix);
+        var store = etcd.CreateStore(out var ns);
         await using var server = MakeHost(true, store);
-        await using var client = MakeHost(
-            false,
-            new ZLinkRedisLocationStore(
-                new ZLinkRedisLocationOptions
-                {
-                    ConnectionString = redis.ConnectionString,
-                    KeyPrefix = prefix,
-                }
-            )
-        );
+        await using var client = MakeHost(false, etcd.CreateStore(ns));
         await server.StartAsync();
         await client.StartAsync();
         var reply = await client
@@ -93,7 +84,7 @@ public sealed class ClientServerShutdownObservationTests(RedisTestFixture redis)
         }
     }
 
-    private static WebApplication MakeHost(bool server, ZLinkRedisLocationStore store)
+    private static WebApplication MakeHost(bool server, ZLinkEtcdLocationStore store)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();

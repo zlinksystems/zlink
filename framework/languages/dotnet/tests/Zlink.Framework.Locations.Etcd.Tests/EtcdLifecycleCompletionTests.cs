@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using StackExchange.Redis;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
@@ -10,10 +9,10 @@ using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Execution;
 
-namespace Zlink.Framework.Locations.Redis.Tests;
+namespace Zlink.Framework.Locations.Etcd.Tests;
 
-[Collection(RedisTestCollection.Name)]
-public sealed class RedisLifecycleCompletionTests(RedisTestFixture redis)
+[Collection(EtcdRuntimeTestCollection.Name)]
+public sealed class EtcdLifecycleCompletionTests(EtcdRuntimeTestFixture etcd)
 {
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(5);
     private const string Mesh = "lifecycle";
@@ -47,10 +46,8 @@ public sealed class RedisLifecycleCompletionTests(RedisTestFixture redis)
 
     private async Task VerifyCompletionAsync(Operation operation)
     {
-        Skip.IfNot(redis.RedisAvailable, redis.SkipReason);
-        await using var store = redis.CreateStore();
-        using var control = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
-        var database = control.GetDatabase();
+        Skip.IfNot(etcd.Available, etcd.SkipReason);
+        await using var store = etcd.CreateStore();
         using var probe = new CompletionProbe();
         var services = new ServiceCollection();
         services.AddSingleton(probe);
@@ -87,6 +84,9 @@ public sealed class RedisLifecycleCompletionTests(RedisTestFixture redis)
         var actorId = $"actor-{Guid.NewGuid():N}";
         Task<string>? handler = null;
         Task? dependent = null;
+        var releaseResponse = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         try
         {
             if (operation == Operation.SpotFind)
@@ -128,77 +128,82 @@ public sealed class RedisLifecycleCompletionTests(RedisTestFixture redis)
                 await WaitForHandlerSignalAsync(probe.HandlerEntered.Task, handler);
             }
 
-            // Hold the Redis response until the inline continuation is registered.
-            Assert.Equal("OK", (string?)await database.ExecuteAsync("CLIENT", "PAUSE", 3000));
-            try
+            var responseEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var blocked = 0;
+            etcd.Server.BeforeCall = async (method, _, _) =>
             {
-                dependent = operation switch
+                if (method == "Txn" && Interlocked.CompareExchange(ref blocked, 1, 0) == 0)
                 {
-                    Operation.ActorFind => probe.Attach(
-                        actors.FindAsync("missing"),
-                        result => Assert.Null(result)
-                    ),
-                    Operation.SpotFind => probe.Attach(
-                        spots.FindAsync("missing"),
-                        result => Assert.Null(result)
-                    ),
-                    Operation.ActorCreate => probe.Attach(
-                        actors.Create(actorId, ActorType).InMesh(Mesh).Async(),
-                        result => Assert.IsType<ZLinkActorCreateResult.Created>(result)
-                    ),
-                    Operation.ActorDestroy => probe.Attach(
-                        actors.DestroyAsync(actor),
-                        result => Assert.True(result)
-                    ),
-                    Operation.SpotManagerClose => probe.Attach(
-                        spots.CloseAsync(spot),
-                        result => Assert.True(result)
-                    ),
-                    _ => null,
-                };
-
-                if (handler is not null)
-                {
-                    probe.StartHandler.SetResult(
-                        operation == Operation.SpotContextClose
-                            ? (context, ct) =>
-                            {
-                                // The close drains the originating handler before completing.
-                                _ = probe.Attach(
-                                    context.CloseAsync(ct),
-                                    result => Assert.True(result)
-                                );
-                                return ValueTask.CompletedTask;
-                            }
-                            : async (context, ct) =>
-                            {
-                                var turn = ZLinkSerialTurn.Current;
-                                Assert.NotNull(turn);
-                                var scope = ZLinkApplicationExecutionContext.Current;
-                                Assert.NotNull(scope);
-                                var pending = actors
-                                    .Create(actorId, ActorType)
-                                    .InMesh(Mesh)
-                                    .Yield(ct)
-                                    .AsTask();
-                                _ = probe.Attach(
-                                    new ValueTask<ZLinkActorCreateResult>(pending),
-                                    result => Assert.IsType<ZLinkActorCreateResult.Created>(result)
-                                );
-                                _ = await pending.ConfigureAwait(false);
-                                Assert.Same(turn, ZLinkSerialTurn.Current);
-                                Assert.Equal(scope, ZLinkApplicationExecutionContext.Current);
-                                Assert.False(turn.Suspended.IsCompleted);
-                            }
-                    );
-                    await WaitForHandlerSignalAsync(probe.Registered.Task, handler);
-                    dependent = await probe.Registered.Task;
+                    responseEntered.SetResult();
+                    await releaseResponse.Task;
                 }
-            }
-            finally
+            };
+
+            dependent = operation switch
             {
-                await database.ExecuteAsync("CLIENT", "UNPAUSE");
+                Operation.ActorFind => probe.Attach(
+                    actors.FindAsync("missing"),
+                    result => Assert.Null(result)
+                ),
+                Operation.SpotFind => probe.Attach(
+                    spots.FindAsync("missing"),
+                    result => Assert.Null(result)
+                ),
+                Operation.ActorCreate => probe.Attach(
+                    actors.Create(actorId, ActorType).InMesh(Mesh).Async(),
+                    result => Assert.IsType<ZLinkActorCreateResult.Created>(result)
+                ),
+                Operation.ActorDestroy => probe.Attach(
+                    actors.DestroyAsync(actor),
+                    result => Assert.True(result)
+                ),
+                Operation.SpotManagerClose => probe.Attach(
+                    spots.CloseAsync(spot),
+                    result => Assert.True(result)
+                ),
+                _ => null,
+            };
+
+            if (handler is not null)
+            {
+                probe.StartHandler.SetResult(
+                    operation == Operation.SpotContextClose
+                        ? (context, ct) =>
+                        {
+                            // The close drains the originating handler before completing.
+                            _ = probe.Attach(context.CloseAsync(ct), result => Assert.True(result));
+                            return ValueTask.CompletedTask;
+                        }
+                        : async (context, ct) =>
+                        {
+                            var turn = ZLinkSerialTurn.Current;
+                            Assert.NotNull(turn);
+                            var scope = ZLinkApplicationExecutionContext.Current;
+                            Assert.NotNull(scope);
+                            var pending = actors
+                                .Create(actorId, ActorType)
+                                .InMesh(Mesh)
+                                .Yield(ct)
+                                .AsTask();
+                            _ = probe.Attach(
+                                new ValueTask<ZLinkActorCreateResult>(pending),
+                                result => Assert.IsType<ZLinkActorCreateResult.Created>(result)
+                            );
+                            _ = await pending.ConfigureAwait(false);
+                            Assert.Same(turn, ZLinkSerialTurn.Current);
+                            Assert.Equal(scope, ZLinkApplicationExecutionContext.Current);
+                            Assert.False(turn.Suspended.IsCompleted);
+                        }
+                );
+                await WaitForHandlerSignalAsync(probe.Registered.Task, handler);
+                dependent = await probe.Registered.Task;
             }
+
+            await responseEntered.Task.WaitAsync(Guard);
+            etcd.Server.BeforeCall = null;
+            releaseResponse.SetResult();
 
             var completion = await probe.Entered.Task.WaitAsync(Guard);
             Assert.IsType<ZLinkStoreReadResult.Missing>(
@@ -215,6 +220,8 @@ public sealed class RedisLifecycleCompletionTests(RedisTestFixture redis)
         }
         finally
         {
+            releaseResponse.TrySetResult();
+            etcd.Server.BeforeCall = null;
             probe.Release.Set();
             probe.StartHandler.TrySetCanceled();
             try
