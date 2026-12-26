@@ -369,9 +369,13 @@ class session_t final : public fw::packet_stream_session_t
               co_await _actors.get_or_create (fw::actor_id_t ("session-member"), member_type)
                 .in_mesh (mesh_name)
                 .async ();
-            const auto actor_ref = std::holds_alternative<fw::actor_create_created_t> (created)
-                                     ? std::get<fw::actor_create_created_t> (created).actor
-                                     : std::get<fw::actor_create_existing_t> (created).actor;
+            const auto *created_actor = std::get_if<fw::actor_create_created_t> (&created);
+            const auto *existing_actor = std::get_if<fw::actor_create_existing_t> (&created);
+            if (!created_actor && !existing_actor) {
+                throw fw::framework_exception_t (fw::framework_error_kind_t::invalid_operation,
+                                                 "session-member creation was rejected");
+            }
+            const auto actor_ref = created_actor ? created_actor->actor : existing_actor->actor;
             co_await stream.actors ().bind_or_get (actor_ref).async ();
         }
         auto actor = stream.actors ().bound ().front ();
@@ -448,7 +452,8 @@ class ActorProtobufContentType : public testing::Test
                   || event.reason != fw::dispatch_error_reason_t::stale_target)
                   return;
               count->fetch_add (1, std::memory_order_acq_rel);
-              rejections->record (event.actor_id + ", " + event.packet_name);
+              rejections->record (event.actor_id.value_or ("") + ", "
+                                  + event.packet_name.value_or (""));
           });
         caller.start ();
         ASSERT_TRUE (ready (caller));
