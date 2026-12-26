@@ -1,11 +1,15 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.DotNet;
+using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -49,20 +53,6 @@ public sealed class ObjectCreationConfigurationErrorTests
                 meshName: "mesh-a",
                 ZLinkFrameworkErrorKind.NotConfigured
             );
-            var instanceFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await single
-                    .Runtime.ActivateInstanceSpotAsync(
-                        new InstanceSpotIntentAddress("mesh-a", "cart", "cart-1"),
-                        [],
-                        request: true,
-                        Wait,
-                        metadata: null,
-                        CancellationToken.None
-                    )
-                    .AsTask()
-                    .WaitAsync(Wait)
-            );
-            AssertKind(ZLinkFrameworkErrorKind.NotConfigured, instanceFailure);
         }
 
         await using (
@@ -133,18 +123,73 @@ public sealed class ObjectCreationConfigurationErrorTests
     }
 
     [Fact]
-    public async Task InMeshMatchingSpotMeshChannelName_FindsObjectRoleNode()
+    public async Task InMeshMatchingSpotMeshChannelName_UsesChannelNameForPlacementLookup()
     {
-        await using var host = await CreateHostWithoutStoreAsync(("node-1", "world-mesh"));
-        host.Runtime.Registration.SpotNodes["node-1"].ObjectRoleSelected = true;
-        host.Runtime.Registration.SpotNodes["node-1"].ObjectRole = ZLinkMeshNodeObjectRole.Client;
-        var resolved = host.Runtime.ResolveActorCreationSource("world-mesh");
-        Assert.Equal("node-1", resolved.Name);
-        await AssertAllCreateVariantsAsync(
-            host,
-            meshName: "world-mesh",
-            ZLinkFrameworkErrorKind.NotConfigured
-        );
+        const string nodeName = "node-1";
+        const string meshName = "world-mesh";
+        var spyStore = new MeshScanSpyLocationStore(new ZLinkInMemoryProviderLocationStore());
+        var state = new SpotCloseProbeState();
+        var services = new ServiceCollection();
+        services.AddSingleton(state);
+        services.AddScoped<SpotCloseScopedResource>();
+        services.AddZLinkFramework(options =>
+        {
+            options.AddLocationStore(spyStore);
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            options
+                .AddRouteMesh(nodeName)
+                .Listen("tcp://127.0.0.1:0")
+                .SetSpotLimit(10)
+                .Objects()
+                .Server()
+                .AddSpotFactory<SpotCloseProbeSpot>("room", static f => f.DisableRelocation());
+        });
+        await using var provider = services.BuildServiceProvider();
+        var registration = provider.GetRequiredService<ZLinkFrameworkRegistration>();
+        registration.SpotNodes[nodeName].SpotMeshChannelName = meshName;
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        var hosted = provider
+            .GetServices<IHostedService>()
+            .Single(static service => service is ZLinkFrameworkHostedService);
+        await hosted.StartAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            Assert.Equal(nodeName, runtime.ResolveActorCreationSource(meshName).Name);
+            var spots = provider.GetRequiredService<IZLinkSpotManager>();
+            var created = await spots
+                .Create("room")
+                .InMesh(meshName)
+                .Timeout(Wait)
+                .Async()
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Assert.Equal(ZLinkSpotCreateState.Created, created.State);
+            Assert.Equal(meshName, created.Spot.MeshName);
+            Assert.Contains(
+                ZLinkProviderLocationRepository.MeshPrefix(meshName),
+                spyStore.ScannedPrefixes
+            );
+            var authority = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await runtime
+                    .Registration.Locations.ResolveStore()!
+                    .ReadAuthorityAsync(
+                        ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(created.Spot.SpotId)
+                    )
+                    .ConfigureAwait(false)
+            );
+            Assert.True(
+                ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
+                    authority.Snapshot.Payload.Span,
+                    out var decoded
+                )
+            );
+            Assert.Equal(meshName, decoded!.MeshName);
+        }
+        finally
+        {
+            await hosted.StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     [Fact]
@@ -178,7 +223,228 @@ public sealed class ObjectCreationConfigurationErrorTests
         );
     }
 
+    [Fact]
+    public async Task RelocatingHost_RejectsUserSpotAndActorBeforeStoreAndMeshConfigurationErrors()
+    {
+        await using var host = await CreateHostWithoutStoreAsync(
+            ("mesh-a", "mesh-a"),
+            ("mesh-b", "mesh-b")
+        );
+        foreach (var name in new[] { "mesh-a", "mesh-b" })
+        {
+            host.Runtime.Registration.SpotNodes[name].ObjectRoleSelected = true;
+            host.Runtime.Registration.SpotNodes[name].ObjectRole = ZLinkMeshNodeObjectRole.Client;
+        }
+        Assert.True(host.Runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Relocation));
+        await AssertUserSpotAndActorCreateVariantsAsync(
+            host,
+            meshName: null,
+            ZLinkFrameworkErrorKind.Unavailable
+        );
+        // Host relocation §5: messages that create an Instance Spot are exempt from
+        // the relocating host's creation admission rejection.
+        await AssertInstanceSpotVariantsAsync(
+            host,
+            meshName: null,
+            ZLinkFrameworkErrorKind.NotConfigured
+        );
+    }
+
+    [Fact]
+    public async Task DrainingHostWithStore_RejectsMissingInstanceSpotBeforeMeshConfigurationErrors()
+    {
+        await using var host = await CreateHostWithStoreAsync(("mesh-a", true), ("mesh-b", true));
+        Assert.True(host.Runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Shutdown));
+        await AssertInstanceSpotVariantsAsync(
+            host,
+            meshName: null,
+            ZLinkFrameworkErrorKind.ShuttingDown
+        );
+    }
+
+    [Fact]
+    public async Task RelocatingHostWithStore_InstanceSpotFollowsMeshConfigurationErrors()
+    {
+        await using var host = await CreateHostWithStoreAsync(("mesh-a", true), ("mesh-b", true));
+        Assert.True(host.Runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Relocation));
+        await AssertInstanceSpotVariantsAsync(
+            host,
+            meshName: null,
+            ZLinkFrameworkErrorKind.InvalidOperation
+        );
+    }
+
+    [Fact]
+    public async Task InstanceSpotRequestFromRelocatingHost_RunsOnServingPeer()
+    {
+        await using var source = await SpotCloseHost.StartAsync();
+        await using var target = await SpotCloseHost.StartAsync(source.Store);
+        using var ready = new CancellationTokenSource(Wait);
+        await Task.WhenAll(
+            source.WaitForPeerAsync(target, ready.Token),
+            target.WaitForPeerAsync(source, ready.Token)
+        );
+        Assert.True(await source.Runtime.PublishRetiringAsync(CancellationToken.None));
+
+        var reply = await source
+            .RequestInstanceAsync("inst-from-relocating", "from-relocating", Wait)
+            .WaitAsync(Wait)
+            .ConfigureAwait(false);
+        Assert.Equal("from-relocating", reply.Marker);
+        Assert.Contains("from-relocating", target.State.InstanceHandlerMarkers);
+        Assert.DoesNotContain("from-relocating", source.State.InstanceHandlerMarkers);
+    }
+
+    [Fact]
+    public async Task ReadyInstanceSpot_SkipsMeshSelectionAndCreationAdmission_WhileMissingChecksBoth()
+    {
+        const string spotId = "ready-instance-probe";
+        var state = new SpotCloseProbeState();
+        var services = new ServiceCollection();
+        services.AddSingleton(state);
+        services.AddTransient<SpotCloseInstanceHandler>();
+        services.AddTransient<SpotCloseInstanceSignalHandler>();
+        services.AddZLinkFramework(options =>
+        {
+            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddRelocationStore(new InMemoryRelocationStore());
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            options
+                .AddRouteMesh(SpotCloseHost.MeshName)
+                .Listen("tcp://127.0.0.1:0")
+                .SetSpotLimit(10)
+                .Objects()
+                .Server()
+                .AddInstanceSpotFactory<SpotCloseInstance>(
+                    SpotCloseHost.InstanceType,
+                    static factory => factory.DisableRelocation()
+                );
+            options.AddRouteMesh("extra-mesh").Listen("tcp://127.0.0.1:0").Objects().Client();
+        });
+        await using var provider = services.BuildServiceProvider();
+        var hosted = provider
+            .GetServices<IHostedService>()
+            .Single(static service => service is ZLinkFrameworkHostedService);
+        await hosted.StartAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+            var spotClient = provider.GetRequiredService<IZLinkSpotClient>();
+
+            // Create the existing Ready Instance Spot on the serving Mesh.
+            var initial = await spotClient
+                .RequestToSpot(spotId, new SpotCloseProbeRequest("init"))
+                .InstanceSpot(SpotCloseHost.InstanceType)
+                .InMesh(SpotCloseHost.MeshName)
+                .Timeout(Wait)
+                .Async<SpotCloseInstanceReply>()
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Assert.Equal("init", initial.Marker);
+
+            // With 2 object Meshes and omitted InMesh, Ready succeeds while Missing fails with InvalidOperation.
+            var readyReply = await spotClient
+                .RequestToSpot(spotId, new SpotCloseProbeRequest("existing-no-mesh"))
+                .InstanceSpot(SpotCloseHost.InstanceType)
+                .Timeout(Wait)
+                .Async<SpotCloseInstanceReply>()
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Assert.Equal("existing-no-mesh", readyReply.Marker);
+            await spotClient
+                .SendToSpot(spotId, new SpotCloseProbeSignal("existing-send"))
+                .InstanceSpot(SpotCloseHost.InstanceType)
+                .Async()
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+
+            await AssertFaultedAsync(
+                "missing.instance.Request.Async(omitted)",
+                () =>
+                    spotClient
+                        .RequestToSpot("missing-no-mesh", new SpotCloseProbeRequest("miss"))
+                        .InstanceSpot(SpotCloseHost.InstanceType)
+                        .Timeout(Wait)
+                        .Async<SpotCloseInstanceReply>()
+                        .Reply,
+                ZLinkFrameworkErrorKind.InvalidOperation
+            );
+            await AssertFaultedAsync(
+                "missing.instance.Send.Async(omitted)",
+                () =>
+                    spotClient
+                        .SendToSpot("missing-no-mesh-send", new SpotCloseProbeSignal("miss"))
+                        .InstanceSpot(SpotCloseHost.InstanceType)
+                        .Async(),
+                ZLinkFrameworkErrorKind.InvalidOperation
+            );
+
+            // During Relocation, Ready still succeeds even with an unknown InMesh,
+            // while Missing is exempt from Relocation creation rejection and reports NotFound.
+            Assert.True(runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Relocation));
+
+            var relocatingReadyReply = await spotClient
+                .RequestToSpot(spotId, new SpotCloseProbeRequest("relocating-existing"))
+                .InstanceSpot(SpotCloseHost.InstanceType)
+                .InMesh("missing-mesh")
+                .Timeout(Wait)
+                .Async<SpotCloseInstanceReply>()
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+            Assert.Equal("relocating-existing", relocatingReadyReply.Marker);
+            await spotClient
+                .SendToSpot(spotId, new SpotCloseProbeSignal("relocating-existing-send"))
+                .InstanceSpot(SpotCloseHost.InstanceType)
+                .InMesh("missing-mesh")
+                .Async()
+                .AsTask()
+                .WaitAsync(Wait)
+                .ConfigureAwait(false);
+
+            await AssertFaultedAsync(
+                "missing.instance.Request.Async(relocating)",
+                () =>
+                    spotClient
+                        .RequestToSpot("missing-relocating", new SpotCloseProbeRequest("miss"))
+                        .InstanceSpot(SpotCloseHost.InstanceType)
+                        .InMesh("missing-mesh")
+                        .Timeout(Wait)
+                        .Async<SpotCloseInstanceReply>()
+                        .Reply,
+                ZLinkFrameworkErrorKind.NotFound
+            );
+            await AssertFaultedAsync(
+                "missing.instance.Send.Async(relocating)",
+                () =>
+                    spotClient
+                        .SendToSpot("missing-relocating-send", new SpotCloseProbeSignal("miss"))
+                        .InstanceSpot(SpotCloseHost.InstanceType)
+                        .InMesh("missing-mesh")
+                        .Async(),
+                ZLinkFrameworkErrorKind.NotFound
+            );
+        }
+        finally
+        {
+            await hosted.StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
     private static async Task AssertAllCreateVariantsAsync(
+        TestHost host,
+        string? meshName,
+        ZLinkFrameworkErrorKind expectedKind
+    )
+    {
+        await AssertUserSpotAndActorCreateVariantsAsync(host, meshName, expectedKind);
+        await AssertInstanceSpotVariantsAsync(host, meshName, expectedKind);
+    }
+
+    private static async Task AssertUserSpotAndActorCreateVariantsAsync(
         TestHost host,
         string? meshName,
         ZLinkFrameworkErrorKind expectedKind
@@ -227,6 +493,38 @@ public sealed class ObjectCreationConfigurationErrorTests
         );
     }
 
+    private static async Task AssertInstanceSpotVariantsAsync(
+        TestHost host,
+        string? meshName,
+        ZLinkFrameworkErrorKind expectedKind
+    )
+    {
+        await AssertFaultedAsync(
+            "instance.Send.Async",
+            () =>
+                WithMesh(
+                        host.SpotClient.SendToSpot("cart-send-1", new SpotCloseProbeSignal("s"))
+                            .InstanceSpot("cart"),
+                        meshName
+                    )
+                    .Async(),
+            expectedKind
+        );
+        await AssertFaultedAsync(
+            "instance.Request.Async",
+            () =>
+                WithMesh(
+                        host.SpotClient.RequestToSpot("cart-req-1", new SpotCloseProbeRequest("r"))
+                            .InstanceSpot("cart"),
+                        meshName
+                    )
+                    .Timeout(Wait)
+                    .Async<SpotCloseInstanceReply>()
+                    .Reply,
+            expectedKind
+        );
+    }
+
     private static IZLinkSpotCreateCall WithMesh(IZLinkSpotCreateCall call, string? meshName) =>
         meshName is null ? call : call.InMesh(meshName);
 
@@ -243,9 +541,15 @@ public sealed class ObjectCreationConfigurationErrorTests
         string? meshName
     ) => meshName is null ? call : call.InMesh(meshName);
 
+    private static IZLinkSpotSendCall WithMesh(IZLinkSpotSendCall call, string? meshName) =>
+        meshName is null ? call : call.InMesh(meshName);
+
+    private static IZLinkSpotRequestCall WithMesh(IZLinkSpotRequestCall call, string? meshName) =>
+        meshName is null ? call : call.InMesh(meshName);
+
     private static async Task AssertFaultedAsync(
         string operation,
-        Func<ValueTask<ZLinkSpotCreateResult>> call,
+        Func<ValueTask> call,
         ZLinkFrameworkErrorKind expectedKind
     )
     {
@@ -258,9 +562,9 @@ public sealed class ObjectCreationConfigurationErrorTests
         AssertKind(operation, expectedKind, error);
     }
 
-    private static async Task AssertFaultedAsync(
+    private static async Task AssertFaultedAsync<TResult>(
         string operation,
-        Func<ValueTask<ZLinkActorCreateResult>> call,
+        Func<ValueTask<TResult>> call,
         ZLinkFrameworkErrorKind expectedKind
     )
     {
@@ -283,11 +587,6 @@ public sealed class ObjectCreationConfigurationErrorTests
             var error = Assert.Throws<ZLinkFrameworkException>(call);
             AssertKind(operation, expectedKind, error);
         });
-
-    private static void AssertKind(
-        ZLinkFrameworkErrorKind expectedKind,
-        ZLinkFrameworkException actual
-    ) => AssertKind("operation", expectedKind, actual);
 
     private static void AssertKind(
         string operation,
@@ -328,7 +627,8 @@ public sealed class ObjectCreationConfigurationErrorTests
             services: null,
             runtime,
             host.Services.GetService<IZLinkSpotManager>() ?? runtime,
-            host.Services.GetService<IZLinkActorManager>() ?? new ZLinkActorManagerService(runtime)
+            host.Services.GetService<IZLinkActorManager>() ?? new ZLinkActorManagerService(runtime),
+            host.Services.GetRequiredService<IZLinkSpotClient>()
         );
     }
 
@@ -370,8 +670,33 @@ public sealed class ObjectCreationConfigurationErrorTests
             services,
             runtime,
             runtime,
-            new ZLinkActorManagerService(runtime)
+            new ZLinkActorManagerService(runtime),
+            new ZLinkSpotClient(runtime)
         );
+    }
+
+    private sealed class MeshScanSpyLocationStore(IZLinkLocationStore inner) : IZLinkLocationStore
+    {
+        public ConcurrentBag<string> ScannedPrefixes { get; } = [];
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadAsync(key, cancellationToken);
+
+        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.WriteAsync(request, cancellationToken);
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            ScannedPrefixes.Add(request.Prefix);
+            return inner.ScanAsync(request, cancellationToken);
+        }
     }
 
     private sealed class TestHost(
@@ -379,12 +704,14 @@ public sealed class ObjectCreationConfigurationErrorTests
         ServiceProvider? services,
         ZLinkFrameworkRuntime runtime,
         IZLinkSpotManager spots,
-        IZLinkActorManager actors
+        IZLinkActorManager actors,
+        IZLinkSpotClient spotClient
     ) : IAsyncDisposable
     {
         public ZLinkFrameworkRuntime Runtime => runtime;
         public IZLinkSpotManager Spots => spots;
         public IZLinkActorManager Actors => actors;
+        public IZLinkSpotClient SpotClient => spotClient;
 
         public async ValueTask DisposeAsync()
         {

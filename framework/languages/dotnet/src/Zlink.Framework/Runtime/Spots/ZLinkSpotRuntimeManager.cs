@@ -159,7 +159,8 @@ internal sealed class ZLinkSpotRuntimeManager(
         deadlineToken.CancelAfter(timeout);
         try
         {
-            var meshName = source.Registration.SpotNodeName;
+            var meshName =
+                source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName;
             var encoded = request.EncodeOutbound(
                 runtime.Flow,
                 new ZLinkOutboundMessage(

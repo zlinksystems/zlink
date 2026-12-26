@@ -212,51 +212,43 @@ internal sealed partial class ZLinkFrameworkRuntime
                 $"Instance Spot '{address.SpotId}' is currently unavailable."
             );
         }
-        if (address.PendingCreationTarget is null)
-        {
-            var source = ResolveActorCreationSource(
-                string.IsNullOrEmpty(address.MeshName) ? null : address.MeshName
-            );
-            address = address with
-            {
-                MeshName =
-                    source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName,
-            };
-        }
         if (
-            row is null
-            || row.SpotKind != ZLinkSpotKind.Instance
-            || (
-                !string.IsNullOrEmpty(address.InstanceSpotType)
-                && !string.Equals(row.SpotType, address.InstanceSpotType, StringComparison.Ordinal)
+            row is not null
+            && row.SpotKind == ZLinkSpotKind.Instance
+            && (
+                string.IsNullOrEmpty(address.InstanceSpotType)
+                || string.Equals(row.SpotType, address.InstanceSpotType, StringComparison.Ordinal)
             )
         )
-            return (address, null);
-        return (
-            address,
-            new ZLinkResolvedSpotHandle(
-                new ZLinkSpotHandleSnapshot(
-                    row.MeshName,
-                    row.OwnerNodeRid,
-                    row.SpotId,
-                    row.SpotGeneration,
-                    row.SpotKind,
+            return (
+                address,
+                new ZLinkResolvedSpotHandle(
+                    new ZLinkSpotHandleSnapshot(
+                        row.MeshName,
+                        row.OwnerNodeRid,
+                        row.SpotId,
+                        row.SpotGeneration,
+                        row.SpotKind,
+                        row.AuthorityOwnerGeneration,
+                        row.OwnerNodeGeneration,
+                        checked((ulong)row.LeaseGeneration),
+                        row.OwnerId,
+                        row.StoreVersion
+                    ),
                     row.AuthorityOwnerGeneration,
-                    row.OwnerNodeGeneration,
-                    checked((ulong)row.LeaseGeneration),
-                    row.OwnerId,
-                    row.StoreVersion
-                ),
-                row.AuthorityOwnerGeneration,
-                _ => ValueTask.FromResult<(ZLinkSpotHandleSnapshot Snapshot, ulong Version)?>(null),
-                () => rows.InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(address.SpotId))
-            )
-        );
+                    _ =>
+                        ValueTask.FromResult<(ZLinkSpotHandleSnapshot Snapshot, ulong Version)?>(
+                            null
+                        ),
+                    () => rows.InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(address.SpotId))
+                )
+            );
+        return (address, null);
     }
 
     private void ThrowIfSpotResolutionShuttingDown(OperationCanceledException? cancellation = null)
     {
-        if (DrainAdmission.IsTerminallySealed)
+        if (DrainAdmission.IsSealedOrShuttingDown)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ShuttingDown,
                 "ZLink framework runtime is shutting down.",
@@ -309,8 +301,15 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
+        ThrowIfSpotResolutionShuttingDown();
         _ = RequireObjectLocationStore();
-        var source = ResolveActorCreationSource(address.MeshName);
+        var source = ResolveActorCreationSource(
+            string.IsNullOrEmpty(address.MeshName) ? null : address.MeshName
+        );
+        address = address with
+        {
+            MeshName = source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName,
+        };
         var resolver =
             Services.GetService(typeof(IZLinkMeshNodeLocationResolver))
                 as IZLinkMeshNodeLocationResolver
