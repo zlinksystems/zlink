@@ -41,7 +41,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -704,24 +703,6 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                     });
             return result;
         }
-        Runnable noop = () -> {};
-        AtomicReference<Runnable> unregisterDrain = new AtomicReference<>(noop);
-        reply.whenComplete(
-                (value, failure) -> {
-                    unregisterDrain.getAndSet(noop).run();
-                    if (failure == null) {
-                        boolean delivered = result.complete(value);
-                        accepted.complete(null);
-                        if (!delivered && closeListOnDiscard && value instanceof List<?> list) {
-                            @SuppressWarnings("unchecked")
-                            List<Message> messages = (List<Message>) list;
-                            Message.closeAll(messages);
-                        }
-                    } else {
-                        accepted.completeExceptionally(failure);
-                        result.completeExceptionally(failure);
-                    }
-                });
         Runnable unregister =
                 drainSignal.register(
                         () -> {
@@ -739,14 +720,22 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                                         }
                                     });
                         });
-        if (result.isDone()) {
-            unregister.run();
-        } else {
-            unregisterDrain.set(unregister);
-            if (result.isDone()) {
-                unregisterDrain.getAndSet(noop).run();
-            }
-        }
+        reply.whenComplete(
+                (value, failure) -> {
+                    unregister.run();
+                    if (failure == null) {
+                        boolean delivered = result.complete(value);
+                        accepted.complete(null);
+                        if (!delivered && closeListOnDiscard && value instanceof List<?> list) {
+                            @SuppressWarnings("unchecked")
+                            List<Message> messages = (List<Message>) list;
+                            Message.closeAll(messages);
+                        }
+                    } else {
+                        accepted.completeExceptionally(failure);
+                        result.completeExceptionally(failure);
+                    }
+                });
         return result;
     }
 }
