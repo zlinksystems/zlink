@@ -208,10 +208,19 @@ void mesh_node_host_service_t::dispatch_application (
                        std::move (application_permit)));
     try {
         // A draining runtime admits no new application work, whatever the target
-        // authority state is (Spot address messaging §9).
-        if (reject_only
-            || (!admitted && !has_handler_entry
-                && (!record.application_record || !record.application_record->saved_work ()))) {
+        // authority state is (Spot address messaging §9). An Actor Join that
+        // already reserved its source claim before draining continues to terminal.
+        const bool pre_admitted_actor_join =
+          record.kind == host::record_kind_t::spot_control
+          && record.operation_kind == host::operation_kind_t::actor_join && record.actor_control
+          && detail::spot_node_runtime_t (registration->spot_state)
+               .reserved_actor_transfer_id (record.actor_control->current_actor)
+               .has_value ();
+        if (!pre_admitted_actor_join
+            && (reject_only
+                || (!admitted && !has_handler_entry
+                    && (!record.application_record
+                        || !record.application_record->saved_work ())))) {
             reject_application_request (record.kind, record.reply_token, std::move (parts),
                                         framework_error_kind_t::shutting_down,
                                         "MeshNode is draining and rejects new application work");

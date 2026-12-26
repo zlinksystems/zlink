@@ -87,6 +87,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -1321,6 +1322,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 || !state.closeScheduled().compareAndSet(false, true)) {
             return;
         }
+        logSessionEnd(state, "local", "bound_session_replaced");
         sendSessionClosing(state.stream(), state.routingId());
         try {
             state.stream().disconnectPeer(state.routingId());
@@ -1623,6 +1625,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             boolean messageTooLarge = failure instanceof ZLinkStreamMessageTooLargeException;
             String reason = messageTooLarge ? "EMSGSIZE" : "malformed STREAM frame";
             SessionState session = sealSessionAdmission(streamNode, routingId);
+            if (session != null) logSessionEnd(session, "protocol", reason);
             try {
                 sendSessionClosing(
                         stream, routingId, ZLinkSessionClosingControl.PROTOCOL_ERROR, reason);
@@ -2268,6 +2271,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         if (state == null) {
             return;
         }
+        int observedCode = nativeCode;
         Optional<ZLinkDisconnectReason> disconnectReason = Optional.empty();
         if (event == MonitorEventType.DISCONNECTED) {
             int reasonValue = nativeCode;
@@ -2280,6 +2284,16 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             // DISCONNECTED carries a reason, not an errno. Preserve the existing close metric.
             nativeCode = 0;
         }
+        logSessionEnd(
+                state,
+                "transport",
+                event
+                        + " code="
+                        + observedCode
+                        + " disconnectReason="
+                        + disconnectReason.map(Enum::name).orElse("unknown")
+                        + " message="
+                        + message);
         recordSessionClosed(state, nativeCode == 0 ? "transport_error" : "protocol_error");
         ZLinkStreamError error =
                 new ZLinkStreamError(
@@ -2551,6 +2565,32 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 "STREAM session creation error reply failed: ");
     }
 
+    private void logSessionEnd(SessionState state, String source, String reason) {
+        try {
+            ZLinkTelemetryOwner.log(
+                    flow.telemetryHost(),
+                    LOGGER,
+                    Level.FINE,
+                    () ->
+                            "STREAM end utc="
+                                    + java.time.Instant.now()
+                                    + " stream="
+                                    + state.streamNode.name()
+                                    + " sessionId="
+                                    + state.context().sessionId()
+                                    + " source="
+                                    + source
+                                    + " reason="
+                                    + reason
+                                    + " lastInboundMs="
+                                    + TimeUnit.NANOSECONDS.toMillis(
+                                            nanoTime.getAsLong() - state.lastInboundNanos),
+                    null);
+        } catch (RuntimeException ignored) {
+            // Diagnostics must not prevent session cleanup.
+        }
+    }
+
     private static void recordSessionClosed(SessionState state, String reason) {
         if (!state.closeMetricRecorded().compareAndSet(false, true)) {
             return;
@@ -2574,6 +2614,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             RoutingId routingId) {
         long connectedNanos = nanoTime.getAsLong();
         ZLinkSessionSerialExecutor serials = new ZLinkSessionSerialExecutor(serialExecutor);
+        AtomicReference<SessionState> sessionState = new AtomicReference<>();
         ZLinkSessionActorsRuntime sessionActors =
                 actors == null && !streamSessionRelayAttached.getOrDefault(streamNode.name(), false)
                         ? null
@@ -2616,6 +2657,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         compressionCodec,
                         flow,
                         () -> {
+                            SessionState current = sessionState.get();
+                            if (current != null) {
+                                logSessionEnd(current, "local", "session_close");
+                            }
                             sendSessionClosing(stream, routingId);
                             return CompletableFuture.completedFuture(null);
                         },
@@ -2650,17 +2695,20 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         "stream session must expose the context provided by the runtime: "
                                 + streamNode.sessionType().getName());
             }
-            return new SessionState(
-                    streamNode,
-                    session,
-                    context,
-                    receiveLoops.get(streamNode.name()),
-                    routingId,
-                    ownerNodeRid,
-                    ownerNode,
-                    sessionActors,
-                    connectedNanos,
-                    nanoTime.getAsLong());
+            SessionState state =
+                    new SessionState(
+                            streamNode,
+                            session,
+                            context,
+                            receiveLoops.get(streamNode.name()),
+                            routingId,
+                            ownerNodeRid,
+                            ownerNode,
+                            sessionActors,
+                            connectedNanos,
+                            nanoTime.getAsLong());
+            sessionState.set(state);
+            return state;
         } catch (RuntimeException | Error failure) {
             try {
                 context.closeReplyRetries();
@@ -2724,11 +2772,14 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                         : null);
         if (sealed == null) return;
         recordSessionClosed(sealed, "transport_error");
+        String errorMessage = failure.getMessage();
         ZLinkStreamError error =
                 new ZLinkStreamError(
-                        ZLinkStreamSessionError.TRANSPORT_ERROR,
-                        failure.getMessage(),
-                        Optional.empty());
+                        ZLinkStreamSessionError.TRANSPORT_ERROR, errorMessage, Optional.empty());
+        logSessionEnd(
+                sealed,
+                "route",
+                failure.getClass().getName() + (errorMessage == null ? "" : ": " + errorMessage));
         disconnectSession(sealed, () -> transportErrorDisconnectSessionStage(sealed, error));
     }
 
@@ -2854,6 +2905,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             return null;
                         });
         for (SessionState state : closing) {
+            logSessionEnd(state, "local", notifyServer ? "server_shutdown" : "transport_teardown");
             CompletionStage<Void> notification =
                     notifyServer
                             ? sendSessionClosing(state.stream(), state.routingId())
@@ -3030,6 +3082,12 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     private void closeExpiredSession(SessionState state, int reason) {
+        logSessionEnd(
+                state,
+                "local",
+                reason == ZLinkSessionClosingControl.HEARTBEAT_TIMEOUT
+                        ? "heartbeat_timeout"
+                        : "idle_timeout");
         sendSessionClosing(
                 state.stream(),
                 state.routingId(),
@@ -3208,7 +3266,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         private final CompletableFuture<Void> routeClosing = new CompletableFuture<>();
         private boolean routeEstablished;
         private long lastApplicationNanos;
-        private long lastInboundNanos;
+        private volatile long lastInboundNanos;
 
         SessionState(
                 StreamNodeRegistration streamNode,

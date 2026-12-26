@@ -185,6 +185,34 @@ std::size_t stream_host_service_t::listener_t::active_session_count ()
     return active + _retiring_sessions.size ();
 }
 
+stream_host_service_t::listener_t::accepted_stream_packet_t::accepted_stream_packet_t (
+  std::shared_ptr<listener_t> owner, application_job_queue_t::permit_t reserved) :
+    listener (std::move (owner)), permit (std::move (reserved))
+{
+    ++listener->_accepted_packet_callbacks;
+}
+
+stream_host_service_t::listener_t::accepted_stream_packet_t::~accepted_stream_packet_t ()
+{
+    if (--listener->_accepted_packet_callbacks == 0 && listener->_waiting_for_packet_callbacks) {
+        const std::lock_guard lock (listener->_accepted_packet_callbacks_mutex);
+        listener->_accepted_packet_callbacks_changed.notify_all ();
+    }
+}
+
+bool stream_host_service_t::listener_t::wait_for_accepted_callbacks_until (
+  std::chrono::steady_clock::time_point deadline) noexcept
+{
+    std::unique_lock lock (_accepted_packet_callbacks_mutex);
+    // Publish the waiter before sampling the count. The last completion either
+    // sees the waiter and synchronizes with wait_until or precedes the sample.
+    _waiting_for_packet_callbacks = true;
+    const bool settled = _accepted_packet_callbacks_changed.wait_until (
+      lock, deadline, [this] { return _accepted_packet_callbacks == 0; });
+    _waiting_for_packet_callbacks = false;
+    return settled;
+}
+
 void stream_host_service_t::listener_t::begin_drain_sessions ()
 {
     // The host has sealed new admission. An ingress that accepted a
@@ -264,7 +292,7 @@ void stream_host_service_t::listener_t::record_connection_closed (const char *cl
 
 bool stream_host_service_t::listener_t::draining () const noexcept
 {
-    return _host._admission.load (std::memory_order_acquire) == admission_t::sealed
+    return _host._admission.load () == admission_t::sealed
            || (_drain_flag && _drain_flag->load (std::memory_order_acquire));
 }
 

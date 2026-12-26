@@ -81,6 +81,9 @@ write_server_config() {
     echo "sample.redis-endpoint=$redis_endpoint"; echo "sample.redis-key-prefix=$redis_key_prefix"
     echo "sample.subscriber-only=$subscriber"; echo "sample.disable-bots=$disable_bots"
     echo "sample.allow-empty-zone-set=$allow_empty"; echo "sample.fault-tick-zone=$fault"
+    if [[ "$role" == gateway ]]; then
+      echo 'logging.level.systems.zlink.framework.runtime.streams.ZLinkStreamRuntime=DEBUG'
+    fi
     if [[ "$TEST_SE_OWNER" == 1 && "$node" == zone-node-1 ]]; then
       echo "sample.test-zone-claim=zone-se"
     fi

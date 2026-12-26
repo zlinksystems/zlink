@@ -12,6 +12,15 @@ struct stateful_object_runtime_test_access_t
 {
     static state_lane_t &lane (stateful_object_runtime_t &objects) { return objects._lane; }
 
+    static bool has_actor_location_fence (stateful_object_runtime_t &objects, std::string actor_id)
+    {
+        return objects._lane.run_sync ([&] {
+            const auto found = objects._objects.find ({object_kind_t::actor, actor_id});
+            return found != objects._objects.end () && !found->second.execution_gate.expired ()
+                   && found->second.location_fence.has_value ();
+        });
+    }
+
     static bool has_pending_work (stateful_object_runtime_t &objects)
     {
         return state_lane_test_access_t::has_pending_work (objects._lane);

@@ -169,7 +169,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
   std::shared_ptr<runtime::serial_execution_queue_t> retained_queue,
   std::function<task_t<void> (bool)> *preparation_terminal,
   std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation,
-  std::string content_type)
+  std::string content_type,
+  bool admission_reserved)
 {
     auto context_state = std::make_shared<spot_context_state_t> ();
     const auto id_value = std::string (spot_id);
@@ -184,11 +185,15 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         bool entry_spot = false;
     };
     auto plan = co_await _state->lane.run_task ([&] {
-        /* graceful-drain-handoff §4-2: a draining node blocks new spot creation.
-         * Existing spots (and in-progress transfer commits) keep running. */
-        if (_state->host_draining () || _state->stopping.load (std::memory_order_acquire)) {
-            throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                         "spot node is draining and rejects new spot creation");
+        /* Host relocation §15: reject new Spot creation while Relocating,
+         * Relocated, or Draining. Already-reserved creations continue. */
+        if (!admission_reserved) {
+            if (const auto rejected = _state->host_relocation_admission_rejection ()) {
+                throw framework_exception_t (
+                  *rejected, *rejected == framework_error_kind_t::shutting_down
+                               ? "spot node is draining and rejects new spot creation"
+                               : "spot node is relocating and rejects new spot creation");
+            }
         }
         const auto found = _state->spot_factories.find (spot_name);
         if (found == _state->spot_factories.end ()) {
@@ -598,6 +603,14 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
             result.pending = pending->second.completion;
             return result;
         }
+        /* Host relocation §7.1 / §15: reject new Spot creation before reserving
+         * a pending creation slot once admission closes or host drains. */
+        if (const auto rejected = state->host_relocation_admission_rejection ()) {
+            throw framework_exception_t (
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects new spot creation"
+                           : "spot node is relocating and rejects new spot creation");
+        }
         result.completion = std::make_shared<task_completion_source_t<void>> ();
         if (state->next_pending_spot_creation_reservation == 0) {
             throw framework_exception_t (framework_error_kind_t::internal_failure,
@@ -641,7 +654,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         creation = co_await owner.create_spot_context (
           std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
           std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal, {},
-          std::move (content_type));
+          std::move (content_type), true);
     }
     catch (...) {
         failure = std::current_exception ();
@@ -652,6 +665,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
             || found->second.reservation != admission.reservation)
             return false;
         state->pending_spot_creations_by_id.erase (found);
+        state->notify_creation_drain_waiters_on_lane ();
         return true;
     });
     if (failure) {

@@ -280,6 +280,9 @@ struct public_host_runtime_test_access_t
                            const stateful::object_ref_t &object,
                            bool pending_request);
 
+    static void observe_finishing_relocation_target_wait (public_host_runtime_t &host,
+                                                          std::function<void ()> on_waiting);
+
     enum class authority_interleaving_t
     {
         unchanged,
@@ -404,10 +407,16 @@ struct public_host_runtime_test_access_t
     using key_t = public_host_runtime_t::relocation_attempt_key_t;
 
     // The Store step that ends a committed target attempt.
-    static result_t<bool> finish_relocation_target (public_host_runtime_t &host,
-                                                    stateful::object_ref_t target)
+    static result_t<bool>
+    finish_relocation_target (public_host_runtime_t &host,
+                              stateful::object_ref_t target,
+                              ::zlink::framework::location_owner_token_t target_owner = {})
     {
         public_host_runtime_t::relocation_target_attempt_t attempt;
+        attempt.prepare.target.target_owner_id = std::move (target_owner.owner_id);
+        attempt.prepare.target.target_owner_lease_generation =
+          static_cast<std::uint64_t> (target_owner.lease_generation);
+        attempt.sources.push_back (target);
         attempt.targets.push_back (std::move (target));
         return host.finish_relocation_target (key_t{}, attempt, true).result ();
     }

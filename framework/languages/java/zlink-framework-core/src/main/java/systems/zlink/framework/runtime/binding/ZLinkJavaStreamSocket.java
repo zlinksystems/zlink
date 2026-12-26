@@ -54,6 +54,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJavaSocketBacked {
+    private static final long STREAM_LISTENER_MONITOR_HWM_BYTES = 128L * 1024L * 1024L;
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaStreamSocket.class.getName());
     private final ZLinkTelemetryOwner.Host telemetryHost;
     private final StreamSocket socket;
@@ -435,6 +436,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                     monitor =
                             new ZLinkJavaSocketMonitor(
                                     socket.monitorOpen(
+                                            STREAM_LISTENER_MONITOR_HWM_BYTES,
                                             MonitorEventType.CONNECTION_READY,
                                             MonitorEventType.DISCONNECTED));
                     ZLinkJavaSocketMonitor eventMonitor = monitor;

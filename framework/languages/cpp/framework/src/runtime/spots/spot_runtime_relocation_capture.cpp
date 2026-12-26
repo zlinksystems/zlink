@@ -266,9 +266,17 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
     std::uint64_t reservation = 0;
     std::shared_ptr<task_completion_source_t<void>> completion;
     std::exception_ptr failure;
+    std::optional<framework_error_kind_t> admission_rejected;
     try {
         detail::factory_relocation_configuration_t relocation;
         const auto admitted = co_await state->lane.run_task ([&] {
+            if (const auto rejected = state->host_relocation_admission_rejection ()) {
+                admission_rejected = rejected;
+                throw framework_exception_t (
+                  *rejected, *rejected == framework_error_kind_t::shutting_down
+                               ? "spot node is draining and rejects spot relocation restore"
+                               : "spot node is relocating and rejects spot relocation restore");
+            }
             const auto configured = state->spot_factory_relocations.find (frozen.stable_type);
             if (configured == state->spot_factory_relocations.end ())
                 return false;
@@ -320,7 +328,8 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
             throw std::logic_error ("Relocation Spot reservation ownership was lost");
         auto materialization = co_await owner.create_spot_context (
           frozen.stable_type, spot_id_t (target.key), zlink::message_t{}, target.object_generation,
-          target.mesh_name, std::move (staged_restore), target.authority_owner_generation);
+          target.mesh_name, std::move (staged_restore), target.authority_owner_generation, {},
+          nullptr, {}, {}, true);
         auto materialized = std::move (*materialization);
         const auto created = materialized.state == spot_create_state_t::created;
         if (created && materialized.context._state
@@ -341,6 +350,7 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
                 return false;
             }
             state->pending_spot_creations_by_id.erase (current);
+            state->notify_creation_drain_waiters_on_lane ();
             return true;
         });
         if (completed_reservation) {
@@ -369,12 +379,15 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
                     return false;
                 }
                 state->pending_spot_creations_by_id.erase (current);
+                state->notify_creation_drain_waiters_on_lane ();
                 return true;
             });
             if (owned)
                 completion->complete (detail::result_access_t::failure<void> (error));
         }
     }
+    if (admission_rejected)
+        std::rethrow_exception (failure);
     co_return false;
 }
 

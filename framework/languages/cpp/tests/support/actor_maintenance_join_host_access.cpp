@@ -31,6 +31,13 @@ public_host_runtime_test_access_t::track_previous_target (public_host_runtime_t 
     });
 }
 
+void public_host_runtime_test_access_t::observe_finishing_relocation_target_wait (
+  public_host_runtime_t &host, std::function<void ()> on_waiting)
+{
+    host._relocation_session_terminal_lane.run_sync (
+      [&] { host._finishing_relocation_target_wait_observer = std::move (on_waiting); });
+}
+
 std::future<std::optional<stateful::object_ref_t>>
 public_host_runtime_test_access_t::probe_actor_index (public_host_runtime_t &host,
                                                       stateful::object_ref_t replacement,

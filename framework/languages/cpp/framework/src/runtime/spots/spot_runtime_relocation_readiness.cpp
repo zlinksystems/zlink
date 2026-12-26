@@ -440,12 +440,14 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
           std::shared_ptr<runtime::host::mesh_node_t> native,
           runtime::serial_execution_queue_t::execution_admission_t allowed,
           std::function<task_t<void> (authority_key_t, authority_snapshot_t, task_t<void>)> cleanup,
-          std::shared_ptr<const settlements_t> settlements)
+          std::shared_ptr<const settlements_t> settlements,
+          std::vector<spot_serial_executor_t::queue_ptr_t> member_queues)
         {
             if (!native)
                 co_return;
             auto authorities =
               co_await native->objects ().discard_location_execution (std::move (allowed));
+            member_queues.clear ();
             if (cleanup)
                 for (auto &[key, fence] : authorities) {
                     const auto found = settlements->find (key.value);
@@ -555,6 +557,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
           try {
               auto spots = std::make_shared<std::vector<discarded_spot_t>> ();
               std::vector<discarded_actor_t> actors;
+              std::vector<spot_serial_executor_t::queue_ptr_t> member_queues;
               const auto settlement = [&settlements] (const authority_key_t &key) {
                   return settlements
                     ->emplace (key.value, std::make_shared<task_completion_source_t<void>> ())
@@ -575,6 +578,8 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                           if (timer->serial_queue)
                               completions.push_back (
                                 timer->serial_queue->cancel_pending_async (status));
+                      std::ranges::move (spot->spot_serial_executor->actor_queues (),
+                                         std::back_inserter (member_queues));
                       spot->spot_serial_executor->close (&completions, status);
                       const auto ended = settlement (runtime::spot_authority_key (spot->spot_id));
                       for (const auto &[id, type] : state->actor_types_by_id) {
@@ -605,9 +610,9 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                       }
                   }
               }
-              auto prepared = std::make_shared<task_t<void>> (
-                cleanup_t::prepare (state->native_node.lock (), allowed,
-                                    state->discarded_authority_cleanup, settlements));
+              auto prepared = std::make_shared<task_t<void>> (cleanup_t::prepare (
+                state->native_node.lock (), allowed, state->discarded_authority_cleanup,
+                settlements, std::move (member_queues)));
               if (spots->empty () && actors.empty ()) {
                   settled->complete (result_t<void>::success ());
               } else {
@@ -831,22 +836,102 @@ task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::read_reloca
     });
 }
 
-task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::relocation_units () const
+task_t<bool> spot_node_runtime_t::has_inflight_relocation_work_async () const
 {
     const auto state = _state;
-    const auto native =
-      co_await state->lane.run_task ([state] { return state->native_node.lock (); });
-    if (!native)
-        co_return relocation_units_t{};
-    auto inventory = co_await native->objects ().try_begin_maintenance_inventory (true);
-    if (!inventory)
-        throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                     "Actor maintenance inventory is already sealed");
-    relocation_units_t units;
+    if (!state)
+        co_return false;
+    auto [has_lane_work, coordinator] = co_await state->lane.run_task ([state] {
+        const bool active = state->active_leave_actors > 0
+                            || !state->pending_spot_creations_by_id.empty ()
+                            || !state->pending_actor_contexts.empty ();
+        return std::pair{active, state->actor_transfer_coordinator};
+    });
+    if (has_lane_work)
+        co_return true;
+    if (coordinator)
+        co_return co_await coordinator->has_active_work_async ();
+    co_return false;
+}
+
+task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::begin_relocation_units (
+  std::chrono::steady_clock::time_point deadline_at) const
+{
+    const auto state = _state;
+    // Host relocation §7.1 / §15:
+    // 1. Close admission for new create, Join (both directions), and leave_actor.
+    // 2. Wait for already-admitted leave_actor and Join operations to complete.
+    // 3. Snapshot inventory once to fix relocation targets.
+    bool spot_seal_acquired = false;
+    bool native_seal_acquired = false;
+    std::shared_ptr<task_completion_source_t<void>> leave_waiter;
+    std::shared_ptr<task_completion_source_t<void>> creation_waiter;
+    std::shared_ptr<service::mesh_node_t> native;
     std::exception_ptr error;
     try {
-        units =
-          co_await state->lane.run_task ([state, inventory = std::move (*inventory)] () mutable {
+        auto [acquired, pending_leave_waiter, pending_creation_waiter] =
+          co_await state->lane.run_task ([state] {
+              if (state->relocation_admission_sealed.load (std::memory_order_relaxed))
+                  return std::tuple{false, std::shared_ptr<task_completion_source_t<void>>{},
+                                    std::shared_ptr<task_completion_source_t<void>>{}};
+              state->relocation_admission_sealed.store (true, std::memory_order_release);
+              std::shared_ptr<task_completion_source_t<void>> leave;
+              if (state->active_leave_actors != 0) {
+                  leave = std::make_shared<task_completion_source_t<void>> ();
+                  state->leave_actor_drain_waiters.push_back (leave);
+              }
+              std::shared_ptr<task_completion_source_t<void>> creation;
+              if (!state->pending_spot_creations_by_id.empty ()
+                  || !state->pending_actor_contexts.empty ()) {
+                  creation = std::make_shared<task_completion_source_t<void>> ();
+                  state->creation_drain_waiters.push_back (creation);
+              }
+              return std::tuple{true, std::move (leave), std::move (creation)};
+          });
+        if (!acquired)
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Relocation admission is already sealed");
+        spot_seal_acquired = true;
+        leave_waiter = std::move (pending_leave_waiter);
+        creation_waiter = std::move (pending_creation_waiter);
+        if (leave_waiter) {
+            if (deadline_at == std::chrono::steady_clock::time_point::max ()) {
+                co_await leave_waiter->task ();
+            } else {
+                const auto waited =
+                  co_await runtime::observe_until (leave_waiter->task (), deadline_at);
+                if (!waited)
+                    waited.value ();
+            }
+        }
+        if (creation_waiter) {
+            if (deadline_at == std::chrono::steady_clock::time_point::max ()) {
+                co_await creation_waiter->task ();
+            } else {
+                const auto waited =
+                  co_await runtime::observe_until (creation_waiter->task (), deadline_at);
+                if (!waited)
+                    waited.value ();
+            }
+        }
+        if (deadline_at != std::chrono::steady_clock::time_point::max ()
+            && std::chrono::steady_clock::now () >= deadline_at)
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "Relocation admission wait timed out");
+        native = co_await state->lane.run_task ([state] { return state->native_node.lock (); });
+        if (!native)
+            co_return relocation_units_t{};
+        auto inventory =
+          co_await native->objects ().try_begin_maintenance_inventory (true, deadline_at);
+        if (!inventory)
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Actor maintenance inventory is already sealed");
+        native_seal_acquired = true;
+        // Wait for any already-admitted incoming target attempt that holds
+        // publication to finish before post-seal preflight runs (host §7.1).
+        co_await native->await_finishing_relocation_targets (deadline_at);
+        co_return co_await state->lane.run_task (
+          [state, inventory = std::move (*inventory)] () mutable {
               filter_local_actor_inventory_on_lane (*state, inventory);
               return collect_relocation_units_on_lane (*state, inventory);
           });
@@ -854,9 +939,35 @@ task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::relocation_
     catch (...) {
         error = std::current_exception ();
     }
-    co_await native->objects ().end_maintenance_inventory ();
-    if (error)
-        std::rethrow_exception (error);
+    if (native_seal_acquired && native)
+        co_await native->objects ().end_maintenance_inventory ();
+    if (spot_seal_acquired) {
+        co_await state->lane.run_task ([state, leave_waiter, creation_waiter] {
+            if (leave_waiter)
+                std::erase (state->leave_actor_drain_waiters, leave_waiter);
+            if (creation_waiter)
+                std::erase (state->creation_drain_waiters, creation_waiter);
+            state->relocation_admission_sealed.store (false, std::memory_order_release);
+        });
+    }
+    std::rethrow_exception (error);
+}
+
+task_t<void> spot_node_runtime_t::end_relocation_units () const
+{
+    const auto state = _state;
+    const auto native =
+      co_await state->lane.run_task ([state] { return state->native_node.lock (); });
+    if (native)
+        co_await native->objects ().end_maintenance_inventory ();
+    co_await state->lane.run_task (
+      [state] { state->relocation_admission_sealed.store (false, std::memory_order_release); });
+}
+
+task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::relocation_units () const
+{
+    auto units = co_await begin_relocation_units ();
+    co_await end_relocation_units ();
     co_return units;
 }
 

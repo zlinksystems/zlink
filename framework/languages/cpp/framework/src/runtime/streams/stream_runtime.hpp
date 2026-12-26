@@ -358,6 +358,9 @@ class stream_runtime_t
     std::shared_ptr<stream_runtime_state_t> _state;
 };
 
+// Only hosts own the executor. Standalone tests can configure it repeatedly.
+void acquire_stream_dispatch_executor ();
+void release_stream_dispatch_executor () noexcept;
 void configure_stream_dispatch_executor ();
 std::shared_ptr<runtime::offload_executor_t> stream_dispatch_executor_for_batch ();
 void shutdown_stream_dispatch_executor () noexcept;
