@@ -144,15 +144,17 @@ export function admitServiceRequest(
       cleanup();
       return true;
     }
-    if (isPreSubmitAborted()) {
-      preSubmitAborted();
-      return true;
-    }
     try {
       const remaining = remainingRequestTimeout(operationKind, pending.deadlineMs)!;
       const generation =
         typeof targetNodeGeneration === 'function' ? targetNodeGeneration() : targetNodeGeneration;
-      if (typeof targetNodeGeneration === 'function' && generation === undefined) return false;
+      if (typeof targetNodeGeneration === 'function' && generation === undefined) {
+        if (isPreSubmitAborted()) {
+          preSubmitAborted();
+          return true;
+        }
+        return false;
+      }
       const observation = port.observePeerRoute(target, generation);
       if (pending.nodeRequestStartedMs !== undefined && observation.selected === true) {
         pending.routeSelectedMs ??= performance.now();
@@ -205,6 +207,10 @@ export function admitServiceRequest(
         start(remaining, cleanup);
         return true;
       }
+      if (isPreSubmitAborted()) {
+        preSubmitAborted();
+        return true;
+      }
       if (
         observation.selected !== true &&
         attempts?.some((attempt) => attempt.state === ConnectionAttemptState.AttemptFailed) === true
@@ -237,7 +243,6 @@ export function admitServiceRequest(
   port.requestStopSignal?.addEventListener('abort', stopped, { once: true });
   addPreSubmitAbort();
   if (port.requestStopSignal?.aborted === true) stopped();
-  else if (isPreSubmitAborted()) preSubmitAborted();
   else check();
 }
 

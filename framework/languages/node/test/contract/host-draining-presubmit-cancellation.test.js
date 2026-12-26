@@ -1,10 +1,20 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
 const test = require('node:test');
+const { Injectable, Module } = require('@nestjs/common');
+const { NestFactory } = require('@nestjs/core');
 
 const { RequestResult } = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
+const nest = require('../../packages/nestjs/dist');
+const {
+  requestDurableService
+} = require('../../packages/framework/dist/runtime/foundation/durable-service-request');
+const {
+  encodeAuthorityKey
+} = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
   ZLinkNodeRawBindingPort
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-binding-port');
@@ -13,8 +23,14 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const {
   ZLinkFrameworkErrorKind: ErrorKind,
+  ZLinkFrameworkRelocationMode: RelocationMode,
+  ZLinkFrameworkRelocationOutcome: RelocationOutcome,
+  ZLinkFrameworkRelocationReason: RelocationReason,
+  ZLinkFrameworkRuntimeState: RuntimeState,
   ZLinkFrameworkTerminationOutcome: TerminationOutcome,
-  ZLinkFrameworkTerminationReason: TerminationReason
+  ZLinkFrameworkTerminationReason: TerminationReason,
+  ZLinkInMemoryProviderLocationStore,
+  ZLinkLocationStoreRepository
 } = framework;
 
 const NAME = 'draining-presubmit';
@@ -399,3 +415,273 @@ test('publishing draining cancels a pending unsent mesh request immediately', GU
   assert.deepEqual(result, { ok: false, kind: ErrorKind.ShuttingDown });
   routeWait.assertReleasedWithoutSend();
 });
+
+test('draining still sends control requests to an already-connected peer', GUARD, async (t) => {
+  const originalRequestService = RawServiceMeshRuntime.prototype.requestService;
+  let armed = false;
+  let serviceRequests = 0;
+  t.mock.method(RawServiceMeshRuntime.prototype, 'requestService', function (...args) {
+    if (armed) serviceRequests += 1;
+    return originalRequestService.apply(this, args);
+  });
+
+  const { client } = await startHosts(t, { connect: true });
+  const runtime = client.node.stateful.raw;
+  assert.equal(runtime.isPeerRouteReady(SERVER_RID), true);
+
+  await client.node.publishDraining();
+  assert.equal(runtime.preSubmitAbortSignal.aborted, true);
+  assert.equal(runtime.isPeerRouteReady(SERVER_RID), true);
+
+  armed = true;
+  const cases = [
+    [
+      'requestInfrastructureControlFrames',
+      () =>
+        client.node.requestInfrastructureControlFrames(
+          SERVER_RID,
+          [Buffer.from('draining-control')],
+          { timeoutMs: 250 }
+        )
+    ],
+    [
+      'boundSessionClose',
+      () => {
+        const pending = runtime.beginInfrastructureRequest(250);
+        return requestDurableService(
+          runtime,
+          SERVER_RID,
+          [Buffer.from('draining-bound-session-close')],
+          pending,
+          'boundSessionClose'
+        ).then(
+          (reply) => {
+            pending.complete(reply);
+            return reply;
+          },
+          (error) => {
+            pending.fail(error);
+            throw error;
+          }
+        );
+      }
+    ],
+    [
+      'spot message follow',
+      () => {
+        const pending = runtime.beginInfrastructureRequest(250);
+        return requestDurableService(
+          runtime,
+          SERVER_RID,
+          [Buffer.from('draining-spot-message-follow')],
+          pending,
+          'spot message follow'
+        ).then(
+          (reply) => {
+            pending.complete(reply);
+            return reply;
+          },
+          (error) => {
+            pending.fail(error);
+            throw error;
+          }
+        );
+      }
+    ]
+  ];
+
+  let expectedCalls = 0;
+  for (const [label, invoke] of cases) {
+    expectedCalls += 1;
+    const startedAt = performance.now();
+    const outcome = await invoke().then(
+      () => ({ ok: true }),
+      (error) => ({ ok: false, kind: error.kind ?? error.name, message: error.message })
+    );
+    const elapsedMs = performance.now() - startedAt;
+    assert.equal(
+      serviceRequests,
+      expectedCalls,
+      `${label} should call RawServiceMeshRuntime.requestService once on a ready peer during draining`
+    );
+    assert.notEqual(
+      outcome.kind,
+      ErrorKind.ShuttingDown,
+      `${label} must not abort with ShuttingDown on a ready peer (elapsed ${Math.round(elapsedMs)}ms): ${outcome.message ?? ''}`
+    );
+  }
+});
+
+test(
+  'relocation in progress finishes with ShutdownRequested when shutdown enters draining without aborting ready-peer control requests',
+  GUARD,
+  async (t) => {
+    const originalRequestService = RawServiceMeshRuntime.prototype.requestService;
+    let drainingProbeArmed = false;
+    let drainingProbeCalls = 0;
+    t.mock.method(RawServiceMeshRuntime.prototype, 'requestService', function (...args) {
+      if (drainingProbeArmed) drainingProbeCalls += 1;
+      return originalRequestService.apply(this, args);
+    });
+
+    const mesh = `draining-reloc-${randomUUID()}`;
+    const sourceRid = 'source';
+    const targetRid = 'target';
+    const spotId = 'room';
+    const key = encodeAuthorityKey('user_spot', spotId);
+    const provider = new ZLinkInMemoryProviderLocationStore();
+    const reader = new ZLinkLocationStoreRepository(provider);
+    const heldCommit = deferred();
+    const releaseCommit = deferred();
+    const preserveEntered = deferred();
+    const releasePreserve = deferred();
+    const committed = deferred();
+    let preserved;
+    let holdPreserveOnce = true;
+    const apps = [];
+    let moving;
+
+    t.after(async () => {
+      releasePreserve.resolve();
+      releaseCommit.resolve();
+      try {
+        await moving;
+      } catch {
+        // Ignore teardown failures after assertions.
+      } finally {
+        for (const app of apps.reverse()) await app.close();
+      }
+    });
+
+    const write = provider.write.bind(provider);
+    t.mock.method(provider, 'write', async (request, signal) => {
+      const marker = request.mutations.find(
+        (mutation) =>
+          mutation.kind === 'put' && mutation.key.value.startsWith('zlink:v11:aggregate:')
+      );
+      if (marker === undefined) return write(request, signal);
+      const { state } = JSON.parse(Buffer.from(marker.bytes).toString());
+      if (state === 'committed') {
+        heldCommit.resolve(marker.key);
+        await releaseCommit.promise;
+      }
+      if (state === 'aborted' && holdPreserveOnce) {
+        holdPreserveOnce = false;
+        preserveEntered.resolve();
+        await releasePreserve.promise;
+      }
+      const result = await write(request, signal);
+      if (state === 'aborted' && result.kind === 'applied') {
+        preserved = await reader.readAuthority(key);
+      }
+      return result;
+    });
+
+    class Room {
+      onCreate() {
+        return { accepted: true };
+      }
+    }
+    Injectable()(Room);
+
+    async function startRelocationHost(rid) {
+      const builder = nest.zlinkFramework().addLocationStore(provider);
+      builder
+        .configureLocations()
+        .pollingIntervalMs(20)
+        .ownerLeaseRenewIntervalMs(100)
+        .ownerLeaseTtlMs(5_000)
+        .ownerLeaseFencingMarginMs(1_100)
+        .ownerLeaseRenewTimeoutMs(500);
+      const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
+      route.channel(mesh).server();
+      route
+        .objects()
+        .server()
+        .addSpotFactory('room', Room, (factory) => factory.recreateOnRelocation());
+      class App {}
+      Module({ imports: [nest.ZLinkModule.forRoot(builder.build())], providers: [Room] })(App);
+      const app = await NestFactory.createApplicationContext(App, {
+        logger: false,
+        abortOnError: false
+      });
+      apps.push(app);
+      const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+      const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
+      await waitUntil(async () => {
+        const list = await query.listMeshNodeDescriptors(mesh);
+        return list.items.some(
+          (item) => String(item.rid) === rid && item.state === RuntimeState.Serving
+        );
+      }, `descriptor for ${rid} did not reach Serving`);
+      return { app, host, node: host.spotNodeRuntime.meshNode(mesh) };
+    }
+
+    const source = await startRelocationHost(sourceRid);
+    await source.app.get(nest.ZLINK_SPOT_MANAGER).getOrCreate(spotId, 'room').inMesh(mesh).submit();
+    const target = await startRelocationHost(targetRid);
+    await waitUntil(
+      () =>
+        source.node.stateful.raw.isPeerRouteReady(targetRid) &&
+        target.node.stateful.raw.isPeerRouteReady(sourceRid),
+      'source and target peer route did not become ready'
+    );
+
+    const targetStore = target.host.serviceRelocation.options.locationStore();
+    const commitAggregate = targetStore.commitAggregate.bind(targetStore);
+    t.mock.method(targetStore, 'commitAggregate', (...args) => {
+      const result = commitAggregate(...args);
+      committed.resolve(result);
+      return result;
+    });
+
+    moving = source.host.relocate({
+      mode: RelocationMode.PlannedMaintenance,
+      deadlineMs: 15_000
+    });
+    await Promise.race([
+      heldCommit.promise,
+      moving.then((result) =>
+        assert.fail(`relocation ended before target commit: ${JSON.stringify(result)}`)
+      )
+    ]);
+
+    const shutdownPromise = source.host.shutdown({ deadlineMs: 3_000 });
+    await preserveEntered.promise;
+    assert.equal(source.node.stateful.raw.preSubmitAbortSignal.aborted, true);
+    assert.equal(source.node.stateful.raw.isPeerRouteReady(targetRid), true);
+
+    drainingProbeArmed = true;
+    const probeOutcome = await source.node
+      .requestInfrastructureControlFrames(targetRid, [Buffer.from('relocation-barrier-probe')], {
+        timeoutMs: 250
+      })
+      .then(
+        () => ({ ok: true }),
+        (error) => ({ ok: false, kind: error.kind ?? error.name, message: error.message })
+      );
+    drainingProbeArmed = false;
+
+    releasePreserve.resolve();
+    const shutdown = await shutdownPromise;
+    const relocation = await moving;
+    releaseCommit.resolve();
+
+    assert.equal(
+      drainingProbeCalls,
+      1,
+      'relocation control request on a ready peer during draining shutdown must call requestService once'
+    );
+    assert.notEqual(
+      probeOutcome.kind,
+      ErrorKind.ShuttingDown,
+      `relocation control request must not abort with ShuttingDown during draining shutdown: ${probeOutcome.message ?? ''}`
+    );
+    assertStopped(shutdown);
+    assert.equal(relocation.outcome, RelocationOutcome.Blocked);
+    assert.equal(relocation.reason, RelocationReason.ShutdownRequested);
+    assert.equal(preserved?.kind, 'snapshot');
+    assert.equal(preserved.relocation.phase, 'aborted');
+    assert.equal((await committed.promise).kind, 'stale');
+  }
+);
