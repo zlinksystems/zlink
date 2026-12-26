@@ -552,6 +552,38 @@ task_t<bool> public_host_runtime_t::has_finishing_relocation_target ()
     });
 }
 
+task_t<void> public_host_runtime_t::await_finishing_relocation_targets (
+  std::chrono::steady_clock::time_point deadline_at)
+{
+    for (;;) {
+        std::vector<task_t<void>> terminals;
+        std::function<void ()> on_waiting;
+        co_await _relocation_session_terminal_lane.run_task ([this, &terminals, &on_waiting] {
+            for (const auto &[key, attempt] : _relocation_target_attempts) {
+                (void) key;
+                if (relocation_target_holds_publication (attempt))
+                    terminals.push_back (attempt.terminal->task ());
+            }
+            if (!terminals.empty ())
+                on_waiting = _finishing_relocation_target_wait_observer;
+        });
+        if (terminals.empty ())
+            co_return;
+        if (on_waiting)
+            on_waiting ();
+        for (auto &terminal : terminals) {
+            if (deadline_at == std::chrono::steady_clock::time_point::max ()) {
+                co_await terminal;
+            } else {
+                const auto waited =
+                  co_await runtime::observe_until (std::move (terminal), deadline_at);
+                if (!waited)
+                    waited.value ();
+            }
+        }
+    }
+}
+
 bool public_host_runtime_t::has_pending_relocation_requests (const actor_ref_t &actor)
 {
     using stateful::object_kind_t;
@@ -1465,6 +1497,26 @@ public_host_runtime_t::cut_relocation_source (
         binding->finish = [this, weak_gate = std::weak_ptr (gate), weak = std::weak_ptr (binding),
                            owner = *principal, resume] (bool restored) -> task_t<void> {
             return finish_relocation_t::run (this, weak_gate, weak, owner, resume, restored);
+        };
+    } else if (resume && !participants.empty ()) {
+        struct notify_restored_t
+        {
+            static task_t<void> run (std::weak_ptr<public_host_runtime_t> weak_host,
+                                     std::vector<stateful::object_ref_t> owners,
+                                     bool restored)
+            {
+                if (!restored)
+                    co_return;
+                const auto host = weak_host.lock ();
+                if (!host)
+                    co_return;
+                for (const auto &owner : owners)
+                    (void) co_await host->notify_stateful_owner (owner);
+            }
+        };
+        binding->finish = [weak_host = weak_from_this (),
+                           owners = participants] (bool restored) -> task_t<void> {
+            return notify_restored_t::run (weak_host, owners, restored);
         };
     }
     std::vector<std::string> owners;

@@ -801,6 +801,19 @@ class scenario_client_t final : public zf::hosted_service_t
             actual["closeSucceeded"] = result && result.value ();
             return;
         }
+        if (act == "closeAllSpotsCancelledDuringClosing") {
+            std::stop_source cancelled;
+            current ().observe_entry_closing = true;
+            current ().entry_closing_blocks = true;
+            current ().entry_closing_cancel_source = cancelled;
+            auto runtime =
+              zf::detail::spot_node_runtime_t::from (_app->advanced ().zlink (), mesh_name);
+            actual["allClosed"] =
+              runtime->close_all_spots (std::chrono::steady_clock::now () + 5s,
+                                        std::chrono::system_clock::now () + 5s, cancelled);
+            actual["entrySawCancellation"] = current ().entry_saw_cancellation.load ();
+            return;
+        }
         if (act == "shutdownEntryClosing") {
             current ().observe_entry_closing = true;
             current ().entry_closing_blocks = given.value ("entryBlocks", false);

@@ -761,6 +761,13 @@ maintenance_runtime_t::apply_relocation_settlement (
             co_return std::pair{relocation_terminal_t::completed, relocation_reason_t::none};
         }
         case relocation_authority_t::source_preserved:
+            if (state->context.before_source_preserved_resume) {
+                try {
+                    co_await state->context.before_source_preserved_resume (settled);
+                }
+                catch (...) {
+                }
+            }
             /* The captured queue and timers, then the retained boundary and
              * post-boundary records, return to the source queue in original
              * acceptance order and dispatch reopens. */
