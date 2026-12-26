@@ -64,9 +64,16 @@ class ClosingCasFailure extends Error {}
 
 function failure(error) {
   const messages = [];
+  const causes = [];
+  const visited = new Set();
   let reason;
-  for (let cause = error; cause !== undefined; cause = cause?.cause) {
+  for (let cause = error, depth = 0;
+       cause !== undefined && cause !== null && depth < 8;
+       cause = cause?.cause, depth += 1) {
+    if ((typeof cause === 'object' || typeof cause === 'function') && visited.has(cause)) break;
+    if (typeof cause === 'object' || typeof cause === 'function') visited.add(cause);
     messages.push(String(cause?.message ?? cause));
+    causes.push(cause);
     if (cause instanceof ClosingCasFailure) reason = 'injectedClosingCasFailure';
   }
   const kind =
@@ -76,7 +83,23 @@ function failure(error) {
   return {
     kind: reason ? 'error' : kind === 'DeadlineExceeded' ? 'deadline' : kind,
     ...(reason && { reason }),
-    message: messages.join(' · ')
+    message: messages.join(' · '),
+    errorClass: error?.constructor?.name ?? typeof error,
+    ...(error?.kind !== undefined && { errorKind: String(error.kind) }),
+    ...(causes.length > 1 && {
+      causeClass: causes[1]?.constructor?.name ?? typeof causes[1],
+      ...(causes[1]?.kind !== undefined && { causeKind: String(causes[1].kind) }),
+      causeMessage: String(causes[1]?.message ?? causes[1])
+    }),
+    ...(causes.length > 1 && {
+      causeChain: JSON.stringify(
+        causes.slice(1).map((cause) => ({
+          causeClass: cause?.constructor?.name ?? typeof cause,
+          ...(cause?.kind !== undefined && { causeKind: String(cause.kind) }),
+          message: String(cause?.message ?? cause)
+        }))
+      )
+    })
   };
 }
 
