@@ -3,20 +3,30 @@ $script:ZlinkSampleLocationImageFile = Join-Path (Split-Path -Parent $PSScriptRo
 function Remove-SampleLocationContainer {
     param([string]$ContainerId)
     if ($ContainerId -match '^[0-9a-f]{12,64}$') {
-        Invoke-SampleDockerCommand -Arguments @("rm", "-fv", $ContainerId) -AllowFailure | Out-Null
+        $removed = Invoke-SampleDockerCommand -Arguments @("rm", "-fv", $ContainerId) -AllowFailure
+        if ($removed.ExitCode -eq 0) { return }
+        $lookup = Invoke-SampleDockerCommand -Arguments @("inspect", "--type", "container", $ContainerId) -AllowFailure
+        if ($lookup.ExitCode -ne 0 -and "$($lookup.StdOut)`n$($lookup.StdErr)" -match '(?i)no such (object|container)') { return }
+        throw "Failed to remove Location server container $ContainerId. $($removed.StdErr) $($lookup.StdErr)"
     }
 }
 
 function Remove-SampleLocationAttempt {
     param([string]$ContainerId, [string]$Name)
     if ($ContainerId -notmatch '^[0-9a-f]{12,64}$' -and $Name) {
+        $lookupFailure = $null
         for ($attempt = 0; $attempt -lt 5; $attempt++) {
             $lookup = Invoke-SampleDockerCommand -Arguments @("inspect", "--type", "container", "-f", "{{.Id}}", $Name) -TimeoutSeconds 5 -AllowFailure
             if ($lookup.ExitCode -eq 0) {
                 $ContainerId = $lookup.StdOut
                 break
             }
+            $lookupFailure = "$($lookup.StdOut)`n$($lookup.StdErr)"
             Start-Sleep -Milliseconds 200
+        }
+        if ($ContainerId -notmatch '^[0-9a-f]{12,64}$' -and $lookupFailure) {
+            if ($lookupFailure -match '(?i)no such (object|container)') { return }
+            throw "Could not inspect Location server attempt $Name. $lookupFailure"
         }
     }
     Remove-SampleLocationContainer $ContainerId
@@ -28,7 +38,7 @@ function Start-SampleLocationContainer {
     $check = Invoke-SampleDockerCommand -Arguments @("image", "inspect", $image) -TimeoutSeconds 5 -AllowFailure
     if ($check.ExitCode -ne 0) {
         $pull = Invoke-SampleDockerCommand -Arguments @("pull", "--quiet", $image) -TimeoutSeconds 300 -AllowFailure
-        if ($pull.ExitCode -ne 0) { throw "Could not pull Location server image $image. $($pull.ErrorOutput)" }
+        if ($pull.ExitCode -ne 0) { throw "Could not pull Location server image $image. $($pull.StdErr)" }
     }
     $namespace = "$Scope-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
     $config = [System.IO.Path]::GetTempFileName()
@@ -39,14 +49,18 @@ function Start-SampleLocationContainer {
             $port = Get-Random -Minimum 22000 -Maximum 22100
             if (-not (Test-SampleTcpPortAvailable -Port $port)) { continue }
             $name = "zlink-location-$Scope-$PID-$([Guid]::NewGuid().ToString('N'))"
-            $created = Invoke-SampleDockerCommand -Arguments @("create", "--name", $name, "-p", "127.0.0.1:${port}:2379", $image) -AllowFailure
-            $containerId = $created.StdOut
-            if ($created.ExitCode -ne 0 -or $containerId -notmatch '^[0-9a-f]{12,64}$') {
-                $failure = "$($created.StdOut)`n$($created.StdErr)"
-                if ($failure -match '(?i)(address already in use|port is already allocated|failed to bind host port)') { continue }
-                throw "Failed to create Location server container $name. $failure"
-            }
             try {
+                $created = Invoke-SampleDockerCommand -Arguments @("create", "--name", $name, "-p", "127.0.0.1:${port}:2379", $image) -AllowFailure
+                $containerId = $created.StdOut
+                if ($created.ExitCode -ne 0 -or $containerId -notmatch '^[0-9a-f]{12,64}$') {
+                    $failure = "$($created.StdOut)`n$($created.StdErr)"
+                    if ($failure -match '(?i)(address already in use|port is already allocated|failed to bind host port)') {
+                        Remove-SampleLocationAttempt $containerId $name
+                        $containerId = ""
+                        continue
+                    }
+                    throw "Failed to create Location server container $name. $failure"
+                }
                 Invoke-SampleDockerCommand -Arguments @("cp", $config, "${containerId}:/etc/zlink-location/location.json") | Out-Null
                 Invoke-SampleDockerCommand -Arguments @("start", $containerId) | Out-Null
                 $deadline = [DateTime]::UtcNow.AddSeconds(60)
@@ -66,9 +80,14 @@ function Start-SampleLocationContainer {
                 }
                 throw "Location server did not become ready: $($logs.StdOut) $($logs.StdErr)"
             } catch {
-                Remove-SampleLocationAttempt $containerId $name
-                $containerId = ""
-                if ($_.Exception.Message -notmatch '(?i)(address already in use|port is already allocated|failed to bind host port)') { throw }
+                $failure = $_.Exception.Message
+                try {
+                    Remove-SampleLocationAttempt $containerId $name
+                    $containerId = ""
+                } catch {
+                    throw "$failure`nLocation cleanup also failed: $($_.Exception.Message)"
+                }
+                if ($failure -notmatch '(?i)(address already in use|port is already allocated|failed to bind host port)') { throw $failure }
             }
         }
         throw "No Location server port became available."

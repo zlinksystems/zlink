@@ -81,7 +81,11 @@ function Remove-SampleRedisContainer {
     param([Parameter(Mandatory = $true)][string]$ContainerId)
 
     if ($ContainerId -notmatch '^[0-9a-f]{12,64}$') { return }
-    Invoke-SampleDockerCommand -Arguments @("rm", "-fv", $ContainerId) -AllowFailure | Out-Null
+    $removed = Invoke-SampleDockerCommand -Arguments @("rm", "-fv", $ContainerId) -AllowFailure
+    if ($removed.ExitCode -eq 0) { return }
+    $lookup = Invoke-SampleDockerCommand -Arguments @("inspect", "--type", "container", $ContainerId) -AllowFailure
+    if ($lookup.ExitCode -ne 0 -and "$($lookup.StdOut)`n$($lookup.StdErr)" -match '(?i)no such (object|container)') { return }
+    throw "Failed to remove Redis container $ContainerId. $($removed.StdErr) $($lookup.StdErr)"
 }
 
 function Test-SampleTcpPortAvailable {

@@ -461,7 +461,11 @@ public sealed partial class RegressionTests
     private static void AssertShellRunnerUsesLocationDockerHelper(string shellRunner)
     {
         Assert.Contains("location-common.sh", shellRunner, StringComparison.Ordinal);
-        Assert.Contains("zlink_location_start_scoped", shellRunner, StringComparison.Ordinal);
+        Assert.Contains("location_output=\"$(zlink_location_start_scoped", shellRunner, StringComparison.Ordinal);
+        Assert.Contains("|| exit $?", shellRunner, StringComparison.Ordinal);
+        Assert.Contains("<<<\"${location_output}\"", shellRunner, StringComparison.Ordinal);
+        Assert.Contains("cleanup_status=0", shellRunner, StringComparison.Ordinal);
+        Assert.Contains("return \"${cleanup_status}\"", shellRunner, StringComparison.Ordinal);
         Assert.Contains("zlink_location_remove_by_id", shellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain("docker rm -fv", shellRunner, StringComparison.Ordinal);
     }
@@ -479,8 +483,27 @@ public sealed partial class RegressionTests
             powershellRunner,
             StringComparison.Ordinal
         );
+        Assert.Contains("cleanupFailures", powershellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain("docker run", powershellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain("docker create", powershellRunner, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Location_Container_Helpers_Preserve_Conflicts_Ownership_And_Removal_Failures()
+    {
+        var samplesRoot = ResolveSamplesRoot();
+        var shell = ReadSource(Path.Combine(samplesRoot, "location-common.sh"));
+        var powershell = ReadSource(Path.Combine(samplesRoot, "location-common.ps1"));
+
+        Assert.Contains("status=$?", shell, StringComparison.Ordinal);
+        Assert.Contains("[[ \"${status}\" != 0 ]] && zlink_location_is_bind_conflict", shell, StringComparison.Ordinal);
+        Assert.True(shell.IndexOf("printf '%s %s %s", StringComparison.Ordinal) < shell.IndexOf("ZLINK_LOCATION_KEEP=1", StringComparison.Ordinal));
+        Assert.DoesNotContain("docker rm -fv \"${container_id}\" >/dev/null 2>&1 || true", shell, StringComparison.Ordinal);
+
+        Assert.Contains("$created = Invoke-SampleDockerCommand", powershell, StringComparison.Ordinal);
+        Assert.Contains("$pull.StdErr", powershell, StringComparison.Ordinal);
+        Assert.Contains("Failed to remove Location server container", powershell, StringComparison.Ordinal);
+        Assert.DoesNotContain("-AllowFailure | Out-Null", powershell, StringComparison.Ordinal);
     }
 
     [Fact]

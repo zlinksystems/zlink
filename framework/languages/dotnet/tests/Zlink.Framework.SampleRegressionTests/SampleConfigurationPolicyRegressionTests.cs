@@ -939,8 +939,11 @@ public sealed partial class RegressionTests
         );
         Assert.Contains("  exit 137\n}", shellHelper, StringComparison.Ordinal);
         Assert.Contains(
-            "zlink_sample_exit_trap() {\n  local status=$?\n  cleanup\n"
-                + "  zlink_sample_assert_graceful_teardown\n  exit \"${status}\"\n}",
+            "zlink_sample_exit_trap() {\n  local status=$?\n  local cleanup_status=0\n"
+                + "  cleanup || cleanup_status=$?\n"
+                + "  zlink_sample_assert_graceful_teardown\n"
+                + "  if [[ \"${status}\" == 0 && \"${cleanup_status}\" != 0 ]]; then status=\"${cleanup_status}\"; fi\n"
+                + "  exit \"${status}\"\n}",
             shellHelper,
             StringComparison.Ordinal
         );

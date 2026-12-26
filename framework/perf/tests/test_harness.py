@@ -445,15 +445,17 @@ class HarnessTests(unittest.TestCase):
             self.assertNotIn(removed, workload)
         self.assertNotIn("workerTimeoutMs", comparable["worker"])
 
-    def test_store_waits_for_published_endpoint_and_internal_ping(self):
+    def test_store_waits_for_published_location_endpoint(self):
         def docker_result(*command, **_kwargs):
-            if command[0] == "run":
+            if command[0] == "create":
                 return "a" * 64
             if command[0] == "port":
                 return "127.0.0.1:54321"
             if command[0] == "image":
                 return json.dumps({"Id": "image-id", "RepoDigests": ["image-digest"]})
-            return "PONG" if command[-1] == "ping" else "Redis version"
+            if command[0] == "logs":
+                return '{"version":"test","listen":"0.0.0.0:2379"}'
+            return ""
 
         with tempfile.TemporaryDirectory() as output, \
                 patch("store.docker", side_effect=docker_result), \
@@ -462,7 +464,8 @@ class HarnessTests(unittest.TestCase):
             connection = socket_factory.return_value.__enter__.return_value
             connection.connect_ex.side_effect = [errno.ECONNREFUSED, 0]
             info = RunStore("store-readiness-contract", Path(output)).acquire()
-            self.assertEqual(info["endpoint"], "127.0.0.1:54321")
+            self.assertEqual(info["endpoint"], "http://127.0.0.1:54321")
+            self.assertEqual(info["provider"], "etcd")
             self.assertEqual(connection.connect_ex.call_count, 2)
             connection.settimeout.assert_called_with(5)
             wait.assert_called_once_with(0.5)
@@ -474,7 +477,8 @@ class HarnessTests(unittest.TestCase):
             connection = socket_factory.return_value.__enter__.return_value
             connection.connect_ex.return_value = 0
             info = RunStore("store-ready-contract", Path(output)).acquire()
-            self.assertEqual(info["endpoint"], "127.0.0.1:54321")
+            self.assertEqual(info["endpoint"], "http://127.0.0.1:54321")
+            self.assertEqual(info["provider"], "etcd")
             wait.assert_not_called()
 
         with tempfile.TemporaryDirectory() as output, \
@@ -1121,7 +1125,7 @@ class RoleResetTests(unittest.TestCase):
 
 
 class RunExitCodeTests(unittest.TestCase):
-    def test_redis_removal_failure_makes_the_run_fail(self):
+    def test_location_server_removal_failure_makes_the_run_fail(self):
         from types import SimpleNamespace
 
         valid_results = [{"status": "valid"}]

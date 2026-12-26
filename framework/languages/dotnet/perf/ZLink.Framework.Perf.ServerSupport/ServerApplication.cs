@@ -81,7 +81,7 @@ public static class ServerApplication
                     new ZLinkEtcdLocationStore(etcd =>
                     {
                         etcd.Endpoints.Add(config.store.endpoint);
-                        etcd.Namespace = config.store.@namespace + ":";
+                        etcd.Namespace = config.store.@namespace;
                     })
                 );
             configure(options);

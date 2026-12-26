@@ -186,9 +186,9 @@ def preflight(args: argparse.Namespace, environment: dict) -> None:
 
 
 class OwnedProcesses:
-    def __init__(self, cell: Path, redis_container_id: str | None):
+    def __init__(self, cell: Path, location_container_id: str | None):
         self.cell = cell
-        self.redis_container_id = redis_container_id
+        self.location_container_id = location_container_id
         self.processes: list[tuple[str, subprocess.Popen]] = []
         self.logs = []
     def start(self, name: str, command: list[str], client: bool = False,
@@ -268,9 +268,9 @@ class OwnedProcesses:
                                "sourceFile": "cleanup.json"})
 
         write_json(self.cell / "cleanup.json", {"ownedProcesses": process_results,
-                    "redisContainerId": self.redis_container_id,
-                    "redisReason": "Run-owned Docker Redis; removed by this container ID when the run ends (store.json)."
-                    if self.redis_container_id else "This scenario needs no Store."})
+                    "locationContainerId": self.location_container_id,
+                    "locationReason": "Run-owned etcd Location server; removed by this container ID when the run ends (store.json)."
+                    if self.location_container_id else "This scenario needs no Store."})
         for log in self.logs:
             log.close()
         return issues
@@ -897,7 +897,7 @@ def main(argv: list[str]) -> int:
     try:
         for cell in expand(args, args.operation == "matrix"):
             if cell.scenario.store:
-                store.acquire()  # a Store cell runs only against the run's own Redis; failing to start it fails the run
+                store.acquire()  # a Store cell runs only against the run's own etcd Location server
             results.append(cell_run(args, cell, env, store))
             # A failed cell remains a failed cell. Matrix progression does not resubmit its measured operations.
     finally:

@@ -47,6 +47,7 @@ function Wait-SupportChatLogCount {
     throw "Timed out waiting for at least $Expected occurrence(s) of '$Pattern'."
 }
 
+$Error.Clear()
 try {
     $ports = New-SamplePorts -Count 4 -BasePort 0
 
@@ -115,15 +116,21 @@ $LocationContainer = $location.ContainerId
     $RunSucceeded = $true
 }
 finally {
-    Remove-SampleConfigurationFiles -RunDirectory $RunDir
-    Stop-SampleProcesses
+    $cleanupFailures = @()
+    try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
+    try { Stop-SampleProcesses } catch { $cleanupFailures += "Process cleanup failed: $($_.Exception.Message)" }
     if (-not $RunSucceeded -or $env:SUPPORTCHAT_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
     }
     else {
         Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
     }
-    Remove-SampleLocationContainer $LocationContainer
+    if ($LocationContainer) {
+        try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
+        catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
+    }
+    if ($runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }
 
 Write-Host "supportchat-placement=completed"

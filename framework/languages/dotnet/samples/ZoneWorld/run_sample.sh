@@ -92,17 +92,21 @@ PIDS=()
 REDIS_CONTAINER=""
 
 cleanup() {
+  local cleanup_status=0
   find "${RUN_DIR}" -type f -name "*.json" -delete 2>/dev/null || true
   zlink_sample_stop_processes "${PIDS[@]}"
-  zlink_location_remove_by_id "${LOCATION_CONTAINER:-}" || true
+  zlink_location_remove_by_id "${LOCATION_CONTAINER:-}" || cleanup_status=$?
   if [[ -n "$REDIS_CONTAINER" ]]; then
-    zlink_redis_remove_by_id "$REDIS_CONTAINER" || true
+    zlink_redis_remove_by_id "$REDIS_CONTAINER" || cleanup_status=$?
   fi
   zlink_sample_copy_evidence "$RUN_DIR" "ZoneWorld"
+  return "${cleanup_status}"
+
 }
 trap zlink_sample_exit_trap EXIT
 LOCATION_CONTAINER=""
-read -r LOCATION_CONTAINER ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"$(zlink_location_start_scoped dotnet-zoneworld)"
+location_output="$(zlink_location_start_scoped dotnet-zoneworld)" || exit $?
+read -r LOCATION_CONTAINER ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"${location_output}"
 
 run_child() {
   local child_pid status=0

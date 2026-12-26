@@ -93,8 +93,10 @@ zlink_sample_assert_graceful_teardown() {
 # then drop the trap call `zlink_sample_assert_graceful_teardown` themselves.
 zlink_sample_exit_trap() {
   local status=$?
-  cleanup
+  local cleanup_status=0
+  cleanup || cleanup_status=$?
   zlink_sample_assert_graceful_teardown
+  if [[ "${status}" == 0 && "${cleanup_status}" != 0 ]]; then status="${cleanup_status}"; fi
   exit "${status}"
 }
 

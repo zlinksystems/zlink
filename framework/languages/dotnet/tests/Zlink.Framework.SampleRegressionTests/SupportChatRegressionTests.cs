@@ -207,7 +207,7 @@ public sealed partial class RegressionTests
     }
 
     [Fact]
-    public void SupportChat_Runner_Uses_Isolated_Docker_Redis_And_Location_Store()
+    public void SupportChat_Runner_Uses_Isolated_Docker_Location_Store()
     {
         var sampleRoot = ResolveSampleRoot("SupportChat");
         var shellRunner = ReadSource(Path.Combine(sampleRoot, "run_sample.sh"));

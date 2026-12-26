@@ -58,6 +58,7 @@ function Wait-GameQuestTotalAtLeast {
     throw "Timed out waiting for $Expected '$Pattern' row(s)"
 }
 
+$Error.Clear()
 try {
     $ports = New-SamplePorts -Count 10 -BasePort 0
 
@@ -231,12 +232,11 @@ $redis = Start-SampleRedisContainer "zlink-gamequest-dotnet-redis"
     Write-Host "gamequest-placement=completed"
 }
 finally {
+    $cleanupFailures = @()
     if (-not $RunFinalized) {
-        Remove-SampleConfigurationFiles -RunDirectory $RunDir
-        Stop-SampleProcesses
-        if ($RedisContainer) {
-            Remove-SampleRedisContainer $RedisContainer
-        }
+        try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
+        try { Stop-SampleProcesses } catch { $cleanupFailures += "Process cleanup failed: $($_.Exception.Message)" }
+        if ($RedisContainer) { try { Remove-SampleRedisContainer $RedisContainer } catch { $cleanupFailures += "Redis cleanup failed: $($_.Exception.Message)" } }
         if (-not $RunSucceeded -or $env:GAMEQUEST_KEEP_RUN_DIR -eq "1") {
             Write-Host "runDir=$RunDir"
         }
@@ -244,5 +244,10 @@ finally {
             Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
         }
     }
-    Remove-SampleLocationContainer $LocationContainer
+    if ($LocationContainer) {
+        try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
+        catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
+    }
+    if ($runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }

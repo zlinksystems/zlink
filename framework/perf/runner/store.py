@@ -1,5 +1,4 @@
-"""The run's Docker Redis (§20): started before the first cell that needs a Store, kept between cells, and removed
-by its exact container ID when the run ends or is interrupted. Host Redis is never used."""
+"""The run's etcd Location server (§20), shared by Store cells with an isolated namespace per cell."""
 from __future__ import annotations
 
 import json
@@ -9,7 +8,7 @@ import socket
 import subprocess
 import time
 
-IMAGE = "redis:7-alpine"
+IMAGE = "ghcr.io/zlinksystems/zlink-location:0.37.0"
 CONTAINER_ID = re.compile(r"^[0-9a-f]{12,64}$")
 LAUNCH_TIMEOUT_SECONDS = 300
 READINESS_TIMEOUT_SECONDS = 60
@@ -44,39 +43,48 @@ class RunStore:
         return self.info["containerId"] if self.info else None
 
     def acquire(self) -> dict:
-        """The run's Redis; the first call starts it. The host port is chosen by Docker, so no port race exists."""
+        """Start this run's Location server for isolated etcd-backed Store cells."""
         if self.info is not None:
             return self.info
         host_address = "127.0.0.1"
-        container_id = docker("run", "-d", "--name", f"zlink-perf-{self.run_id}", "--tmpfs", "/data",
-                              "-p", f"{host_address}::6379", IMAGE, timeout=LAUNCH_TIMEOUT_SECONDS)
+        namespace = f"zlink-perf-{self.run_id}"
+        config = self.output / "location-server.json"
+        config.write_text(json.dumps({"data": "/data/store", "namespace": namespace,
+                                      "listen": "0.0.0.0:2379", "allowPlaintext": True}) + "\n")
+        container_id = docker("create", "--name", f"zlink-perf-{self.run_id}", "--tmpfs", "/data",
+                              "-p", f"{host_address}::2379", IMAGE, timeout=LAUNCH_TIMEOUT_SECONDS)
         if not CONTAINER_ID.match(container_id):
-            raise RuntimeError("docker run did not return a container ID: " + container_id)
+            raise RuntimeError("docker create did not return a container ID: " + container_id)
         self.info = {"containerId": container_id}  # from here on release() removes it even if readiness fails
-        host_port = docker("port", container_id, "6379/tcp").splitlines()[0].rsplit(":", 1)[1]
+        docker("cp", str(config), f"{container_id}:/etc/zlink-location/location.json",
+               timeout=LAUNCH_TIMEOUT_SECONDS)
+        docker("start", container_id, timeout=LAUNCH_TIMEOUT_SECONDS)
+        config.unlink(missing_ok=True)
+        host_port = docker("port", container_id, "2379/tcp").splitlines()[0].rsplit(":", 1)[1]
         deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
         while True:
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
                     connection.settimeout(READINESS_PROBE_TIMEOUT_SECONDS)
-                    if connection.connect_ex((host_address, int(host_port))) == 0 \
-                            and docker("exec", container_id, "redis-cli", "ping",
-                                       timeout=READINESS_PROBE_TIMEOUT_SECONDS) == "PONG":
-                        break
+                    if connection.connect_ex((host_address, int(host_port))) == 0:
+                        logs = docker("logs", "--tail", "20", container_id,
+                                      timeout=READINESS_PROBE_TIMEOUT_SECONDS)
+                        if '"listen":"0.0.0.0:2379"' in logs:
+                            break
             except (RuntimeError, subprocess.TimeoutExpired):
                 pass
             if time.monotonic() >= deadline:
-                raise RuntimeError(f"Redis published endpoint did not become ready within "
+                raise RuntimeError(f"Location server endpoint did not become ready within "
                                    f"{READINESS_TIMEOUT_SECONDS}s: " + container_id)
             time.sleep(READINESS_POLL_SECONDS)
         image = json.loads(docker("image", "inspect", IMAGE, "--format", "{{json .}}"))
-        self.info = {"provider": "redis", "containerId": container_id, "image": IMAGE, "imageId": image["Id"],
-                     "repoDigests": image["RepoDigests"], "hostPort": int(host_port), "endpoint": host_address + ":" + host_port,
-                     "version": docker("exec", container_id, "redis-server", "--version")}
+        self.info = {"provider": "etcd", "containerId": container_id, "image": IMAGE, "imageId": image["Id"],
+                     "repoDigests": image["RepoDigests"], "hostPort": int(host_port),
+                     "endpoint": "http://" + host_address + ":" + host_port}
         return self.info
 
     def config(self, config_hash: str) -> dict:
-        """The Store section of a role config; every cell gets its own namespace and never reuses one."""
+        """The Store section of a role config; every cell gets its own namespace."""
         info = self.acquire()
         return {"provider": info["provider"], "endpoint": info["endpoint"], "containerId": info["containerId"],
                 "image": info["image"], "imageDigest": next(iter(info["repoDigests"]), info["imageId"]),

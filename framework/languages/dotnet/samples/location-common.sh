@@ -6,17 +6,43 @@ ZLINK_LOCATION_IMAGE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/loca
 zlink_location_remove_by_id() {
   local container_id="${1:-}"
   [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 0
-  timeout -k 2s "${ZLINK_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker rm -fv "${container_id}" >/dev/null 2>&1 || true
+  local output status inspect_output inspect_status
+  if output="$(timeout -k 2s "${ZLINK_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker rm -fv "${container_id}" 2>&1)"; then
+    return 0
+  else
+    status=$?
+  fi
+  if inspect_output="$(timeout -k 2s 5s docker inspect --type container "${container_id}" 2>&1)"; then
+    inspect_status=0
+  else
+    inspect_status=$?
+  fi
+  if [[ "${inspect_status}" != 0 ]] && grep -Eqi 'no such (object|container)' <<<"${inspect_output}"; then
+    return 0
+  fi
+  printf 'Failed to remove Location server container %s (rm exit %s, inspect exit %s): %s %s\n' "${container_id}" "${status}" "${inspect_status}" "${output}" "${inspect_output}" >&2
+  return "${status}"
 }
 
 zlink_location_remove_attempt() {
-  local container_id="${1:-}" name="${2:-}"
+  local container_id="${1:-}" name="${2:-}" lookup_output="" lookup_status=0
   [[ -n "${name}" ]] || return 0
   for _ in 1 2 3 4 5; do
     [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] && break
     sleep 0.2
-    container_id="$(timeout -k 2s 5s docker inspect --type container -f '{{.Id}}' "${name}" 2>/dev/null || true)"
+    if lookup_output="$(timeout -k 2s 5s docker inspect --type container -f '{{.Id}}' "${name}" 2>&1)"; then
+      container_id="${lookup_output}"
+      lookup_status=0
+    else
+      lookup_status=$?
+      if grep -Eqi 'no such (object|container)' <<<"${lookup_output}"; then return 0; fi
+    fi
   done
+  if [[ ! "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] && [[ "${lookup_status}" != 0 ]]; then
+    if grep -Eqi 'no such (object|container)' <<<"${lookup_output}"; then return 0; fi
+    printf 'Failed to inspect Location server attempt %s: %s\n' "${name}" "${lookup_output}" >&2
+    return "${lookup_status}"
+  fi
   zlink_location_remove_by_id "${container_id}"
 }
 
@@ -44,15 +70,20 @@ zlink_location_start_scoped() {
     zlink_redis_port_is_available "${port}" || continue
     name="zlink-location-${scope}-$$-${RANDOM}-${port}"
     ZLINK_LOCATION_PENDING_NAME="${name}"
-    output="$(timeout -k 2s "${ZLINK_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker create --name "${name}" -p "127.0.0.1:${port}:2379" "${image}" 2>&1)" || output=""
+    if output="$(timeout -k 2s "${ZLINK_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker create --name "${name}" -p "127.0.0.1:${port}:2379" "${image}" 2>&1)"; then
+      status=0
+    else
+      status=$?
+    fi
     id="$(printf '%s\n' "${output}" | grep -E '^[0-9a-f]{12,64}$' | head -n1)"
     if [[ -z "${id}" ]]; then
       if zlink_location_is_bind_conflict "${output}"; then
-        zlink_location_remove_attempt "" "${name}"
+        zlink_location_remove_attempt "" "${name}" || return $?
         ZLINK_LOCATION_PENDING_NAME=""
         continue
       fi
-      echo "Failed to create Location server container ${name}: ${output}" >&2
+      echo "Failed to create Location server container ${name} (exit ${status}): ${output}" >&2
+      zlink_location_remove_attempt "" "${name}" || echo "Failed to clean up Location server attempt ${name}." >&2
       return 1
     fi
     ZLINK_LOCATION_PENDING_ID="${id}"
@@ -60,13 +91,17 @@ zlink_location_start_scoped() {
       echo "Failed to configure Location server container ${name}." >&2
       return 1
     fi
-    output="$(timeout -k 2s "${ZLINK_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker start "${id}" 2>&1)" || output=""
-    if [[ -n "${output}" ]] && zlink_location_is_bind_conflict "${output}"; then
-      zlink_location_remove_attempt "${id}" "${name}"
+    if output="$(timeout -k 2s "${ZLINK_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker start "${id}" 2>&1)"; then
+      status=0
+    else
+      status=$?
+    fi
+    if [[ "${status}" != 0 ]] && zlink_location_is_bind_conflict "${output}"; then
+      zlink_location_remove_attempt "${id}" "${name}" || return $?
       ZLINK_LOCATION_PENDING_ID=""; ZLINK_LOCATION_PENDING_NAME=""
       continue
-    elif [[ "$(timeout -k 2s 5s docker inspect -f '{{.State.Running}}' "${id}" 2>/dev/null || true)" != true ]]; then
-      echo "Failed to start Location server container ${name}: ${output}" >&2
+    elif [[ "${status}" != 0 ]] || [[ "$(timeout -k 2s 5s docker inspect -f '{{.State.Running}}' "${id}" 2>/dev/null || true)" != true ]]; then
+      echo "Failed to start Location server container ${name} (exit ${status}): ${output}" >&2
       return 1
     fi
     ready=0
@@ -86,8 +121,8 @@ zlink_location_start_scoped() {
       echo "Location server container ${name} did not bind the selected host port ${port}." >&2
       return 1
     fi
-    ZLINK_LOCATION_KEEP=1
     printf '%s %s %s\n' "${id}" "http://127.0.0.1:${port}" "${namespace}"
+    ZLINK_LOCATION_KEEP=1
     return 0
   done
   echo "No Location server port became available." >&2

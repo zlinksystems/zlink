@@ -157,6 +157,7 @@ function Wait-ShoppingMallWorkflowMeshReady {
     throw "Timed out waiting for workflow RouteMesh readiness"
 }
 
+$Error.Clear()
 try {
     $ports = New-SamplePorts -Count 8 -BasePort 0
 
@@ -309,10 +310,11 @@ $redis = Start-SampleRedisContainer "zlink-shoppingmall-dotnet-redis"
     $RunSucceeded = $true
 }
 finally {
-    Remove-SampleConfigurationFiles -RunDirectory $RunDir
-    Stop-SampleProcesses
+    $cleanupFailures = @()
+    try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
+    try { Stop-SampleProcesses } catch { $cleanupFailures += "Process cleanup failed: $($_.Exception.Message)" }
     if ($RedisContainer) {
-        Remove-SampleRedisContainer $RedisContainer
+        try { Remove-SampleRedisContainer $RedisContainer } catch { $cleanupFailures += "Redis cleanup failed: $($_.Exception.Message)" }
     }
     if (-not $RunSucceeded -or $env:SHOPPINGMALL_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
@@ -323,5 +325,10 @@ finally {
     if ($RunSucceeded) {
         Write-Host "shoppingmall-placement=completed"
     }
-    Remove-SampleLocationContainer $LocationContainer
+    if ($LocationContainer) {
+        try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
+        catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
+    }
+    if ($runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }
