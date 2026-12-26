@@ -16,7 +16,7 @@ if [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" == "join-completion-owner" ]]; th
   exec bash "${SCRIPT_DIR}/run_join_completion_owner_contract.sh"
 fi
 
-BUILD_DIR="${ZLINK_CPP_BUILD_DIR:-${CPP_ROOT}/build-redis-vcpkg}"
+BUILD_DIR="${ZLINK_CPP_BUILD_DIR:-${CPP_ROOT}/build-etcd-vcpkg}"
 IS_WINDOWS_NATIVE=0
 case "$(uname -s 2>/dev/null || true)" in
   MINGW*|MSYS*|CYGWIN*) IS_WINDOWS_NATIVE=1 ;;
@@ -132,12 +132,10 @@ ETCD_CLOCK_PIDS=()
 ETCD_CONTAINERS=()
 ETCD_ENDPOINT=""
 ETCD_LAST_CONTAINER=""
-REDIS_PIDS=()
-REDIS_CONTAINERS=()
 RESULTS=()
 
 stop_all() {
-  local container pid keep_store="${1:-no}"
+  local container pid keep_etcd="${1:-no}"
   # Location Store must remain available until every role has finished teardown.
   for pid in "${PIDS[@]}"; do
     kill "$pid" >/dev/null 2>&1 || true
@@ -146,7 +144,7 @@ stop_all() {
     wait "$pid" >/dev/null 2>&1 || true
   done
   PIDS=()
-  if [[ "${keep_store}" != "keep-etcd" ]]; then
+  if [[ "${keep_etcd}" != "keep-etcd" ]]; then
     for pid in "${ETCD_CLOCK_PIDS[@]}"; do
       kill "$pid" >/dev/null 2>&1 || true
     done
@@ -158,19 +156,6 @@ stop_all() {
       docker rm -f "${container}" >/dev/null 2>&1 || true
     done
     ETCD_CONTAINERS=()
-  fi
-  if [[ "${keep_store}" != "keep-redis" ]]; then
-    for container in "${REDIS_CONTAINERS[@]}"; do
-      docker rm -f "${container}" >/dev/null 2>&1 || true
-    done
-    REDIS_CONTAINERS=()
-    for pid in "${REDIS_PIDS[@]}"; do
-      kill "$pid" >/dev/null 2>&1 || true
-    done
-    for pid in "${REDIS_PIDS[@]}"; do
-      wait "$pid" >/dev/null 2>&1 || true
-    done
-    REDIS_PIDS=()
   fi
 }
 
@@ -321,49 +306,6 @@ start_etcd() {
   fi
   start_etcd_container "${name}" || return 1
   start_etcd_clock "${name}" "${ETCD_ENDPOINT}" "${namespace}" "${ETCD_LAST_CONTAINER}" || return 1
-}
-
-start_redis() {
-  local name="$1"
-  local port="$2"
-  local container=""
-  if command -v redis-server >/dev/null 2>&1 \
-    && command -v redis-cli >/dev/null 2>&1; then
-    redis-server --port "${port}" --bind 127.0.0.1 --save '' --appendonly no \
-      --daemonize no >"${RUN_DIR}/${name}.log" 2>&1 &
-    REDIS_PIDS+=("$!")
-  else
-    container="zlink-cross-${name}-${BASHPID}-${RANDOM}"
-    docker run --rm --name "${container}" -p "127.0.0.1:${port}:6379" \
-      redis:7-alpine >"${RUN_DIR}/${name}.log" 2>&1 &
-    REDIS_PIDS+=("$!")
-    REDIS_CONTAINERS+=("${container}")
-  fi
-  local deadline=$((SECONDS + 20))
-  while ((SECONDS < deadline)); do
-    if "${PYTHON_BIN[@]}" - "${port}" <<'PY' >/dev/null 2>&1
-import socket
-import sys
-sock = socket.socket()
-sock.settimeout(0.5)
-sock.connect(("127.0.0.1", int(sys.argv[1])))
-sock.sendall(b"PING\r\n")
-reply = sock.recv(64)
-sock.close()
-sys.exit(0 if reply.startswith(b"+PONG") else 1)
-PY
-    then
-      if [[ -n "${container}" ]]; then
-        docker exec "${container}" redis-cli FLUSHALL >/dev/null
-      else
-        redis-cli -p "${port}" FLUSHALL >/dev/null
-      fi
-      return 0
-    fi
-    sleep 0.1
-  done
-  echo "timed out waiting for redis on port ${port}" >&2
-  return 1
 }
 
 start_cpp() {
@@ -2518,7 +2460,7 @@ stage_dotnet_source_java_target_relocation() {
 # restart check requires the Actor's committed allocation on the new
 # lifecycle. An Unavailable terminal alone cannot prove that the request
 # never reached the binding submission boundary.
-entry_join_store_fence_etcd() {
+entry_join_store_fence() {
   local endpoint="$1" namespace="$2" kind="$3" identity="$4" old_generation="${5:-}"
   node --input-type=module - "${REPO_ROOT}/scripts/etcd/raw-kv.mjs" \
     "${endpoint}" "${namespace}" "${kind}" "${identity}" "${old_generation}" <<'MJS'
@@ -2638,53 +2580,6 @@ if (kind === 'actor') {
   if (found) process.stdout.write(`${found}\n`);
 }
 MJS
-}
-
-entry_join_store_fence() {
-  if [[ "${1:-}" == http://* || "${1:-}" == https://* ]]; then
-    entry_join_store_fence_etcd "$@"
-    return $?
-  fi
-  local port="$1" prefix="$2" kind="$3" identity="$4" old_generation="${5:-}"
-  local client=(redis-cli -p "${port}" --raw)
-  if ((${#REDIS_CONTAINERS[@]} > 0)); then
-    client=(docker exec "${REDIS_CONTAINERS[-1]}" redis-cli --raw)
-  fi
-  "${client[@]}" EVAL '
-    local function read(logical)
-      local key = redis.call("HGET", KEYS[1], logical)
-      if not key then return nil end
-      local member = redis.call("ZREVRANGE", key, 0, 0)[1]
-      if not member or string.byte(member, 1) ~= 1 then return nil end
-      local record = cmsgpack.unpack(string.sub(member, 2))
-      if record[5] then return nil end
-      return cjson.decode(record[2])
-    end
-
-    if ARGV[1] == "actor" then
-      local row = read("authority" .. string.char(0) .. "actor" .. string.char(0) .. ARGV[2])
-      local allocation = row and row.allocation
-      if allocation and allocation.state == "active" then
-        return allocation.descriptor.routingIdHex .. " " .. allocation.descriptorLifecycleGeneration
-      end
-      return nil
-    end
-
-    local mesh = "mesh-node" .. string.char(0) .. "cross.entry-join" .. string.char(0)
-    local found = nil
-    for _, key in ipairs(redis.call("HKEYS", KEYS[1])) do
-      if string.sub(key, 1, #mesh) == mesh then
-        local row = read(key)
-        local descriptor = row and row.descriptor
-        if descriptor and descriptor.endpoint == ARGV[2]
-          and descriptor.lifecycleGeneration ~= ARGV[3] then
-          if found then return redis.error_reply("ambiguous restarted Entry Spot descriptor") end
-          found = descriptor.routingIdHex .. " " .. descriptor.lifecycleGeneration
-        end
-      end
-    end
-    return found
-  ' 1 "${prefix}:location:{zlink-location-v3}:opaque:map" "${kind}" "${identity}" "${old_generation}"
 }
 
 wait_for_entry_join_line() {
@@ -2807,7 +2702,7 @@ stage_entry_join_cell() {
   # The second Actor must be in the User Spot before the target node restarts.
   wait_for_line "${source_events}" "user-spot-joined|actor=${second}|" 90
 
-  old_fence="$(entry_join_store_fence_etcd "${store_fence_args[@]}" actor "${actor}")"
+  old_fence="$(entry_join_store_fence "${store_fence_args[@]}" actor "${actor}")"
   if [[ ! "${old_fence}" =~ ^[[:xdigit:]]+\ ([1-9][0-9]*)$ ]]; then
     echo "remote Entry Spot join ${source}->${target}: old allocation fence is missing" >&2
     exit 1
@@ -2823,7 +2718,7 @@ stage_entry_join_cell() {
     --bind-endpoint "tcp://127.0.0.1:${target_port}" --event-file "${restart_events}"
   wait_for_ready "${RUN_DIR}/${run_id}-target-restarted.ready" 180 "${PIDS[-1]}"
   wait_for_line "${restart_events}" "user-spot-created|spot=cross-lang-entry-join-spot-restarted" 60
-  restarted_fence="$(entry_join_store_fence_etcd "${store_fence_args[@]}" descriptor \
+  restarted_fence="$(entry_join_store_fence "${store_fence_args[@]}" descriptor \
     "tcp://127.0.0.1:${target_port}" "${old_generation}")"
   if [[ ! "${restarted_fence}" =~ ^[[:xdigit:]]+\ [1-9][0-9]*$ ]]; then
     echo "remote Entry Spot join ${source}->${target}: new descriptor fence is missing" >&2
@@ -2836,7 +2731,7 @@ stage_entry_join_cell() {
   wait_for_entry_join_line "${restart_events}" "entry-spot-joined|actor=${second}|nodeRid=" \
     "${source_events}" "${second}" "restart join" "${source}->${target}"
   wait_for_line "${restart_events}" "user-spot-probe|nodeRid=" 90
-  actor_fence="$(entry_join_store_fence_etcd "${store_fence_args[@]}" actor "${second}")"
+  actor_fence="$(entry_join_store_fence "${store_fence_args[@]}" actor "${second}")"
   if [[ "${actor_fence}" != "${restarted_fence}" ]] \
     || grep -qF "entry-spot-joined|actor=${second}|nodeRid=" "${home_events}"; then
     echo "remote Entry Spot join ${source}->${target}: expected restarted fence '${restarted_fence}', got '${actor_fence}'" >&2
