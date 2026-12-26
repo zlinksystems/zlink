@@ -9,8 +9,10 @@ const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
 
 const SHUTDOWN_DEADLINE_MS = 5_000;
-const SHORT_SHUTDOWN_DEADLINE_MS = 600;
+const SHORT_SHUTDOWN_DEADLINE_MS = 700;
 const SHORT_SHUTDOWN_HOLD_MS = 150;
+const SHORT_SHUTDOWN_MIN_REMAINING_MS = 200;
+const SHORT_SHUTDOWN_LINGER_TOLERANCE_MS = 100;
 const FAST_SHUTDOWN_BOUND_MS = 3_500;
 const READY_TIMEOUT_MS = 10_000;
 const ACTOR_ID = 'player';
@@ -724,30 +726,44 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       await wait(SHORT_SHUTDOWN_HOLD_MS);
       shortRelayRelease.resolve();
       const shortResult = await shortShutdown;
-      // When remaining < 1000ms, router close uses min(1000ms, remaining) = remaining, so
-      // waiting out the socket linger against a live peer may reach the short deadline.
-      assert.ok(
-        (shortResult.outcome === ZLinkFrameworkTerminationOutcome.Stopped &&
-          shortResult.reason === ZLinkFrameworkTerminationReason.None) ||
-          (shortResult.outcome === ZLinkFrameworkTerminationOutcome.ForceStopped &&
-            shortResult.reason === ZLinkFrameworkTerminationReason.DeadlineExceeded),
-        `unexpected short-deadline shutdown result: ${JSON.stringify(shortResult)}`
-      );
+      const shortEndedAt = performance.now();
       assert.ok(
         closeObservations.length > 0,
         'expected router socket close observation for short deadline'
       );
       const shortDeadlineAt = shortStartedAt + SHORT_SHUTDOWN_DEADLINE_MS;
       for (const obs of closeObservations) {
-        const expectedRemaining = Math.max(0, shortDeadlineAt - obs.closedAt);
+        assert.ok(
+          obs.closedAt < shortDeadlineAt,
+          `expected router socket close before short deadline (${Math.round(obs.closedAt - shortStartedAt)}ms >= ${SHORT_SHUTDOWN_DEADLINE_MS}ms)`
+        );
+        const expectedRemaining = shortDeadlineAt - obs.closedAt;
+        assert.ok(
+          expectedRemaining >= SHORT_SHUTDOWN_MIN_REMAINING_MS,
+          `expected at least ${SHORT_SHUTDOWN_MIN_REMAINING_MS}ms remaining at router close to test dynamic linger, got ${Math.round(expectedRemaining)}ms`
+        );
         assert.ok(
           obs.linger > 0 && obs.linger < SHORT_SHUTDOWN_DEADLINE_MS,
           `expected router linger strictly below initial deadline ${SHORT_SHUTDOWN_DEADLINE_MS}ms after ${SHORT_SHUTDOWN_HOLD_MS}ms hold, got ${obs.linger}ms`
         );
         assert.ok(
-          Math.abs(obs.linger - expectedRemaining) <= 150,
-          `expected router linger (${obs.linger}ms) to track remaining deadline (~${Math.round(expectedRemaining)}ms)`
+          Math.abs(obs.linger - expectedRemaining) <= SHORT_SHUTDOWN_LINGER_TOLERANCE_MS,
+          `expected router linger (${obs.linger}ms) within ${SHORT_SHUTDOWN_LINGER_TOLERANCE_MS}ms of remaining deadline (${Math.round(expectedRemaining)}ms)`
         );
+      }
+      // Every router socket closed before the deadline with remaining < 1000ms, so waiting out
+      // min(1000ms, remaining) during context close against a live peer may reach the deadline.
+      if (shortResult.outcome === ZLinkFrameworkTerminationOutcome.ForceStopped) {
+        assert.equal(shortResult.reason, ZLinkFrameworkTerminationReason.DeadlineExceeded);
+        assert.ok(
+          shortEndedAt >= shortDeadlineAt - 20,
+          `expected DeadlineExceeded only after deadline elapsed during post-close linger wait`
+        );
+      } else {
+        assert.deepEqual(shortResult, {
+          outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+          reason: ZLinkFrameworkTerminationReason.None
+        });
       }
       await until(
         () => eventsShort.includes('disconnect:done'),
