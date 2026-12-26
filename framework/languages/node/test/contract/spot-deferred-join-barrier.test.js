@@ -2,6 +2,10 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Message } = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
+const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const {
+  encodeChannelEnvelopeParts
+} = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const {
   DefaultZLinkActorContext
 } = require('../../packages/framework/dist/runtime/actors/actor-context');
@@ -9,6 +13,7 @@ const {
   ZLinkActorRuntimeState
 } = require('../../packages/framework/dist/runtime/actors/actor-runtime-state');
 const {
+  currentZLinkSpotSerialSourceId,
   ZLinkRuntimeTaskErrorSink,
   ZLinkRuntimeTaskRunner
 } = require('../../packages/framework/dist/runtime/execution');
@@ -31,22 +36,20 @@ async function fixture(t, kind, hooks = {}) {
   const events = [];
   const completed = gate();
   const entry = kind === 'Entry';
-  const actorRef = { actorId: 'alice', generation: 1n, nodeRid: 'node-a' };
-  const state = new ZLinkActorRuntimeState(actorRef.actorId);
-  state.rememberMeshName('game');
-  state.setNativeActorRef(actorRef);
-  if (!entry) state.setJoinedSpot('source', undefined, 1n, 1n);
+  const nodeRid = 'node-a';
+  const players = new Map();
 
   class Player {
-    actorId = actorRef.actorId;
+    constructor(actorId) {
+      this.actorId = actorId;
+    }
 
     async onJoinCompleted(result) {
-      await hooks.completing?.();
+      await hooks.completing?.(this.actorId, result);
       events.push(`completion:${result.status}`);
       completed.open(result);
     }
   }
-  const actor = new Player();
   class Source {}
   class Target {
     onActorJoin() {
@@ -59,9 +62,9 @@ async function fixture(t, kind, hooks = {}) {
   }
   class Move {
     async handle() {
-      actor.context.joinSpot('target').defer();
+      for (const { actor } of players.values()) actor.context.joinSpot('target').defer();
       events.push('defer');
-      await hooks.registered?.(actor);
+      await hooks.registered?.(resolveActor('alice'));
       events.push('return');
       return 'moving';
     }
@@ -85,7 +88,7 @@ async function fixture(t, kind, hooks = {}) {
     new ZLinkRuntimeTaskErrorSink(),
     new AbortController().signal
   );
-  const resolveActor = (id) => (id === actorRef.actorId ? actor : undefined);
+  const resolveActor = (id) => players.get(id)?.actor;
   const packet = { handlerType: Move, packetName: 'Move' };
   const ping = { actorType: Player, handlerType: Ping, packetName: 'Ping' };
   const manager = new framework.DefaultZLinkSpotManager({
@@ -104,33 +107,47 @@ async function fixture(t, kind, hooks = {}) {
   });
   const coordinator = new framework.ZLinkActorNativeJoinCoordinator({
     node: {
-      status: () => ({ routingId: actorRef.nodeRid, lifecycleGeneration: 1n }),
-      actorLookup: () => ({ actor: actorRef, spotId: 'source', membershipEpoch: 1n }),
-      restoreActorAuthority: () => actorRef
+      status: () => ({ routingId: nodeRid, lifecycleGeneration: 1n }),
+      actorLookup: (id) => ({ actor: players.get(id).ref, spotId: 'source', membershipEpoch: 1n }),
+      restoreActorAuthority: (id) => players.get(id).ref
     },
     spotRouteResolver: {
       async resolve(spotId) {
         events.push('lookup');
         return {
           routerChannelId: 'game',
-          targetNodeRid: actorRef.nodeRid,
+          targetNodeRid: nodeRid,
           spotId,
           spotKind: framework.ZLinkSpotKind.User,
           targetSpotGeneration: 1n
         };
       }
     },
-    localSpotJoin: (...args) => manager.admitActorJoin(...args)
+    async localSpotJoin(spotId, actor, ...args) {
+      await hooks.admitting?.(actor.actorId);
+      const result = await manager.admitActorJoin(spotId, actor, ...args);
+      hooks.admitted?.(actor.actorId, result);
+      return result;
+    }
   });
-  actor.context = new DefaultZLinkActorContext(
-    state,
-    coordinator,
-    undefined,
-    undefined,
-    () => 'game'
-  );
-  state.getOrStartCreation('player', false, async () => ({ status: 'created', actor }));
-  state.bindActor(actor, actor.context);
+  for (const actorId of hooks.actorIds ?? ['alice']) {
+    const ref = { actorId, generation: 1n, nodeRid };
+    const state = new ZLinkActorRuntimeState(actorId);
+    state.rememberMeshName('game');
+    state.setNativeActorRef(ref);
+    if (!entry) state.setJoinedSpot('source', undefined, 1n, 1n);
+    const actor = new Player(actorId);
+    actor.context = new DefaultZLinkActorContext(
+      state,
+      coordinator,
+      undefined,
+      undefined,
+      () => 'game'
+    );
+    state.getOrStartCreation('player', false, async () => ({ status: 'created', actor }));
+    state.bindActor(actor, actor.context);
+    players.set(actorId, { actor, ref, state });
+  }
 
   let activation;
   t.after(async () => {
@@ -146,7 +163,7 @@ async function fixture(t, kind, hooks = {}) {
         routingId: 'source',
         async dispose() {}
       },
-      nodeRid: actorRef.nodeRid,
+      nodeRid,
       spotNodeName: 'game',
       entryActorRuntime: { resolveActor },
       packetHandlers: [{ entrySpotType: Source, ...packet }],
@@ -166,7 +183,7 @@ async function fixture(t, kind, hooks = {}) {
       : manager.dispatchRoutedSpotRequest('source', 'Move', {}, channel);
   }
 
-  async function send() {
+  async function send(actorId = 'alice') {
     const parts = [
       Message.from(
         Buffer.from(
@@ -182,7 +199,6 @@ async function fixture(t, kind, hooks = {}) {
       Message.from('{}')
     ];
     try {
-      const { actorId } = actorRef;
       if (entry) {
         await activation.dispatchActorPacket({
           origin: 'local',
@@ -200,7 +216,9 @@ async function fixture(t, kind, hooks = {}) {
 
   return {
     events,
-    state,
+    state: players.get('alice').state,
+    players,
+    manager,
     move,
     send,
     visit: () => manager.dispatchRoutedSpotRequest('target', 'Visit', {}, channel),
@@ -317,6 +335,99 @@ for (const kind of ['Entry', 'PerActor']) {
   });
 }
 
+test('SpotWide admits both Actors while serializing their Join completions', async (t) => {
+  const registered = gate();
+  const finishHandler = gate();
+  const aliceCompleting = gate();
+  const releaseAlice = gate();
+  const bobAdmitted = gate();
+  const callbacks = [];
+  const f = await fixture(t, 'SpotWide', {
+    actorIds: ['alice', 'bob'],
+    registered() {
+      registered.open();
+      return finishHandler.promise;
+    },
+    admitting(id) {
+      if (id === 'bob') return aliceCompleting.promise;
+    },
+    admitted(id, result) {
+      if (id === 'bob') bobAdmitted.open(result);
+    },
+    async completing(id, result) {
+      callbacks.push([id, result.status, currentZLinkSpotSerialSourceId()]);
+      if (id === 'alice') {
+        aliceCompleting.open();
+        await releaseAlice.promise;
+        callbacks.push(['alice:end', currentZLinkSpotSerialSourceId()]);
+      }
+    }
+  });
+  const bob = f.players.get('bob').state;
+  const reply = f.move();
+  await registered.promise;
+  const message = f.send('bob');
+  finishHandler.open();
+  try {
+    assert.equal(await reply, 'moving');
+    await aliceCompleting.promise;
+    assert.equal(f.events.filter((event) => event === 'lookup').length, 2);
+    assert.equal((await bobAdmitted.promise).accepted, true);
+    assert.deepEqual(callbacks, [['alice', 'accepted', 'source']]);
+    assert.equal(f.events.includes('actor:start'), false);
+    assert.equal(f.state.hasPendingMembershipTransition, true);
+    assert.equal(bob.hasPendingMembershipTransition, true);
+  } finally {
+    releaseAlice.open();
+  }
+  await message;
+  assert.deepEqual(callbacks, [
+    ['alice', 'accepted', 'source'],
+    ['alice:end', 'source'],
+    ['bob', 'accepted', 'source']
+  ]);
+  assert.deepEqual(f.events.slice(-3), ['completion:accepted', 'actor:start', 'actor:end']);
+  assert.equal(f.state.hasPendingMembershipTransition, false);
+  assert.equal(bob.hasPendingMembershipTransition, false);
+});
+
+test('SpotWide releases the second Actor while the first admission is pending', async (t) => {
+  const releaseAlice = gate();
+  const f = await fixture(t, 'SpotWide', {
+    actorIds: ['alice', 'bob'],
+    admitting(id) {
+      if (id === 'alice') return releaseAlice.promise;
+    }
+  });
+  try {
+    await f.move();
+    await f.send('bob');
+    assert.deepEqual(f.events.slice(-3), ['completion:accepted', 'actor:start', 'actor:end']);
+    assert.equal(f.players.get('bob').state.hasPendingMembershipTransition, false);
+    assert.equal(f.state.hasPendingMembershipTransition, true);
+  } finally {
+    releaseAlice.open();
+  }
+  await f.send();
+  assert.deepEqual(f.events.slice(-3), ['completion:accepted', 'actor:start', 'actor:end']);
+  assert.equal(f.state.hasPendingMembershipTransition, false);
+});
+
+test('SpotWide discards both Actor barriers when the handler is cancelled', async (t) => {
+  const f = await fixture(t, 'SpotWide', {
+    actorIds: ['alice', 'bob'],
+    registered() {
+      throw new DOMException('Move cancelled', 'AbortError');
+    }
+  });
+  await assert.rejects(f.move(), { name: 'AbortError' });
+  await Promise.all([f.send(), f.send('bob')]);
+  assert.deepEqual(f.events, ['defer', 'actor:start', 'actor:end', 'actor:start', 'actor:end']);
+  for (const { state } of f.players.values()) {
+    assert.equal(state.hasPendingMembershipTransition, false);
+  }
+});
+
 test('Entry reply encoding failure releases the Actor FIFO without starting Join', async (t) => {
   const f = await fixture(t, 'Entry');
   await assert.rejects(
@@ -361,6 +472,51 @@ test('Entry completes Join after a single failed reply submission', async (t) =>
     'completion:accepted'
   ]);
 });
+
+for (const failure of ['throw', 'refusal']) {
+  test(`Mesh Spot reply ${failure} submits once and preserves the deferred Join`, async (t) => {
+    const f = await fixture(t, 'SpotWide');
+    const parts = encodeChannelEnvelopeParts(1, 'game', 'Move', {}).map((part) =>
+      Message.from(part)
+    );
+    let replies = 0;
+    try {
+      await assert.rejects(
+        f.manager.dispatchMeshSpot(
+          'game',
+          { ownerKind: framework.ReadyOwnerKind.Spot, spotId: 'source' },
+          {
+            kind: framework.ReceiveKind.SpotRequest,
+            parts,
+            reply() {
+              replies++;
+              f.events.push('reply');
+              if (failure === 'throw') throw new Error('transport failed');
+              return SubmitResult.NotAdmitted;
+            }
+          }
+        ),
+        failure === 'throw' ? /transport failed/ : /MeshNode reply was not accepted/
+      );
+    } finally {
+      for (const part of parts) part.close();
+    }
+    await f.send();
+    assert.equal(replies, 1);
+    assert.deepEqual(f.events, [
+      'defer',
+      'return',
+      'reply',
+      'lookup',
+      'join',
+      'joined',
+      'completion:accepted',
+      'actor:start',
+      'actor:end'
+    ]);
+    assert.equal(f.state.hasPendingMembershipTransition, false);
+  });
+}
 
 for (const kind of ['Entry', 'PerActor', 'SpotWide']) {
   test(`${kind} replies to the requesting target Spot before its Join callback`, async (t) => {

@@ -179,17 +179,20 @@ export class ZLinkSpotSerialExecutor {
     actorId: string,
     execute: () => Promise<void>,
     onFailure: (error: unknown) => void
-  ): ((active: boolean) => void) | undefined {
-    if (this.executionMode === ZLinkUserSpotExecutionMode.SpotWide) return undefined;
-
+  ): (active: boolean) => void {
     let release!: (active: boolean) => void;
     const activation = new Promise<boolean>((resolve) => {
       release = resolve;
     });
-    // A separate Actor FIFO may reach this position before or after the Spot
-    // handler seals. It must never resume the registering Spot's turn.
+    // Each mailbox holds its own FIFO position through completion. A SpotWide
+    // member yields its own turn during admission and resumes on the shared gate.
     const barrier = this.actorExecutor(actorId).execute(async () => {
-      if (await activation) await runOutsideZLinkSpotSerialTurn(execute);
+      if (!(await activation)) return;
+      await runOutsideZLinkSpotSerialTurn(() =>
+        this.executionMode === ZLinkUserSpotExecutionMode.SpotWide
+          ? this.spotSerial.executeForMember(execute)
+          : execute()
+      );
     });
     void barrier.catch(onFailure);
     return release;

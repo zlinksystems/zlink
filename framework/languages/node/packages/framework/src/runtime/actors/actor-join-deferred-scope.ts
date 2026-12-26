@@ -20,7 +20,7 @@ type SpotJoinOwner = {
 interface DeferredActorJoin {
   readonly actorId: string;
   readonly reportFailure: (error: unknown) => void;
-  readonly prepare?: (source: 'actor' | 'spot') => Promise<void> | void;
+  readonly prepare?: () => Promise<void> | void;
   readonly execute: () => Promise<void>;
   readonly discard: () => Promise<void> | void;
 }
@@ -43,7 +43,12 @@ class ActorJoinRegistrationScope {
 
   register(intent: DeferredActorJoin): void {
     this.ensureOpen();
-    const release = this.spot?.[RESERVE_ACTOR_JOIN]?.(
+    const reserve = this.spot?.[RESERVE_ACTOR_JOIN];
+    if (reserve === undefined) {
+      this.intents.push(intent);
+      return;
+    }
+    const release = reserve(
       intent.actorId,
       () => actorJoinScope.exit(intent.execute).catch(intent.reportFailure),
       (error) => {
@@ -51,10 +56,6 @@ class ActorJoinRegistrationScope {
         discardWithoutWaiting(intent);
       }
     );
-    if (release === undefined) {
-      this.intents.push(intent);
-      return;
-    }
 
     // The Actor mailbox owns completion and shutdown drain from registration onwards.
     this.intents.push({
@@ -72,8 +73,9 @@ class ActorJoinRegistrationScope {
   }
 
   async prepareSealedJoins(): Promise<void> {
-    const source = this.spot === undefined ? 'actor' : 'spot';
-    for (let i = 0; i < this.intents.length; i++) await this.intents[i]!.prepare?.(source);
+    // Only Actor dispatch starts admission before submitting its reply.
+    if (this.spot !== undefined) return;
+    for (let i = 0; i < this.intents.length; i++) await this.intents[i]!.prepare?.();
   }
 
   async activateSealedJoins(): Promise<void> {

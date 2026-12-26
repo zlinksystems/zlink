@@ -275,10 +275,7 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
     deferActorJoin({
       actorId: state.actorId,
       reportFailure,
-      prepare: async (source) => {
-        // A Spot owns the shared turn or has reserved the member's FIFO position.
-        // Only Actor dispatch starts target admission before submitting its reply.
-        if (source === 'spot') return;
+      prepare: async () => {
         pending = start();
         if (captureZLinkSpotSerialTurn() === undefined) await pending.catch(() => undefined);
       },
