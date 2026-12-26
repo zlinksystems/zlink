@@ -22,7 +22,7 @@ flowchart LR
   fieldA -->|relocation| fieldB
   fieldB -->|border pub/sub| fieldA
   fieldB -->|GetOrCreate| instanceA
-  fieldB -->|Location / lease| location[(Redis)]
+  fieldB -->|Location / lease| location[(Location server)]
 ```
 
 이 템플릿은 참고용입니다. 새 게임을 개발할 때는 새 프로젝트를 만들고, 이 템플릿의 구조와 규칙을 참고해 그 게임에 맞는 노드, Spot, Actor, 메시지를 설계합니다. 이 템플릿의 이름을 바꾸거나 폴더 안에서 직접 수정해 새 게임으로 사용하지 않습니다.
@@ -59,9 +59,9 @@ Docker와 Compose v2를 준비합니다. 로컬 서버는 Node.js 22 이상과 n
 .\run-e2e.cmd
 ```
 
-PowerShell 7 스크립트는 `run-server.ps1`과 `run-e2e.ps1`입니다. 서버 실행은 `npm ci`와 빌드를 마친 뒤 Redis와 노드를 띄웁니다. `Server ready`에 WebSocket 주소를 표시하고 해당하는 경우 API 주소를 별도로 표시합니다. Ctrl+C를 누르면 노드와 Redis를 정리합니다. 시작 중이거나 실행 중인 서버가 있으면 두 번째 시작 요청을 거부합니다.
+PowerShell 7 스크립트는 `run-server.ps1`과 `run-e2e.ps1`입니다. 서버 실행은 `npm ci`와 빌드를 마친 뒤 Location server와 노드를 띄웁니다. `Server ready`에 WebSocket 주소를 표시하고 해당하는 경우 API 주소를 별도로 표시합니다. Ctrl+C를 누르면 노드와 Location server를 정리합니다. 시작 중이거나 실행 중인 서버가 있으면 두 번째 시작 요청을 거부합니다.
 
-e2e는 `.logs/server.json`에서 준비된 로컬 서버를 확인하고 연결합니다. 연결 실행은 `field`, `dungeon`, `reconnect`를 검사합니다. 노드를 교체하는 `update`는 격리 실행에서 검사합니다. 전체 시나리오를 Docker에서 격리 실행하려면 서버를 종료한 뒤 e2e를 실행합니다. `--local` 또는 `-Local`은 별도 로컬 테스트 실행을 선택합니다. 이때도 Redis는 Docker에서 실행합니다. 로컬 빌드를 재사용하려면 `--no-build` 또는 `-NoBuild`를 함께 지정합니다.
+e2e는 `.logs/server.json`에서 준비된 로컬 서버를 확인하고 연결합니다. 연결 실행은 `field`, `dungeon`, `reconnect`를 검사합니다. 노드를 교체하는 `update`는 격리 실행에서 검사합니다. 전체 시나리오를 Docker에서 격리 실행하려면 서버를 종료한 뒤 e2e를 실행합니다. `--local` 또는 `-Local`은 별도 로컬 테스트 실행을 선택합니다. 이때도 Location server는 Docker에서 실행합니다. 로컬 빌드를 재사용하려면 `--no-build` 또는 `-NoBuild`를 함께 지정합니다.
 
 Dungeon을 떠나려면 `LeaveDungeonRequest`를 보내고 `DungeonLeft` 응답을 기다립니다. Dungeon은 퇴장 후 남은 플레이어 수를 `remainingPlayers`에 담습니다. 이 값이 0이면 Session이 같은 세대의 Dungeon Spot을 닫아 응답 전에 슬롯을 반환합니다. 연결이 끊기면 재접속에 사용할 멤버십을 유지합니다.
 
@@ -69,7 +69,7 @@ Dungeon을 떠나려면 `LeaveDungeonRequest`를 보내고 `DungeonLeft` 응답�
 
 ## 클라이언트 연결
 
-기본 Session listener는 `server/config/session.json`의 `ws://127.0.0.1:0`입니다. 실제 주소는 `Server ready` 또는 node의 `READY` 출력에서 확인합니다. 포트 0은 OS에 포트 할당을 요청하며 WebSocket 경로는 `/`입니다. mesh와 Redis는 내부 endpoint입니다.
+기본 Session listener는 `server/config/session.json`의 `ws://127.0.0.1:0`입니다. 실제 주소는 `Server ready` 또는 node의 `READY` 출력에서 확인합니다. 포트 0은 OS에 포트 할당을 요청하며 WebSocket 경로는 `/`입니다. mesh와 Location server는 내부 endpoint입니다.
 
 먼저 `JoinWorldRequest(playerId, x)`를 보냅니다. `x: 0`은 첫 Field를 선택합니다. 성공하면 `WorldState` push가 도착합니다. 월드 입장 뒤 파티를 만들거나 가입하고 리더가 Dungeon 입장을 요청합니다. 내부 `JoinDungeon`은 client 계약에 포함되지 않습니다. Actor 바인딩 뒤 `SessionInfoRequest`는 request/reply를 사용합니다.
 
@@ -133,7 +133,7 @@ try {
 
 ## Docker e2e
 
-서버가 실행 중이지 않으면 runner와 각 노드를 컨테이너에서 실행합니다. 노드는 runner의 network namespace를 공유하므로 루프백과 OS 할당 포트를 사용할 수 있습니다. Runner는 고유 Compose 프로젝트와 Redis key를 쓰고 종료 시 해당 실행의 자원을 정리합니다. 시나리오 또는 정리 실패 시 종료 코드는 0이 아닙니다.
+서버가 실행 중이지 않으면 runner와 각 노드를 컨테이너에서 실행합니다. 노드는 runner의 network namespace를 공유하므로 루프백과 OS 할당 포트를 사용할 수 있습니다. Runner는 고유 Compose 프로젝트와 실행별 Location server를 쓰고 종료 시 해당 실행의 자원을 정리합니다. 시나리오 또는 정리 실패 시 종료 코드는 0이 아닙니다.
 
 `field`, `dungeon`, `reconnect`, `update`를 실행합니다. `--check-domain`은 도메인 경계 95개를 검사합니다. Delta 이동은 한 번에 최대 10, 초당 50이고 sequence 상한은 9,007,199,254,740,991입니다. 처음에는 전체 한도를 사용할 수 있습니다. 이동 한도 거부에서만 양수 `RetryAfterMs`를 반환합니다. Snapshot은 남은 밀리초를 저장합니다.
 
@@ -169,6 +169,6 @@ drain 확인에 약 30초가 걸리므로 대기하는 동안 진행 중인 판�
 
 ## 배포 순서
 
-Redis와 공유 key prefix를 설정합니다. `dist/server/field/main.js`로 fieldA를 시작해 고정 Field가 만들어지고 `READY`가 나올 때까지 기다린 뒤 fieldB를 시작합니다. 각 node의 용량은 자신의 Field ID 개수와 일치해야 합니다. Instance 두 개와 Session을 시작합니다. field와 dungeon play node 모두 Player factory와 공유 Entry를 등록합니다. Update의 Dungeon 용량은 하나이므로 새 Dungeon은 교체 node가 받아야 합니다.
+Location server와 공유 key prefix를 설정합니다. `dist/server/field/main.js`로 fieldA를 시작해 고정 Field가 만들어지고 `READY`가 나올 때까지 기다린 뒤 fieldB를 시작합니다. 각 node의 용량은 자신의 Field ID 개수와 일치해야 합니다. Instance 두 개와 Session을 시작합니다. field와 dungeon play node 모두 Player factory와 공유 Entry를 등록합니다. Update의 Dungeon 용량은 하나이므로 새 Dungeon은 교체 node가 받아야 합니다.
 
-운영 시 `drain`을 stdin으로 보냅니다. `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 순서대로 확인하고 `shutdown`을 보냅니다. 종료 코드와 `STOPPED` 결과를 확인한 뒤 원래 설정으로 교체 node를 시작합니다. Redis는 교체 중에도 유지합니다. Message Follow는 30초로 설정합니다. 안전 종료 관찰 시간에는 Message Follow와 기존 relocation 관찰 시간을 포함합니다.
+운영 시 `drain`을 stdin으로 보냅니다. `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 순서대로 확인하고 `shutdown`을 보냅니다. 종료 코드와 `STOPPED` 결과를 확인한 뒤 원래 설정으로 교체 node를 시작합니다. Location server는 교체 중에도 유지합니다. Message Follow는 30초로 설정합니다. 안전 종료 관찰 시간에는 Message Follow와 기존 relocation 관찰 시간을 포함합니다.

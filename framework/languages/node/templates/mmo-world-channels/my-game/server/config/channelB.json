@@ -1,10 +1,14 @@
 {
   "id": "channelB",
+  "locationEndpoint": "http://127.0.0.1:2379",
+  "locationNamespace": "zlink",
   "redisEndpoint": "localhost:6380",
   "keyPrefix": "my-game-world-b:",
   "meshEndpoint": "tcp://127.0.0.1:0",
   "worldId": "B",
-  "zoneIds": ["field@1"],
+  "zoneIds": [
+    "field@1"
+  ],
   "zoneCapacity": 1,
   "streamEndpoint": null
 }

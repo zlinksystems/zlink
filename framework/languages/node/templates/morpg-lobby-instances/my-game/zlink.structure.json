@@ -18,7 +18,13 @@
         ".\\run-e2e.cmd -Scenario lobby,party,reconnect,update"
       ]
     },
-    "scenarios": ["lobby", "party", "reconnect", "update", "dungeon-leave"]
+    "scenarios": [
+      "lobby",
+      "party",
+      "reconnect",
+      "update",
+      "dungeon-leave"
+    ]
   },
   "nodes": [
     {
@@ -54,7 +60,7 @@
     {
       "id": "location",
       "role": "location-store",
-      "title": "Redis",
+      "title": "Location server",
       "config": "docker-compose.yml"
     }
   ],

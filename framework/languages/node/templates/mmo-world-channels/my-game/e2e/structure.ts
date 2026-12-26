@@ -64,7 +64,7 @@ export function checkStructure(path = 'zlink.structure.json'): void {
       rel && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel),
       'Config escapes project root'
     );
-    if (node.role === 'world-db') continue;
+    if (node.role === 'world-db' || node.role === 'location-store') continue;
     assert(
       node.role === 'channel' || node.role === 'session' || node.role === 'accounts',
       'Unknown application role'
@@ -129,7 +129,9 @@ export function checkStructure(path = 'zlink.structure.json'): void {
     { from: 'sessionB', to: 'channelB', label: 'relay' },
     { from: 'channelA1', to: 'channelA2', label: 'relocation' },
     { from: 'channelA2', to: 'dbA', label: 'game data' },
-    { from: 'channelB', to: 'dbB', label: 'game data' }
+    { from: 'channelB', to: 'dbB', label: 'game data' },
+    { from: 'channelA2', to: 'locationA', label: 'Location / lease', semantic: 'location-authority' },
+    { from: 'channelB', to: 'locationB', label: 'Location / lease', semantic: 'location-authority' }
   ];
   const edges = array(s.edges).map(object);
   for (const required of requiredEdges)

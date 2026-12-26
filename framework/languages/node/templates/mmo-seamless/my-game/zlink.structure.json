@@ -20,7 +20,12 @@
         ".\\run-e2e.cmd -CheckDomain"
       ]
     },
-    "scenarios": ["cross", "border", "reconnect", "update"]
+    "scenarios": [
+      "cross",
+      "border",
+      "reconnect",
+      "update"
+    ]
   },
   "nodes": [
     {
@@ -50,13 +55,13 @@
     {
       "id": "instance",
       "role": "instance",
-      "title": "Play node ×N (dungeon)",
+      "title": "Play node \u00d7N (dungeon)",
       "config": "server/config/instance.json"
     },
     {
       "id": "location",
       "role": "location-store",
-      "title": "Location Store",
+      "title": "Location server",
       "config": "docker-compose.yml"
     }
   ],

@@ -4,6 +4,8 @@ import type { WorldInfo } from './messages';
 export const NODE_CONFIG = Symbol('MyGame.NodeConfig');
 export interface NodeConfig {
   id: string;
+  locationEndpoint: string;
+  locationNamespace: string;
   redisEndpoint: string;
   keyPrefix: string;
   meshEndpoint: string;
@@ -16,7 +18,7 @@ export interface NodeConfig {
 }
 export function readConfig(path: string): NodeConfig {
   const value = JSON.parse(readFileSync(path, 'utf8')) as NodeConfig;
-  for (const key of ['id', 'redisEndpoint', 'keyPrefix', 'meshEndpoint', 'worldId'] as const)
+  for (const key of ['id', 'locationEndpoint', 'locationNamespace', 'redisEndpoint', 'keyPrefix', 'meshEndpoint', 'worldId'] as const)
     if (typeof value[key] !== 'string' || !value[key]) throw new Error(`Invalid config ${key}`);
   if (
     value.streamEndpoint !== null &&

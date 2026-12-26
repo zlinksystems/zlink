@@ -18,7 +18,14 @@
         ".\\run-e2e.cmd -Scenario match,match-cancel"
       ]
     },
-    "scenarios": ["table", "reconnect", "match", "match-cancel", "update", "persist"]
+    "scenarios": [
+      "table",
+      "reconnect",
+      "match",
+      "match-cancel",
+      "update",
+      "persist"
+    ]
   },
   "nodes": [
     {
@@ -60,7 +67,13 @@
     {
       "id": "location",
       "role": "location-store",
-      "title": "Location Store",
+      "title": "Location server",
+      "config": "docker-compose.yml"
+    },
+    {
+      "id": "redis",
+      "role": "player-db",
+      "title": "Redis (player records)",
       "config": "docker-compose.yml"
     }
   ],
@@ -69,7 +82,10 @@
       "name": "my-game-player-records",
       "kind": "clientServer",
       "owner": "api",
-      "clients": ["tableA", "tableB"]
+      "clients": [
+        "tableA",
+        "tableB"
+      ]
     }
   ],
   "spots": [
@@ -146,7 +162,7 @@
     },
     {
       "from": "api",
-      "to": "location",
+      "to": "redis",
       "label": "Player records"
     }
   ]

@@ -12,7 +12,7 @@ flowchart LR
     matchmaker -->|PrepareRoom and CommitRoom| table
     table -->|RoomPrepared| matchmaker
     table -->|ClientServer Channel| api[API node / Actor DB]
-    api -->|Player records| location[(Redis)]
+    api -->|Player records| redis[(Redis)]
     table -->|Location / lease| location
     matchmaker -->|Location / lease| location
 ```
@@ -56,7 +56,7 @@ Wait for `Server ready: ws://127.0.0.1:<port>`, then use that URL in the client.
 
 ### Endpoint and first packet
 
-Connect game clients to the Session node's `players` STREAM listener. Its default configuration in `server/config/session.json` is `ws://127.0.0.1:0`: WebSocket on loopback, with port `0` asking the OS to assign a free port and no application path (the WebSocket URL uses `/`). The Session process prints `READY {"id":"session","endpoint":"..."}` with the actual listening endpoint. Use the URL printed by `run-server` or the endpoint in that READY record. Table mesh endpoints and Redis are not client endpoints.
+Connect game clients to the Session node's `players` STREAM listener. Its default configuration in `server/config/session.json` is `ws://127.0.0.1:0`: WebSocket on loopback, with port `0` asking the OS to assign a free port and no application path (the WebSocket URL uses `/`). The Session process prints `READY {"id":"session","endpoint":"..."}` with the actual listening endpoint. Use the URL printed by `run-server` or the endpoint in that READY record. Table mesh, Location server, and Redis endpoints are not client endpoints.
 
 The default listener is reachable from the same host/network namespace. Docker e2e nodes share the runner's network namespace; the runner removes its nodes when it finishes. To connect an external game client, keep a deployment running, configure `streamEndpoint` with a reachable interface and port, and expose that port when using containers. Use the server's reachable host in the client URL. Browsers can use this WebSocket listener; an HTTPS page needs a secure `wss://` deployment, which the default configuration does not provide.
 
@@ -155,7 +155,7 @@ Docker runs the e2e runner and each node in containers. All roles use one image;
 
 Build and outer cleanup logs are in `.logs/docker-<project>/`; node configuration, stdout and message-flow stderr remain in `.logs/run-<id>/`. For local process debugging, install Node.js 22 or later and npm, then run `./run-e2e.sh --local` or `pwsh -NoProfile -File ./run-e2e.ps1 -Local`. Add `--no-build` or `-NoBuild` to reuse an existing local build. Redis remains in Docker.
 
-After the structure check, the isolated runner starts Redis and writes the generated configuration, including the node endpoints and the Redis key prefix, under `.logs/run-<id>/`. After the nodes report `READY`, the runner executes the scenarios and removes the processes and Compose project it started.
+After the structure check, the isolated runner starts Redis and a per-run Location server and writes the generated configuration, including the node endpoints, Location server endpoint, and Redis key prefix, under `.logs/run-<id>/`. After the nodes report `READY`, the runner executes the scenarios and removes the processes and Compose project it started.
 
 Both modes print a heading and a pass or fail line for each scenario, followed by `Scenarios: N/M passed`. The isolated runner also prints `Domain checks: 9/9`. The runner writes failure details, node stderr and client JSONL under each run's log directory. A scenario or cleanup failure returns exit code 1. Nodes export message-flow diagnostics to stderr through OpenTelemetry.
 
@@ -195,7 +195,7 @@ Message Follow is explicitly configured for 30 seconds. The `SAFE_TO_SHUTDOWN` o
 
 ## Deployment sequence
 
-1. Prepare Redis and set `redisEndpoint` and a deployment-specific unique `keyPrefix` in each node configuration.
+1. Prepare Redis for the API node (`redisEndpoint` and a deployment-specific unique `keyPrefix`) and start a Location server (`locationEndpoint` and `locationNamespace`, default `zlink`) for every node.
 2. Start the API with `node dist/server/api/main.js server/config/api.json`. Set `apiBindHost` and, if needed, the `apiAdvertiseHost` reachable by Table nodes.
 3. Start Table A and B with `node dist/server/table/main.js server/config/table-a.json` and `table-b.json`. Set mutually reachable `meshEndpoint` values.
 4. Start the Matchmaker with `node dist/server/matchmaker/main.js server/config/matchmaker.json`.
@@ -204,7 +204,7 @@ Message Follow is explicitly configured for 30 seconds. The `SAFE_TO_SHUTDOWN` o
 
 The Docker E2E runner starts all node roles from the structure descriptor. For Compose deployment, build `node-image` using the `docker` profile. Set `MY_GAME_MATCHMAKER_CONFIG` and `MY_GAME_API_CONFIG` to configurations with reachable endpoints, then start `matchmaker` and `api` using the `deployment` profile in the same Compose project.
 
-The default configuration uses loopback automatic ports. In production, specify reachable endpoints and Redis explicitly. The Framework decides placement and route updates for the Table stable type.
+The default configuration uses loopback automatic ports. In production, specify reachable node, Location server, and Redis endpoints explicitly. The Framework decides placement and route updates for the Table stable type.
 
 ## Extension points and verification
 

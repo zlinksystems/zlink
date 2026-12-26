@@ -26,6 +26,8 @@ export class RedisPlayerRecords implements OnModuleInit, OnModuleDestroy {
   private readonly prefix: string;
 
   constructor(@Inject(NODE_CONFIG) config: NodeConfig) {
+    if (!config.redisEndpoint || !config.keyPrefix)
+      throw new Error('API requires redisEndpoint and keyPrefix');
     this.prefix = config.keyPrefix;
     this.redis = createClient({ url: `redis://${config.redisEndpoint}` });
     this.redis.on('error', (error) => console.error('Player records Redis error', error));
