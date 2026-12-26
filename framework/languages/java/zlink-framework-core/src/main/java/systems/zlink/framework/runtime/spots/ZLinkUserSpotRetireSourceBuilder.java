@@ -35,6 +35,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -316,20 +317,22 @@ final class ZLinkUserSpotRetireSourceBuilder {
                         : List.of();
         return readInventory(unit, barrier.participantActorIds(), cancellation)
                 .thenCompose(
-                        inventory -> {
-                            validateLiveInventory(unit.activation().spotSurface, inventory);
-                            return listDescriptors(cancellation)
-                                    .thenApply(
-                                            descriptors ->
-                                                    new Admission(
-                                                            inventory,
+                        inventory ->
+                                listDescriptors(cancellation)
+                                        .thenApply(
+                                                descriptors -> {
+                                                    var ids = barrier.participantActorIds();
+                                                    var current = inventory.forMembers(ids);
+                                                    validateLiveInventory(
+                                                            unit.activation().spotSurface, current);
+                                                    var target =
                                                             selectTarget(
-                                                                    inventory,
+                                                                    current,
                                                                     descriptors,
                                                                     targetPolicy,
-                                                                    shellActorTypes),
-                                                            barrier));
-                        });
+                                                                    shellActorTypes);
+                                                    return new Admission(current, target, barrier);
+                                                }));
     }
 
     int unresolvedPreparationCount() {
@@ -409,11 +412,8 @@ final class ZLinkUserSpotRetireSourceBuilder {
                         () ->
                                 barrier.sealForRelocation(
                                         preview -> {
-                                            return preview.participantActorIds()
-                                                            .equals(
-                                                                    admission
-                                                                            .inventory()
-                                                                            .actorIds())
+                                            var ids = preview.participantActorIds();
+                                            return admission.inventory().includes(ids)
                                                     && !cancellation.isCancellationRequested();
                                         },
                                         () ->
@@ -474,7 +474,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
             ZLinkUserSpotRelocationBarrier.Seal seal,
             ZLinkRelocationMetricOperation metrics) {
         UUID aggregateId = UUID.randomUUID();
-        var sourceInventory = admission.inventory();
+        var sourceInventory = admission.inventory().forMembers(seal.participantActorIds());
         var fence = ZLinkAggregateFence.markerlessRelocation(aggregateId);
         var target = admission.target();
         var phaseParticipants =
@@ -978,6 +978,10 @@ final class ZLinkUserSpotRetireSourceBuilder {
             ZLinkSpotRelocationUnit unit,
             List<String> actorIds,
             ZLinkStoreCancellation cancellation) {
+        Map<String, Optional<Long>> generations = new LinkedHashMap<>();
+        for (String actorId : actorIds) {
+            generations.put(actorId, actors.localActorRef(actorId).map(ref -> ref.generation()));
+        }
         return readOwned(
                         ZLinkAuthorityKeyCodec.spot(unit.id()),
                         unit.id(),
@@ -990,20 +994,21 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                         new IllegalStateException(
                                                 "Spot generation changed: " + unit.id()));
                             }
-                            List<Owned> actorRows = new ArrayList<>();
+                            List<Owned> rows = new ArrayList<>();
                             CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
-                            for (String actorId : actorIds) {
+                            for (var member : generations.entrySet()) {
                                 chain =
                                         chain.thenCompose(
-                                                ignored ->
-                                                        readOwned(
-                                                                        ZLinkAuthorityKeyCodec
-                                                                                .actor(actorId),
-                                                                        actorId,
-                                                                        ZLinkPlacementObjectKind
-                                                                                .ACTOR,
-                                                                        cancellation)
-                                                                .thenAccept(actorRows::add));
+                                                ignored -> {
+                                                    var row =
+                                                            readMember(
+                                                                    unit.id(),
+                                                                    member.getKey(),
+                                                                    member.getValue(),
+                                                                    cancellation);
+                                                    return row.thenAccept(
+                                                            actor -> actor.ifPresent(rows::add));
+                                                });
                             }
                             return chain.thenApply(
                                     ignored ->
@@ -1015,10 +1020,79 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                             spot.stableType(),
                                                             spot.snapshot(),
                                                             unit.policy()),
-                                                    actorRows.stream()
-                                                            .map(this::withPolicy)
-                                                            .toList()));
+                                                    rows.stream().map(this::withPolicy).toList()));
                         });
+    }
+
+    private CompletionStage<Optional<Owned>> readMember(
+            String spotId,
+            String id,
+            Optional<Long> expectedGeneration,
+            ZLinkStoreCancellation cancellation) {
+        if (cancellation.isCancellationRequested()) {
+            return cancelled();
+        }
+        String key = ZLinkAuthorityKeyCodec.actor(id);
+        return locations
+                .read(key, cancellation)
+                .thenCompose(
+                        read -> {
+                            boolean departed = !actors.isActorMember(spotId, id);
+                            var local = actors.localActorRef(id);
+                            if (expectedGeneration.isEmpty()) {
+                                if (departed
+                                        && local.isEmpty()
+                                        && read instanceof ZLinkAuthorityMissing) {
+                                    return CompletableFuture.completedFuture(Optional.empty());
+                                }
+                                return failed(
+                                        new IllegalStateException(
+                                                "Actor generation unavailable: " + id));
+                            }
+                            long generation = expectedGeneration.orElseThrow();
+                            if ((read instanceof ZLinkAuthoritySnapshot snapshot
+                                            && snapshot.objectGeneration() != generation)
+                                    || (local.isPresent()
+                                            && local.orElseThrow().generation() != generation)) {
+                                return failed(
+                                        new IllegalStateException(
+                                                "Actor generation changed: " + id));
+                            }
+                            if (read instanceof ZLinkAuthoritySnapshot authority
+                                    && authority.actorClosing()
+                                    && !memberClosed(spotId, id, generation, read)) {
+                                return failed(
+                                        new IllegalStateException(
+                                                "Actor authority changed: " + id));
+                            }
+                            if (departed
+                                    && local.isPresent()
+                                    && actors.destroyClosingDecision(id) == null) {
+                                return CompletableFuture.completedFuture(Optional.empty());
+                            }
+                            return ZLinkRelocationClosingRace.settle(
+                                    () -> actors.destroyClosingDecision(id),
+                                    () -> locations.read(key, cancellation),
+                                    current -> memberClosed(spotId, id, generation, current),
+                                    cancellation,
+                                    () ->
+                                            ownedSnapshot(
+                                                    key, id, ZLinkPlacementObjectKind.ACTOR, read));
+                        });
+    }
+
+    private boolean memberClosed(
+            String spotId, String id, long generation, ZLinkAuthorityReadResult current) {
+        return ZLinkRelocationClosingRace.isClosingOrMissing(
+                ZLinkPlacementObjectKind.ACTOR,
+                id,
+                generation,
+                meshName,
+                localNodeRid,
+                localNodeGeneration,
+                actors.localActor(id).isEmpty(),
+                snapshot -> !actors.isActorMember(spotId, id),
+                current);
     }
 
     private CompletionStage<Owned> readOwned(
@@ -1029,39 +1103,26 @@ final class ZLinkUserSpotRetireSourceBuilder {
         if (cancellation.isCancellationRequested()) {
             return cancelled();
         }
-        var owned =
-                locations
-                        .read(key, cancellation)
-                        .<Owned>thenCompose(
-                                read -> {
-                                    if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
-                                            || snapshot.allocation().state()
-                                                    != ZLinkPlacementAllocationState.ACTIVE
-                                            || snapshot.allocation().objectKind() != kind
-                                            || !snapshot.allocation()
-                                                    .descriptor()
-                                                    .meshName()
-                                                    .equals(meshName)
-                                            || !snapshot.allocation()
-                                                    .descriptor()
-                                                    .rid()
-                                                    .equals(localNodeRid)
-                                            || snapshot.allocation().descriptorLifecycleGeneration()
-                                                    != localNodeGeneration) {
-                                        return failed(
-                                                new IllegalStateException(
-                                                        "relocation authority is not Ready on the source: "
-                                                                + key));
-                                    }
-                                    return CompletableFuture.completedFuture(
-                                            new Owned(
-                                                    key,
-                                                    id,
-                                                    snapshot.allocation().stableType(),
-                                                    snapshot,
-                                                    null));
-                                });
-        return ZLinkUserSpotRetireRuntime.readHostRelocationSource(owned, Owned::snapshot);
+        return locations
+                .read(key, cancellation)
+                .thenCompose(read -> ownedSnapshot(key, id, kind, read));
+    }
+
+    private CompletionStage<Owned> ownedSnapshot(
+            String key, String id, ZLinkPlacementObjectKind kind, ZLinkAuthorityReadResult read) {
+        if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
+                || snapshot.allocation().state() != ZLinkPlacementAllocationState.ACTIVE
+                || snapshot.allocation().objectKind() != kind
+                || !snapshot.allocation().descriptor().meshName().equals(meshName)
+                || !snapshot.allocation().descriptor().rid().equals(localNodeRid)
+                || snapshot.allocation().descriptorLifecycleGeneration() != localNodeGeneration) {
+            return failed(
+                    new IllegalStateException(
+                            "relocation authority is not Ready on the source: " + key));
+        }
+        var owned = new Owned(key, id, snapshot.allocation().stableType(), snapshot, null);
+        return ZLinkUserSpotRetireRuntime.readHostRelocationSource(
+                CompletableFuture.completedFuture(owned), Owned::snapshot);
     }
 
     private Owned withPolicy(Owned owned) {
@@ -1097,7 +1158,8 @@ final class ZLinkUserSpotRetireSourceBuilder {
             throw new IllegalStateException("live Spot does not match Location authority");
         }
         for (Owned actor : inventory.actors()) {
-            if (!actors.actorType(actor.id()).equals(actor.stableType())
+            if (!actor.snapshot().steadyReady()
+                    || !actors.actorType(actor.id()).equals(actor.stableType())
                     || actors.actorRef(actor.id()).generation()
                             != actor.snapshot().objectGeneration()
                     || !actor.snapshot().ownerId().equals(inventory.spot().snapshot().ownerId())
@@ -1972,6 +2034,23 @@ final class ZLinkUserSpotRetireSourceBuilder {
     private record Inventory(ZLinkSpotRelocationUnit unit, Owned spot, List<Owned> actors) {
         private Inventory {
             actors = List.copyOf(actors);
+        }
+
+        boolean includes(List<String> ids) {
+            var admitted = actorIds();
+            return admitted.equals(ids) || new HashSet<>(admitted).containsAll(ids);
+        }
+
+        Inventory forMembers(List<String> ids) {
+            if (actorIds().equals(ids)) {
+                return this;
+            }
+            var members = new HashSet<>(ids);
+            var retained = actors.stream().filter(actor -> members.contains(actor.id())).toList();
+            if (retained.size() != ids.size()) {
+                throw new IllegalStateException("Spot membership changed: " + unit.id());
+            }
+            return new Inventory(unit, spot, retained);
         }
 
         List<String> actorIds() {
