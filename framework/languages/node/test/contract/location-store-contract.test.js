@@ -1,10 +1,13 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
+const { goldenPath } = require('../../scripts/wire-paths');
 const {
   aggregateDescriptor,
+  actorAuthorityPayload,
   userSpotAuthorityPayload,
   aggregateRequest,
   createReadyUserSpot,
@@ -137,6 +140,214 @@ function aggregateCommitterPlan(aggregateId, snapshot, spotId, target) {
 function key(value) {
   return { value };
 }
+
+test('repository writes the golden canonical authority allocation envelope', async () => {
+  const golden = JSON.parse(fs.readFileSync(goldenPath('store-record-v1.json'), 'utf8'));
+  const vector = golden.valueVectors.genericOpaqueRecord.find(
+    (item) => item.name === 'authority-actor-normal'
+  );
+  assert.ok(vector);
+  const store = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const repository = testLocationRepository(store);
+  const owner = await repository.claimOwnerLease('owner-a', 60_000);
+  assert.equal(owner.kind, 'claimed');
+  if (owner.kind !== 'claimed') throw new Error('owner lease claim failed');
+  const routingId = {
+    toHex: () => vector.decoded.allocation.descriptor.routingIdHex,
+    toString: () => vector.decoded.allocation.descriptor.routingIdHex
+  };
+  const target = {
+    meshName: vector.decoded.allocation.descriptor.meshName,
+    nodeRid: routingId,
+    nodeLifecycleGeneration: 1n,
+    owner: owner.token
+  };
+  const descriptor = aggregateDescriptor(target, 0);
+  descriptor.populationCapacity.actors.limit = vector.decoded.allocation.capacity.actors;
+  descriptor.objectCapabilities = [
+    {
+      objectKind: 'actor',
+      stableType: vector.decoded.allocation.stableType,
+      policy: 'snapshot',
+      hasSnapshotAdapter: true,
+      limit: vector.decoded.allocation.capacity.actors
+    }
+  ];
+  assert.equal(
+    (
+      await repository.updateMeshNode(
+        descriptor,
+        frameworkInternal.ZLinkLocationWriteIntent.NewClaim
+      )
+    ).status,
+    frameworkInternal.ZLinkLocationWriteStatus.Stored
+  );
+  const objectCounter = golden.counterVectors.vectors.find(
+    (item) => item.logicalKey === 'zlink:v11:object-counter'
+  );
+  const authorityOwnerCounter = golden.counterVectors.vectors.find(
+    (item) => item.logicalKey === 'zlink:v11:authority-owner-counter'
+  );
+  assert.ok(objectCounter);
+  assert.ok(authorityOwnerCounter);
+  const idCounter = (counter) =>
+    key(counter.logicalKey.replace('zlink:v11:', 'zlink:v12:') + '\0actor\0user:42');
+  const seededCounters = await store.write({
+    conditions: [
+      { kind: 'missing', key: idCounter(objectCounter) },
+      { kind: 'missing', key: idCounter(authorityOwnerCounter) }
+    ],
+    mutations: [
+      { kind: 'put', key: idCounter(objectCounter), bytes: Buffer.from(objectCounter.issuedValue) },
+      {
+        kind: 'put',
+        key: idCounter(authorityOwnerCounter),
+        bytes: Buffer.from(authorityOwnerCounter.issuedValue)
+      }
+    ]
+  });
+  assert.equal(seededCounters.kind, 'applied');
+  const actorId = 'user:42';
+  const stableType = vector.decoded.allocation.stableType;
+  const { freshLeaseReadyHex } = require('../fixtures/actor-authority-storage-java.json');
+  const readyPayload = Buffer.from(freshLeaseReadyHex, 'hex');
+  assert.equal(owner.token.leaseGeneration, 1n);
+  assert.deepEqual(actorAuthorityPayload(actorId, target, 'ready', stableType), readyPayload);
+  const authorityKey = encodeAuthorityKey('actor', actorId);
+  const reserved = await repository.reserve({
+    key: { kind: 'actor', globalId: 'user:42' },
+    intent: { stableType: vector.decoded.allocation.stableType, requestBytes: Buffer.alloc(16, 1) },
+    target,
+    creatingPayload: actorAuthorityPayload(actorId, target, 'creating', stableType),
+    capacity: { actors: vector.decoded.allocation.capacity.actors, spots: 0 }
+  });
+  assert.equal(reserved.kind, 'reserved');
+  if (reserved.kind !== 'reserved') throw new Error('authority reserve failed');
+  assert.equal(reserved.creating.objectGeneration, BigInt(objectCounter.issuedValue));
+  assert.equal(
+    reserved.creating.authorityOwnerGeneration,
+    BigInt(authorityOwnerCounter.issuedValue)
+  );
+  for (const counter of [objectCounter, authorityOwnerCounter]) {
+    const read = await store.read(idCounter(counter));
+    assert.equal(read.kind, 'found');
+    assert.deepEqual(
+      Buffer.from(read.value.bytes),
+      Buffer.from(counter.storedNextValue),
+      `${counter.logicalKey} must retain the golden bare-decimal next value`
+    );
+  }
+  const committed = await repository.commit({
+    key: { kind: 'actor', globalId: 'user:42' },
+    reservationId: reserved.reservationId,
+    expectedStoreVersion: reserved.creating.storeVersion.value,
+    target,
+    readyPayload
+  });
+  assert.equal(committed.kind, 'committed');
+  const read = await store.read(key(authorityPreimage(authorityKey)));
+  assert.equal(read.kind, 'found');
+  const stored = JSON.parse(Buffer.from(read.value.bytes).toString('utf8'));
+  const canonicalStored = Object.fromEntries(
+    Object.keys(vector.decoded).map((field) => [field, stored[field]])
+  );
+  assert.deepEqual(canonicalStored, {
+    ...vector.decoded,
+    payload: readyPayload.toString('base64'),
+    objectGeneration: String(stored.objectGeneration),
+    authorityOwnerGeneration: String(stored.authorityOwnerGeneration),
+    ownerLeaseGeneration: String(stored.ownerLeaseGeneration)
+  });
+  assert.match(stored.objectGeneration, /^\d+$/);
+  assert.match(stored.authorityOwnerGeneration, /^\d+$/);
+  assert.match(stored.ownerLeaseGeneration, /^\d+$/);
+  assert.equal('target' in stored.allocation, false);
+  assert.equal('capacityBundle' in stored.allocation, false);
+});
+
+test('production repository writes the golden canonical descriptor bodies', async () => {
+  const golden = JSON.parse(fs.readFileSync(goldenPath('store-record-v1.json'), 'utf8'));
+  const store = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const repository = testLocationRepository(store);
+  const owner = await repository.claimOwnerLease('owner-a', 60_000);
+  assert.equal(owner.kind, 'claimed');
+  if (owner.kind !== 'claimed') throw new Error('owner lease claim failed');
+  for (const [name, update] of [
+    ['meshNodeDescriptor-normal', 'updateMeshNode'],
+    ['clientServerDescriptor-normal', 'updateClientServer'],
+    ['fanoutPublisherDescriptor-normal', 'updateFanoutPublisher']
+  ]) {
+    const vector = golden.valueVectors.genericOpaqueRecord.find((item) => item.name === name);
+    assert.ok(vector, `${name} fixture missing`);
+    const body = vector.decoded.descriptor;
+    const rid = {
+      toHex: () => body.routingIdHex ?? body.serverRoutingIdHex ?? body.publisherRoutingIdHex,
+      toString: () => body.routingIdHex ?? body.serverRoutingIdHex ?? body.publisherRoutingIdHex
+    };
+    const common = {
+      lifecycleGeneration: BigInt(body.lifecycleGeneration),
+      descriptorRevision: BigInt(body.descriptorRevision),
+      endpoint: body.endpoint,
+      state: framework.ZLinkFrameworkRuntimeState.Serving,
+      securityIdentity: body.securityIdentity,
+      ownerId: owner.token.ownerId,
+      leaseGeneration: owner.token.leaseGeneration,
+      updatedAt: new Date(Number(body.updatedAtEpochMs))
+    };
+    const descriptor =
+      update === 'updateMeshNode'
+        ? {
+            ...common,
+            meshName: body.meshName,
+            rid,
+            objectRole: framework.ZLinkObjectRole.Server,
+            entrySpotId: body.entrySpotId,
+            channelWeights: body.channelWeights,
+            applicationVersion: BigInt(body.applicationVersion),
+            placementWeight: body.placementWeight,
+            populationCapacity: {
+              ...body.capacity,
+              spotTypes: body.capacity.spotTypes.map((value) => ({
+                ...value,
+                objectKind: value.objectKind === 'userSpot' ? 'user_spot' : 'instance_spot'
+              }))
+            },
+            activationConcurrency: body.activationConcurrency,
+            spotTypes: [],
+            objectCapabilities: body.objectCapabilities.map((value) => ({
+              ...value,
+              objectKind:
+                value.objectKind === 'userSpot'
+                  ? 'user_spot'
+                  : value.objectKind === 'instanceSpot'
+                    ? 'instance_spot'
+                    : 'actor'
+            })),
+            maintenanceWave: body.maintenanceWave ?? undefined
+          }
+        : update === 'updateClientServer'
+          ? { ...common, channelName: body.channelName, serverRid: rid, weight: body.weight }
+          : { ...common, channelName: body.channelName, publisherRid: rid };
+    const result = await repository[update](
+      descriptor,
+      frameworkInternal.ZLinkLocationWriteIntent.NewClaim
+    );
+    assert.equal(result.status, frameworkInternal.ZLinkLocationWriteStatus.Stored);
+    const read = await store.read(key(vector.originalKey.replace(/\\u0000/g, '\0')));
+    assert.equal(read.kind, 'found', name);
+    const stored = JSON.parse(Buffer.from(read.value.bytes).toString('utf8'));
+    assert.deepEqual(stored, {
+      ...vector.decoded,
+      leaseGeneration: String(owner.token.leaseGeneration),
+      ownerId: owner.token.ownerId,
+      descriptor: {
+        ...vector.decoded.descriptor,
+        leaseGeneration: String(owner.token.leaseGeneration),
+        ownerId: owner.token.ownerId
+      }
+    });
+  }
+});
 function version(value) {
   return { value };
 }

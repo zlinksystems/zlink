@@ -8,7 +8,10 @@ const {
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
 } = require('../../packages/framework/dist/internal');
-const { aggregateDescriptor, actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
+const {
+  aggregateDescriptor,
+  actorAuthorityPayload
+} = require('./helpers/location-aggregate-fixture');
 const { etcdFixture } = require('./helpers/etcd-fixture');
 const {
   distinctActorCreations: fixture
@@ -82,124 +85,134 @@ async function counter(store, key) {
   return read.kind === 'missing' ? '0' : Buffer.from(read.value.bytes).toString();
 }
 
-// Node's ZLinkEtcdLocationStore retries single-key counter conflicts without Java's
-// EtcdSharedWrites group-commit, so 200 simultaneous writers exceed the 5s default
-// operation timeout on etcd. Keep the 200-way contention matrix on in-memory; the
-// etcd provider still exercises per-ID generations and corrupt-return fencing below.
-for (const backend of ['memory']) {
+for (const backend of ['memory', 'etcd']) {
   for (const [scenario, { actorLimit, expectedReservationConditions }] of Object.entries(
     fixture.cases
   )) {
-    test(`fresh ${backend} Store creates ${fixture.actorCount} distinct Actors (${scenario})`, async (t) => {
-      const fresh = await freshStore(t, backend);
-      if (fresh === undefined) return;
-      const { store } = fresh;
-      const counts = { reads: 0, floorReads: 0, writes: 0, conflicts: 0, sumAtMost: 0 };
-      const firstReserves = new Set();
-      let releaseFirstReserves;
-      const barrier = new Promise((resolve) => {
-        releaseFirstReserves = resolve;
-      });
-      let measuring = false;
-      const repository = new ZLinkLocationStoreRepository({
-        async read(key, signal) {
-          if (measuring) {
-            if (key.value === 'zlink:v12:generation-floor') counts.floorReads += 1;
-            else counts.reads += 1;
-          }
-          return store.read(key, signal);
-        },
-        scan: (request, signal) => store.scan(request, signal),
-        async write(request, signal) {
-          const authority = request.mutations.find((m) => m.key.value.startsWith('authority\0'));
-          if (measuring && authority) {
-            counts.writes += 1;
-            counts.sumAtMost += request.conditions.filter((c) => c.kind === 'sumAtMost').length;
-            if (
-              backend === 'memory' &&
-              firstReserves.size < 2 &&
-              request.conditions.some(
-                (c) => c.kind === 'missing' && c.key.value === authority.key.value
-              )
-            ) {
-              firstReserves.add(authority.key.value);
-              if (firstReserves.size === 2) releaseFirstReserves();
-              await barrier;
+    test(
+      `fresh ${backend} Store creates ${fixture.actorCount} distinct Actors (${scenario})`,
+      {
+        skip:
+          backend === 'etcd'
+            ? '#1447: 200-way etcd actor creation exceeds its operation timeout'
+            : false
+      },
+      async (t) => {
+        const fresh = await freshStore(t, backend);
+        if (fresh === undefined) return;
+        const { store } = fresh;
+        const counts = { reads: 0, floorReads: 0, writes: 0, conflicts: 0, sumAtMost: 0 };
+        const firstReserves = new Set();
+        let releaseFirstReserves;
+        const barrier = new Promise((resolve) => {
+          releaseFirstReserves = resolve;
+        });
+        let measuring = false;
+        const repository = new ZLinkLocationStoreRepository({
+          async read(key, signal) {
+            if (measuring) {
+              if (key.value === 'zlink:v12:generation-floor') counts.floorReads += 1;
+              else counts.reads += 1;
             }
-          }
-          const result = await store.write(request, signal);
-          if (measuring && authority && result.kind === 'conflict') counts.conflicts += 1;
-          return result;
-        }
-      });
-      const target = await setup(repository, actorLimit);
-      const start = Promise.resolve();
-      const deadline = BigInt(Date.now() + 30_000);
-      measuring = true;
-      const jobs = Array.from({ length: fixture.actorCount }, async (_, index) => {
-        await start;
-        const request = actorRequest(target, index);
-        const reserved = await repository.reserve(request, undefined, deadline);
-        assert.equal(reserved.kind, 'reserved');
-        const completed = await repository.completeCreation({
-          ...transition(request, reserved),
-          completion: {
-            kind: 'created',
-            readyPayload: actorAuthorityPayload(request.key.globalId, target, 'ready', fixture.actorType),
-            terminal: {
-              operation: {
-                sourceNodeRid: target.nodeRid,
-                sourceNodeGeneration: target.nodeLifecycleGeneration,
-                operationId: { high: BigInt(index + 1), low: 1n }
-              },
-              terminalEnvelope: Buffer.from('terminal'),
-              operationDeadline: new Date(Number(deadline))
+            return store.read(key, signal);
+          },
+          scan: (request, signal) => store.scan(request, signal),
+          async write(request, signal) {
+            const authority = request.mutations.find((m) => m.key.value.startsWith('authority\0'));
+            if (measuring && authority) {
+              counts.writes += 1;
+              counts.sumAtMost += request.conditions.filter((c) => c.kind === 'sumAtMost').length;
+              if (
+                backend === 'memory' &&
+                firstReserves.size < 2 &&
+                request.conditions.some(
+                  (c) => c.kind === 'missing' && c.key.value === authority.key.value
+                )
+              ) {
+                firstReserves.add(authority.key.value);
+                if (firstReserves.size === 2) releaseFirstReserves();
+                await barrier;
+              }
             }
+            const result = await store.write(request, signal);
+            if (measuring && authority && result.kind === 'conflict') counts.conflicts += 1;
+            return result;
           }
         });
-        assert.equal(completed.kind, 'created');
-        return reserved.creating.objectGeneration;
-      });
-      const generations = await Promise.all(jobs);
-      measuring = false;
-      t.diagnostic(JSON.stringify({ created: generations.length, ...counts }));
-      assert.equal(generations.length, fixture.expected.createdActors);
-      assert.equal(counts.conflicts, fixture.expected.writeConflicts);
-      assert.equal(counts.writes, fixture.actorCount * fixture.expected.authorityWritesPerActor);
-      assert.equal(counts.sumAtMost, expectedReservationConditions);
-      assert.equal(counts.floorReads, 1);
-      assert.ok(counts.reads <= 1800, `Store reads: ${counts.reads}`);
-      for (const generation of generations)
-        assert.equal(generation, BigInt(fixture.expected.objectGeneration));
-      assert.equal(
-        await counter(store, capacityKey('active')),
-        String(fixture.expected.activeActorSlots)
-      );
-      assert.equal(
-        await counter(store, capacityKey('pending')),
-        String(fixture.expected.pendingActorSlots)
-      );
-      if (actorLimit !== 0) {
-        const overflow = await repository.reserve(
-          actorRequest(target, fixture.actorCount),
-          undefined,
-          deadline
-        );
-        assert.equal(overflow.kind, 'placementCapacityExhausted');
-        const overflowId = fixture.actorIdPrefix + fixture.actorCount;
-        for (const value of [
-          `authority\0actor\0${overflowId}`,
-          `zlink:v12:object-counter\0actor\0${overflowId}`,
-          `zlink:v12:authority-owner-counter\0actor\0${overflowId}`
-        ])
-          assert.equal((await store.read({ value })).kind, 'missing');
+        const target = await setup(repository, actorLimit);
+        const start = Promise.resolve();
+        const deadline = BigInt(Date.now() + 30_000);
+        measuring = true;
+        const jobs = Array.from({ length: fixture.actorCount }, async (_, index) => {
+          await start;
+          const request = actorRequest(target, index);
+          const reserved = await repository.reserve(request, undefined, deadline);
+          assert.equal(reserved.kind, 'reserved');
+          const completed = await repository.completeCreation({
+            ...transition(request, reserved),
+            completion: {
+              kind: 'created',
+              readyPayload: actorAuthorityPayload(
+                request.key.globalId,
+                target,
+                'ready',
+                fixture.actorType
+              ),
+              terminal: {
+                operation: {
+                  sourceNodeRid: target.nodeRid,
+                  sourceNodeGeneration: target.nodeLifecycleGeneration,
+                  operationId: { high: BigInt(index + 1), low: 1n }
+                },
+                terminalEnvelope: Buffer.from('terminal'),
+                operationDeadline: new Date(Number(deadline))
+              }
+            }
+          });
+          assert.equal(completed.kind, 'created');
+          return reserved.creating.objectGeneration;
+        });
+        const generations = await Promise.all(jobs);
+        measuring = false;
+        t.diagnostic(JSON.stringify({ created: generations.length, ...counts }));
+        assert.equal(generations.length, fixture.expected.createdActors);
+        assert.equal(counts.conflicts, fixture.expected.writeConflicts);
+        assert.equal(counts.writes, fixture.actorCount * fixture.expected.authorityWritesPerActor);
+        assert.equal(counts.sumAtMost, expectedReservationConditions);
+        assert.equal(counts.floorReads, 1);
+        assert.ok(counts.reads <= 1800, `Store reads: ${counts.reads}`);
+        for (const generation of generations)
+          assert.equal(generation, BigInt(fixture.expected.objectGeneration));
         assert.equal(
           await counter(store, capacityKey('active')),
           String(fixture.expected.activeActorSlots)
         );
-        assert.equal(await counter(store, capacityKey('pending')), '0');
+        assert.equal(
+          await counter(store, capacityKey('pending')),
+          String(fixture.expected.pendingActorSlots)
+        );
+        if (actorLimit !== 0) {
+          const overflow = await repository.reserve(
+            actorRequest(target, fixture.actorCount),
+            undefined,
+            deadline
+          );
+          assert.equal(overflow.kind, 'placementCapacityExhausted');
+          const overflowId = fixture.actorIdPrefix + fixture.actorCount;
+          for (const value of [
+            `authority\0actor\0${overflowId}`,
+            `zlink:v12:object-counter\0actor\0${overflowId}`,
+            `zlink:v12:authority-owner-counter\0actor\0${overflowId}`
+          ])
+            assert.equal((await store.read({ value })).kind, 'missing');
+          assert.equal(
+            await counter(store, capacityKey('active')),
+            String(fixture.expected.activeActorSlots)
+          );
+          assert.equal(await counter(store, capacityKey('pending')), '0');
+        }
       }
-    });
+    );
   }
 }
 
@@ -277,7 +290,12 @@ for (const backend of ['memory', 'etcd']) {
         ...transition(request, recreated),
         completion: {
           kind: 'created',
-          readyPayload: actorAuthorityPayload(request.key.globalId, target, 'ready', fixture.actorType),
+          readyPayload: actorAuthorityPayload(
+            request.key.globalId,
+            target,
+            'ready',
+            fixture.actorType
+          ),
           terminal: {
             operation,
             terminalEnvelope: Buffer.from('terminal'),
@@ -323,7 +341,12 @@ test('a lower descriptor limit takes effect on new reservations and leaves exist
   for (const [index, reservation] of reservations.entries()) {
     const completion = await repository.commit({
       ...transition(requests[index], reservation),
-      readyPayload: actorAuthorityPayload(requests[index].key.globalId, target, 'ready', fixture.actorType)
+      readyPayload: actorAuthorityPayload(
+        requests[index].key.globalId,
+        target,
+        'ready',
+        fixture.actorType
+      )
     });
     assert.equal(completion.kind, 'committed');
   }
