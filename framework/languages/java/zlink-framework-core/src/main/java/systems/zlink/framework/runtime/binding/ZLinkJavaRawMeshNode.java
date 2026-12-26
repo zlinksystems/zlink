@@ -10250,7 +10250,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return false;
     }
 
-    private CompletionStage<Void> runAdmissionTurn(Runnable action) {
+    CompletionStage<Void> runAdmissionTurn(Runnable action) {
         if (transportStateLane.isOnLane()) {
             action.run();
             return CompletableFuture.completedStage(null);

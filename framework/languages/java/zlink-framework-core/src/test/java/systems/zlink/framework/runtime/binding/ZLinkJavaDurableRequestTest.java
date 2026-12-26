@@ -1141,8 +1141,9 @@ final class ZLinkJavaDurableRequestTest {
                             java.util.Map.entry("sessionClose", sessionClose),
                             java.util.Map.entry("exactActor", exactActor),
                             java.util.Map.entry("nodeRequest", nodeRequest));
-            // Non-draining waits must stay pending while the peer is disconnected.
-            Thread.sleep(150L);
+            // Drain the admission lane so all 9 requests have completed their initial attempt and
+            // registered their peer/drain observers before asserting they stay pending.
+            node.runAdmissionTurn(() -> {}).toCompletableFuture().get(2, TimeUnit.SECONDS);
             for (var entry : named) {
                 assertFalse(
                         entry.getValue().isDone(),
@@ -1202,7 +1203,8 @@ final class ZLinkJavaDurableRequestTest {
         var draining = new AtomicBoolean(false);
         var route =
                 new java.util.concurrent.atomic.AtomicReference<>(
-                        new PeerRouteObservation(1, true));
+                        new PeerRouteObservation(1, false));
+        var savedChanged = new java.util.concurrent.atomic.AtomicReference<Runnable>();
         var inFlight = new CompletableFuture<List<byte[]>>();
         var submitted = new CompletableFuture<Void>();
         try (var operations =
@@ -1222,7 +1224,10 @@ final class ZLinkJavaDurableRequestTest {
                                         return inFlight;
                                     },
                                     route::get,
-                                    (changed, ended) -> () -> {},
+                                    (changed, ended) -> {
+                                        savedChanged.set(changed);
+                                        return () -> {};
+                                    },
                                     action -> {
                                         action.run();
                                         return CompletableFuture.completedStage(null);
@@ -1235,10 +1240,18 @@ final class ZLinkJavaDurableRequestTest {
                                     null,
                                     draining::get)
                             .toCompletableFuture();
+            Runnable notifyChanged = savedChanged.get();
+            org.junit.jupiter.api.Assertions.assertNotNull(notifyChanged);
+            assertFalse(submitted.isDone());
+            assertFalse(result.isDone());
+
+            route.set(new PeerRouteObservation(1, true));
+            notifyChanged.run();
             submitted.get(1, TimeUnit.SECONDS);
 
             draining.set(true);
             route.set(new PeerRouteObservation(1, false));
+            notifyChanged.run();
             assertFalse(result.isDone());
 
             byte[] reply = new byte[] {42};
