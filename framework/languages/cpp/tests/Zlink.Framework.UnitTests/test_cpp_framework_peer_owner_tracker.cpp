@@ -200,6 +200,18 @@ class controlled_repository_t final : public in_memory_location_repository_t
   public:
     controlled_repository_t () { configure_release_wait (0ms); }
 
+    void observe_routes (store_location_resolvers_t &resolvers)
+    {
+        auto access = std::make_shared<location_repository_t::access_t> ();
+        access->admit = [] { return true; };
+        access->observe_route = [&resolvers] (authority_key_t key,
+                                              std::optional<std::string> version,
+                                              std::optional<std::uint64_t> read_sequence) {
+            resolvers.observe_authority_version (key, std::move (version), read_sequence);
+        };
+        configure_access (access);
+    }
+
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes_core (std::string mesh_name, location_page_request_t page = {}) override
     {
@@ -1377,13 +1389,7 @@ TEST (PeerOwnerTracker, RouteCache_SelfObserveOnRevalidationPublishesBAndSameVer
     options.route_cache_max_age = 30ms;
     options.owner_lease_renew_interval = 10s;
     store_location_resolvers_t resolvers (store, options);
-    auto access = std::make_shared<location_repository_t::access_t> ();
-    access->admit = [] { return true; };
-    access->observe_route = [&resolvers] (authority_key_t key, std::optional<std::string> version,
-                                          std::optional<std::uint64_t> read_sequence) {
-        resolvers.observe_authority_version (key, std::move (version), read_sequence);
-    };
-    store.configure_access (access);
+    store.observe_routes (resolvers);
 
     // Initial resolve stores "opaque-a" (verifies store_version is not moved-from/empty).
     const auto first = resolvers.resolve_spot_address ("mesh-a", "spot-self").result ().value ();
@@ -1427,6 +1433,81 @@ TEST (PeerOwnerTracker, RouteCache_SelfObserveOnRevalidationPublishesBAndSameVer
     EXPECT_EQ (store.lease_reads.load (std::memory_order_relaxed), 0);
 }
 
+TEST (PeerOwnerTracker, RouteCache_ConcurrentReadyReadsOnlyPublishTheLatestObservation)
+{
+    enum class order_t
+    {
+        older_first,
+        newer_first,
+        newer_after_recovery
+    };
+    for (const auto order :
+         {order_t::older_first, order_t::newer_first, order_t::newer_after_recovery}) {
+        SCOPED_TRACE (static_cast<int> (order));
+        const bool newer_first = order != order_t::older_first;
+        controlled_repository_t store;
+        const location_owner_token_t owner{"owner-race", 1};
+        store.on_read_authority = [&] (authority_key_t) {
+            // A different second version makes the cache winner visible in reverse order.
+            const auto version = newer_first && store.authority_reads.load () == 2 ? "B" : "A";
+            return ready_task<authority_read_result_t> (
+              make_ready_spot_authority ("spot-race", owner, version));
+        };
+        location_options_t options;
+        options.route_cache_max_age = 10s;
+        store_location_resolvers_t resolvers (store, options);
+        store.observe_routes (resolvers);
+
+        task_completion_source_t<owner_lease_read_result_t> first_lease;
+        task_completion_source_t<owner_lease_read_result_t> second_lease;
+        store.on_read_owner_lease = [&] (std::string) {
+            return store.lease_reads.load () == 1 ? first_lease.task () : second_lease.task ();
+        };
+        auto first = resolvers.resolve_spot_address ("mesh-a", "spot-race");
+        ASSERT_EQ (store.lease_reads.load (), 1);
+        if (order == order_t::newer_after_recovery)
+            resolvers.invalidate_all_routes_after_store_recovery ();
+        auto second = resolvers.resolve_spot_address ("mesh-a", "spot-race");
+        ASSERT_EQ (store.lease_reads.load (), 2);
+
+        const auto complete = [&] (auto &lease) {
+            lease.complete (result_t<owner_lease_read_result_t>::success (
+              owner_lease_found_t{owner, at_sec (60), at_sec (10)}));
+        };
+        if (newer_first) {
+            complete (second_lease);
+            const auto current = second.result ().value ();
+            ASSERT_TRUE (current);
+            EXPECT_EQ (current->store_version, "B");
+        }
+        complete (first_lease);
+        const auto initial = first.result ();
+        EXPECT_EQ (auto_connect_cache_test_access_t::has_live_spot (resolvers, "spot-race"),
+                   newer_first);
+        if (!newer_first) {
+            complete (second_lease);
+            const auto current = second.result ().value ();
+            ASSERT_TRUE (current);
+            EXPECT_EQ (current->store_version, "A");
+        }
+        if (order == order_t::newer_after_recovery) {
+            ASSERT_FALSE (initial.has_value ());
+            EXPECT_EQ (initial.error_kind (), framework_error_kind_t::unavailable);
+        } else {
+            ASSERT_TRUE (initial.has_value ());
+            ASSERT_TRUE (initial.value ());
+            EXPECT_EQ (initial.value ()->store_version, newer_first ? "B" : "A");
+        }
+        ASSERT_TRUE (auto_connect_cache_test_access_t::has_live_spot (resolvers, "spot-race"));
+        const auto cached =
+          resolvers.resolve_spot_address ("mesh-a", "spot-race").result ().value ();
+        ASSERT_TRUE (cached);
+        EXPECT_EQ (cached->store_version, newer_first ? "B" : "A");
+        EXPECT_EQ (store.authority_reads.load (), 2);
+        EXPECT_EQ (store.lease_reads.load (), 2);
+    }
+}
+
 TEST (PeerOwnerTracker, RouteCache_ConcurrentInitialSpotMissDoesNotResurrectAfterMissing)
 {
     controlled_repository_t store;
@@ -1442,6 +1523,7 @@ TEST (PeerOwnerTracker, RouteCache_ConcurrentInitialSpotMissDoesNotResurrectAfte
     location_options_t options;
     options.route_cache_max_age = 10s;
     store_location_resolvers_t resolvers (store, options);
+    store.observe_routes (resolvers);
 
     // Lookup 1 reads authority "1" and suspends waiting for its owner lease.
     auto lookup_1 = resolvers.resolve_spot_address ("mesh-a", "spot-race");
@@ -1460,7 +1542,9 @@ TEST (PeerOwnerTracker, RouteCache_ConcurrentInitialSpotMissDoesNotResurrectAfte
     hang_lease->complete (result_t<owner_lease_read_result_t>::success (
       owner_lease_found_t{owner, at_sec (60), at_sec (10)}));
     const auto first = lookup_1.result ();
-    EXPECT_FALSE (first.has_value ());
+    ASSERT_FALSE (first.has_value ());
+    EXPECT_EQ (first.error_kind (), framework_error_kind_t::unavailable);
+    EXPECT_FALSE (auto_connect_cache_test_access_t::has_live_spot (resolvers, "spot-race"));
 
     store.authority_reads.store (0, std::memory_order_relaxed);
     const auto after = resolvers.resolve_spot_address ("mesh-a", "spot-race").result ().value ();

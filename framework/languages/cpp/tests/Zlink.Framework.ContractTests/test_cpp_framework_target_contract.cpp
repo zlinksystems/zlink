@@ -387,12 +387,19 @@ int main ()
                   "STREAM host does not dispatch a session transport failure callback");
 
     /* IMP-CP-05 — automatic RouteMesh discovery uses MeshNode descriptors. */
-    gate.require (
-      location_auto_connect.find ("poll_mesh_sources (loop.mesh_name, deadline, stopped)")
-          != std::string::npos
-        && live_location_reader.find ("_store->list_mesh_nodes_core (mesh_name, page)")
-             != std::string::npos,
-      "IMP-CP-05", "RouteMesh discovery bypasses the shared MeshNode descriptor catalog");
+    const std::regex poll_mesh_sources (
+      R"(\bco_await\s+_live_store->poll_mesh_sources\s*\(\s*loop\.mesh_name\s*,\s*)"
+      R"(deadline\s*,\s*stopped\s*,\s*is_connected\s*\))");
+    std::smatch poll_match;
+    const auto complete_recovery_snapshot =
+      std::regex_search (location_auto_connect, poll_match, poll_mesh_sources)
+        ? static_cast<std::size_t> (poll_match.position ())
+        : std::string::npos;
+    gate.require (complete_recovery_snapshot != std::string::npos
+                    && live_location_reader.find ("_store->list_mesh_nodes_core (mesh_name, page)")
+                         != std::string::npos,
+                  "IMP-CP-05",
+                  "RouteMesh discovery bypasses the shared MeshNode descriptor catalog");
     gate.require (location_auto_connect.find ("list_peers") == std::string::npos
                     && location_auto_connect.find ("update_peer") == std::string::npos,
                   "IMP-CP-05", "RouteMesh discovery still uses legacy peer rows");
@@ -887,8 +894,6 @@ int main ()
       "E2E-CP-33", "RL-D4 has no decoded errorMessage assertion");
 
     /* IMP-CP-06 — recovery connects new targets immediately and defers missing-target removal by owner lease TTL. */
-    const auto complete_recovery_snapshot = location_auto_connect.find (
-      "co_await _live_store->poll_mesh_sources (loop.mesh_name, deadline, stopped)");
     const auto recovery_owner_check =
       location_auto_connect.find ("descriptor_publication_owner ()", complete_recovery_snapshot);
     const auto recovery_republish =

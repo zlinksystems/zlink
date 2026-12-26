@@ -389,14 +389,9 @@ template <typename TValue> class route_cache_table_t final
         const bool self_observed =
           obs != _observed.end () && obs->second.sequence == read_sequence && obs->second.version
           && route_cache_policy_t::store_versions_equal (*obs->second.version, store_version);
-        if (obs != _observed.end ()) {
-            if (read_sequence < obs->second.sequence
-                || (read_sequence == obs->second.sequence && !self_observed)) {
-                if (expected_handle)
-                    erase_in_flight_attempt (*expected_handle);
-                return false;
-            }
-        } else if (observation_pruned (found, obs, read_sequence)) {
+        if (publication (found, obs, read_sequence) != publication_t::current
+            || (obs != _observed.end () && read_sequence == obs->second.sequence
+                && !self_observed)) {
             if (expected_handle)
                 erase_in_flight_attempt (*expected_handle);
             return false;
@@ -460,10 +455,22 @@ template <typename TValue> class route_cache_table_t final
                && obs->second.sequence > read_sequence;
     }
 
+    enum class publication_t
+    {
+        current,
+        newer_version,
+        missing,
+        evicted
+    };
+
+    publication_t publication (std::string_view key, std::uint64_t read_sequence) const
+    {
+        return publication (_entries.find (key), _observed.find (key), read_sequence);
+    }
+
     bool publication_blocked_by_eviction (std::string_view key, std::uint64_t read_sequence) const
     {
-        return invalidated_after (key, read_sequence)
-               || observation_pruned (_entries.find (key), _observed.find (key), read_sequence);
+        return publication (key, read_sequence) == publication_t::evicted;
     }
     void clear () noexcept
     {
@@ -499,6 +506,19 @@ template <typename TValue> class route_cache_table_t final
 
     using entries_map_t = std::map<std::string, entry_t, std::less<>>;
     using observed_map_t = std::map<std::string, observed_state_t, std::less<>>;
+
+    publication_t publication (entries_map_t::const_iterator entry,
+                               observed_map_t::const_iterator obs,
+                               std::uint64_t read_sequence) const
+    {
+        if (observation_pruned (entry, obs, read_sequence))
+            return publication_t::evicted;
+        if (obs == _observed.end () || obs->second.sequence <= read_sequence)
+            return publication_t::current;
+        if (obs->second.invalidated)
+            return publication_t::evicted;
+        return obs->second.version ? publication_t::newer_version : publication_t::missing;
+    }
 
     bool observation_pruned (entries_map_t::const_iterator entry,
                              observed_map_t::const_iterator observation,

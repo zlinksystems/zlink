@@ -133,12 +133,15 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
 
     using route_lookup_t = route_cache_table_t<spot_address_t>::lookup_result_t;
 
-    std::uint64_t current_recovery_generation_owned () const noexcept;
+    std::uint64_t
+    current_recovery_generation_owned (std::optional<std::uint64_t> expected = std::nullopt) const;
 
     route_lookup_t lookup_route (route_cache_table_t<spot_address_t> &routes, std::string_view key);
 
-    std::optional<spot_address_t> find_cached_route (route_cache_table_t<spot_address_t> &routes,
-                                                     std::string_view key);
+    std::optional<spot_address_t>
+    find_cached_route (route_cache_table_t<spot_address_t> &routes,
+                       std::string_view key,
+                       std::optional<std::uint64_t> expected_generation = std::nullopt);
 
     static bool authority_changed (const route_lookup_t &lookup, const authority_snapshot_t &snap);
 
@@ -184,7 +187,7 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
                        std::optional<std::chrono::system_clock::time_point> owner_lease_expires_at,
                        std::uint64_t start_recovery_generation,
                        std::uint64_t read_sequence,
-                       std::optional<route_revalidation_handle_t> expected_handle = std::nullopt);
+                       route_revalidation_handle_t handle = {});
 
     task_t<bool> creation_target_is_live (const object_creation_target_t &target);
 
