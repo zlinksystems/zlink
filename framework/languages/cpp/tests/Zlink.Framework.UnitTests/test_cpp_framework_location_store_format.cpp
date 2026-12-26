@@ -6,6 +6,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "../support/cpp_source_root.hpp"
 #include "../support/opaque_store_creation_fixture.hpp"
+#include "../support/provider_location_repository_test_access.hpp"
 
 #include <gtest/gtest.h>
 
@@ -71,6 +72,7 @@ class startup_store_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
+        write_calls.fetch_add (1, std::memory_order_relaxed);
         // A hook may replace itself, so the running copy belongs to this call.
         if (const auto hook = before_write)
             co_await hook (request);
@@ -172,6 +174,7 @@ class startup_store_t final : public location_store_t
     std::barrier<> *first_marker_reads = nullptr;
     int startup_count = 0;
     std::atomic<unsigned> marker_reads{0};
+    std::atomic<unsigned> write_calls{0};
     std::atomic<unsigned> writes_before_conversion{0};
 };
 
@@ -593,7 +596,7 @@ TEST (LocationStoreId, EveryFormatBatchStopsInAChangedStore)
 TEST (LocationStoreId, StartupInAChangedStoreIsRejectedByName)
 {
     for (const bool prepared : {false, true}) {
-        SCOPED_TRACE (prepared ? "claim" : "format");
+        SCOPED_TRACE (prepared ? "format" : "claim");
         startup_store_t store;
         provider_location_repository_t repository (store);
         if (prepared)
@@ -613,6 +616,62 @@ TEST (LocationStoreId, StartupInAChangedStoreIsRejectedByName)
         }
         EXPECT_TRUE (store.rows ().empty ());
     }
+}
+
+TEST (LocationStoreId, ClaimStopsAtCounterReadWhenStoreWentBack)
+{
+    for (const bool forget_on_read : {false, true}) {
+        SCOPED_TRACE (forget_on_read ? "forget-on-read" : "counter-missing");
+        startup_store_t store;
+        provider_location_repository_t repository (store);
+        (void) claim (repository, "earlier");
+        store.empty ();
+        bool isolation_read = false;
+        const auto writes_before = store.write_calls.load (std::memory_order_relaxed);
+        store.on_read = [&] (const store_key_t &key) {
+            if (forget_on_read && key.value == "zlink:v11:owner-counter")
+                repository.forget_store ();
+            if (key.value == "authority-isolation-revision")
+                isolation_read = true;
+        };
+        EXPECT_TRUE (claim_finds_changed_store (repository, "host"));
+        EXPECT_FALSE (isolation_read);
+        EXPECT_EQ (store.write_calls.load (std::memory_order_relaxed), writes_before);
+        EXPECT_TRUE (store.rows ().empty ());
+        if (forget_on_read)
+            EXPECT_EQ (repository.remembered_store_id (), std::nullopt);
+    }
+}
+
+TEST (LocationStoreId, BoundWriteDoesNotRecreateStoreIdAfterForgetStore)
+{
+    startup_store_t store;
+    provider_location_repository_t repository (store);
+    (void) claim (repository, "earlier");
+    const auto remembered = repository.remembered_store_id ();
+    ASSERT_TRUE (remembered);
+    store.empty ();
+
+    auto attempt = zlink::framework::runtime::provider_location_repository_test_access_t::
+      begin_isolation_attempt (repository, *remembered);
+    repository.forget_store ();
+
+    const auto writes_before = store.write_calls.load (std::memory_order_relaxed);
+    const store_key_t owner_key{std::string ("owner-lease") + '\0' + "stale"};
+    store_write_request_t request{
+      {store_missing_condition_t{owner_key},
+       store_value_condition_t{store_id_key,
+                               {remembered->bytes.begin (), remembered->bytes.end ()}}},
+      {store_put_t{owner_key, bytes ("{}"), std::chrono::seconds (30)}}};
+    const auto written =
+      zlink::framework::runtime::provider_location_repository_test_access_t::write_as (
+        repository, std::move (request), std::move (attempt))
+        .result ();
+    ASSERT_FALSE (written);
+    EXPECT_EQ (written.error_kind (), framework_error_kind_t::deadline_exceeded);
+    EXPECT_EQ (store.write_calls.load (std::memory_order_relaxed), writes_before);
+    EXPECT_EQ (repository.remembered_store_id (), std::nullopt);
+    EXPECT_TRUE (store.rows ().empty ());
 }
 
 void expect_startup_refused (startup_store_t &store, const std::string &message)
@@ -880,6 +939,75 @@ TEST (LocationStoreFormat, FormatAndFloorWriteFailuresDoNotRetryAndReconcileLost
         ASSERT_TRUE (claimed);
         ASSERT_TRUE (std::holds_alternative<owner_lease_claimed_t> (claimed.value ()));
         EXPECT_EQ (std::get<owner_lease_claimed_t> (claimed.value ()).token.lease_generation, 1);
+    }
+}
+
+// Location Store §8, §8.2, §9: single-store without generation-floor starts at generation 1 without
+// writing generation-floor.
+TEST (LocationStoreFormat, SingleStoreWithoutGenerationFloorStartsAtOne)
+{
+    startup_store_t store;
+    store.seed (format_key.value, store_format ("value"));
+
+    provider_location_repository_t repository (store);
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
+    location_runtime_t runtime (repository, {}, "no-floor-owner");
+    ASSERT_NO_THROW (runtime.start (zlink::routing_id_t::from ("startup")));
+    EXPECT_TRUE (runtime.owner_lease_healthy ());
+    EXPECT_EQ (store.value (format_key), store_format ("value"));
+    EXPECT_EQ (store.value (floor_key), std::nullopt);
+
+    const auto claim =
+      repository.claim_owner_lease ("no-floor-object-owner", std::chrono::seconds (30))
+        .result ()
+        .value ();
+    const auto *claimed = std::get_if<owner_lease_claimed_t> (&claim);
+    ASSERT_NE (claimed, nullptr);
+
+    mesh_node_descriptor_t descriptor;
+    descriptor.mesh_name = "no-floor";
+    descriptor.rid = zlink::routing_id_t::from (std::string{"node-no-floor"});
+    descriptor.lifecycle_generation = 1;
+    descriptor.descriptor_revision = 1;
+    descriptor.endpoint = "tcp://127.0.0.1:7001";
+    descriptor.owner_id = claimed->token.owner_id;
+    descriptor.lease_generation = claimed->token.lease_generation;
+    descriptor.object_role = object_role_t::server;
+    descriptor.state = framework_runtime_state_t::serving;
+    descriptor.object_capabilities.push_back (
+      {placement_object_kind_t::actor, "player", maintenance_policy_kind_t::recreate, false, 0});
+    descriptor.capacity.actors.limit = 1;
+    ASSERT_EQ (repository.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status,
+               location_write_status_t::stored);
+
+    object_reserve_request_t request;
+    request.key = {placement_object_kind_t::actor, "actor-no-floor"};
+    request.intent.stable_type = "player";
+    request.target = {"no-floor", node_rid_t::from_string ("node-no-floor"), 1, claimed->token};
+    request.creating_payload = bytes ("creating");
+    request.capacity_bundle.actor_slots = 1;
+
+    const auto reserved = repository.reserve (request).result ().value ();
+    const auto *reservation = std::get_if<object_reserved_t> (&reserved);
+    ASSERT_NE (reservation, nullptr);
+    EXPECT_EQ (reservation->fence.object_generation, 1u);
+    EXPECT_EQ (reservation->fence.authority_owner_generation, 1u);
+    EXPECT_EQ (store.value (floor_key), std::nullopt);
+}
+
+TEST (LocationStoreFormat, InvalidGenerationFloorStopsStartup)
+{
+    for (const auto *invalid : {"0", "-1", "abc", "", "01", "9223372036854775808"}) {
+        SCOPED_TRACE (invalid);
+        startup_store_t store;
+        store.seed (format_key.value, store_format ("value"));
+        store.seed (floor_key.value, invalid);
+        const auto before = store.rows ();
+        expect_startup_refused (store, "Invalid Location Store generation floor input");
+        EXPECT_EQ (store.rows (), before);
     }
 }
 

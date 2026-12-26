@@ -327,3 +327,71 @@ for (const operation of ['list', 'owner cleanup']) {
     await assertStoreRowPreserved(provider, malformed, before);
   });
 }
+
+test('an obsolete .NET authority marker reports DataLost and retains the row', async () => {
+  const store = new ZLinkInMemoryProviderLocationStore();
+  const repository = new ZLinkLocationStoreRepository(store);
+  const authority = 'authority\0actor\0dotnet';
+  const sourceTarget = {
+    meshName: 'mesh',
+    nodeRid: 'source',
+    nodeLifecycleGeneration: 1n,
+    owner: { ownerId: 'source', leaseGeneration: 1n }
+  };
+  const record = {
+    recordVersion: 1,
+    payload: actorAuthorityPayload('dotnet', sourceTarget, 'ready', 'Player').toString('base64'),
+    objectGeneration: '3',
+    authorityOwnerGeneration: '4',
+    ownerId: sourceTarget.owner.ownerId,
+    ownerLeaseGeneration: String(sourceTarget.owner.leaseGeneration),
+    allocation: {
+      state: 'active',
+      objectKind: 'actor',
+      stableType: 'Player',
+      descriptor: {
+        meshName: sourceTarget.meshName,
+        routingIdHex: Buffer.from(sourceTarget.nodeRid).toString('hex')
+      },
+      descriptorLifecycleGeneration: String(sourceTarget.nodeLifecycleGeneration),
+      capacity: { actors: 1, spots: 0, spotType: null }
+    },
+    pendingCreation: null,
+    aggregateFence: {
+      aggregateId: '11020304-0506-0708-090a-0b0c0d0e0f10',
+      aggregateGeneration: '1'
+    },
+    aggregateParticipantIndex: 0
+  };
+  assert.equal(
+    (await store.write({
+      conditions: [],
+      mutations: [{ kind: 'put', key: { value: authority }, bytes: Buffer.from(JSON.stringify(record)) }]
+    })).kind,
+    'applied'
+  );
+  const snapshot = async () => {
+    const page = await store.scan({ prefix: '', limit: 1000 });
+    return Object.fromEntries(
+      page.value.items.map(({ key, value }) => [key.value, Buffer.from(value.bytes)])
+    );
+  };
+  const before = await snapshot();
+  const original = await store.read({ value: authority });
+  await assert.rejects(repository.readAuthority(encodeAuthorityKey('actor', 'dotnet')), {
+    kind: ZLinkFrameworkErrorKind.DataLost,
+    message: /dotnet.*unreadable/
+  });
+  const {
+    ['authority-isolation\0actor\0dotnet']: isolation,
+    ['authority-isolation-revision']: revision,
+    ...preserved
+  } = await snapshot();
+  assert.deepEqual(preserved, before);
+  await assertStoreRowPreserved(store, { value: authority }, original);
+  const marker = JSON.parse(isolation);
+  assert.equal(marker.brokenRawVersion, original.value.version.value);
+  assert.equal(marker.kind, 'actor');
+  assert.equal(marker.id, 'dotnet');
+  assert.deepEqual(JSON.parse(revision), { recordVersion: 1, revision: '1' });
+});

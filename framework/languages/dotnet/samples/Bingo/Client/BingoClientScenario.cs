@@ -62,15 +62,27 @@ internal sealed class BingoClientScenario(ILogger logger)
             "Assertion failed: observerAuth.ActorId == BingoSamplePlayers.Observer"
         );
 
-        var observed = await ObserveAsync(observer, client1MatchRes.RoomId, cancellationToken);
-        ZlinkStreamAssert.Ensure(observed.Subscribed, "Assertion failed: observed.Subscribed");
-
-        // Register before the room can finish so the reward push cannot race past the observer.
+        // Register observer waits before subscribing so the join snapshot and reward push cannot
+        // race with player-2 starting the draw loop.
+        var observationStateTask = observer
+            .WaitFor<BingoObservationStateNotify>()
+            .Where(message => message.Payload.State.RoomId == client1MatchRes.RoomId)
+            .Async(cancellationToken)
+            .AsTask();
         var rewardTask = observer
             .WaitFor<BingoRewardAnnouncedNotify>()
             .Where(message => message.Payload.RoomId == client1MatchRes.RoomId)
             .Async(cancellationToken)
             .AsTask();
+
+        var observed = await ObserveAsync(observer, client1MatchRes.RoomId, cancellationToken);
+        ZlinkStreamAssert.Ensure(observed.Subscribed, "Assertion failed: observed.Subscribed");
+
+        var observationState = await observationStateTask;
+        ZlinkStreamAssert.Ensure(
+            observationState.Payload.State.RoomId == client1MatchRes.RoomId,
+            "Assertion failed: observationState.Payload.State.RoomId == client1MatchRes.RoomId"
+        );
 
         // Client 2 connects, authenticates, and joins the same room.
         await client2.Connect.Async(cancellationToken);

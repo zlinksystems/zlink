@@ -87,6 +87,12 @@ void store_observation_t::forget ()
     _current.reset ();
 }
 
+bool store_observation_t::left (const store_id_t &store_id) const
+{
+    const std::lock_guard lock (_mutex);
+    return !_current || _current->id != store_id;
+}
+
 store_observation_t::asked_t store_observation_t::started () const
 {
     asked_t asked;

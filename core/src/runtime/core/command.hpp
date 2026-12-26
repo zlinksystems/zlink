@@ -40,6 +40,7 @@ struct command_t
         transport_pair_owner_request,
         transport_pair_owner_decision,
         hiccup,
+        pipe_drain,
         pipe_term,
         pipe_term_ack,
         pipe_hwm,

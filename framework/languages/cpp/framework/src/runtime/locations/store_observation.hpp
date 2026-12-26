@@ -92,6 +92,7 @@ class store_observation_t
 
     void identified (const store_id_t &store_id);
     void forget ();
+    bool left (const store_id_t &store_id) const;
 
     asked_t started () const;
     asked_t read_started (const store_key_t &key) const;

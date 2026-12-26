@@ -211,8 +211,8 @@ for (const scoped of [false, true]) {
   );
 }
 
-async function unexpectedBlobOperation() {
-  assert.fail('shutdown of an idle host must not access relocation blobs');
+async function unexpectedStoreOperation() {
+  assert.fail('shutdown of an idle host must not access the Location Store');
 }
 
 for (const [mode, enabled, timerFirst] of [
@@ -224,13 +224,12 @@ for (const [mode, enabled, timerFirst] of [
   test(`shutdown deadline diagnostics for host teardown (${mode})`, testOptions, async (t) => {
     const disposal = heldCallback();
     const store = {
-      put: unexpectedBlobOperation,
-      read: unexpectedBlobOperation,
-      renew: unexpectedBlobOperation,
-      delete: unexpectedBlobOperation,
+      read: unexpectedStoreOperation,
+      write: unexpectedStoreOperation,
+      scan: unexpectedStoreOperation,
       dispose: disposal.wait
     };
-    const app = await createApp(nest.zlinkFramework().addRelocationStore(store));
+    const app = await createApp(nest.zlinkFramework().addLocationStore(store));
     try {
       const { records } = captureDeadlineDiagnostics(t, enabled);
       const runtime = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);

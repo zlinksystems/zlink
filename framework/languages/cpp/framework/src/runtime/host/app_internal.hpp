@@ -6,6 +6,7 @@
 #include <zlink/framework/contracts/streams/stream.hpp>
 #include "runtime/diagnostics/dispatch_events.hpp"
 #include "runtime/diagnostics/host_state_metric.hpp"
+#include "runtime/host/host_teardown.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include <atomic>
 #include <chrono>
@@ -185,10 +186,9 @@ class app_state_t
     relocation_operation_t relocation_operation;
     termination_operation_t termination_operation;
     std::condition_variable termination_teardown_changed;
+    host_teardown_t teardown{termination_teardown_mutex, termination_teardown_changed};
     std::size_t active_relocation_preflights = 0;
-    bool run_active = false;
     std::shared_ptr<std::atomic_bool> run_started = std::make_shared<std::atomic_bool> (false);
-    bool teardown_complete = false;
 
     class relocation_preflight_guard_t
     {

@@ -1,5 +1,7 @@
 'use strict';
-const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  parseServiceWireMessage
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 
 const assert = require('node:assert/strict');
 const { setImmediate: boundary } = require('node:timers/promises');
@@ -65,14 +67,19 @@ async function fixture(t) {
   };
   let reads = 0;
   const requestSources = new ZLinkRequestSourceResolver({
-    async listLiveMeshNodes(_meshName, signal) {
+    async listMeshNodes(_meshName, signal) {
       reads++;
       entered({ signal });
       await refresh;
       return [target];
     },
-    async remainingOwnerTokenLeaseMs() {
-      return 30000;
+    async readOwnerLease(ownerId) {
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(submittedAt + 30_000),
+        storeNow: new Date(submittedAt)
+      };
     }
   });
   await requestSources.observeLiveDescriptors('play', []);

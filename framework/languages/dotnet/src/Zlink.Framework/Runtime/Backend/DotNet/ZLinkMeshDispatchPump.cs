@@ -718,7 +718,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             deadlineUnixMs: deadlineUnixMs,
             payloadOwner: payloadOwner,
             instanceIntent: record.InstanceIntent,
-            readyInstanceRoute: record.ReadyInstanceRoute
+            readyInstanceRoute: record.ReadyInstanceRoute,
+            terminalReply: record.CaptureTerminalReplyRoute()
         );
         state.Routes.Enqueue(route);
         routeDispatch = state;

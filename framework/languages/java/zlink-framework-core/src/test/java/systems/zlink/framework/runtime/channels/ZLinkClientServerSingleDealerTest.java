@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.channels;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -107,6 +108,40 @@ final class ZLinkClientServerSingleDealerTest {
                 latch.countDown();
             }
             return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class LargeSendHandler implements ZLinkSendHandler<byte[]> {
+        static volatile AtomicReference<byte[]> received;
+        static volatile CountDownLatch latch;
+
+        @Override
+        public java.util.concurrent.CompletionStage<Void> handle(
+                byte[] message, ZLinkMessageContext context) {
+            AtomicReference<byte[]> target = received;
+            if (target != null) {
+                target.set(message);
+            }
+            CountDownLatch done = latch;
+            if (done != null) {
+                done.countDown();
+            }
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class LargeEchoHandler implements ZLinkRequestHandler<byte[], byte[]> {
+        static volatile AtomicReference<byte[]> received;
+        static volatile byte[] reply;
+
+        @Override
+        public java.util.concurrent.CompletionStage<byte[]> handle(
+                byte[] request, ZLinkMessageContext context) {
+            AtomicReference<byte[]> target = received;
+            if (target != null) {
+                target.set(request);
+            }
+            return CompletableFuture.completedFuture(reply);
         }
     }
 
@@ -623,6 +658,74 @@ final class ZLinkClientServerSingleDealerTest {
                         assertInstanceOf(ZLinkFrameworkException.class, reqEx.getCause()).kind());
             }
         }
+    }
+
+    @Test
+    void defaultUnconfiguredServerAndClientTransferSeventeenMiBPayloadsIntact() throws Exception {
+        int size = 17 * 1024 * 1024;
+        byte[] sendPayload = deterministicBytes(size, 31, 17);
+        byte[] requestPayload = deterministicBytes(size, 17, 73);
+        byte[] replyPayload = deterministicBytes(size, 13, 29);
+
+        AtomicReference<byte[]> receivedSend = new AtomicReference<>();
+        CountDownLatch sendLatch = new CountDownLatch(1);
+        LargeSendHandler.received = receivedSend;
+        LargeSendHandler.latch = sendLatch;
+
+        AtomicReference<byte[]> receivedRequest = new AtomicReference<>();
+        LargeEchoHandler.received = receivedRequest;
+        LargeEchoHandler.reply = replyPayload;
+
+        DefaultZLinkFrameworkOptions srvOpts = new DefaultZLinkFrameworkOptions();
+        srvOpts.addClientServerChannel("large")
+                .server()
+                .setBindHost("127.0.0.1")
+                .listen()
+                .addRequestHandler(LargeEchoHandler.class, byte[].class, byte[].class)
+                .addSendHandler(LargeSendHandler.class, byte[].class);
+
+        try (ZLinkFrameworkRuntime srv = start(srvOpts)) {
+            String ep = srv.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "large").endpoint();
+            DefaultZLinkFrameworkOptions cliOpts = new DefaultZLinkFrameworkOptions();
+            cliOpts.addClientServerChannel("large").client().connect(ep);
+
+            try (ZLinkFrameworkRuntime cli = start(cliOpts)) {
+                awaitStatus(cli, "large", ZLinkClientServerStatus::isReady);
+
+                cli.client()
+                        .sendToChannel("large", sendPayload)
+                        .submit()
+                        .toCompletableFuture()
+                        .join();
+                assertTrue(
+                        sendLatch.await(15, TimeUnit.SECONDS),
+                        "timed out waiting for 17 MiB send payload");
+                assertArrayEquals(sendPayload, receivedSend.get());
+
+                byte[] actualReply =
+                        cli.client()
+                                .requestToChannel("large", requestPayload)
+                                .timeout(Duration.ofSeconds(15))
+                                .submit(byte[].class)
+                                .toCompletableFuture()
+                                .join();
+                assertArrayEquals(requestPayload, receivedRequest.get());
+                assertArrayEquals(replyPayload, actualReply);
+            }
+        } finally {
+            LargeSendHandler.received = null;
+            LargeSendHandler.latch = null;
+            LargeEchoHandler.received = null;
+            LargeEchoHandler.reply = null;
+        }
+    }
+
+    private static byte[] deterministicBytes(int length, int multiplier, int offset) {
+        byte[] bytes = new byte[length];
+        for (int i = 0; i < length; i++) {
+            bytes[i] = (byte) (i * multiplier + offset);
+        }
+        return bytes;
     }
 
     @Test

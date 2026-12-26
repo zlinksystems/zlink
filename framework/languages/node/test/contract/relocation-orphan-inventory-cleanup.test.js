@@ -8,7 +8,6 @@ const deferred = require('./helpers/deferred.cjs');
 const { connectTestRedis, testRedisUrl } = require('./helpers/test-redis');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
   createFrameworkRegistration,
@@ -687,7 +686,6 @@ async function twoHosts(t, beforeWrite) {
   const clock = fixedRidHostClock(t);
   const meshName = 'mesh';
   const provider = new ZLinkInMemoryProviderLocationStore();
-  const relocations = new MemoryRelocationStore();
   const joins = [];
   const apps = [];
   class Count {}
@@ -753,8 +751,7 @@ async function twoHosts(t, beforeWrite) {
           await beforeWrite(rid, request);
           return provider.write(request, signal);
         }
-      })
-      .addRelocationStore(relocations);
+      });
     builder
       .configureLocations()
       .pollingIntervalMs(20)
@@ -1017,7 +1014,7 @@ for (const state of ['aborted', 'committed']) {
   }
 }
 
-for (const removal of ['inventory cleanup', 'commit retry', 'legacy conversion']) {
+for (const removal of ['inventory cleanup', 'commit retry']) {
   test(`committed ${removal} stores the values that a read returned before it`, async () => {
     const { provider, store, source, target, ids, request } = await plannedAggregate([
       'newOwner',
@@ -1063,18 +1060,12 @@ for (const removal of ['inventory cleanup', 'commit retry', 'legacy conversion']
     if (removal === 'inventory cleanup') {
       await store.deleteAggregateInventoryIfUnclaimed(prepared.fence);
       assert.deepEqual(await rows(provider, aggregatePrefix), []);
-    } else if (removal === 'commit retry') {
-      assert.equal((await store.commitAggregate(prepared.fence)).kind, 'alreadyCommitted');
     } else {
-      // The conversion settles the aggregate of a target that no longer runs.
-      await store.releaseOwnerLease(target.owner);
-      await store.ensureStoreFormat();
+      assert.equal((await store.commitAggregate(prepared.fence)).kind, 'alreadyCommitted');
     }
     assert.deepEqual(await markedAuthorities(provider), { recorded: [], dangling: [] });
     for (const id of ids) {
       const after = await authorityValues(store, id);
-      // The conversion stores the sealed payload bytes without the values of the target.
-      if (removal === 'legacy conversion') after.payload = before[id].payload;
       assert.deepEqual(after, before[id], id);
     }
   });

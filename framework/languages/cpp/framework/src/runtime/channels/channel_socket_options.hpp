@@ -26,7 +26,7 @@ void apply_common_channel_socket_options (SocketT &socket,
                                           const channel_capability_snapshot_t &capability)
 {
     auto options = socket.options ();
-    if (capability.max_message_size) {
+    if (capability.max_message_size && capability.max_message_size->bytes () > 0) {
         options.max_message_size (*capability.max_message_size);
     }
 }

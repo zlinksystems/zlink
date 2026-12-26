@@ -24,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -568,7 +569,7 @@ void test_relocation_ready_completion_runs_once_on_spot_turn (test_context_t &te
                                        [&] { context.relocation_ready ().defer (); });
     }
     catch (const zlink::framework::framework_exception_t &error) {
-        rejected = error.kind () == zlink::framework::framework_error_kind_t::not_configured;
+        rejected = error.kind () == zlink::framework::framework_error_kind_t::invalid_operation;
     }
     test.require (rejected, "FrameworkManaged must reject relocation_ready().defer()");
 }
@@ -702,6 +703,182 @@ void test_relocation_ready_defer_holds_queued_timer_turn (test_context_t &test)
     test.require (timer_resumed && completions.load (std::memory_order_acquire) == 1
                     && timer_ran_after_completion.load (std::memory_order_acquire),
                   "the held timer turn must resume after relocation readiness completion");
+}
+
+/* Spot model §5.1: FrameworkManaged, PerActor, Entry Spot, Instance Spot,
+ * outside-turn / unbound calls, and duplicate defer() must all fail with
+ * invalid_operation before mutating the queue and without invoking
+ * on_relocation_ready_completed. */
+void test_relocation_ready_defer_rejects_invalid_targets_without_mutation (test_context_t &test)
+{
+    namespace detail = zlink::framework::detail;
+    namespace runtime = zlink::framework::runtime;
+    using zlink::framework::framework_error_kind_t;
+    using zlink::framework::framework_exception_t;
+    using zlink::framework::spot_relocation_coordination_mode_t;
+    using zlink::framework::user_spot_execution_mode_t;
+
+    const auto make_state = [&] (const char *name, detail::spot_lifecycle_domain_t domain,
+                                 user_spot_execution_mode_t execution_mode,
+                                 spot_relocation_coordination_mode_t coordination_mode,
+                                 std::atomic_int &completions) {
+        auto state = std::make_shared<detail::spot_context_state_t> ();
+        state->lifecycle_domain = domain;
+        state->execution_mode = execution_mode;
+        state->relocation_coordination_mode = coordination_mode;
+        state->serial_executor = std::make_shared<runtime::offload_executor_t> (2, name);
+        const auto policy = domain.is_entry () ? runtime::serial_lane_policy_t::entry_spot ()
+                            : execution_mode == user_spot_execution_mode_t::spot_wide
+                              ? runtime::serial_lane_policy_t::spot_wide ()
+                              : runtime::serial_lane_policy_t::per_actor_spot ();
+        state->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
+          *state->serial_executor, runtime::serial_execution_queue_options_t{},
+          runtime::serial_execution_queue_t::error_handler_t{}, policy);
+        state->node = zlink::framework::test::runtime_failure_fixture<
+          zlink::framework::detail::spot_node_builder_state_t> (name);
+        state->channel_runtime = std::make_shared<detail::channel_runtime_state_t> ();
+        state->spot_instance = std::make_shared<int> (1);
+        state->lifecycle.on_relocation_ready_completed =
+          [&completions] (void *, const zlink::framework::spot_relocation_ready_completion_t &) {
+              completions.fetch_add (1, std::memory_order_acq_rel);
+          };
+        return state;
+    };
+
+    const auto expect_invalid_operation = [] (auto &&fn) {
+        try {
+            fn ();
+            return false;
+        }
+        catch (const framework_exception_t &error) {
+            return error.kind () == framework_error_kind_t::invalid_operation;
+        }
+    };
+
+    const auto check_rejected_without_mutation =
+      [&] (const char *name, detail::spot_lifecycle_domain_t domain,
+           user_spot_execution_mode_t execution_mode, spot_relocation_coordination_mode_t mode,
+           bool inside_turn, const char *message) {
+          std::atomic_int completions{0};
+          auto state = make_state (name, domain, execution_mode, mode, completions);
+          auto context = detail::spot_context_access_t::create (state);
+          bool invalid_operation = false;
+          bool queue_unchanged = false;
+          bool state_unchanged = false;
+          const auto run_check = [&] {
+              const auto pending_before = state->serial_queue->pending_count ();
+              const auto lifecycle_before =
+                state->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle);
+              invalid_operation =
+                expect_invalid_operation ([&] { context.relocation_ready ().defer (); });
+              queue_unchanged =
+                state->serial_queue->pending_count () == pending_before
+                && state->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle)
+                     == lifecycle_before;
+              state_unchanged = state->node->lane
+                                  .run ([&] {
+                                      return state->relocation_ready.phase
+                                               == detail::relocation_ready_phase_t::unregistered
+                                             && !state->relocation_ready.barrier
+                                             && state->relocation_ready.turn.expired ();
+                                  })
+                                  .get ();
+          };
+          const bool turn_ran = inside_turn ? state->run_serial_sync (name, run_check) : true;
+          if (!inside_turn)
+              run_check ();
+          state->serial_queue->drain ();
+          test.require (turn_ran && invalid_operation && queue_unchanged && state_unchanged
+                          && completions.load (std::memory_order_acquire) == 0,
+                        message);
+      };
+
+    check_rejected_without_mutation (
+      "defer-reject-framework-managed", detail::spot_lifecycle_domain_t::user (),
+      user_spot_execution_mode_t::spot_wide, spot_relocation_coordination_mode_t::framework_managed,
+      true,
+      "FrameworkManaged relocation_ready().defer() must throw invalid_operation without queue "
+      "mutation or callback");
+    check_rejected_without_mutation (
+      "defer-reject-per-actor", detail::spot_lifecycle_domain_t::user (),
+      user_spot_execution_mode_t::per_actor,
+      spot_relocation_coordination_mode_t::application_signaled, true,
+      "PerActor relocation_ready().defer() must throw invalid_operation without queue mutation "
+      "or callback");
+    check_rejected_without_mutation (
+      "defer-reject-entry-spot", detail::spot_lifecycle_domain_t::entry (),
+      user_spot_execution_mode_t::spot_wide,
+      spot_relocation_coordination_mode_t::application_signaled, true,
+      "Entry Spot relocation_ready().defer() must throw invalid_operation without queue mutation "
+      "or callback");
+    check_rejected_without_mutation (
+      "defer-reject-instance-spot", detail::spot_lifecycle_domain_t::instance (),
+      user_spot_execution_mode_t::spot_wide,
+      spot_relocation_coordination_mode_t::application_signaled, true,
+      "Instance Spot relocation_ready().defer() must throw invalid_operation without queue "
+      "mutation or callback");
+    check_rejected_without_mutation (
+      "defer-reject-outside-turn", detail::spot_lifecycle_domain_t::user (),
+      user_spot_execution_mode_t::spot_wide,
+      spot_relocation_coordination_mode_t::application_signaled, false,
+      "outside-turn relocation_ready().defer() must throw invalid_operation without queue mutation "
+      "or callback");
+
+    auto unbound_context = detail::spot_context_access_t::create ({});
+    test.require (expect_invalid_operation ([&] { unbound_context.relocation_ready ().defer (); }),
+                  "unbound relocation_ready().defer() must throw invalid_operation");
+
+    std::atomic_int duplicate_completions{0};
+    auto duplicate_state =
+      make_state ("defer-reject-duplicate", detail::spot_lifecycle_domain_t::user (),
+                  user_spot_execution_mode_t::spot_wide,
+                  spot_relocation_coordination_mode_t::application_signaled, duplicate_completions);
+    duplicate_state->node->lane
+      .run ([duplicate_state] { duplicate_state->relocation_boundary_active = true; })
+      .get ();
+    auto duplicate_context = detail::spot_context_access_t::create (duplicate_state);
+    bool duplicate_invalid_operation = false;
+    bool duplicate_queue_unchanged = false;
+    bool duplicate_state_unchanged = false;
+    const bool duplicate_turn_ran =
+      duplicate_state->run_serial_sync ("defer-reject-duplicate", [&] {
+          const auto pending_before_first = duplicate_state->serial_queue->pending_count ();
+          duplicate_context.relocation_ready ().defer ();
+          const auto pending_after_first = duplicate_state->serial_queue->pending_count ();
+          const auto lifecycle_after_first =
+            duplicate_state->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle);
+          const auto state_before_second =
+            duplicate_state->node->lane
+              .run ([&] {
+                  return std::tuple{duplicate_state->relocation_ready.phase,
+                                    duplicate_state->relocation_ready.barrier,
+                                    duplicate_state->relocation_ready.turn.lock ()};
+              })
+              .get ();
+          duplicate_invalid_operation =
+            expect_invalid_operation ([&] { duplicate_context.relocation_ready ().defer (); });
+          duplicate_queue_unchanged =
+            pending_after_first > pending_before_first
+            && duplicate_state->serial_queue->pending_count () == pending_after_first
+            && duplicate_state->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle)
+                 == lifecycle_after_first;
+          duplicate_state_unchanged =
+            duplicate_state->node->lane
+              .run ([&] {
+                  return std::tuple{duplicate_state->relocation_ready.phase,
+                                    duplicate_state->relocation_ready.barrier,
+                                    duplicate_state->relocation_ready.turn.lock ()}
+                         == state_before_second;
+              })
+              .get ();
+      });
+    duplicate_state->end_relocation_ready ();
+    duplicate_state->serial_queue->drain ();
+    test.require (duplicate_turn_ran && duplicate_invalid_operation && duplicate_queue_unchanged
+                    && duplicate_state_unchanged
+                    && duplicate_completions.load (std::memory_order_acquire) == 0,
+                  "duplicate relocation_ready().defer() must throw invalid_operation without "
+                  "queue mutation or callback");
 }
 
 } // namespace m6c_test

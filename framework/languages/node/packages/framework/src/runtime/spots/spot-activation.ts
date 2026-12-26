@@ -13,7 +13,8 @@ import type {
   ZLinkInstanceSpot,
   ZLinkSpot,
   ZLinkSpotCreateResponse,
-  ZLinkSpotPublisherClient
+  ZLinkSpotPublisherClient,
+  ZLinkSpotRelocationReadyCall
 } from '../../contracts';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
@@ -81,7 +82,7 @@ import type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
 import { ZLinkSpotActorAdmissionCoordinator } from './spot-actor-admission-coordinator';
 import type { ZLinkRouteToActorJoinPrewarm } from './spot-actor-packet-dispatch';
 import type { ZLinkActorIngressMembership } from './spot-actor-ingress-admission';
-import { ZLinkSpotActivation } from './spot-activation-state';
+import { createUnavailableRelocationReadyCall, ZLinkSpotActivation } from './spot-activation-state';
 import type { ZLinkSpotLocationClaim } from './spot-location-claim';
 import type {
   ZLinkSpotActorHandoffRuntime,
@@ -290,14 +291,7 @@ export class ZLinkSpotActivationLifecycle {
         ? createSpotContext({
             ...common,
             handlers,
-            relocationReady: () => {
-              if (activation === undefined) {
-                throw new ZLinkConfigurationException(
-                  'Spot relocation readiness is unavailable before activation.'
-                );
-              }
-              return activation.relocationReadyCall();
-            },
+            relocationReady: this.contextRelocationReady(() => activation),
             ensureOperationAllowed: () => activation?.ensureContextOperationAllowed(),
             leaveActor: (actor, contextSignal) =>
               this.options.leaveActor(spotId, actor, contextSignal, meshName)
@@ -695,14 +689,7 @@ export class ZLinkSpotActivationLifecycle {
       providerResolver: this.options.providerResolver,
       runtimeEventPublisher: this.options.runtimeEventPublisher,
       workerRuntime: this.options.workerRuntime,
-      relocationReady: () => {
-        if (activation === undefined) {
-          throw new ZLinkConfigurationException(
-            'Spot relocation readiness is unavailable before activation.'
-          );
-        }
-        return activation.relocationReadyCall();
-      },
+      relocationReady: this.contextRelocationReady(() => activation),
       ensureOperationAllowed: () => activation?.ensureContextOperationAllowed(),
       leaveActor: (actor, contextSignal) =>
         this.options.leaveActor(spotId, actor, contextSignal, meshName),
@@ -831,14 +818,7 @@ export class ZLinkSpotActivationLifecycle {
       providerResolver: this.options.providerResolver,
       runtimeEventPublisher: this.options.runtimeEventPublisher,
       workerRuntime: this.options.workerRuntime,
-      relocationReady: () => {
-        if (activation === undefined) {
-          throw new ZLinkConfigurationException(
-            'Spot relocation readiness is unavailable before activation.'
-          );
-        }
-        return activation.relocationReadyCall();
-      },
+      relocationReady: this.contextRelocationReady(() => activation),
       ensureOperationAllowed: () => activation?.ensureContextOperationAllowed(),
       leaveActor: (actor, contextSignal) =>
         this.options.leaveActor(spotId, actor, contextSignal, meshName),
@@ -881,6 +861,20 @@ export class ZLinkSpotActivationLifecycle {
       signal,
       onFactoryStart !== undefined
     );
+  }
+
+  private contextRelocationReady(
+    activationProvider: () => ZLinkSpotActivation | undefined
+  ): () => ZLinkSpotRelocationReadyCall {
+    return () => {
+      const activation = activationProvider();
+      if (activation === undefined) {
+        return createUnavailableRelocationReadyCall(
+          'Spot relocation readiness is unavailable before activation.'
+        );
+      }
+      return activation.relocationReadyCall();
+    };
   }
 
   private contextClose(

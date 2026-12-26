@@ -443,16 +443,42 @@ int expired_core_disconnect_not_found_does_not_report_or_stop_next_session ()
         }
     } cleanup{host, *mesh, provider};
     host.start (provider);
+    // The routing ids share leading zero bytes and differ only in the last ones.
     const std::vector<zlink::routing_id_t> expired_rids{
       zlink::routing_id_t::from (std::uint32_t{1}), zlink::routing_id_t::from (std::uint32_t{2})};
-    runtime::stream_host_service_test_access_t::create_core_sessions (host, expired_rids);
-    if (!control->wait_connected (2)) {
-        std::cerr << "FAIL test access did not create both Core STREAM sessions" << '\n';
+    auto rids = expired_rids;
+    rids.push_back (zlink::routing_id_t::from (std::uint32_t{3}));
+    runtime::stream_host_service_test_access_t::create_core_sessions (host, rids);
+    if (!control->wait_connected (3)) {
+        std::cerr << "FAIL test access did not create every Core STREAM session" << '\n';
         return 352;
     }
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    const auto active_sessions = [&host] {
+        return runtime::stream_host_service_test_access_t::active_session_count (host);
+    };
+    // A known routing id returns its existing session.
+    runtime::stream_host_service_test_access_t::create_core_sessions (host, rids);
+    if (active_sessions () != rids.size ()) {
+        std::cerr << "FAIL active sessions=" << active_sessions () << " expected=" << rids.size ()
+                  << '\n';
+        return 354;
+    }
+#endif
     runtime::stream_host_service_test_access_t::expire_core_sessions (host, expired_rids);
     const bool all_sessions_processed =
       control->wait_disconnected (2) && control->wait_destroyed (2);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    // A retiring session leaves the count just after its scope is destroyed.
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
+    while (active_sessions () != 1 && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    const auto remaining = active_sessions ();
+    if (remaining != 1) {
+        std::cerr << "FAIL active sessions after expiration=" << remaining << " expected=1\n";
+        return 355;
+    }
+#endif
     host.stop ();
     const auto reported = dispatch_errors.load (std::memory_order_relaxed);
     if (!all_sessions_processed || reported != 0) {

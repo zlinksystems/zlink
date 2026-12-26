@@ -46,7 +46,7 @@ import {
 } from '../Dispatch';
 
 import { readZLinkDecoratorMetadata } from '../Handlers/Attributes';
-import type { ZLinkLocationOptions, ZLinkLocationStore, ZLinkRelocationStore } from '../Locations';
+import type { ZLinkLocationOptions, ZLinkLocationStore } from '../Locations';
 import type { ZLinkSpotNodeBuilder } from '../Spots/Builders';
 import { ZLinkConfigurationException } from './ConfigurationException';
 import type { ZLinkEndpointConnections } from './Connections';
@@ -75,7 +75,6 @@ import {
   registerActorFactory,
   registerEntrySpot,
   registerLocationStore,
-  registerRelocationStore,
   registerSpotFactory,
   requirePublicWeight,
   validateActorTransferTimeout,
@@ -152,12 +151,6 @@ class ZLinkFrameworkOptionsBuilder implements ZLinkFrameworkOptions {
   addLocationStore(store: ZLinkLocationStore): this {
     this.options.locations ??= { options: {} };
     registerLocationStore(this.options.locations, store);
-    return this;
-  }
-
-  addRelocationStore(store: ZLinkRelocationStore): this {
-    this.options.locations ??= { options: {} };
-    registerRelocationStore(this.options.locations, store);
     return this;
   }
 
@@ -1616,7 +1609,6 @@ interface MutableFrameworkRegistrationOptions {
 interface MutableLocationRegistrationOptions {
   useInMemoryStores?: boolean;
   storeInstance?: ZLinkLocationStore;
-  relocationStoreInstance?: ZLinkRelocationStore;
   options?: MutableLocationOptionValues;
 }
 

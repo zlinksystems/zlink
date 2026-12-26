@@ -3422,7 +3422,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             );
             await secondNormalization.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
-            Assert.Equal(Pb.RelocationPhase.Activated, callback.Snapshot.Relocation?.Phase);
+            // Spec 03-spot-actor/05-spot-actor-membership §4.2 step 7: with no
+            // accepted requests, steady normalization finishes before Accepted.
+            Assert.Null(callback.Snapshot.Relocation);
             await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
             await WaitForRecordedActorAuthorityAsync(target.Runtime, authorityStore, actorId);
             Assert.Single(trace.JoinCompletions);
@@ -5367,6 +5369,13 @@ internal sealed class CanonicalRelocationTransportProbe
     internal TaskCompletionSource SessionRouteStarted { get; } = Signal();
     internal TaskCompletionSource SessionRouteCompleted { get; } = Signal();
     internal Action<RoutingId, Guid>? OnSessionRelocationCompleted { get; set; }
+    internal Func<
+        IZLinkBackendSessionRelocationBarrier,
+        RoutingId,
+        ZLinkServiceWireCodec.SessionRelocationRouteRecord,
+        CancellationToken,
+        ValueTask?
+    >? OnRouteSessionRelocation { get; set; }
     internal long ReadyReplyTimestamp;
     internal Pb.BoundSessionSend? RemoteSessionPush;
     internal RoutingId RemoteSessionPushTarget;
@@ -5801,9 +5810,19 @@ internal sealed class CanonicalRelocationTransportProbe
     {
         SessionRoute = route;
         SessionRouteStarted.TrySetResult();
-        await transport
-            .RouteSessionRelocationAsync(targetNodeRid, route, cancellationToken)
-            .ConfigureAwait(false);
+        if (
+            OnRouteSessionRelocation?.Invoke(transport, targetNodeRid, route, cancellationToken) is
+            { } overridden
+        )
+        {
+            await overridden.ConfigureAwait(false);
+        }
+        else
+        {
+            await transport
+                .RouteSessionRelocationAsync(targetNodeRid, route, cancellationToken)
+                .ConfigureAwait(false);
+        }
         SessionRouteCompleted.TrySetResult();
     }
 

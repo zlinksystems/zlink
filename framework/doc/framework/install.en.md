@@ -39,57 +39,101 @@ need them.
     | `zlink::framework_codec_messagepack` | Using the MessagePack serializer |
     | `zlink::framework_codec_protobuf` | Using Protobuf payloads with the Stream Connector. Server Framework includes Protobuf |
     | `zlink::stream_connector_throwing` | Receiving errors as exceptions |
-    | `zlink::stream_e2e_client` | Writing e2e and performance scenario clients |
+    | `zlink::stream_e2e_client` | Writing e2e and performance scenario clients (included in the `zlink-stream-connector` package) |
 
-    **Third-party packages the consumer provides.** The install config does not install these;
-    it only locates them with `find_dependency`, so that they do not collide with libraries
-    already in the consumer's build and the consumer chooses the versions.
+    **Package layout.** The packages below are distributed through vcpkg and Conan and generated
+    from the platform-specific prebuilt archives on GitHub Releases.
 
-    | Package | Where it is used | How to turn it off |
-    | --- | --- | --- |
-    | `lz4` | STREAM compression | `-DZLINK_FRAMEWORK_CPP_STREAM_WITH_LZ4=OFF -DZLINK_STREAM_CONNECTOR_WITH_LZ4=OFF` |
-    | `openssl` | Stream Connector TLS | `-DZLINK_STREAM_CONNECTOR_WITH_TLS=OFF` |
-    | `nlohmann_json` | Default JSON serializer | Cannot be turned off |
-    | `opentelemetry-cpp` | Observation | Cannot be turned off |
-    | `protobuf` | Built-in C++ Framework Protobuf codec | Cannot be turned off |
-    | `redis-plus-plus` · `libuv` | Redis location store | Only when that target is linked |
+    | Package | CMake config | License | Contents |
+    | --- | --- | --- | --- |
+    | `zlink-stream-connector` | `zlink_stream_connector_cpp` | `Apache-2.0` | Stream Connector for external clients (`zlink::stream_connector`, `zlink::stream_connector_codecs`, `zlink::stream_connector_throwing`, `zlink::stream_e2e_client`) |
+    | `zlink-framework` | `zlink_framework` | `Elastic-2.0 AND MPL-2.0 AND Apache-2.0` | Full server Framework (Core `zlink`, C++ binding `zlink_cpp`, `zlink::framework`, `zlink::http_client`, Stream Connector) |
 
-    Both compression options default to `ON`, and while they are on the build runs
-    `find_package(lz4 REQUIRED)`, so **configure fails without it.**
+    **Third-party packages the consumer provides.** Each recipe declares only the third-party
+    packages below. On vcpkg, the `zlink-framework` port installs `zlink-stream-connector` as a
+    dependency; on Conan, each package includes the ZLink files it needs directly.
 
-    **Installing.** `zlink` is not in the official vcpkg registry or ConanCenter yet, so the
-    first two paths use the overlay port and the recipe this repository provides.
+    | Package | vcpkg port | Conan package | Required by |
+    | --- | --- | --- | --- |
+    | `nlohmann_json` | `nlohmann-json` | `nlohmann_json` | `zlink-stream-connector`, `zlink-framework` |
+    | `OpenSSL` | `openssl` | `openssl` | `zlink-framework` |
+    | `opentelemetry-cpp` | `opentelemetry-cpp` | `opentelemetry-cpp` | `zlink-framework` |
+    | `protobuf` | `protobuf` | `protobuf` | `zlink-framework` |
+
+    **Installing.** `zlink` is not in the official vcpkg registry or ConanCenter yet, so use the
+    recipes from `zlink-cpp-examples` (`packages/vcpkg`,
+    `packages/conan/zlink-stream-connector`, `packages/conan/zlink-framework`,
+    `quickstart/conanfile.txt`). The same recipes are also published as the GitHub Release asset
+    `zlink-framework-cpp-<version>-recipes.tar.gz`. During release,
+    `.github/workflows/cpp-packages-check.yml` automatically verifies vcpkg and Conan install,
+    build, and run steps across the supported platforms (`linux-x64`, `linux-arm64`, `macos-arm64`,
+    `windows-x64`).
+
+    Choose either vcpkg or Conan and use separate build folders so their CMake caches do not
+    overlap. In Conan commands, `-s:a compiler.cppstd=17` builds third-party dependencies with
+    C++17 while the consumer CMake sets C++20 via `target_compile_features(... PRIVATE cxx_std_20)`.
+    On Windows, add `--config Release` to `cmake --build`.
+
+    First clone the examples repository and enter `quickstart`.
 
     ```bash
-    git clone https://github.com/zlinksystems/zlink.git
-
-    # vcpkg
-    vcpkg install zlink zlink-cpp zlink-framework \
-      --overlay-ports=zlink/vcpkg/ports --triplet=x64-linux
-
-    # Conan
-    conan create zlink/core/packaging/conan --build=missing -s compiler.cppstd=gnu20
-    conan create zlink/bindings/cpp/packaging/conan --build=missing -s compiler.cppstd=gnu20
-    conan create zlink/framework/languages/cpp/packaging/conan --build=missing -s compiler.cppstd=gnu20
+    git clone https://github.com/zlinksystems/zlink-cpp-examples.git
+    cd zlink-cpp-examples/quickstart
     ```
 
-    The third path builds and installs the GitHub Release source archives in the order
-    `core/vX.Y.Z` → `cpp/vX.Y.Z` → `framework-cpp/vA.B.C`.
+    **Option: vcpkg.**
 
-    **Requirements of the prebuilt archives.** The archive that a GitHub Release has for each
-    platform (`zlink-framework-cpp-X.Y.Z-<platform>.tar.gz`) needs an application toolchain that
-    meets the following. The compiler gives the reason when it does not. An installation built
-    from source has no such requirement.
+    ```bash
+    # Client only (Stream Connector) — build a separate client project
+    vcpkg install zlink-stream-connector --overlay-ports=../packages/vcpkg
+    cmake -S <client project> -B build-vcpkg-connector \
+      -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+    cmake --build build-vcpkg-connector --parallel
+
+    # Full server Framework (includes Core and C++ binding) — build quickstart
+    vcpkg install zlink-framework --overlay-ports=../packages/vcpkg
+    cmake -S . -B build-vcpkg \
+      -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+    cmake --build build-vcpkg --parallel
+    ```
+
+    **Option: Conan.** Create the initial profile, then run the package commands you need. Use
+    `conan install .` only inside `zlink-cpp-examples/quickstart`, whose `conanfile.txt` requests
+    `zlink-framework/<version>`.
+
+    ```bash
+    conan profile detect
+
+    # Client only (Stream Connector) — build a separate client project
+    conan create ../packages/conan/zlink-stream-connector --build=missing -s:a compiler.cppstd=17
+    conan install --requires="zlink-stream-connector/<version>" -g CMakeDeps -g CMakeToolchain \
+      --build=missing -s:a compiler.cppstd=17 --output-folder=build-conan-connector
+    cmake -S <client project> -B build-conan-connector \
+      -DCMAKE_TOOLCHAIN_FILE=build-conan-connector/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-conan-connector --parallel
+
+    # Full server Framework (includes Core and C++ binding) — build quickstart
+    conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
+    conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build-conan-framework
+    cmake -S . -B build-conan-framework \
+      -DCMAKE_TOOLCHAIN_FILE=build-conan-framework/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-conan-framework --parallel
+    ```
+
+    **Toolchain and runtime requirements for prebuilt archives.** The vcpkg and Conan packages
+    and the platform-specific GitHub Release archive
+    (`zlink-framework-cpp-<version>-<platform>.tar.gz`) install the same prebuilt libraries.
+    Consumer toolchains must meet these requirements.
 
     | Platform | Requirement |
     | --- | --- |
-    | Linux | glibc 2.38 or later and the libstdc++ of GCC 13 or later. Ubuntu 24.04 and Debian 13 are the first releases that have both. Clang uses libstdc++ too |
-    | macOS | A deployment target (`CMAKE_OSX_DEPLOYMENT_TARGET`) of 15.0 or later. From 13.3 to below 15.0, the compiler only gives a notice, but the application can be used only on macOS 15.0 or later. The headers need 13.3 or later, so a lower one does not build, also with an installation built from source |
-    | Windows | The `/MD` runtime of MSVC. Build as Release or RelWithDebInfo. For a Debug configuration, set `CMAKE_MSVC_RUNTIME_LIBRARY` to `MultiThreadedDLL`. Leave `_ITERATOR_DEBUG_LEVEL` at its default (0). The static Release runtime (`/MT`) gets a notice and still builds, but `/MD` is recommended. Unpack the archive into a folder with a short path, such as `C:\zlink`: MSVC cannot open a header whose path is longer than 259 characters (`C1083`) |
+    | Linux | glibc 2.38 or later and libstdc++ (Ubuntu 24.04 and Debian 13 are the first releases that provide both; Clang uses libstdc++ without `-stdlib=libc++`). **GCC 13 or later required**: the Conan recipe rejects GCC versions below 13 in `validate()` (`ConanInvalidConfiguration`). The installed header (`package_requirements.hpp`) emits a notice when `_GLIBCXX_RELEASE < 13`; Linux and macOS thresholds are derived from the published binaries |
+    | macOS | Target macOS 15.0 or later (`CMAKE_OSX_DEPLOYMENT_TARGET`). Between 13.3 and below 15.0, a notice is emitted, but the application can run only on macOS 15.0 or later. Below 13.3, the build fails because the headers require `std::to_chars(double)` (including source builds). Apple Clang / Xcode 16.4 `libc++` requires `-fexperimental-library` for C++20 `stop_token`, which `zlink::framework` propagates as an `INTERFACE` option |
+    | Windows | **MSVC `/MD` (dynamic CRT) Release required**. The vcpkg port (`portfile.cmake`) requires a dynamic library and dynamic CRT (`ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT`) and installs Release files only (`VCPKG_BUILD_TYPE release`). At consumer compile time, the installed header (`package_requirements.hpp`) rejects Debug CRTs (`/MDd`, `/MTd`) and `_ITERATOR_DEBUG_LEVEL != 0` with an error and emits a notice for `/MT`. The Conan recipe (`conanfile.py`) checks `runtime == "dynamic"` and `runtime_type == "Release"` directly, rejecting both `/MT` and Debug CRTs. Unpack the archive into a folder with a short path such as `C:\zlink` (MSVC 259-character path limit, `C1083`) |
 
     In an IDE, pick a preset from `CMakePresets.json`: `vs2022` for Visual Studio,
     `windows-ninja`, `linux-ninja` or `macos-ninja` for Rider, VS Code and CLion. A C++20
-    compiler is required, and the full procedure for all three paths is covered by the
+    compiler is required, and the full procedure is covered by the
     [quickstart](cpp/quickstart.en.md).
 
 === "C#/.NET"
@@ -296,7 +340,7 @@ sandbox.
     | Language | Package | Registry |
     |---|---|---|
     | `.NET` | `Zlink.Stream.Connector` | nuget.org |
-    | C++ | `zlink::stream_e2e_client` — the connector plus scenario helpers | vcpkg · Conan · source |
+    | C++ | `zlink::stream_e2e_client` — scenario helper target included in the `zlink-stream-connector` package | vcpkg · Conan · source |
     | Java · Kotlin | `systems.zlink:zlink-stream-connector:0.36.0` | Maven Central |
     | Node.js | `@zlink-systems/stream-connector` | npm |
 

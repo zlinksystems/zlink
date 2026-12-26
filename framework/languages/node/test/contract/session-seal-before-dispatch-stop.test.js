@@ -107,7 +107,6 @@ function sourceRuntime(source, events, options = {}) {
         };
       }
     }),
-    relocationStore: () => undefined,
     liveDescriptors: async () => [
       {
         rid: source.sessionNode,

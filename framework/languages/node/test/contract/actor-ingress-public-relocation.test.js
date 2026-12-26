@@ -212,12 +212,6 @@ test(
           keyPrefix: prefix + 'location'
         })
       );
-      builder.addRelocationStore(
-        new locations.ZLinkRedisRelocationStore({
-          url: redisUrl,
-          keyPrefix: prefix + 'relocation'
-        })
-      );
       const route = builder
         .addRouteMesh(mesh)
         .listen('tcp://127.0.0.1:0')

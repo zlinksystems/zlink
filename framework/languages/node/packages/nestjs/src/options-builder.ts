@@ -21,7 +21,6 @@ import {
   type ZLinkMessageSerializer,
   type ZLinkMessageTypeSelector,
   type ZLinkNetworkOptions,
-  type ZLinkRelocationStore,
   type ZLinkSession,
   type ZLinkSessionFactory,
   type ZLinkSpot,
@@ -190,13 +189,6 @@ abstract class ZLinkNestOptionsBuilder implements ZLinkNestFrameworkOptionsBuild
   addLocationStore(store: ZLinkLocationStore): this {
     const locations = { ...(this.state.additionalOptions.locations ?? {}) };
     framework.registerLocationStore(locations, store);
-    this.state.additionalOptions = { ...this.state.additionalOptions, locations };
-    return this;
-  }
-
-  addRelocationStore(store: ZLinkRelocationStore): this {
-    const locations = { ...(this.state.additionalOptions.locations ?? {}) };
-    framework.registerRelocationStore(locations, store);
     this.state.additionalOptions = { ...this.state.additionalOptions, locations };
     return this;
   }

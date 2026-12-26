@@ -87,6 +87,10 @@ on that Spot's state directly.**
 A handler with no return value receives a message that arrived by `send`; a handler that returns
 a value makes that value the response. Within one room the two handlers run **one at a time**.
 
+While a handler waits for a DB or for another node's reply, the next message for the same Spot waits too. Use `Yield` to let
+other messages run during the wait. A second `Yield` in the same turn fails with `InvalidOperation`. The code after an awaited
+`Yield` runs in a new turn, so it can use `Yield` again ([Execution model §5.1](32-execution-model.en.md#io-worker-wait)).
+
 ### 3.3 Registration
 
 The mesh node picks the Object Server role once, and the Spot factory is registered on it.
@@ -148,6 +152,10 @@ Give only the id received at creation. The Framework finds which node it is on r
 ```csharp
 --8<-- "framework/languages/dotnet/tutorial/Client/Program.cs:spot-send-call"
 ```
+
+When messages to the same Spot must be accepted in the order you send them, wait for the previous send to succeed
+before you send the next one. If you send them back to back without waiting, their order can change while the Framework finds the Spot.
+The same applies to an Actor.
 
 When you need an answer, send a request. The target may be moving, so give a timeout alongside it.
 

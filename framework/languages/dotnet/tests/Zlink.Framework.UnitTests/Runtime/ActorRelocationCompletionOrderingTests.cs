@@ -319,7 +319,7 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
         releaseRoute.SetResult();
         await activation;
         Assert.Equal(
-            new[] { "publication-clear", "prefix-owned", "join-completed", "command44" },
+            new[] { "publication-clear", "prefix-owned", "command44" },
             beforeRouteCompletion
         );
         Assert.Equal(
@@ -327,8 +327,8 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
             {
                 "publication-clear",
                 "prefix-owned",
-                "join-completed",
                 "command44",
+                "join-completed",
                 "handler",
                 "next-join",
             },
@@ -380,7 +380,7 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
         continueCompletion.SetResult();
         await activation;
         Assert.Equal(
-            new[] { "normalize:first-root", "prefix-owned", "OnJoinCompleted" },
+            new[] { "normalize:first-root", "prefix-owned", "command44", "OnJoinCompleted" },
             atCompletion
         );
         Assert.Equal("second-root", root);
@@ -389,8 +389,8 @@ public sealed class ActorRelocationCompletionOrderingTests : IAsyncLifetime
             {
                 "normalize:first-root",
                 "prefix-owned",
-                "OnJoinCompleted",
                 "command44",
+                "OnJoinCompleted",
                 "handler",
             },
             events

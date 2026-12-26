@@ -76,7 +76,8 @@ final class ZLinkAutoConnectReconciler {
     }
 
     CompletionStage<Void> shutdown() {
-        active.values().forEach(target -> attemptConnection(() -> executor.disconnect(target)));
+        active.values()
+                .forEach(target -> attemptConnection(() -> executor.disconnectOnShutdown(target)));
         CompletionStage<Void> removed = CompletableFuture.completedFuture(null);
         for (var target : admissionExpectations.values()) {
             removed = removed.thenCompose(ignored -> executor.forgetAdmissionExpectation(target));

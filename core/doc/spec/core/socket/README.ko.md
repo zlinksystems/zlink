@@ -670,6 +670,8 @@ socket을 닫고 관련된 모든 자원을 해제한다. 송신 대기열에 �
 그 연결에 필요한 transport나 protocol handshake가 아직 끝나지
 않았으면 바로 닫는다. 여러 연결의 기다림은 함께 흐르며 더해지지 않는다. `zlink_close` 호출은 이 시간을 기다리지 않는다.
 
+`ROUTER`끼리의 연결은 connection 두 개를 쓴다. 상대가 Completion connection의 끝을 먼저 받아도 Application connection에 남은 message는 계속 받는다. 자세한 규칙은 [ZMP §4.1](../protocol/01-zmp.ko.md#41-request-reply-lane)이 정한다.
+
 공개 핸들은 계층적 계약을
 따른다: hot-path send 작업은 여러 thread에서 동시 호출이 가능하고, 저빈도
 제어 경로는 정확성을 위해 직렬화되며, close/destroy는 엄격한 lifecycle gate를

@@ -71,6 +71,22 @@ const TRANSFER_POLL_INTERVAL_MS = 10;
 
 const DEFERRED_JOIN_TERMINAL_CAPACITY = 4096;
 
+/** Structural/configuration failure before post-commit Session route lookup or send. */
+export class SessionRoutePreSendError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'SessionRoutePreSendError';
+  }
+}
+
+/** Post-commit authority lookup or fence mismatch before command 44 is submitted. */
+export class SessionRouteAuthorityCheckError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'SessionRouteAuthorityCheckError';
+  }
+}
+
 interface ZLinkSessionRelocationWirePort {
   requestSessionRelocationSeal(
     meshName: string,
@@ -1188,6 +1204,7 @@ export class ZLinkActorTransferRuntime {
     const state = this.options.actorManager()?.getState(actor.context.actorId);
     const actorRef = state?.nativeActorRef;
     const generation = state?.locationGeneration;
+    // Non-relocation callers pass undefined; a destroyed Actor has no live native target.
     if (state === undefined || actorRef === undefined || generation === undefined) return;
     if (sealedSession?.serviceWireRelocation === undefined) return;
     await this.publishBoundSessionOwnership(
@@ -1227,7 +1244,9 @@ export class ZLinkActorTransferRuntime {
     const serviceWire =
       serviceFence === undefined ? undefined : this.options.sessionRelocationWire?.();
     if (serviceFence === undefined) {
-      throw new Error(`Actor '${actorId}' command 44 has no service-wire relocation fence.`);
+      throw new SessionRoutePreSendError(
+        `Actor '${actorId}' command 44 has no service-wire relocation fence.`
+      );
     }
     {
       if (
@@ -1237,14 +1256,26 @@ export class ZLinkActorTransferRuntime {
         target.previousAuthorityOwnerGeneration < 0n ||
         ownershipGeneration <= target.previousAuthorityOwnerGeneration
       ) {
-        throw new Error(`Actor '${actorId}' command 44 Session route fence is incomplete.`);
+        throw new SessionRoutePreSendError(
+          `Actor '${actorId}' command 44 Session route fence is incomplete.`
+        );
       }
       if (serviceWire === undefined) {
-        throw new Error(`Actor '${actorId}' command 44 service-wire bridge is unavailable.`);
+        throw new SessionRoutePreSendError(
+          `Actor '${actorId}' command 44 service-wire bridge is unavailable.`
+        );
       }
-      const authority = await this.options
-        .authorityStore()
-        ?.readAuthority(encodeAuthorityKey('actor', actorId), this.options.shutdownSignal?.());
+      let authority: Awaited<ReturnType<ZLinkAuthorityStore['readAuthority']>> | undefined;
+      try {
+        authority = await this.options
+          .authorityStore()
+          ?.readAuthority(encodeAuthorityKey('actor', actorId), this.options.shutdownSignal?.());
+      } catch (error) {
+        throw new SessionRouteAuthorityCheckError(
+          `Actor '${actorId}' command 44 authority lookup failed.`,
+          { cause: error }
+        );
+      }
       if (
         authority?.kind !== 'snapshot' ||
         authority.objectGeneration !== actorRef.generation ||
@@ -1252,7 +1283,9 @@ export class ZLinkActorTransferRuntime {
         authority.ownerLeaseGeneration !== targetOwnerLeaseGeneration ||
         !routingIdsEqual(authority.allocation.descriptor.rid, actorRef.nodeRid)
       ) {
-        throw new Error(`Actor '${actorId}' command 44 target authority fence is stale.`);
+        throw new SessionRouteAuthorityCheckError(
+          `Actor '${actorId}' command 44 target authority fence is stale.`
+        );
       }
       const targetNodeRid = actorRef.nodeRid;
       await serviceWire.sendSessionRelocationRoute(

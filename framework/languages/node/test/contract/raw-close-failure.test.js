@@ -170,6 +170,7 @@ test('raw mesh backend retains its failed transport owner', async () => {
   let attempts = 0;
   const failure = new Error('first transport close failed');
   const raw = {
+    setLingerMs() {},
     close() {
       if (++attempts === 1) throw failure;
     }

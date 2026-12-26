@@ -15217,11 +15217,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var store = authorityStore();
             var coordinator = new ZLinkAggregateRelocationCoordinator(
                 new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
-                store,
-                relocationStore
+                store
             );
             _ = await coordinator
-                .PublishAsync(request, CancellationToken.None, relocation.Relocation)
+                .PublishAsync(request, CancellationToken.None)
                 .ConfigureAwait(false);
             var spotKey = relocation
                 .Envelope.Participants.Single(static participant =>
