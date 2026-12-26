@@ -8,6 +8,80 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class RuntimeMetricsTests
 {
+    [Fact]
+    public void Route_mesh_metric_source_labels_cover_descriptor_sources()
+    {
+        Assert.Null(ZLinkRouteMeshRuntimeService.DescriptorSourceLabel(false, false));
+        Assert.Equal("manual", ZLinkRouteMeshRuntimeService.DescriptorSourceLabel(true, false));
+        Assert.Equal(
+            "location_store",
+            ZLinkRouteMeshRuntimeService.DescriptorSourceLabel(false, true)
+        );
+        Assert.Equal(
+            "manual_and_location_store",
+            ZLinkRouteMeshRuntimeService.DescriptorSourceLabel(true, true)
+        );
+
+        var sources = new List<string?>();
+        using var registration = ZLinkRuntimeMetrics.RegisterMeshSnapshots(() =>
+            new[]
+            {
+                Snapshot(
+                    "manual",
+                    ZLinkRouteMeshRuntimeService.DescriptorSourceLabel(true, false)!
+                ),
+                Snapshot(
+                    "location",
+                    ZLinkRouteMeshRuntimeService.DescriptorSourceLabel(false, true)!
+                ),
+                Snapshot(
+                    "combined",
+                    ZLinkRouteMeshRuntimeService.DescriptorSourceLabel(true, true)!
+                ),
+            }
+        );
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, owner) =>
+            {
+                if (
+                    instrument.Meter.Name == ZLinkMeters.Framework
+                    && instrument.Name == "zlink.mesh_node.peers.configured"
+                )
+                    owner.EnableMeasurementEvents(instrument);
+            },
+        };
+        listener.SetMeasurementEventCallback<long>(
+            (instrument, _, tags, _) =>
+            {
+                if (instrument.Name == "zlink.mesh_node.peers.configured")
+                    sources.Add(Tag(tags, "source"));
+            }
+        );
+        listener.Start();
+        listener.RecordObservableInstruments();
+
+        Assert.Equal(
+            new[] { "location_store", "manual", "manual_and_location_store" },
+            sources.Order(StringComparer.Ordinal)
+        );
+
+        static ZLinkRuntimeMetricMeshSnapshot Snapshot(string mesh, string source) =>
+            new(
+                mesh,
+                source,
+                1,
+                0,
+                0,
+                [],
+                null,
+                null,
+                [],
+                new ZLinkRuntimeMetricActivation(0, 1),
+                []
+            );
+    }
+
     [Theory]
     [InlineData((int)ZLinkSourceSettlement.TargetCommitted, false, "completed")]
     [InlineData((int)ZLinkSourceSettlement.SourcePreserved, false, "aborted")]
