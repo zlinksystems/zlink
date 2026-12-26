@@ -62,6 +62,7 @@ public final class ZLinkSpotManagerCalls implements ZLinkSpotManager {
         @Override
         public void run() {
             runtime = access.get();
+            runtime.requireAcceptingNewState();
             runtime.ensureOwnerAdmissionOpen();
         }
 

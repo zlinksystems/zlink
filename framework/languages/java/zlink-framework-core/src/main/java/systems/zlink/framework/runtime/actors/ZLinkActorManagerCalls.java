@@ -82,6 +82,7 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
         @Override
         public void run() {
             runtime = access.get();
+            runtime.requireCreationAdmissionOpen(actorId);
             runtime.locations.ensureOwnerAdmissionOpen();
         }
 
