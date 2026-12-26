@@ -2,6 +2,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -394,6 +395,120 @@ final class ZLinkStoreTripOrderAndSafetyTest {
         var secondPublished = await(coordinator.commit(prepared, List.of(), OPEN));
         assertEquals(
                 firstPublished.targetOwnerGenerations(), secondPublished.targetOwnerGenerations());
+    }
+
+    @Test
+    void corruptSpotDoesNotIsolateWhenTargetLeaseIsInvalid() throws Exception {
+        var base = new ZLinkInMemoryLocationStore();
+        var recording = new RecordingStore(base);
+        var repo = new ZLinkProviderLocationRepository(recording);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
+
+        var srcOwner = claim(repo, "src-owner");
+        var dstOwner = claim(repo, "dst-owner");
+        var srcDesc = descriptor(SRC_RID, 1, srcOwner, "inproc://trip-src");
+        var dstDesc = descriptor(DST_RID, 2, dstOwner, "inproc://trip-dst");
+        putDescriptor(repo, srcDesc);
+        putDescriptor(repo, dstDesc);
+        var initial = reserveAndCommitActor(repo, srcOwner, srcDesc);
+        var dstSpot = reserveAndCommitSpot(repo, dstOwner, dstDesc);
+
+        var relId = UUID.randomUUID();
+        var fence = ZLinkAggregateFence.markerlessRelocation(relId);
+        var participant =
+                new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                        ACTOR_LOGICAL_KEY,
+                        initial.objectGeneration(),
+                        initial.authorityOwnerGeneration());
+        var preparing =
+                await(
+                        coordinator.prepareSource(
+                                List.of(participant),
+                                ACTOR_LOGICAL_KEY,
+                                fence,
+                                1L,
+                                ZLinkAggregateRelocationCoordinator::inventoryAuthorityPayload,
+                                OPEN));
+        var captured =
+                await(
+                        coordinator.captureSource(
+                                List.of(participant),
+                                ACTOR_LOGICAL_KEY,
+                                preparing,
+                                fence,
+                                1L,
+                                OPEN));
+        var dstPayload =
+                new ZLinkActorAuthorityPayloadCodec()
+                        .encode(
+                                ZLinkActorAuthorityPayloadCodec.State.READY,
+                                ACTOR_TYPE,
+                                ACTOR_ID,
+                                SPOT_ID,
+                                dstSpot.objectGeneration(),
+                                ZLinkSpotKind.USER.value(),
+                                dstOwner.ownerId(),
+                                dstOwner.leaseGeneration(),
+                                MESH,
+                                DST_RID,
+                                dstDesc.lifecycleGeneration());
+        var request =
+                new ZLinkAggregateRelocationCoordinator.Request(
+                        relId,
+                        1L,
+                        1L,
+                        List.of(
+                                new ZLinkAggregateRelocationCoordinator.Participant(
+                                        ACTOR_LOGICAL_KEY,
+                                        ZLinkPlacementObjectKind.ACTOR,
+                                        initial.objectGeneration(),
+                                        initial.authorityOwnerGeneration(),
+                                        captured.storeVersion(),
+                                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                                        dstPayload,
+                                        new byte[0])),
+                        systems.zlink.framework.runtime.internal.service
+                                .ZLinkRelocationStreamFixture.receive(
+                                ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(
+                                        relId)),
+                        new ZLinkMeshNodeDescriptorKey(MESH, DST_RID),
+                        dstDesc.lifecycleGeneration(),
+                        ZLinkPlacementCapacityBundle.actor(1),
+                        dstOwner,
+                        captured.storeVersion());
+        var prepared = await(coordinator.prepare(request, captured, OPEN));
+
+        // Corrupt the destination USER Spot row AND invalidate target owner lease.
+        var spotKey = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.spot(SPOT_ID));
+        var writeCorrupt =
+                await(
+                        base.write(
+                                new ZLinkStoreWriteRequest(
+                                        List.of(),
+                                        List.of(
+                                                new ZLinkStorePut(
+                                                        spotKey, new byte[] {1, 2, 3}, null))),
+                                () -> false));
+        assertInstanceOf(ZLinkStoreWriteApplied.class, writeCorrupt);
+        assertEquals(
+                ZLinkOwnerLeaseReleaseResult.RELEASED, await(repo.releaseOwnerLease(dstOwner)));
+
+        recording.clear();
+        var error =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                coordinator
+                                        .commit(prepared, List.of(), OPEN)
+                                        .toCompletableFuture()
+                                        .join());
+        assertInstanceOf(
+                ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                error.getCause());
+        assertTrue(
+                recording.ops.stream().noneMatch(op -> op.startsWith("WRITE:")),
+                "Invalid target lease must not trigger Spot isolation writes; ops="
+                        + recording.ops);
     }
 
     @Test
