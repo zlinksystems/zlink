@@ -318,9 +318,10 @@ struct peer_owner_tracker_t::context_t
     {
         const auto expected_token = token_of (*descriptor);
         const auto lease_identity = owner_lease_read_order_t::begin (expected_state->epoch);
-        auto pending = std::make_shared<task_t<owner_lease_read_result_t>> ();
+        std::shared_ptr<task_t<owner_lease_read_result_t>> pending;
         try {
-            *pending = ctx->store->read_owner_lease (descriptor->owner_id);
+            pending = std::make_shared<task_t<owner_lease_read_result_t>> (
+              ctx->store->read_owner_lease (descriptor->owner_id));
         }
         catch (...) {
             ctx->finish_validation (expected_state, entry, target, std::current_exception ());
@@ -378,9 +379,10 @@ struct peer_owner_tracker_t::context_t
                                  bool allow_reread_on_mismatch)
     {
         const auto desc_identity = owner_lease_read_order_t::begin (expected_state->epoch);
-        auto pending = std::make_shared<task_t<descriptor_ptr_t>> ();
+        std::shared_ptr<task_t<descriptor_ptr_t>> pending;
         try {
-            *pending = find_descriptor_coro (ctx->store, key);
+            pending =
+              std::make_shared<task_t<descriptor_ptr_t>> (find_descriptor_coro (ctx->store, key));
         }
         catch (...) {
             ctx->finish_validation (expected_state, entry, target, std::current_exception ());

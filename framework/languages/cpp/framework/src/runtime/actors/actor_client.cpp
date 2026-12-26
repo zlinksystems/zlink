@@ -448,15 +448,15 @@ class actor_client_impl_t final : public actor_client_t,
     {
         bg_revalidation_guard_t guard{weak_self, actor_id, handle};
         const auto read_sequence = owner_lease_read_order_t::begin (0).sequence;
-        task_t<authority_read_result_t> read_task;
+        std::optional<task_t<authority_read_result_t>> read_task;
         {
             const auto self = weak_self.lock ();
             if (!self || self->_stopping.load (std::memory_order_acquire))
                 co_return;
-            read_task =
-              self->_store->read_authority (actor_authority_key (actor_id), read_sequence);
+            read_task.emplace (
+              self->_store->read_authority (actor_authority_key (actor_id), read_sequence));
         }
-        auto read = co_await await_result (std::move (read_task));
+        auto read = co_await await_result (std::move (*read_task));
         if (!read.has_value ()) {
             if (route_cache_policy_t::is_communication_failure (detail::failure_kind (read))) {
                 if (const auto self = weak_self.lock ();
@@ -492,7 +492,7 @@ class actor_client_impl_t final : public actor_client_t,
                            snapshot->authority_owner_generation,
                            static_cast<std::uint64_t> (snapshot->owner.lease_generation),
                            snapshot->owner};
-        task_t<live_location_reader_t::owner_lease_window_result_t> lease_task;
+        std::optional<task_t<live_location_reader_t::owner_lease_window_result_t>> lease_task;
         {
             const auto self = weak_self.lock ();
             if (!self || self->_stopping.load (std::memory_order_acquire))
@@ -504,9 +504,9 @@ class actor_client_impl_t final : public actor_client_t,
                                                     snapshot->store_version, read_sequence,
                                                     &handle);
             }
-            lease_task = self->_store->owner_lease_window (snapshot->owner);
+            lease_task.emplace (self->_store->owner_lease_window (snapshot->owner));
         }
-        const auto lease = co_await await_result (std::move (lease_task));
+        const auto lease = co_await await_result (std::move (*lease_task));
         const auto self = weak_self.lock ();
         if (!self || self->_stopping.load (std::memory_order_acquire))
             co_return;

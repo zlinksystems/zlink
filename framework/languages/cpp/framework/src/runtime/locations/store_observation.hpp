@@ -19,6 +19,13 @@
 namespace zlink::framework::runtime
 {
 
+struct store_observation_peer_decoders_t
+{
+    std::optional<owner_lease_found_t> (*decode_owner_lease) (const store_found_t &) = nullptr;
+    std::optional<mesh_node_descriptor_t> (*decode_mesh_node) (const std::vector<std::byte> &) =
+      nullptr;
+};
+
 // Reads the Store time and the issuing counters out of the provider's answers (Location Store §1),
 // and forwards owner-lease and MeshNode observations to the optional peer owner observer (§4.1).
 //
@@ -52,12 +59,7 @@ class store_observation_t
         owner_lease_scan
     };
 
-    struct peer_decoders_t
-    {
-        std::optional<owner_lease_found_t> (*decode_owner_lease) (const store_found_t &) = nullptr;
-        std::optional<mesh_node_descriptor_t> (*decode_mesh_node) (const std::vector<std::byte> &) =
-          nullptr;
-    };
+    using peer_decoders_t = store_observation_peer_decoders_t;
 
     struct listener_t
     {
