@@ -1514,6 +1514,59 @@ test('scheduled heartbeat and transport timeout progress before handler terminal
   assert.equal(disconnected, true);
 });
 
+test('scheduled heartbeat pings progress during receive activity', async (t) => {
+  const socket = new FakeStreamSocket();
+  let receiveErrors = 0;
+  socket.recvPacket = () => {
+    socket.recvCalls += 1;
+    throw new Error('receive error');
+  };
+  const clock = new FakeLivenessClock();
+  const runtime = createStreamRuntime({
+    socket,
+    livenessClock: clock,
+    heartbeatIntervalMs: 1000,
+    heartbeatTimeoutMs: 5000,
+    sessionFactory(context) {
+      return { context };
+    },
+    onError() {
+      receiveErrors += 1;
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('receive-error-heartbeat', 'tcp://local', 'tcp://remote');
+  await clock.flush();
+
+  await waitForCondition(() => receiveErrors >= 1, 'first stream receive error');
+  await clock.advance(999);
+  assert.equal(socket.sent.length, 0);
+
+  let previousErrors = receiveErrors;
+  await clock.advance(1);
+  await waitForCondition(() => receiveErrors > previousErrors, 'receive error at first heartbeat');
+  assert.equal(socket.sent.length, 1);
+  assert.equal(controlHeader(socket.sent[0]).name, '$zlink.heartbeat.ping');
+
+  previousErrors = receiveErrors;
+  await clock.advance(1000);
+  await waitForCondition(() => receiveErrors > previousErrors, 'receive error at second heartbeat');
+  assert.equal(socket.sent.length, 2);
+  assert.deepEqual(
+    socket.sent.map((sent) => controlHeader(sent).name),
+    ['$zlink.heartbeat.ping', '$zlink.heartbeat.ping']
+  );
+
+  previousErrors = receiveErrors;
+  await clock.advance(3000);
+  await waitForCondition(() => receiveErrors > previousErrors, 'receive error at timeout boundary');
+  assert.ok(socket.sent.length >= 3);
+  assert.ok(socket.sent.every((sent) => controlHeader(sent).name === '$zlink.heartbeat.ping'));
+  assert.deepEqual(socket.disconnects, []);
+  assert.equal(socket.recvCalls, receiveErrors);
+});
+
 for (const state of ['absent', 'pre-ready', 'closing']) {
   for (const name of ['$zlink.heartbeat.ping', '$zlink.actor.bound', '$zlink.actor.unbound', 'unknown.control']) {
     test(`issue4345 control ${name} with session ${state}`, async () => {
