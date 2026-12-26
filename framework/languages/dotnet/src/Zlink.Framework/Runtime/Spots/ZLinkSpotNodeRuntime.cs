@@ -947,6 +947,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         failures.ThrowIfAny();
     }
 
+    internal void DisableShutdownLinger() => Node.DisableShutdownLinger();
+
     public ValueTask DisposeAsync() => DisposeWithDefaultDeadlineAsync(CancellationToken.None);
 
     internal ValueTask ForceStopAsync(CancellationToken cancellationToken) =>
@@ -1008,7 +1010,14 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             .CaptureAsync(
                 forceStopToken.CanBeCanceled
                     ? () => Node.ForceStopAsync(forceStopToken)
-                    : Node.DisposeAsync
+                    : () =>
+                        Node.DisposeAsync(() =>
+                            deadline.MonotonicTime
+                            - _frameworkRegistration.TimeProvider.GetElapsedTime(
+                                0,
+                                _frameworkRegistration.TimeProvider.GetTimestamp()
+                            )
+                        )
             )
             .ConfigureAwait(false);
         failures.ThrowIfAny();
