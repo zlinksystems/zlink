@@ -31,6 +31,9 @@ final class OutageScenario {
     private CrossLanguageOutageStore.Authority original;
     private RelocationActor instance;
     private int creations;
+    private int expiredInstanceProbeExecutions;
+    private boolean expiredInstanceObserved;
+    private RelocationActor expiredInstance;
     private long newLease;
     private CompletionStage<UserSpotJoinRes> join;
 
@@ -148,6 +151,9 @@ final class OutageScenario {
                             }
                         },
                         "original owner lease did not expire in the Location Store");
+                expiredInstanceProbeExecutions = instance.probeExecutions();
+                expiredInstance = instance;
+                expiredInstanceObserved = true;
             }
             case "recover" -> {
                 require(!target, "recovery belongs to source");
@@ -287,9 +293,33 @@ final class OutageScenario {
                 restoreGate.release();
             }
             case "completed" -> {
+                if (!target && expiredInstanceObserved) {
+                    require(expiredInstance.probeExecutions() == expiredInstanceProbeExecutions,
+                            "discarded actor executed after lease expiry");
+                }
                 if (join != null) require(await(join).accepted(), "public Join was rejected");
-                UserSpotProbeRes first = probe("committed");
-                UserSpotProbeRes next = probe("follow-up");
+                String firstMarker = target ? "target-committed" : "source-committed";
+                String nextMarker = target ? "target-follow-up" : "source-follow-up";
+                RelocationActor targetInstance = RelocationActor.observed(actorId);
+                int firstBefore = targetInstance == null ? 0 : targetInstance.probeExecutions(firstMarker);
+                UserSpotProbeRes first = probe(firstMarker);
+                targetInstance = RelocationActor.observed(actorId);
+                if (target) require(targetInstance.probeExecutions(firstMarker) == firstBefore + 1,
+                        "committed probe did not execute exactly once");
+                int nextBefore = targetInstance == null ? 0 : targetInstance.probeExecutions(nextMarker);
+                UserSpotProbeRes next = probe(nextMarker);
+                targetInstance = RelocationActor.observed(actorId);
+                if (target) require(targetInstance.probeExecutions(nextMarker) == nextBefore + 1,
+                        "follow-up probe did not execute exactly once");
+                if (target) {
+                    RelocationActor observedTarget = targetInstance;
+                    waitUntil(() -> observedTarget.probeExecutions("source-committed") == 1
+                                    && observedTarget.probeExecutions("source-follow-up") == 1,
+                            "source post-commit probes were not observed");
+                    require(targetInstance.probeExecutions(firstMarker) == 1
+                                    && targetInstance.probeExecutions(nextMarker) == 1,
+                            "target post-commit probe marker did not execute exactly once");
+                }
                 if (target) {
                     var found = await(actors.find(actorId)).orElseThrow();
                     require(

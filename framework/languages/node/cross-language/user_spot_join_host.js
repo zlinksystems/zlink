@@ -40,6 +40,8 @@ let resolveUserSpotTargetJoined;
 let outageStore;
 let actorCreations = 0;
 let probeExecutions = 0;
+const probeExecutionsByInstance = new Map();
+const probeExecutionsByMarker = new Map();
 
 function createLocationStore(options, defaultRedisKeyPrefix) {
   const etcdEndpoints = options['etcd-endpoints'];
@@ -520,6 +522,10 @@ nestjs.zlinkSpotActorRequestHandler({
 class SourceProbeHandler {
   async handle(_spot, actor, _context, request) {
     probeExecutions += 1;
+    probeExecutionsByInstance.set(actor.instanceId,
+      (probeExecutionsByInstance.get(actor.instanceId) ?? 0) + 1);
+    probeExecutionsByMarker.set(request.marker,
+      (probeExecutionsByMarker.get(request.marker) ?? 0) + 1);
     return {
       actorId: actor.actorId,
       spotId: String(actor.context.spotId),
@@ -541,6 +547,10 @@ nestjs.zlinkEntrySpotActorRequestHandler({
 class TargetProbeHandler {
   async handle(_spot, actor, _context, request) {
     probeExecutions += 1;
+    probeExecutionsByInstance.set(actor.instanceId,
+      (probeExecutionsByInstance.get(actor.instanceId) ?? 0) + 1);
+    probeExecutionsByMarker.set(request.marker,
+      (probeExecutionsByMarker.get(request.marker) ?? 0) + 1);
     const nodeRid = require_('node-rid');
     appendEvent(`user-spot-probe-served|nodeRid=${nodeRid}|actor=${actor.actorId}`);
     return {
@@ -1131,6 +1141,8 @@ async function runOutageSource(app, actorManager, actorClient, actorId, targetSp
         break;
       case 'expired':
         await until(async () => (await outageStore.observer.readOwnerLease(outageStore.owner.ownerId)).kind === 'missing', 'old lease expiry');
+        outageStore.expiredInstanceId = initial.instanceId;
+        outageStore.expiredProbeExecutions = probeExecutionsByInstance.get(initial.instanceId) ?? 0;
         break;
       case 'renew': {
         const previous = runtime.locationOwner.currentRuntime.ownerLeaseRenewedAt?.getTime();
@@ -1200,6 +1212,10 @@ async function runOutageSource(app, actorManager, actorClient, actorId, targetSp
           value => ({ value }), error => ({ error }));
         break;
       case 'completed': {
+        if (args['outage-order'] === 'after-expiry') {
+          assert.equal(probeExecutionsByInstance.get(outageStore.expiredInstanceId) ?? 0,
+            outageStore.expiredProbeExecutions, 'expired actor handled a probe after lease expiry');
+        }
         const result = await join;
         if (result.error) throw result.error;
         assert.equal(result.value.accepted, true);
@@ -1208,6 +1224,11 @@ async function runOutageSource(app, actorManager, actorClient, actorId, targetSp
         assert.equal(authority.kind, 'snapshot');
         assert.notEqual(authority.ownerId, outageStore.owner.ownerId);
         assert.equal(authority.objectGeneration, outageStore.baseline.objectGeneration);
+        for (const marker of ['outage-source-response', 'outage-source-followup']) {
+          const reply = await probe(marker);
+          assert.equal(reply.nodeRid, String(targetNodeRid));
+          assert.equal(reply.marker, marker);
+        }
         break;
       }
       default: throw new Error(`unsupported source outage command ${phase}`);
@@ -1244,7 +1265,10 @@ async function runOutageTarget(app, actorClient, targetNodeRid) {
           assert.equal(reply.nodeRid, String(targetNodeRid));
           assert.equal(reply.marker, marker);
         }
-        appendEvent(`outage-completed|nodeRid=${targetNodeRid}|messages=2`);
+        await until(() => ['outage-source-response', 'outage-source-followup',
+          'outage-target', 'outage-followup'].every(marker =>
+          probeExecutionsByMarker.get(marker) === 1), 'each post-commit marker executed once');
+        appendEvent(`outage-completed|nodeRid=${targetNodeRid}|messages=4`);
         break;
       default: throw new Error(`unsupported target outage command ${phase}`);
     }

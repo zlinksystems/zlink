@@ -938,6 +938,35 @@ std::string g_user_spot_node_rid;
 std::shared_ptr<outage_location_store_t> g_outage_store;
 std::atomic_uint64_t g_outage_instances{0}, g_outage_probe_calls{0};
 std::atomic_uint64_t g_outage_actor_instance{0};
+std::mutex g_outage_probe_marker_mutex;
+std::map<std::string, std::uint64_t> g_outage_probe_markers;
+std::map<std::uint64_t, std::uint64_t> g_outage_probe_instance_calls;
+
+std::uint64_t outage_probe_marker_count (const std::string &marker)
+{
+    std::lock_guard lock (g_outage_probe_marker_mutex);
+    const auto found = g_outage_probe_markers.find (marker);
+    return found == g_outage_probe_markers.end () ? 0 : found->second;
+}
+
+void record_outage_probe_marker (const std::string &marker)
+{
+    std::lock_guard lock (g_outage_probe_marker_mutex);
+    ++g_outage_probe_markers[marker];
+}
+
+std::uint64_t outage_probe_instance_count (std::uint64_t instance_id)
+{
+    std::lock_guard lock (g_outage_probe_marker_mutex);
+    const auto found = g_outage_probe_instance_calls.find (instance_id);
+    return found == g_outage_probe_instance_calls.end () ? 0 : found->second;
+}
+
+void record_outage_probe_instance (std::uint64_t instance_id)
+{
+    std::lock_guard lock (g_outage_probe_marker_mutex);
+    ++g_outage_probe_instance_calls[instance_id];
+}
 
 void user_spot_event (const std::string &line)
 {
@@ -1170,6 +1199,8 @@ class relocation_entry_spot_t final : public fw::entry_spot_t<relocation_actor_t
                                  const user_spot_probe_req_t &request)
     {
         ++g_outage_probe_calls;
+        record_outage_probe_marker (request.marker);
+        record_outage_probe_instance (actor.instance_id);
         return user_spot_probe_res_t{actor.actor_id, std::string (),
                                      std::string (_context.node_rid ().value ()),
                                      actor.state_version, request.marker};
@@ -1288,6 +1319,8 @@ class relocation_user_spot_t final : public fw::spot_t<relocation_actor_t>
                                  const user_spot_probe_req_t &request)
     {
         ++g_outage_probe_calls;
+        record_outage_probe_marker (request.marker);
+        record_outage_probe_instance (actor.instance_id);
         const auto node_rid = std::string (_context.node_rid ().value ());
         user_spot_event ("user-spot-probe-served|nodeRid=" + node_rid + "|actor=" + actor.actor_id);
         return user_spot_probe_res_t{actor.actor_id, _context.spot_id (), node_rid,
@@ -1401,6 +1434,8 @@ class outage_control_t
                             .value ();
                         return std::holds_alternative<fw::owner_lease_missing_t> (lease);
                     });
+                    _expired_instance_probe_calls = outage_probe_instance_count (_instance);
+                    _expired_probe_baseline = true;
                 } else if (command == "renew") {
                     const auto previous = _location.observation_status_task ()
                                             .result ()
@@ -1523,8 +1558,17 @@ class outage_control_t
                     outage_location_store_t::release (g_outage_store->commit_released,
                                                       g_outage_store->commit_release);
                 } else if (command == "completed") {
+                    if (!g_outage_store->target && _expired_probe_baseline) {
+                        check (outage_probe_instance_count (_instance)
+                                 == _expired_instance_probe_calls,
+                               "discarded Actor executed after owner lease expiry");
+                    }
                     // Recovered source/coordinator fence is observed only on .NET; the other sources record Preparing/Captured in authority after https://github.com/zlink-systems/zlink/issues/4718.
-                    const auto reply = probe ("outage-target-response");
+                    const auto response_marker =
+                      g_outage_store->target ? "outage-target-response" : "outage-source-response";
+                    const auto followup_marker =
+                      g_outage_store->target ? "outage-target-followup" : "outage-source-followup";
+                    const auto reply = probe (response_marker);
                     if (!reply) {
                         if (!reply.error ())
                             std::rethrow_exception (reply.exception ());
@@ -1546,9 +1590,18 @@ class outage_control_t
                                                   : reply.value ().node_rid != g_user_spot_node_rid,
                            "relocation target probe executed on unexpected node|node="
                              + reply.value ().node_rid + "|local=" + g_user_spot_node_rid);
-                    const auto followup = probe ("outage-followup");
+                    const auto followup = probe (followup_marker);
                     check (followup && followup.value ().node_rid == reply.value ().node_rid,
                            "followup did not execute on the committed target");
+                    if (g_outage_store->target) {
+                        wait ([&] {
+                            return outage_probe_marker_count ("outage-source-response") == 1
+                                   && outage_probe_marker_count ("outage-source-followup") == 1;
+                        });
+                        check (outage_probe_marker_count (response_marker) == 1
+                                 && outage_probe_marker_count (followup_marker) == 1,
+                               "post-commit probe markers did not execute exactly once");
+                    }
                     ack (sequence, command);
                     return false;
                 } else {
@@ -1565,6 +1618,9 @@ class outage_control_t
     }
 
   private:
+    std::uint64_t _expired_instance_probe_calls = 0;
+    bool _expired_probe_baseline = false;
+
     template <class Predicate> void wait (Predicate observed)
     {
         const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (60);

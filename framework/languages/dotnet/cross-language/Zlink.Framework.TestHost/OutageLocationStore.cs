@@ -57,6 +57,8 @@ internal sealed class OutageLocationStore(
     private long _oldLease;
     private long _newLease;
     private OutageProbeRes? _identity;
+    private int _expiredInstanceExecutions;
+    private bool _expiredInstanceObserved;
     private string? _sourceRid;
     private bool _relocationFenceObserved;
 
@@ -315,6 +317,11 @@ internal sealed class OutageLocationStore(
                         is not ZLinkStoreReadResult.Missing
                 )
                     await Task.Delay(10, cancellationToken);
+                _expiredInstanceExecutions = OutageActorObservations.CountInstance(
+                    actorId,
+                    _identity!.InstanceId
+                );
+                _expiredInstanceObserved = true;
                 return;
             case "renew":
                 var previousRenewal = (
@@ -453,6 +460,12 @@ internal sealed class OutageLocationStore(
             case "completed":
                 if (source)
                 {
+                    if (_expiredInstanceObserved)
+                        Require(
+                            OutageActorObservations.CountInstance(actorId, _identity!.InstanceId)
+                                == _expiredInstanceExecutions,
+                            "Discarded actor executed after owner lease expiry."
+                        );
                     await JoinCompleted.Task.WaitAsync(cancellationToken);
                     Require(
                         _relocationFenceObserved,
@@ -619,6 +632,10 @@ internal static class OutageActorObservations
     private static readonly ConcurrentDictionary<string, int> Handlers = new();
     private static readonly ConcurrentDictionary<(string ActorId, string Marker), int> Requests =
         new();
+    private static readonly ConcurrentDictionary<
+        (string ActorId, string InstanceId),
+        int
+    > InstanceHandlers = new();
 
     internal static int Created(string actorId) =>
         Creations.AddOrUpdate(actorId, 1, (_, count) => count + 1);
@@ -628,9 +645,13 @@ internal static class OutageActorObservations
     internal static int Count(string actorId, string marker) =>
         Requests.GetValueOrDefault((actorId, marker));
 
-    internal static int Enter(string actorId, string marker)
+    internal static int CountInstance(string actorId, string instanceId) =>
+        InstanceHandlers.GetValueOrDefault((actorId, instanceId));
+
+    internal static int Enter(string actorId, string instanceId, string marker)
     {
         Requests.AddOrUpdate((actorId, marker), 1, (_, count) => count + 1);
+        InstanceHandlers.AddOrUpdate((actorId, instanceId), 1, (_, count) => count + 1);
         return Handlers.AddOrUpdate(actorId, 1, (_, count) => count + 1);
     }
 }
@@ -669,7 +690,7 @@ internal sealed class OutageProbeHandler
                 spot.Context.NodeRid.ToString(),
                 actor.InstanceId,
                 actor.CreationCount,
-                OutageActorObservations.Enter(actor.ActorId, request.Marker),
+                OutageActorObservations.Enter(actor.ActorId, actor.InstanceId, request.Marker),
                 request.Marker
             )
         );
