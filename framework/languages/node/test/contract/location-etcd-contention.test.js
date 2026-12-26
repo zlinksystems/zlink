@@ -6,7 +6,10 @@ const {
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
 } = require('../../packages/framework/dist/internal');
-const { aggregateDescriptor, actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
+const {
+  aggregateDescriptor,
+  actorAuthorityPayload
+} = require('./helpers/location-aggregate-fixture');
 const { etcdFixture } = require('./helpers/redis-etcd-fixture');
 const {
   distinctActorCreations: fixture
@@ -47,6 +50,7 @@ for (const [scenario, { actorLimit, expectedReservationConditions }] of Object.e
   fixture.cases
 )) {
   test(`fresh etcd Store creates ${fixture.actorCount} distinct Actors (${scenario})`, async (t) => {
+    const setupStart = performance.now();
     const etcd = await etcdFixture(t);
     if (etcd === undefined) return;
     const store = etcd.location;
@@ -96,7 +100,9 @@ for (const [scenario, { actorLimit, expectedReservationConditions }] of Object.e
       ZLinkLocationWriteStatus.Stored
     );
 
+    const setupMs = Math.round(performance.now() - setupStart);
     const deadline = BigInt(Date.now() + 30_000);
+    const creationStart = performance.now();
     measuring = true;
     const generations = await Promise.all(
       Array.from({ length: fixture.actorCount }, async (_, index) => {
@@ -128,8 +134,9 @@ for (const [scenario, { actorLimit, expectedReservationConditions }] of Object.e
         return reserved.creating.objectGeneration;
       })
     );
+    const creationMs = Math.round(performance.now() - creationStart);
     measuring = false;
-    t.diagnostic(JSON.stringify({ created: generations.length, ...counts }));
+    t.diagnostic(JSON.stringify({ created: generations.length, setupMs, creationMs, ...counts }));
     assert.equal(generations.length, fixture.expected.createdActors);
     assert.equal(counts.conflicts, fixture.expected.writeConflicts);
     assert.equal(counts.writes, fixture.actorCount * fixture.expected.authorityWritesPerActor);
