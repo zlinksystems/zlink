@@ -2245,14 +2245,18 @@ public final class ZLinkSerialExecutionQueue {
                 : owner.activationPreparation;
     }
 
-    private boolean applicationStartAllowed(Entry candidate) {
-        ZLinkSerialExecutionQueue owner = timerOwner == null ? this : timerOwner;
-        if (owner.executionPolicy
+    private boolean ownerPaused(ZLinkSerialExecutionQueue owner) {
+        return owner.executionPolicy
                         instanceof
                         systems.zlink.framework.runtime.internal.execution
                                         .ZLinkExecutionAvailability
                                 availability
-                && availability.paused()) return false;
+                && availability.paused();
+    }
+
+    private boolean applicationStartAllowed(Entry candidate) {
+        ZLinkSerialExecutionQueue owner = timerOwner == null ? this : timerOwner;
+        if (ownerPaused(owner)) return false;
         if (timerOwner != null && owner.relocation != null) return false;
         ActivationPreparation<?> preparation = activePreparation(owner);
         if (preparation != null) {
@@ -2288,7 +2292,13 @@ public final class ZLinkSerialExecutionQueue {
                 && continuationPending.isEmpty()
                 && !activationFirstReady) return null;
         if (timerOwner != null && applicationBlocked) {
-            if (owner.relocation != null) return null;
+            if (ownerPaused(owner)
+                    || owner.relocation != null
+                    || activePreparation(owner) != null
+                    || (!hasActiveLifecycleTransition(owner)
+                            && !hasActiveLifecycleTransition(this))) {
+                return null;
+            }
             if (!continuationPending.isEmpty()) return continuationPending.peekFirst();
             if (lifecycleHead != null
                     && lifecycleHead.operation instanceof LifecycleTransition

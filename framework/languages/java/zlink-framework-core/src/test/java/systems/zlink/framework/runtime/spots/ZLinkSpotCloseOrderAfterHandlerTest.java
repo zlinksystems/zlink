@@ -435,4 +435,145 @@ final class ZLinkSpotCloseOrderAfterHandlerTest {
             executor.shutdownNow();
         }
     }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void perActorYieldedTimerContinuationWaitsWhileExecutionIsPaused(boolean withQueuedClose)
+            throws Exception {
+        class ToggleExecution
+                implements systems.zlink.framework.runtime.internal.execution
+                                .ZLinkSpotCloseCallAccess.ExecutionPolicy,
+                        systems.zlink.framework.runtime.internal.execution
+                                .ZLinkExecutionAvailability {
+            private volatile boolean paused;
+
+            @Override
+            public void check(boolean application) {}
+
+            @Override
+            public boolean paused() {
+                return paused;
+            }
+
+            @Override
+            public void onResume(Runnable action) {}
+        }
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ZLinkSerialExecutionQueue spotQueue =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ToggleExecution availability = new ToggleExecution();
+        spotQueue.executionPolicy(availability);
+        ZLinkSpotSerialExecutor serials =
+                new ZLinkSpotSerialExecutor(
+                        spotQueue, executor, executor, ZLinkUserSpotExecutionMode.PER_ACTOR, false);
+        try {
+            List<String> events = new CopyOnWriteArrayList<>();
+            CompletableFuture<Void> timerStarted = new CompletableFuture<>();
+            CompletableFuture<Void> timerIo = new CompletableFuture<>();
+            CompletableFuture<Void> timerResumed = new CompletableFuture<>();
+            CompletableFuture<Void> closeStarted = new CompletableFuture<>();
+            AtomicBoolean committed = new AtomicBoolean();
+
+            var timer =
+                    serials.executeTimer(
+                                    "t",
+                                    ignored -> {
+                                        events.add("timer-start");
+                                        timerStarted.complete(null);
+                                        return ZLinkSerialExecutionQueue.yieldCurrent(timerIo)
+                                                .thenRun(
+                                                        () -> {
+                                                            events.add("timer-resumed");
+                                                            timerResumed.complete(null);
+                                                        });
+                                    })
+                            .toCompletableFuture();
+            timerStarted.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+            availability.paused = true;
+            CompletableFuture<Void> close = null;
+            if (withQueuedClose) {
+                close =
+                        serials.enqueueClose(
+                                        () -> {
+                                            events.add("close-start");
+                                            closeStarted.complete(null);
+                                            committed.set(true);
+                                            return serials.commitClose();
+                                        },
+                                        committed::get)
+                                .toCompletableFuture();
+                executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+                executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            }
+
+            timerIo.complete(null);
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertFalse(
+                    timerResumed.isDone(),
+                    "PerActor timer continuation must wait while execution is paused");
+            if (withQueuedClose) {
+                assertFalse(
+                        closeStarted.isDone(),
+                        "Close must wait behind paused PerActor timer continuation");
+            }
+
+            availability.paused = false;
+            serials.resumeExecution();
+            timerResumed.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            timer.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            if (close != null) {
+                close.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertEquals(List.of("timer-start", "timer-resumed", "close-start"), events);
+            } else {
+                assertEquals(List.of("timer-start", "timer-resumed"), events);
+            }
+        } finally {
+            serials.closeAsync().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void perActorTimerWaitsWhileActivationPreparationIsActive() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ZLinkSerialExecutionQueue spotQueue =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ZLinkSpotSerialExecutor serials =
+                new ZLinkSpotSerialExecutor(
+                        spotQueue, executor, executor, ZLinkUserSpotExecutionMode.PER_ACTOR, false);
+        try {
+            CompletableFuture<Void> timerRan = new CompletableFuture<>();
+            var prepared =
+                    serials.prepareActivation(() -> CompletableFuture.completedFuture("ok"))
+                            .toCompletableFuture();
+            prepared.get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+            var timer =
+                    serials.executeTimer(
+                                    "t",
+                                    ignored -> {
+                                        timerRan.complete(null);
+                                        return CompletableFuture.completedFuture(null);
+                                    })
+                            .toCompletableFuture();
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertFalse(
+                    timerRan.isDone(),
+                    "PerActor timer must wait while activation preparation is active");
+
+            serials.finishActivationPreparation()
+                    .toCompletableFuture()
+                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            timerRan.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            timer.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            serials.closeAsync().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+            executor.shutdownNow();
+        }
+    }
 }
