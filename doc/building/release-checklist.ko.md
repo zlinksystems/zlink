@@ -125,18 +125,20 @@ BINDING_V=<X.Y.N>  # Binding 출시 버전 (예: 1.34.4)
 - [ ] **npm Trusted Publishing 사전 확인**:
   `framework-release.yml`의 `NODE_PACKAGES` 목록에 있는 모든 패키지가 npm에 HTTP `200`으로 존재하고 `framework-release.yml`이 Trusted Publisher로 등록되어 있는지 확인한다. 신규 패키지는 첫 판을 수동으로 게시하고 Trusted Publisher를 등록한 뒤 2일 안에 릴리스 게시에 성공해야 만료되지 않는다(로컬 워크플로우가 판정하는 항목이 아닌 npm 레지스트리 정책 주의사항이다. [빌드·배포 파이프라인 §4](./release-pipeline.ko.md#4-채널별-동작-방식) 참고).
   ```bash
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    printf "%-30s " "@zlink-systems/$p"
-    curl -sSIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/$p"
-  done < <(python3 - <<'PY'
+  pkgs=$(python3 - <<'PY'
 import pathlib, re
 text = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8")
 m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", text)
 assert m, "NODE_PACKAGES not found"
 print("\n".join((m.group(1) or m.group(2)).split()))
 PY
-  )
+  ) || exit 1
+  [ -n "$pkgs" ] || exit 1
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    printf "%-30s " "@zlink-systems/$p"
+    curl -sSIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/$p"
+  done <<< "$pkgs"
   ```
 - [ ] **Examples 미러 저장소 write deploy key 사전 점검 (비게시)**:
   ```bash
@@ -268,11 +270,7 @@ PY
 `.github/workflows/release-dotnet.yml`의 `DOTNET_PACKAGES`와 `build-framework-dotnet` job의 추가 `dotnet pack` 프로젝트에서 패키지 목록을 읽고, 각 `.csproj`의 `<PackageId>`(없으면 프로젝트 파일명)를 소문자로 변환해 조회한다.
 
 ```bash
-while IFS= read -r id; do
-  [ -n "$id" ] || continue
-  printf "%-40s " "$id"
-  curl -sIL -o /dev/null -w "%{http_code}\n" "https://api.nuget.org/v3-flatcontainer/${id}/${V}/${id}.${V}.nupkg"
-done < <(python3 - <<'PY'
+pkgs=$(python3 - <<'PY'
 import pathlib, re, xml.etree.ElementTree as ET
 wf = pathlib.Path(".github/workflows/release-dotnet.yml").read_text(encoding="utf-8")
 m = re.search(r"(?m)^  DOTNET_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", wf)
@@ -288,7 +286,13 @@ for p in projs:
     pid = next((e.text.strip() for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "PackageId" and e.text), p.stem)
     print(pid.lower())
 PY
-)
+) || exit 1
+[ -n "$pkgs" ] || exit 1
+while IFS= read -r id; do
+  [ -n "$id" ] || continue
+  printf "%-40s " "$id"
+  curl -sIL -o /dev/null -w "%{http_code}\n" "https://api.nuget.org/v3-flatcontainer/${id}/${V}/${id}.${V}.nupkg"
+done <<< "$pkgs"
 gh release view "framework-dotnet/v${V}" --json assets -q '.assets[].name'
 ```
 
@@ -300,18 +304,20 @@ gh release view "framework-dotnet/v${V}" --json assets -q '.assets[].name'
 `.github/workflows/framework-release.yml`의 `NODE_PACKAGES`에서 패키지 목록을 읽어 조회한다.
 
 ```bash
-while IFS= read -r p; do
-  [ -n "$p" ] || continue
-  printf "%-32s " "@zlink-systems/$p"
-  curl -sIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/${p}/-/${p}-${V}.tgz"
-done < <(python3 - <<'PY'
+pkgs=$(python3 - <<'PY'
 import pathlib, re
 text = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8")
 m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", text)
 assert m, "NODE_PACKAGES not found"
 print("\n".join((m.group(1) or m.group(2)).split()))
 PY
-)
+) || exit 1
+[ -n "$pkgs" ] || exit 1
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  printf "%-32s " "@zlink-systems/$p"
+  curl -sIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/${p}/-/${p}-${V}.tgz"
+done <<< "$pkgs"
 gh release view "framework-node/v${V}" --json assets -q '.assets[].name'
 ```
 
@@ -323,11 +329,7 @@ gh release view "framework-node/v${V}" --json assets -q '.assets[].name'
 `.github/workflows/framework-release.yml`의 `publish-java` job이 호출하는 `framework/languages/java/scripts/upload-central-bundle.sh`의 `artifact_ids`에서 목록을 읽어 조회한다.
 
 ```bash
-while IFS= read -r id; do
-  [ -n "$id" ] || continue
-  printf "%-40s " "$id"
-  curl -sIL -o /dev/null -w "%{http_code}\n" "https://repo1.maven.org/maven2/systems/zlink/${id}/${V}/${id}-${V}.pom"
-done < <(python3 - <<'PY'
+pkgs=$(python3 - <<'PY'
 import pathlib, re
 text = pathlib.Path("framework/languages/java/scripts/upload-central-bundle.sh").read_text(encoding="utf-8")
 m = re.search(r"(?m)^artifact_ids=\((.*?)\)", text, re.S)
@@ -337,7 +339,13 @@ for line in m.group(1).splitlines():
     if item:
         print(item)
 PY
-)
+) || exit 1
+[ -n "$pkgs" ] || exit 1
+while IFS= read -r id; do
+  [ -n "$id" ] || continue
+  printf "%-40s " "$id"
+  curl -sIL -o /dev/null -w "%{http_code}\n" "https://repo1.maven.org/maven2/systems/zlink/${id}/${V}/${id}-${V}.pom"
+done <<< "$pkgs"
 ```
 
 - [ ] 위 Maven Central POM 모두 HTTP `200` 확인

@@ -125,18 +125,20 @@ The release order for every language is always **Core → that binding → that 
 - [ ] **Verify npm Trusted Publishing prerequisites**:
   Confirm every package listed in `NODE_PACKAGES` in `framework-release.yml` returns HTTP `200` on npm and has `framework-release.yml` registered as a Trusted Publisher. For a new package, publish the first version manually and complete a Trusted Publishing release within 2 days so the registration does not expire (this is an npm registry policy caution, not a check enforced by the local workflow; see [pipeline §4](./release-pipeline.md#4-how-each-channel-works)).
   ```bash
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    printf "%-30s " "@zlink-systems/$p"
-    curl -sSIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/$p"
-  done < <(python3 - <<'PY'
+  pkgs=$(python3 - <<'PY'
 import pathlib, re
 text = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8")
 m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", text)
 assert m, "NODE_PACKAGES not found"
 print("\n".join((m.group(1) or m.group(2)).split()))
 PY
-  )
+  ) || exit 1
+  [ -n "$pkgs" ] || exit 1
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    printf "%-30s " "@zlink-systems/$p"
+    curl -sSIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/$p"
+  done <<< "$pkgs"
   ```
 - [ ] **Check write deploy keys for all examples mirror repositories (non-publishing)**:
   ```bash
@@ -268,11 +270,7 @@ Once `RELEASE_SHA` is finalized and approved, create and push one tag at a time.
 Read the package list from `DOTNET_PACKAGES` and the extra `dotnet pack` projects inside the `build-framework-dotnet` job in `.github/workflows/release-dotnet.yml`, resolving each `.csproj` `<PackageId>` (falling back to the project filename) in lowercase.
 
 ```bash
-while IFS= read -r id; do
-  [ -n "$id" ] || continue
-  printf "%-40s " "$id"
-  curl -sIL -o /dev/null -w "%{http_code}\n" "https://api.nuget.org/v3-flatcontainer/${id}/${V}/${id}.${V}.nupkg"
-done < <(python3 - <<'PY'
+pkgs=$(python3 - <<'PY'
 import pathlib, re, xml.etree.ElementTree as ET
 wf = pathlib.Path(".github/workflows/release-dotnet.yml").read_text(encoding="utf-8")
 m = re.search(r"(?m)^  DOTNET_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", wf)
@@ -288,7 +286,13 @@ for p in projs:
     pid = next((e.text.strip() for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "PackageId" and e.text), p.stem)
     print(pid.lower())
 PY
-)
+) || exit 1
+[ -n "$pkgs" ] || exit 1
+while IFS= read -r id; do
+  [ -n "$id" ] || continue
+  printf "%-40s " "$id"
+  curl -sIL -o /dev/null -w "%{http_code}\n" "https://api.nuget.org/v3-flatcontainer/${id}/${V}/${id}.${V}.nupkg"
+done <<< "$pkgs"
 gh release view "framework-dotnet/v${V}" --json assets -q '.assets[].name'
 ```
 
@@ -300,18 +304,20 @@ gh release view "framework-dotnet/v${V}" --json assets -q '.assets[].name'
 Read the package list from `NODE_PACKAGES` in `.github/workflows/framework-release.yml`.
 
 ```bash
-while IFS= read -r p; do
-  [ -n "$p" ] || continue
-  printf "%-32s " "@zlink-systems/$p"
-  curl -sIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/${p}/-/${p}-${V}.tgz"
-done < <(python3 - <<'PY'
+pkgs=$(python3 - <<'PY'
 import pathlib, re
 text = pathlib.Path(".github/workflows/framework-release.yml").read_text(encoding="utf-8")
 m = re.search(r"(?m)^  NODE_PACKAGES:\s*(?:>-?\s*\n((?:    [^\n#]+\n)+)|([^\n#]+))", text)
 assert m, "NODE_PACKAGES not found"
 print("\n".join((m.group(1) or m.group(2)).split()))
 PY
-)
+) || exit 1
+[ -n "$pkgs" ] || exit 1
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  printf "%-32s " "@zlink-systems/$p"
+  curl -sIL -o /dev/null -w "%{http_code}\n" "https://registry.npmjs.org/@zlink-systems/${p}/-/${p}-${V}.tgz"
+done <<< "$pkgs"
 gh release view "framework-node/v${V}" --json assets -q '.assets[].name'
 ```
 
@@ -323,11 +329,7 @@ gh release view "framework-node/v${V}" --json assets -q '.assets[].name'
 Read `artifact_ids` from `framework/languages/java/scripts/upload-central-bundle.sh`, which is invoked by the `publish-java` job in `.github/workflows/framework-release.yml`.
 
 ```bash
-while IFS= read -r id; do
-  [ -n "$id" ] || continue
-  printf "%-40s " "$id"
-  curl -sIL -o /dev/null -w "%{http_code}\n" "https://repo1.maven.org/maven2/systems/zlink/${id}/${V}/${id}-${V}.pom"
-done < <(python3 - <<'PY'
+pkgs=$(python3 - <<'PY'
 import pathlib, re
 text = pathlib.Path("framework/languages/java/scripts/upload-central-bundle.sh").read_text(encoding="utf-8")
 m = re.search(r"(?m)^artifact_ids=\((.*?)\)", text, re.S)
@@ -337,7 +339,13 @@ for line in m.group(1).splitlines():
     if item:
         print(item)
 PY
-)
+) || exit 1
+[ -n "$pkgs" ] || exit 1
+while IFS= read -r id; do
+  [ -n "$id" ] || continue
+  printf "%-40s " "$id"
+  curl -sIL -o /dev/null -w "%{http_code}\n" "https://repo1.maven.org/maven2/systems/zlink/${id}/${V}/${id}-${V}.pom"
+done <<< "$pkgs"
 ```
 
 - [ ] Confirm HTTP `200` for every Maven Central POM above
