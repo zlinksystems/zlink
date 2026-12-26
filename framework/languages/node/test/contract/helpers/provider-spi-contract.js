@@ -12,8 +12,7 @@ const {
   ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES,
   ZLINK_PROVIDER_MAX_VALUE_BYTES,
   ZLINK_PROVIDER_MAX_WRITE_BYTES,
-  ZLINK_PROVIDER_MAX_WRITE_KEYS,
-  ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES
+  ZLINK_PROVIDER_MAX_WRITE_KEYS
 } = require('../../../packages/framework/dist/internal');
 
 const {
@@ -547,151 +546,8 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
   );
 }
 
-function relocationContract(name, fixture) {
-  const registered = [];
-  function check(id, body) {
-    if (!id.startsWith('store.')) registered.push(`relocation.${id}`);
-    const label = id.startsWith('store.') ? `relocation ${id}` : `relocation.${id}`;
-    test(`${name} ${label}`, async (t) => {
-      const f = await fixture(t);
-      if (f) await body(f, t);
-    });
-  }
-  const reference = key('blob');
-  const payload = Buffer.from([0, 255, 17]);
-
-  // Relocation fixture relocation.put-identity and SPI §4.1.
-  check('put-identity', async ({ relocation }) => {
-    const stored = await relocation.put(reference, payload, liveRetentionMs);
-    assert.equal(stored.kind, 'stored');
-    assert.ok(stored.expiresAt > stored.storeNow);
-    const repeated = await relocation.put(reference, payload, liveRetentionMs * 2);
-    assert.equal(repeated.kind, 'alreadyStored');
-    const found = await relocation.read(reference);
-    assert.equal(found.kind, 'found');
-    assert.deepEqual(Buffer.from(found.bytes), payload);
-    assert.equal(
-      (await relocation.put(reference, Buffer.from('different'), liveRetentionMs)).kind,
-      'conflict'
-    );
-  });
-
-  check('sub-millisecond-retention-rounds-up', async ({ relocation, atStoreTime }) => {
-    const verify = async (store) => {
-      const stored = await store.put(reference, payload, 0.5);
-      assert.equal(stored.kind, 'stored');
-      assert.equal(stored.expiresAt.getTime(), stored.storeNow.getTime() + 1);
-      const renewalReference = key('sub-ms-renew');
-      assert.equal((await store.put(renewalReference, payload, liveRetentionMs)).kind, 'stored');
-      const renewed = await store.renew(renewalReference, 0.5);
-      assert.equal(renewed.kind, 'renewed');
-      assert.equal(renewed.expiresAt.getTime(), renewed.storeNow.getTime() + 1);
-    };
-    if (atStoreTime)
-      await atStoreTime(1_700_000_000_000, ({ relocation: store }) => verify(store));
-    else await verify(relocation);
-  });
-
-  // Direct connections at host load ≤16: 64 MiB put/read took at most 556 ms
-  // (four combinations, 30 runs each). The default 5 s is about nine times
-  // that maximum. Host overload affected the measurements. NAS logs/start/mbm1.
-  check('maximum-blob', async ({ relocation }) => {
-    const bytes = Buffer.alloc(ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES, 0xfd);
-    assert.equal((await relocation.put(reference, bytes, 60000)).kind, 'stored');
-    const found = await relocation.read(reference);
-    assert.equal(found.kind, 'found');
-    assert.ok(bytes.equals(found.bytes));
-  });
-
-  async function reconstructPut(
-    { relocation, createRelocation, endpoint, responseMarker },
-    t,
-    cancel
-  ) {
-    const proxy = await responseProxy(t, endpoint, responseMarker);
-    try {
-      const timeoutMs = 1000;
-      const writer = createRelocation(proxy.endpoint, cancel ? undefined : timeoutMs);
-      await writer.read(reference);
-      // Prime the write command before intercepting its reply, including Redis script fallback.
-      const warmupRef = key('proxy-warmup');
-      assert.equal((await writer.put(warmupRef, payload, liveRetentionMs)).kind, 'stored');
-      await writer.delete(warmupRef);
-      const bytes = Buffer.from('lost-put-response');
-      proxy.holdAfter(bytes);
-      const controller = cancel ? new AbortController() : undefined;
-      const reason = new Error('cancelled after the proxy held the response');
-      const started = performance.now();
-      const pending = assert.rejects(
-        writer.put(reference, bytes, 60000, controller?.signal),
-        cancel
-          ? undefined
-          : // A timer counts from the event loop's cached time, so it can fire before timeoutMs
-            // passed on this clock. A failure that did not wait for the timeout comes much earlier.
-            (error) => isStoreFailure(error) && performance.now() - started >= timeoutMs / 2
-      );
-      try {
-        await waitFor(proxy.responseHeld);
-        await waitFor(async () => (await relocation.read(reference)).kind === 'found');
-      } finally {
-        controller?.abort(reason);
-        await pending;
-      }
-      assert.equal((await relocation.put(reference, bytes, 60000)).kind, 'alreadyStored');
-    } finally {
-      proxy.release();
-    }
-  }
-
-  check('unknown-put-reconstruction', (fixture, t) => reconstructPut(fixture, t, true));
-  check('timeout-reconstruction', (fixture, t) => reconstructPut(fixture, t, false));
-
-  check('stable-read-bytes', async ({ relocation }) => {
-    await relocation.put(reference, payload, 60000);
-    const found = await relocation.read(reference);
-    await relocation.delete(reference);
-    await relocation.put(reference, Buffer.from('replacement'), 60000);
-    assert.deepEqual(Buffer.from(found.bytes), payload);
-  });
-
-  // Relocation fixture relocation.renew-delete-expiry and SPI §4.
-  check('renew-delete-expiry', async ({ relocation, atStoreTime }) => {
-    const stored = await relocation.put(reference, payload, liveRetentionMs);
-    let renewed;
-    for (let i = 0; i < 2; i++) {
-      renewed = await relocation.renew(reference, liveRetentionMs * 2);
-      assert.equal(renewed.kind, 'renewed');
-      assert.equal(renewed.expiresAt.getTime(), renewed.storeNow.getTime() + liveRetentionMs * 2);
-    }
-    await atStoreTime(stored.expiresAt.getTime() + 1, async ({ relocation: store }) => {
-      assert.deepEqual(Buffer.from((await store.read(reference)).bytes), payload);
-    });
-    await atStoreTime(renewed.expiresAt.getTime() + 1, async ({ relocation: store }) => {
-      assert.equal((await store.read(reference)).kind, 'missing');
-      assert.equal((await store.renew(reference, liveRetentionMs)).kind, 'missing');
-      assert.equal((await store.put(reference, payload, liveRetentionMs)).kind, 'stored');
-      await store.delete(reference);
-      await store.delete(reference);
-      assert.equal((await store.read(reference)).kind, 'missing');
-    });
-  });
-
-  check('orphan-expiry', async ({ relocation, advanceClockTo }) => {
-    const { expiresAt } = await relocation.put(reference, payload, expiryRetentionMs);
-    await advanceClockTo(expiresAt.getTime() + 1);
-    assert.equal((await relocation.read(reference)).kind, 'missing');
-  });
-
-  const canonical = fixtureIds('relocation.');
-  assert.deepEqual(
-    registered.filter((id) => canonical.includes(id)).sort(),
-    canonical
-  );
-}
-
 module.exports = {
   locationContract,
-  relocationContract,
   maximumBatch,
   waitFor,
   scan,

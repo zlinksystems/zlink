@@ -581,13 +581,11 @@ test('bounded terminal replay refreshes recency and evicts only the oldest recor
   assert.deepEqual([...replay], []);
 });
 
-test('framework and NestJS builders register separate location and relocation stores', async () => {
+test('framework and NestJS builders register location store options', async () => {
   const store = new framework.ZLinkInMemoryProviderLocationStore();
-  const relocationStore = {};
 
   const options = framework.createFrameworkOptions((builder) => {
     builder.addLocationStore(store);
-    builder.addRelocationStore(relocationStore);
     const locations = builder.configureLocations();
     locations
       .ownerLeaseRenewIntervalMs(123)
@@ -600,13 +598,10 @@ test('framework and NestJS builders register separate location and relocation st
   });
   const registration = framework.createFrameworkRegistration(options);
   assert.equal(registration.locations.storeInstance, store);
-  assert.equal(registration.locations.relocationStoreInstance, relocationStore);
   assert.equal(registration.locations.options.ownerLeaseRenewIntervalMs, 123);
   assert.equal(registration.locations.options.sessionRelocationSealTimeoutMs, 1_234);
 
-  const nestBuilder = nestjs.zlinkFramework()
-    .addLocationStore(store)
-    .addRelocationStore(relocationStore);
+  const nestBuilder = nestjs.zlinkFramework().addLocationStore(store);
   nestBuilder.configureLocations()
     .ownerLeaseRenewIntervalMs(100)
     .ownerLeaseRenewTimeoutMs(30)
@@ -616,7 +611,6 @@ test('framework and NestJS builders register separate location and relocation st
   const nestModule = nestjs.ZLinkModule.forRoot(nestBuilder.build());
   const nestRegistration = await resolveFrameworkRegistration(nestModule);
   assert.equal(nestRegistration.locations.storeInstance, store);
-  assert.equal(nestRegistration.locations.relocationStoreInstance, relocationStore);
   assert.equal(nestRegistration.locations.options.ownerLeaseTtlMs, 4_567);
   assert.equal(nestRegistration.locations.options.sessionRelocationSealTimeoutMs, 2_345);
 
@@ -2482,17 +2476,12 @@ async function renewFixedRidRegressionHost(host) {
 for (const firstOperation of ['stop', 'shutdown']) {
   test(`#3923 ${firstOperation} then stop retries only the failed resource and permits restart`, async (t) => {
     const scenario = await fixedRidRegressionScenario(t, 'provider');
-    const disposes = { context: 0, location: 0, relocation: 0 };
-    const failure = new Error('relocation store dispose failed once');
+    const disposes = { context: 0, location: 0 };
+    const failure = new Error('location store dispose failed once');
     scenario.provider.dispose = async () => {
-      disposes.location++;
+      if (++disposes.location === 1) throw failure;
     };
-    const relocationStore = {
-      async dispose() {
-        if (++disposes.relocation === 1) throw failure;
-      }
-    };
-    const { host } = scenario.makeHost([], undefined, relocationStore);
+    const { host } = scenario.makeHost();
     try {
       await host.start();
       scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
@@ -2510,7 +2499,7 @@ for (const firstOperation of ['stop', 'shutdown']) {
           () => host.stop(),
           (error) => error === failure
         );
-        assert.deepEqual(disposes, { context: 1, location: 1, relocation: 1 });
+        assert.deepEqual(disposes, { context: 1, location: 1 });
         assert.equal(host.executionState, state);
         await assert.rejects(() => host.start(), /cleanup must complete/u);
       } else {
@@ -2518,11 +2507,11 @@ for (const firstOperation of ['stop', 'shutdown']) {
           outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
           reason: framework.ZLinkFrameworkTerminationReason.TeardownFailed
         });
-        assert.deepEqual(disposes, { context: 1, location: 1, relocation: 2 });
+        assert.deepEqual(disposes, { context: 1, location: 2 });
       }
 
       await host.stop();
-      assert.deepEqual(disposes, { context: 1, location: 1, relocation: 2 });
+      assert.deepEqual(disposes, { context: 1, location: 2 });
       assert.equal(host.executionState, undefined);
       await host.start();
       assert.notEqual(host.executionState, state);
@@ -2535,7 +2524,7 @@ for (const firstOperation of ['stop', 'shutdown']) {
       assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
       await host.stop();
       assert.equal(host.executionState, undefined);
-      assert.deepEqual(disposes, { context: 1, location: 1, relocation: 2 });
+      assert.deepEqual(disposes, { context: 1, location: 2 });
     } finally {
       await host.stop();
     }
@@ -2597,8 +2586,7 @@ async function fixedRidRegressionScenario(t, storage) {
       calls = [],
       spotNodes = {
         play: { router: { bind: 'tcp://fixed', routingId: 'fixed-p1-node' } }
-      },
-      relocationStoreInstance
+      }
     ) {
       const backendAdapterFactory = reportRoutingIds(
         fakeBackendAdapterFactory(calls, rid('automatic-p1-node'))
@@ -2607,7 +2595,6 @@ async function fixedRidRegressionScenario(t, storage) {
         {
           registration: framework.createFrameworkRegistration({
             locations: {
-              relocationStoreInstance,
               ...(provider === undefined
                 ? { useInMemoryStores: true }
                 : { storeInstance: provider }),

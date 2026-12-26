@@ -8,7 +8,6 @@ import {
 } from '../Configuration/sample-config';
 import type { BingoSampleConfig } from '../Configuration/sample-config';
 import { bingoLocationOptions, createBingoLocationStore } from '../Configuration/location-store';
-import { createBingoRelocationStore } from '../Configuration/relocation-store';
 import { bingoMeterProvider } from '../runtime-support';
 import { RoomRouterReadinessHandler } from '../Configuration/room-router-readiness-handler';
 function createBingoSessionModule() {
@@ -36,7 +35,6 @@ function createBingoSessionModule() {
           });
           builder.configureDispatch().messageFlow(endpoints.diagnosticsLevel);
           builder.addLocationStore(createBingoLocationStore(endpoints));
-          builder.addRelocationStore(createBingoRelocationStore(endpoints));
           bingoLocationOptions(builder.configureLocations());
           // --8<-- [start:doc-bingo-session-register]
           const mesh = builder

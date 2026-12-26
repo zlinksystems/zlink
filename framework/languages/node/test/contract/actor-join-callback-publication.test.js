@@ -19,7 +19,6 @@ const {
 const {
   decodeActorAuthorityIdentity
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
-const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 const telemetry = require('./helpers/telemetry-log-capture');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
@@ -45,7 +44,6 @@ for (const { remote, failureTarget } of [
       async (t) => {
         const clock = fixedRidHostClock(t);
         const locations = new ZLinkInMemoryProviderLocationStore();
-        const relocations = new MemoryRelocationStore();
         const repository = new ZLinkLocationStoreRepository(locations);
         const key = encodeAuthorityKey('actor', actorId);
         const targetRid = remote ? 'target' : 'source';
@@ -182,8 +180,7 @@ for (const { remote, failureTarget } of [
         async function start(rid) {
           const builder = nest
             .zlinkFramework()
-            .addLocationStore(locations)
-            .addRelocationStore(relocations);
+            .addLocationStore(locations);
           builder.configureDispatch().messageFlow('normal');
           builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
           const mesh = builder.addRouteMesh(meshName).routingId(rid).listen('tcp://127.0.0.1:0');

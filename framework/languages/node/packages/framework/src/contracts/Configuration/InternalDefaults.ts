@@ -28,10 +28,6 @@ export function defaultWorkerMaxThreads(
   return Math.max(2, availableCpuCount - CORE_DEFAULT_IO_THREADS);
 }
 
-export const ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES = 4096;
-// Relocation Store Redis spec §3 (03-relocation-store-redis.ko.md:138-141) adds a 23-byte envelope.
-export const ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES = RELOCATION_STATE_CHUNK_DATA_MAX_BYTES + 23;
-
 // Both values are stored as one Location Store value (spec 01-location-runtime §3.4, 02 §3).
 export const AUTHORITY_ENVELOPE_MAX_BYTES = ZLINK_PROVIDER_MAX_VALUE_BYTES;
 export const CREATION_TERMINAL_ENVELOPE_MAX_BYTES = ZLINK_PROVIDER_MAX_VALUE_BYTES;

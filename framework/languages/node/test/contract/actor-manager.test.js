@@ -2887,7 +2887,6 @@ function boundSessionCommand44Harness(overrides = {}) {
         return authority;
       }
     }),
-    relocationStore: () => undefined,
     sessionRelocationWire: () => ({
       async requestSessionRelocationSeal() {
         throw new Error('command 44 must not request a command 42 seal');
@@ -3011,7 +3010,6 @@ test('target route opening remains a no-op when no relocation route was publishe
     locationLifecycle: () => undefined,
     actorHandoff: {},
     authorityStore: () => undefined,
-    relocationStore: () => undefined,
     sessionRelocationWire: () => ({
       async requestSessionRelocationSeal() { wireCalls++; },
       async sendSessionRelocationRoute() { wireCalls++; }
@@ -3050,7 +3048,6 @@ test('ordinary remote Session binding does not publish command 44 before relocat
     locationLifecycle: () => undefined,
     actorHandoff: {},
     authorityStore: () => undefined,
-    relocationStore: () => undefined,
     sessionRelocationWire: () => ({
       async requestSessionRelocationSeal() {
         throw new Error('ordinary Session binding must not request a relocation seal');
@@ -3147,7 +3144,6 @@ test('source command 42 seal captures the exact fence and rollback submits one-w
         return authority;
       }
     }),
-    relocationStore: () => undefined,
     sessionRelocationWire: () => ({
       async requestSessionRelocationSeal(meshName, targetNodeRid, request) {
         seals.push({ meshName, targetNodeRid, request });
@@ -3368,7 +3364,6 @@ test('precommit abort reopens source admission and replays backlog before one-wa
     locationLifecycle: () => undefined,
     actorHandoff: coordinator,
     authorityStore: () => ({ async readAuthority() { return authority; } }),
-    relocationStore: () => undefined,
     sessionRelocationWire: () => ({
       async requestSessionRelocationSeal(_meshName, _targetNodeRid, request) {
         events.push('session-sealed');
@@ -3474,7 +3469,6 @@ test('target route opening never submits a second route after command 44', async
     locationLifecycle: () => undefined,
     actorHandoff: {},
     authorityStore: () => undefined,
-    relocationStore: () => undefined,
     sessionRelocationWire: () => ({
       async requestSessionRelocationSeal() {
         throw new Error('route opening must not request a seal');
@@ -3612,7 +3606,6 @@ test('one-way command 44 shutdown failure preserves the committed target without
       }
     }),
     actorHandoff: {},
-    relocationStore: () => undefined,
     sessionRelocationWire: () => ({
       async requestSessionRelocationSeal() {
         throw new Error('target command 44 must not request a command 42 seal');

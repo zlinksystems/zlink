@@ -9,10 +9,7 @@ import {
   zlinkFramework
 } from '@zlink-systems/nestjs';
 import type { ZLinkFrameworkRuntime, ZLinkRouteMeshRuntimeOptions } from '@zlink-systems/framework';
-import {
-  ZLinkRedisLocationStore,
-  ZLinkRedisRelocationStore
-} from '@zlink-systems/framework-locations-redis';
+import { ZLinkRedisLocationStore } from '@zlink-systems/framework-locations-redis';
 import { PacketNames, TutorialNames } from '../Shared/contracts';
 import { GetPlayerProfileHandler } from './Channel/get-player-profile-handler';
 import { IssueSessionTicketHandler } from './Channel/issue-session-ticket-handler';
@@ -48,17 +45,6 @@ import { PingHandler } from './Sessions/ping-handler';
           })
         );
         // --8<-- [end:location-store]
-
-        // --8<-- [start:relocation-store]
-        // Registering any Spot factory requires this store, even with relocation
-        // turned off: the registration itself is the condition.
-        builder.addRelocationStore(
-          new ZLinkRedisRelocationStore({
-            url: 'redis://127.0.0.1:6379',
-            keyPrefix: 'zlink-tutorial-node:relocation'
-          })
-        );
-        // --8<-- [end:relocation-store]
 
         // --8<-- [start:filter-register]
         // Registration order is execution order. Filters wrap handlers this node

@@ -398,7 +398,6 @@ test('pre-cutover rollback restores the source queue and state before one-way Se
       }
     },
     authorityStore: () => ({ readAuthority: async () => authority }),
-    relocationStore: () => undefined,
     sessionRelocationWire: () => ({
       async requestSessionRelocationSeal(
         _meshName: string,
