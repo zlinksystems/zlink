@@ -246,7 +246,8 @@ class operation_registry_t
                              mesh_request_metric_t request_metric = {},
                              std::optional<request_identity_t> request = {},
                              std::stop_token cancellation = {},
-                             operation_submission_t *submission = nullptr);
+                             operation_submission_t *submission = nullptr,
+                             bool blocks_drain = true);
     bool continue_operation (call_id_t id,
                              callback_t &&callback,
                              std::vector<std::uint8_t> target_routing_id = {},
@@ -278,6 +279,7 @@ class operation_registry_t
     std::optional<clock_t::time_point> next_deadline () const;
     std::size_t shutdown ();
     std::size_t size () const;
+    std::size_t drain_blocking_size () const;
     std::size_t index_size () const;
 
   private:

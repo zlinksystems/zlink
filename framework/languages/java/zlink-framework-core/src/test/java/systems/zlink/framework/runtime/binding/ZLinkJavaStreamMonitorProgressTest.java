@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,24 @@ import java.util.concurrent.TimeUnit;
 
 final class ZLinkJavaStreamMonitorProgressTest {
     private static final Duration TEST_TIMEOUT = Duration.ofSeconds(5);
+    private static final long STREAM_LISTENER_MONITOR_HWM_BYTES = 128L * 1024L * 1024L;
+
+    @Test
+    void streamListenerMonitorUsesSpecifiedQueueBudget() {
+        try (var context = Zlink.createContext();
+                var nativeSocket = context.createStreamSocket()) {
+            var stream = new ZLinkJavaStreamSocket(nativeSocket, null);
+            try {
+                stream.onTransportError((rid, event, code, message) -> {});
+
+                assertEquals(
+                        STREAM_LISTENER_MONITOR_HWM_BYTES * 2L,
+                        context.coreHwmBudgetSnapshot().monitorQueueAppliedHwmBytes());
+            } finally {
+                stream.close();
+            }
+        }
+    }
 
     @Test
     void idleNativeMonitorsDoNotPreventAnotherSocketFromBinding() throws Exception {

@@ -1027,7 +1027,10 @@ export interface ZLinkStreamBackendAdapter {
 }
 
 export interface ZLinkMonitoringBackendAdapter {
-  openSocketMonitor(socket: ZLinkBackendSocket): ZLinkBackendSocketMonitor;
+  openSocketMonitor(
+    socket: ZLinkBackendSocket,
+    monitorHwmBytes?: bigint
+  ): ZLinkBackendSocketMonitor;
 }
 
 export interface ZLinkBackendAdapterFactory {

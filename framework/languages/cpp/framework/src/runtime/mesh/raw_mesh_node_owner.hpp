@@ -165,7 +165,9 @@ class raw_mesh_node_owner_t
     raw_mesh_node_owner_t &operator= (const raw_mesh_node_owner_t &) = delete;
 
     void start ();
-    void close ();
+    void disable_shutdown_linger () noexcept;
+    void
+    close (std::optional<std::chrono::steady_clock::time_point> shutdown_deadline = std::nullopt);
     bool started () const noexcept;
 
     std::string endpoint () const;
@@ -320,6 +322,7 @@ class raw_mesh_node_owner_t
     void set_operation_owner_resolver (operation_owner_resolver_t resolver);
     bool operation_pending (const foundation::call_id_t &operation) const;
     std::size_t pending_operation_count () const;
+    std::size_t pending_drain_operation_count () const;
     task_t<bool> send_to_channel (const std::string &channel_name,
                                   protocol::application_payload_t application_payload);
     task_t<zlink::submit_result_t>
@@ -830,7 +833,12 @@ class raw_mesh_node_owner_t
     std::map<std::string, std::string> _peer_endpoints;
     std::uint64_t _next_reply_route_id = 1;
     std::uint64_t _next_operation_sequence = 1;
+    std::atomic_bool _linger_disabled{false};
     bool _closed = false;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::function<void (zlink::router_socket_t &)> _before_router_close;
+    std::atomic_size_t _peer_disconnect_calls{0};
+#endif
 };
 
 } // namespace zlink::framework::runtime::mesh

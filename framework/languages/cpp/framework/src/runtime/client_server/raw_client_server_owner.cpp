@@ -144,7 +144,8 @@ raw_client_server_server_t::raw_client_server_server_t (
     }()),
     _context (context ? std::move (context) : std::make_shared<zlink::context_t> ()),
     _replies (reply_hooks ()),
-    _mailbox (_options.descriptor.channel_name)
+    _mailbox (_options.descriptor.channel_name),
+    _fenced (_options.initial_fenced)
 {
     if (!_options.runtime_failures)
         throw std::invalid_argument ("A host runtime failure collector is required");

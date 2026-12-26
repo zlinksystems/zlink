@@ -84,9 +84,10 @@ public sealed class LocationStoreFormatMarkerTests
             }
             else
             {
-                Assert.Equal("1", started.Single(row => row.Key == GenerationFloor).Value);
-                // The Store ID precedes the format keys, and all precede the first lease write.
-                Assert.Equal(new[] { StoreId, GenerationFloor, Marker }, store.WrittenKeys.Take(3));
+                Assert.DoesNotContain(started, row => row.Key == GenerationFloor);
+                Assert.DoesNotContain(GenerationFloor, store.WrittenKeys);
+                // The Store ID precedes the format marker, and both precede the first lease write.
+                Assert.Equal(new[] { StoreId, Marker }, store.WrittenKeys.Take(2));
             }
         }
         finally
@@ -193,14 +194,11 @@ public sealed class LocationStoreFormatMarkerTests
             repository.EnsureStoreFormatAsync(limit.Token).AsTask()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
-        Assert.Equal(new[] { StoreId, GenerationFloor, GenerationFloor }, store.WrittenKeys);
+        Assert.Equal(new[] { StoreId, Marker, Marker }, store.WrittenKeys);
 
         Assert.False(await runtime.RenewOwnerLeaseOnceAsync(limit.Token));
         Assert.Equal(failure.Message, runtime.GetHealthSnapshot().LeaseError);
-        Assert.Equal(
-            new[] { StoreId, GenerationFloor, GenerationFloor, GenerationFloor, GenerationFloor },
-            store.WrittenKeys
-        );
+        Assert.Equal(new[] { StoreId, Marker, Marker, Marker, Marker }, store.WrittenKeys);
         Assert.All(await SnapshotAsync(store.Inner), row => Assert.Equal(StoreId, row.Key));
 
         // The next attempt goes on once the Store takes writes.
@@ -224,10 +222,7 @@ public sealed class LocationStoreFormatMarkerTests
             var started = await SnapshotAsync(store.Inner);
             Assert.Equal(CurrentFormat, started.Single(row => row.Key == Marker).Value);
             Assert.Contains(started, row => row.Key == OwnerCounter);
-            Assert.Equal(
-                new[] { StoreId, GenerationFloor, GenerationFloor, Marker },
-                store.WrittenKeys.Take(4)
-            );
+            Assert.Equal(new[] { StoreId, Marker, Marker }, store.WrittenKeys.Take(3));
         }
         finally
         {
@@ -480,8 +475,8 @@ public sealed class LocationStoreFormatMarkerTests
             );
             stopped = await SnapshotAsync(store.Inner);
             Assert.Equal(format, stopped.Single(row => row.Key == Marker).Value);
-            // Nothing but the Store ID and format keys was sent to the Store.
-            string[] formatKeys = [StoreId, GenerationFloor, Marker];
+            // Nothing but the Store ID and format marker was sent to the Store.
+            string[] formatKeys = [StoreId, Marker];
             Assert.All(store.WrittenKeys, key => Assert.Contains(key, formatKeys));
         }
         // Stopping the host adds nothing.
@@ -599,7 +594,7 @@ public sealed class LocationStoreFormatMarkerTests
         )
         {
             var keys = request.Mutations.Select(KeyOf).ToArray();
-            var isFormatWrite = keys.Contains(GenerationFloor) || keys.Contains(Marker);
+            var isFormatWrite = keys.Contains(Marker);
             int sent;
             int formatSent = 0;
             lock (_writtenKeys)

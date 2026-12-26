@@ -7,6 +7,9 @@
 
 #include <zlink/framework.hpp>
 #include <zlink/json.hpp>
+#ifdef ZLINK_CROSS_LANG_WITH_ETCD
+#include <zlink/locations/etcd.hpp>
+#endif
 #include <zlink/locations/redis.hpp>
 
 #include "runtime/locations/actor_authority_payload.hpp"
@@ -489,7 +492,9 @@ class store_t final : public fw::location_store_t
                                 : co_await backend->write (std::move (request));
         if (const auto *applied = std::get_if<fw::store_write_applied_t> (&result)) {
             if (lease_delete)
-                events.emit ("ownerLeaseEnded", {}, applied->store_now);
+                // etcd clock.mjs ticks every 50 ms so storeNow can lag behind wall clock;
+                // match destroyReturned, callerObservedClosingForRelease, and releaseCommitted.
+                events.emit ("ownerLeaseEnded");
             if (authority_put || authority_delete)
                 events.emit ("authorityWritten", {}, applied->store_now);
             if (owner_delete)
@@ -1160,16 +1165,61 @@ class worker_t final : public fw::hosted_service_t
 };
 } // namespace
 
+std::vector<std::string> parse_etcd_endpoints (std::string_view raw)
+{
+    std::vector<std::string> endpoints;
+    std::size_t start = 0;
+    while (start <= raw.size ()) {
+        const auto comma = raw.find (',', start);
+        auto part =
+          raw.substr (start, comma == std::string_view::npos ? raw.size () - start : comma - start);
+        while (!part.empty () && (part.front () == ' ' || part.front () == '\t'))
+            part.remove_prefix (1);
+        while (!part.empty () && (part.back () == ' ' || part.back () == '\t'))
+            part.remove_suffix (1);
+        if (!part.empty ())
+            endpoints.emplace_back (part);
+        if (comma == std::string_view::npos)
+            break;
+        start = comma + 1;
+    }
+    if (endpoints.empty ())
+        throw std::invalid_argument ("--etcd-endpoints must contain at least one endpoint");
+    return endpoints;
+}
+
 int run_host (int argc, char **argv, bool owner, const std::map<std::string, std::string> &args)
 {
-    const auto &prefix = args.at ("redis-key-prefix");
-    const auto &endpoint = args.at ("redis-endpoint");
     const auto events =
       std::make_shared<events_t> (args.at ("actor-destroy-run-id"), args.at ("event-file"));
-    const auto redis =
-      std::make_shared<fw::redis::redis_location_store_t> (fw::redis::redis_location_options_t{
-        .connection_string = endpoint, .key_prefix = prefix + ":location"});
-    const auto store = std::make_shared<store_t> (redis, args.at ("actor-id"), owner,
+    const auto etcd_it = args.find ("etcd-endpoints");
+    const bool use_etcd = etcd_it != args.end ();
+    std::shared_ptr<fw::location_store_t> backend;
+    std::string redis_endpoint;
+    std::string redis_prefix;
+    if (use_etcd) {
+#ifdef ZLINK_CROSS_LANG_WITH_ETCD
+        auto endpoints = parse_etcd_endpoints (etcd_it->second);
+        const auto ns_it = args.find ("etcd-namespace");
+        if (ns_it == args.end () || ns_it->second.empty ())
+            throw std::invalid_argument (
+              "--etcd-namespace is required when --etcd-endpoints is set");
+        backend =
+          std::make_shared<fw::etcd::etcd_location_store_t> (fw::etcd::etcd_location_options_t{
+            .endpoints = std::move (endpoints), .key_namespace = ns_it->second});
+#else
+        throw std::runtime_error (
+          "--etcd-endpoints requires building zlink_cpp_cross_language_host with "
+          "-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON");
+#endif
+    } else {
+        redis_prefix = args.at ("redis-key-prefix");
+        redis_endpoint = args.at ("redis-endpoint");
+        backend =
+          std::make_shared<fw::redis::redis_location_store_t> (fw::redis::redis_location_options_t{
+            .connection_string = redis_endpoint, .key_prefix = redis_prefix + ":location"});
+    }
+    const auto store = std::make_shared<store_t> (backend, args.at ("actor-id"), owner,
                                                   args.at ("actor-destroy-scenario"), *events);
 
     auto app = fw::app_t::create ();
@@ -1177,9 +1227,11 @@ int run_host (int argc, char **argv, bool owner, const std::map<std::string, std
     app.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         options.add_location_store (store);
-        options.add_relocation_store (std::make_shared<fw::redis::redis_relocation_store_t> (
-          fw::redis::redis_relocation_options_t{.connection_string = endpoint,
-                                                .key_prefix = prefix + ":relocation"}));
+        if (!use_etcd) {
+            options.add_relocation_store (std::make_shared<fw::redis::redis_relocation_store_t> (
+              fw::redis::redis_relocation_options_t{.connection_string = redis_endpoint,
+                                                    .key_prefix = redis_prefix + ":relocation"}));
+        }
         auto mesh = options.add_route_mesh (args.at ("mesh-name"));
         mesh.listen (args.at ("bind-endpoint"))
           .set_advertise_host (args.at ("advertise-host"))

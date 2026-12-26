@@ -11,6 +11,7 @@
 #include "runtime/mesh/raw_mesh_node_internal.hpp"
 #include "runtime/disconnect_rid.hpp"
 #include "runtime/mesh/receive_path_probe.hpp"
+#include "runtime/shutdown_linger.hpp"
 #include <zlink/framework/contracts/configuration/mesh_node.hpp>
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
@@ -641,11 +642,30 @@ void raw_mesh_node_owner_t::send_descriptor_update_on_lane (
     }
 }
 
-void raw_mesh_node_owner_t::close ()
+void raw_mesh_node_owner_t::disable_shutdown_linger () noexcept
 {
+    _linger_disabled.store (true, std::memory_order_release);
+    try {
+        std::lock_guard lifecycle_lock (_lifecycle_mutex);
+        if (_router && _router->valid ()) {
+            std::lock_guard socket_lock (*_socket_mutex);
+            if (_router && _router->valid ())
+                _router->options ().linger (std::chrono::milliseconds (0));
+        }
+    }
+    catch (...) {
+    }
+}
+
+void raw_mesh_node_owner_t::close (
+  std::optional<std::chrono::steady_clock::time_point> shutdown_deadline)
+{
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::function<void (zlink::router_socket_t &)> before_router_close;
+#endif
     auto [resources, operations, owned_context] =
       _lane
-        .run ([this] {
+        .run ([&] {
             std::shared_ptr<foundation::operation_registry_t> operations;
             // Only the owner that created the Core context ends it. A context
             // passed in stays with its creator.
@@ -659,6 +679,9 @@ void raw_mesh_node_owner_t::close ()
                 operations = _operations;
             }
             std::lock_guard lifecycle_lock (_lifecycle_mutex);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            before_router_close = _before_router_close;
+#endif
             return std::tuple{
               std::tuple{std::move (_port), std::move (_ingress_poller), std::move (_router)},
               std::move (operations), std::move (owned_context)};
@@ -672,6 +695,23 @@ void raw_mesh_node_owner_t::close ()
     try {
         auto &[port, poller, router] = resources;
         runtime_failure_collector_t::close_resources (port);
+        if (router && router->valid ()) {
+            try {
+                std::lock_guard socket_lock (*_socket_mutex);
+                if (router && router->valid ()) {
+                    const auto effective_deadline =
+                      _linger_disabled.load (std::memory_order_acquire) ? std::nullopt
+                                                                        : shutdown_deadline;
+                    apply_shutdown_linger (*router, effective_deadline, std::chrono::seconds (1));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                    if (before_router_close)
+                        before_router_close (*router);
+#endif
+                }
+            }
+            catch (...) {
+            }
+        }
         runtime_failure_collector_t::close_resources (poller, router);
     }
     catch (const std::exception &) {
@@ -1120,6 +1160,9 @@ raw_mesh_node_owner_t::start_send_on_lane (std::span<const std::uint8_t> target_
         value.public_completion =
           std::make_shared<task_t<zlink::submit_result_t>> (completion->source->task ());
     }
+    // Backpressured one-way sends stay tracked in _operations for observability
+    // and close termination, but do not block graceful drain before router close
+    // linger (05-transport-liveness.ko.md §7).
     value.registered = _operations->register_operation (
       operation, foundation::operation_registry_t::clock_t::time_point::max (),
       [completion] (foundation::operation_terminal_t terminal, auto) {
@@ -1138,7 +1181,8 @@ raw_mesh_node_owner_t::start_send_on_lane (std::span<const std::uint8_t> target_
                      : "completed")
                 + " result=" + std::to_string (static_cast<int> (result)));
           }
-      });
+      },
+      {}, {}, {}, {}, nullptr, false);
     if (value.registered) {
         try {
             auto running = std::move (submission.pending_completion);
@@ -1784,6 +1828,11 @@ bool raw_mesh_node_owner_t::operation_pending (const foundation::call_id_t &oper
 std::size_t raw_mesh_node_owner_t::pending_operation_count () const
 {
     return _operations->size ();
+}
+
+std::size_t raw_mesh_node_owner_t::pending_drain_operation_count () const
+{
+    return _operations->drain_blocking_size ();
 }
 
 task_t<bool>

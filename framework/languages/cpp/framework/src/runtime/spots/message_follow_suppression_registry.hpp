@@ -4,33 +4,58 @@
 #include "runtime/protocol/service_wire_codec.hpp"
 
 #include <map>
+#include <string>
 #include <tuple>
+#include <variant>
+#include <vector>
 
 namespace zlink::framework::detail
 {
 
 struct message_follow_suppression_key_t
 {
-    runtime::protocol::actor_route_fence_t source;
-    runtime::protocol::actor_route_fence_t target;
+    runtime::protocol::message_follow_route_t source;
+    runtime::protocol::message_follow_route_t target;
 
     friend bool operator== (const message_follow_suppression_key_t &,
                             const message_follow_suppression_key_t &) = default;
 
     bool operator< (const message_follow_suppression_key_t &other) const noexcept
     {
-        return std::tie (source.actor_id, source.object_generation, source.target_node_routing_id,
-                         source.target_node_generation, source.authority_owner_generation,
-                         source.owner_lease_generation, target.actor_id, target.object_generation,
-                         target.target_node_routing_id, target.target_node_generation,
-                         target.authority_owner_generation, target.owner_lease_generation)
-               < std::tie (
-                 other.source.actor_id, other.source.object_generation,
-                 other.source.target_node_routing_id, other.source.target_node_generation,
-                 other.source.authority_owner_generation, other.source.owner_lease_generation,
-                 other.target.actor_id, other.target.object_generation,
-                 other.target.target_node_routing_id, other.target.target_node_generation,
-                 other.target.authority_owner_generation, other.target.owner_lease_generation);
+        const auto left_source = route_key (source);
+        const auto right_source = route_key (other.source);
+        if (left_source != right_source)
+            return left_source < right_source;
+        return route_key (target) < route_key (other.target);
+    }
+
+  private:
+    static std::tuple<std::size_t,
+                      const std::string &,
+                      std::uint64_t,
+                      const std::vector<std::uint8_t> &,
+                      std::uint64_t,
+                      std::uint64_t,
+                      std::uint64_t>
+    route_key (const runtime::protocol::message_follow_route_t &route) noexcept
+    {
+        if (const auto *actor = std::get_if<runtime::protocol::actor_route_fence_t> (&route)) {
+            return {std::size_t{0},
+                    actor->actor_id,
+                    actor->object_generation,
+                    actor->target_node_routing_id,
+                    actor->target_node_generation,
+                    actor->authority_owner_generation,
+                    actor->owner_lease_generation};
+        }
+        const auto &spot = std::get<runtime::protocol::spot_route_fence_t> (route);
+        return {std::size_t{1},
+                spot.spot_id,
+                spot.object_generation,
+                spot.target_node_routing_id,
+                spot.target_node_generation,
+                spot.authority_owner_generation,
+                spot.owner_lease_generation};
     }
 };
 
