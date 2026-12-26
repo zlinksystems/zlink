@@ -1546,12 +1546,14 @@ test('scheduled heartbeat pings progress during receive activity', async (t) => 
   let previousErrors = receiveErrors;
   await clock.advance(1);
   await waitForCondition(() => receiveErrors > previousErrors, 'receive error at first heartbeat');
+  await waitForCondition(() => socket.sent.length >= 1, 'first heartbeat submission');
   assert.equal(socket.sent.length, 1);
   assert.equal(controlHeader(socket.sent[0]).name, '$zlink.heartbeat.ping');
 
   previousErrors = receiveErrors;
   await clock.advance(1000);
   await waitForCondition(() => receiveErrors > previousErrors, 'receive error at second heartbeat');
+  await waitForCondition(() => socket.sent.length >= 2, 'second heartbeat submission');
   assert.equal(socket.sent.length, 2);
   assert.deepEqual(
     socket.sent.map((sent) => controlHeader(sent).name),
@@ -1561,10 +1563,71 @@ test('scheduled heartbeat pings progress during receive activity', async (t) => 
   previousErrors = receiveErrors;
   await clock.advance(3000);
   await waitForCondition(() => receiveErrors > previousErrors, 'receive error at timeout boundary');
+  await waitForCondition(() => socket.sent.length >= 3, 'timeout-boundary heartbeat submission');
   assert.ok(socket.sent.length >= 3);
   assert.ok(socket.sent.every((sent) => controlHeader(sent).name === '$zlink.heartbeat.ping'));
   assert.deepEqual(socket.disconnects, []);
   assert.equal(socket.recvCalls, receiveErrors);
+});
+
+test('STREAM reader receives packets while heartbeat submission is pending', async () => {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const poller = idlePoller();
+  poller.wait = () => socket.received.length > 0;
+  let releasePing;
+  let pingStarted;
+  let dispatchReceived;
+  let pingSettled = false;
+  const pendingPing = new Promise((resolve) => { releasePing = resolve; });
+  const pingStartedPromise = new Promise((resolve) => { pingStarted = resolve; });
+  const received = new Promise((resolve) => { dispatchReceived = resolve; });
+  const submit = socket.submit.bind(socket);
+  socket.submit = (routingId, payload, timeoutMs) => {
+    if (routingId === 'pending-heartbeat') {
+      socket.sent.push({
+        routingId,
+        payload,
+        bytes: Uint8Array.from(payload.toBytes()),
+        timeoutMs
+      });
+      pingStarted();
+      return pendingPing.then(() => { pingSettled = true; });
+    }
+    return submit(routingId, payload, timeoutMs);
+  };
+  const runtime = createStreamRuntime({
+    socket,
+    readablePoller: poller,
+    livenessClock: clock,
+    heartbeatIntervalMs: 1000,
+    heartbeatTimeoutMs: 5000,
+    sessionFactory(context) {
+      return {
+        context,
+        onDispatch(header) {
+          if (header.packetName === 'Received') dispatchReceived();
+        }
+      };
+    }
+  });
+  try {
+    runtime.start();
+    runtime.markConnected('pending-heartbeat', 'tcp://local', 'tcp://pending');
+    runtime.markConnected('receiving-session', 'tcp://local', 'tcp://receiving');
+    await clock.flush();
+    await clock.advance(1000);
+    await withTimeout(pingStartedPromise, 1000, 'heartbeat submission start');
+
+    socket.emitPacket('receiving-session', fakeHeader({ name: 'Received' }), fakeMessage(''));
+    poller.wake();
+    await withTimeout(received, 1000, 'packet dispatch during heartbeat submission');
+    assert.equal(pingSettled, false);
+    assert.deepEqual(socket.disconnects, []);
+  } finally {
+    releasePing();
+    await runtime.dispose();
+  }
 });
 
 for (const state of ['absent', 'pre-ready', 'closing']) {

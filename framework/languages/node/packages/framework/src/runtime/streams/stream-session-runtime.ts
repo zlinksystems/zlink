@@ -1896,7 +1896,7 @@ export class ZLinkStreamSessionNodeRuntime {
           void acquiring.then(wake, wake);
           while (this.readerLiveness.isWaitingForPermit() && !this.isReceiveStopped(signal)) {
             // Permit wait suspends both inbound deadlines. The reader can still send pings.
-            await this.processLiveness(false);
+            this.processLiveness(false);
             await this.options.readablePoller.waitForReadable(signal, true);
           }
           batch.reset();
@@ -1910,7 +1910,7 @@ export class ZLinkStreamSessionNodeRuntime {
         const clock = this.options.livenessClock ?? systemLivenessClock;
         const attemptStartMs = clock.now();
         if (!this.options.socket.recvPacket(packet, ZLINK_RECV_DONT_WAIT)) {
-          await this.processLiveness(false, attemptStartMs);
+          this.processLiveness(false, attemptStartMs);
           this.readerLiveness.confirmEmpty(this.confirmExpiry);
           this.options.readablePoller.markDrained();
           permit.releaseAfterInternalProcessing();
@@ -1936,14 +1936,14 @@ export class ZLinkStreamSessionNodeRuntime {
         if (!this.isReceiveStopped(signal)) {
           if (!packetTransferred) this.options.onError?.(error);
           await batch.yieldAndReset();
-          if (!this.isReceiveStopped(signal)) await this.processLiveness(false);
+          if (!this.isReceiveStopped(signal)) this.processLiveness(false);
         }
         continue;
       }
 
       if (batch.record(bytes) && !this.isReceiveStopped(signal)) {
         await batch.yieldAndReset();
-        if (!this.isReceiveStopped(signal)) await this.processLiveness(false);
+        if (!this.isReceiveStopped(signal)) this.processLiveness(false);
       }
     }
   }
@@ -1953,21 +1953,18 @@ export class ZLinkStreamSessionNodeRuntime {
     void session.checkLivenessAfterReceive(now)?.catch((error) => this.options.onError?.(error));
   };
 
-  private async processLiveness(
+  private processLiveness(
     confirmed = false,
     now = (this.options.livenessClock ?? systemLivenessClock).now()
-  ): Promise<void> {
+  ): void {
     const { due } = this.readerLiveness;
     this.readerLiveness.promote(now);
-    const checks = [...due].map(async (session) => {
+    for (const session of due) {
       due.delete(session);
-      try {
-        await session.checkLivenessAfterReceive(now, confirmed);
-      } catch (error) {
-        this.options.onError?.(error);
-      }
-    });
-    await Promise.all(checks);
+      void session
+        .checkLivenessAfterReceive(now, confirmed)
+        ?.catch((error) => this.options.onError?.(error));
+    }
   }
 
   private acceptPacket(packet: ZLinkBackendStreamPacket, permit: ApplicationJobPermitPort): number {
