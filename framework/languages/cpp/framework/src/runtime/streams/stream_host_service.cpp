@@ -624,7 +624,7 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
 void stream_host_service_t::set_admission_locked (admission_t next) noexcept
 {
     if (_admission.load (std::memory_order_relaxed) != admission_t::sealed)
-        _admission.store (next, std::memory_order_release);
+        _admission.store (next);
 }
 
 stream_host_service_t::listeners_t stream_host_service_t::listener_snapshot ()
@@ -682,6 +682,15 @@ void stream_host_service_t::force_close_sessions (stream_close_reason_t reason,
             }
         }
     }
+}
+
+bool stream_host_service_t::wait_for_accepted_callbacks_until (
+  std::chrono::steady_clock::time_point deadline) noexcept
+{
+    const auto listeners = listener_snapshot ();
+    return std::all_of (listeners.begin (), listeners.end (), [deadline] (const auto &listener) {
+        return !listener || listener->wait_for_accepted_callbacks_until (deadline);
+    });
 }
 
 bool stream_host_service_t::drain_sessions_until (
