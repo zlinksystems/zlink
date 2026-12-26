@@ -31,6 +31,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 
 final class ZLinkBoundActorShutdownNotifyTest {
     @Test
@@ -206,6 +207,47 @@ final class ZLinkBoundActorShutdownNotifyTest {
         assertEquals(0, drainSignal.registeredCount());
         assertEquals(0, cancelCalls.get());
         assertFalse(trackedReply.isCancelled());
+    }
+
+    @Test
+    void replyCompletionReleasesDrainListener() {
+        var drainSignal = new ZLinkShutdownDrainSignal();
+        var accepted = new CompletableFuture<Void>();
+        var reply =
+                new CompletableFuture<String>() {
+                    int listenersAtRegistration;
+
+                    @Override
+                    public CompletableFuture<String> whenComplete(
+                            BiConsumer<? super String, ? super Throwable> action) {
+                        listenersAtRegistration = drainSignal.registeredCount();
+                        return super.whenComplete(action);
+                    }
+                };
+        var result = ZLinkBoundActor.awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal, false);
+        var countAtCompletion = result.thenApply(value -> drainSignal.registeredCount());
+
+        reply.complete("reply");
+
+        assertEquals(1, reply.listenersAtRegistration);
+        assertEquals(0, countAtCompletion.getNow(-1));
+        assertEquals("reply", result.getNow(null));
+    }
+
+    @Test
+    void drainAcceptanceReleasesListenerBeforeCompletion() {
+        var drainSignal = new ZLinkShutdownDrainSignal();
+        var accepted = new CompletableFuture<Void>();
+        var reply = new CompletableFuture<String>();
+        var result = ZLinkBoundActor.awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal, false);
+        var countAtCompletion = result.thenApply(value -> drainSignal.registeredCount());
+
+        accepted.complete(null);
+        assertFalse(result.isDone());
+        drainSignal.beginDrain();
+
+        assertEquals(0, countAtCompletion.getNow(-1));
+        assertTrue(reply.isCancelled());
     }
 
     private static void awaitEvent(List<String> events, String expected) {
