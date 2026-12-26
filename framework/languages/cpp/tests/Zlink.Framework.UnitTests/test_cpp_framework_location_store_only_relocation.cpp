@@ -49,11 +49,18 @@ struct mesh_node_runtime_session_relocation_test_access_t
 
     static bool abort_relocation_session_routes_with (
       mesh_node_runtime_t &mesh,
+      std::shared_ptr<runtime::host::public_host_runtime_t> native,
       std::vector<mesh_node_runtime_t::session_relocation_checkpoint_t> checkpoints,
       std::function<task_t<bool> (const zlink::routing_id_t &,
                                   const runtime::protocol::session_relocation_route_t &)>
         send_route)
     {
+        struct node_guard_t
+        {
+            mesh_node_runtime_t &mesh;
+            std::shared_ptr<runtime::host::public_host_runtime_t> previous;
+            ~node_guard_t () { mesh._node = std::move (previous); }
+        } guard{mesh, std::exchange (mesh._node, std::move (native))};
         mesh_node_runtime_t::session_relocation_seal_outcome_t outcome;
         outcome.completed = true;
         outcome.checkpoints = std::move (checkpoints);
@@ -706,12 +713,10 @@ TEST (LocationStoreOnlyRelocation, MovesSessionBoundActorWithoutRelocationStore)
     host_t source, target, gateway;
     configure_location_only_server (source, source_rid, locations);
     ASSERT_TRUE (source.start ());
-    configure_location_only_server (target, target_rid, locations);
-    ASSERT_TRUE (target.start ());
     configure_location_only_gateway (gateway, locations);
     ASSERT_TRUE (gateway.start ());
-    ASSERT_TRUE (wait_peers (source, 2));
-    ASSERT_TRUE (wait_peers (gateway, 2));
+    ASSERT_TRUE (wait_peers (source, 1));
+    ASSERT_TRUE (wait_peers (gateway, 1));
 
     auto client = open_client (gateway);
     ASSERT_TRUE (static_cast<bool> (client.connect ()));
@@ -720,6 +725,12 @@ TEST (LocationStoreOnlyRelocation, MovesSessionBoundActorWithoutRelocationStore)
     ASSERT_TRUE (before);
     EXPECT_EQ (before.value ().node, source_rid);
     EXPECT_EQ (before.value ().state, state_text);
+
+    configure_location_only_server (target, target_rid, locations);
+    ASSERT_TRUE (target.start ());
+    ASSERT_TRUE (wait_peers (source, 2));
+    ASSERT_TRUE (wait_peers (gateway, 2));
+    ASSERT_TRUE (wait_peers (target, 2));
 
     const auto moved =
       source.app
@@ -749,12 +760,10 @@ TEST (LocationStoreOnlyRelocation, TargetRejectionAfterSessionSealRestoresSource
     host_t source, target, gateway;
     configure_location_only_server (source, source_rid, locations);
     ASSERT_TRUE (source.start ());
-    configure_location_only_server (target, target_rid, locations, {}, target_restore);
-    ASSERT_TRUE (target.start ());
     configure_location_only_gateway (gateway, locations);
     ASSERT_TRUE (gateway.start ());
-    ASSERT_TRUE (wait_peers (source, 2));
-    ASSERT_TRUE (wait_peers (gateway, 2));
+    ASSERT_TRUE (wait_peers (source, 1));
+    ASSERT_TRUE (wait_peers (gateway, 1));
 
     auto client = open_client (gateway);
     ASSERT_TRUE (static_cast<bool> (client.connect ()));
@@ -763,6 +772,12 @@ TEST (LocationStoreOnlyRelocation, TargetRejectionAfterSessionSealRestoresSource
     ASSERT_TRUE (before);
     EXPECT_EQ (before.value ().node, source_rid);
     EXPECT_EQ (before.value ().state, state_text);
+
+    configure_location_only_server (target, target_rid, locations, {}, target_restore);
+    ASSERT_TRUE (target.start ());
+    ASSERT_TRUE (wait_peers (source, 2));
+    ASSERT_TRUE (wait_peers (gateway, 2));
+    ASSERT_TRUE (wait_peers (target, 2));
 
     const auto moved =
       source.app
@@ -801,12 +816,10 @@ TEST (LocationStoreOnlyRelocation, TargetShutdownAfterSessionSealRestoresSourceA
     host_t source, target, gateway;
     configure_location_only_server (source, source_rid, locations);
     ASSERT_TRUE (source.start ());
-    configure_location_only_server (target, target_rid, locations, {}, target_restore);
-    ASSERT_TRUE (target.start ());
     configure_location_only_gateway (gateway, locations);
     ASSERT_TRUE (gateway.start ());
-    ASSERT_TRUE (wait_peers (source, 2));
-    ASSERT_TRUE (wait_peers (gateway, 2));
+    ASSERT_TRUE (wait_peers (source, 1));
+    ASSERT_TRUE (wait_peers (gateway, 1));
 
     auto client = open_client (gateway);
     ASSERT_TRUE (static_cast<bool> (client.connect ()));
@@ -815,6 +828,12 @@ TEST (LocationStoreOnlyRelocation, TargetShutdownAfterSessionSealRestoresSourceA
     ASSERT_TRUE (before);
     EXPECT_EQ (before.value ().node, source_rid);
     EXPECT_EQ (before.value ().state, state_text);
+
+    configure_location_only_server (target, target_rid, locations, {}, target_restore);
+    ASSERT_TRUE (target.start ());
+    ASSERT_TRUE (wait_peers (source, 2));
+    ASSERT_TRUE (wait_peers (gateway, 2));
+    ASSERT_TRUE (wait_peers (target, 2));
 
     auto relocating = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
@@ -920,7 +939,7 @@ TEST (LocationStoreOnlyRelocation,
     auto attempted = std::make_shared<std::vector<std::string>> ();
     const bool recovery_required = fw::detail::mesh_node_runtime_session_relocation_test_access_t::
       abort_relocation_session_routes_with (
-        *mesh, {first, second},
+        *mesh, native, {first, second},
         [attempted] (const zlink::routing_id_t &owner,
                      const fw::runtime::protocol::session_relocation_route_t &route) {
             return record_abort_route (attempted, true, false, owner, route);
@@ -955,7 +974,7 @@ TEST (LocationStoreOnlyRelocation, MultiSessionAbortContinuesAndClearsTerminalsW
     auto attempted = std::make_shared<std::vector<std::string>> ();
     const bool recovery_required = fw::detail::mesh_node_runtime_session_relocation_test_access_t::
       abort_relocation_session_routes_with (
-        *mesh, {first, second},
+        *mesh, native, {first, second},
         [attempted] (const zlink::routing_id_t &owner,
                      const fw::runtime::protocol::session_relocation_route_t &route) {
             return record_abort_route (attempted, false, true, owner, route);
