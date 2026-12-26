@@ -158,6 +158,10 @@ class provider_location_repository_t::store_format_t
     bool store_changed () const noexcept { return _store_changed; }
 
     static void validate_marker (const std::vector<std::byte> &bytes);
+    static void validate_generation_floor (const store_read_result_t &row)
+    {
+        (void) migration_generation (row);
+    }
 
     task_t<std::uint64_t> convert ()
     {
@@ -1526,8 +1530,14 @@ task_t<void> provider_location_repository_t::validate_existing_format (std::stop
         std::rethrow_exception (
           detail::make_cancellation_exception ("Location Store conversion was cancelled"));
     const auto marker = co_await _store.read ({"zlink:v12:format"}, cancellation);
-    if (const auto *found = std::get_if<store_found_t> (&marker))
+    if (const auto *found = std::get_if<store_found_t> (&marker)) {
         store_format_t::validate_marker (found->value.bytes);
+        if (cancellation.stop_requested ())
+            std::rethrow_exception (
+              detail::make_cancellation_exception ("Location Store conversion was cancelled"));
+        const auto floor = co_await _store.read (generation_floor_key, cancellation);
+        store_format_t::validate_generation_floor (floor);
+    }
 }
 
 task_t<store_format_result_t>
