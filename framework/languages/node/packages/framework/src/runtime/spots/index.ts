@@ -1,7 +1,7 @@
 import { withLocalSpotClosingDeadline, type SpotClosingDeadline } from './spot-closing';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { scheduleDeadline } from '../execution/deadline-timer';
-import { actorFailureReply } from '../actors/actor-client';
+import { actorRelayFailure } from '../actors/actor-client';
 import { currentZLinkActorExecution } from '../actors/actor-execution-context';
 import { inspectRuntime } from '../internal-observation';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
@@ -88,7 +88,7 @@ import {
 } from '../framework-errors-internal';
 import type { ZLinkBackendSpot, ZLinkBackendSpotNode } from '../backend/contracts';
 
-import { ZLinkDispatchErrorReporter, ZLinkRouteDisconnectedError } from '../channels';
+import { ZLinkDispatchErrorReporter } from '../channels';
 import { ZLinkWorkerRuntime } from '../workers';
 import {
   type ZLinkActorHandoffPrefixAdmission,
@@ -2598,29 +2598,19 @@ export class DefaultZLinkSpotManager {
       if (requestTerminalState.prepared || requestTerminalState.replyAttempted) {
         throw error;
       }
-      if (record.replyFailure !== undefined) {
-        const { terminalResult, failureCode } =
-          error instanceof ZLinkFrameworkException
-            ? actorFailureReply(error)
-            : internalFrameworkWireReply(
-                error instanceof ZLinkRouteDisconnectedError
-                  ? ZLinkFrameworkInternalErrorKind.RouteNotConnected
-                  : ZLinkFrameworkErrorKind.InternalFailure
-              );
+      const failure = actorRelayFailure(error);
+      if (failure !== undefined && record.replyFailure !== undefined) {
         requestTerminalState.replyAttempted = true;
-        requireMeshSpotReply(record.replyFailure(terminalResult, failureCode));
+        requireMeshSpotReply(record.replyFailure(failure.terminalResult, failure.failureCode));
         return;
       }
-      requestTerminalState.replyAttempted = true;
-      requireMeshSpotReply(
-        record.reply(
-          this.encodeMeshActorReply(
-            record.parts[0].data(),
-            ZLinkStreamMessageKind.Error,
-            boundSessionErrorPayload(error)
-          )
-        )
+      const encoded = this.encodeMeshActorReply(
+        record.parts[0].data(),
+        ZLinkStreamMessageKind.Error,
+        boundSessionErrorPayload(error)
       );
+      requestTerminalState.replyAttempted = true;
+      requireMeshSpotReply(record.reply(encoded));
     }
   }
 

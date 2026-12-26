@@ -2860,164 +2860,141 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { readActorCompletion } = require('../../packages/framework/dist/runtime/actors/actor-client');
 
-for (const [kind, terminalResult, failureCode, relayed] of [
-  ['Unavailable', RequestResult.InternalError, code.routeNotConnected, false],
-  ['ShuttingDown', RequestResult.Terminated, 0, true],
-  ['Unavailable', RequestResult.NotConnected, 0, true],
-  ['DeadlineExceeded', RequestResult.TimedOut, 0, true],
-  ['DeadlineExceeded', RequestResult.InternalError, code.workerTimedOut, true],
-  ['InvalidOperation', RequestResult.InvalidState, 0, true],
-  ['InternalFailure', RequestResult.InternalError, code.requestFailed, true],
-  ['NotFound', RequestResult.NotFound, code.actorRouteNotFound, true]
+for (const [kind, terminalResult, failureCode] of [
+  ['Unavailable', RequestResult.InternalError, code.routeNotConnected],
+  ['ShuttingDown', RequestResult.Terminated, 0],
+  ['Unavailable', RequestResult.NotConnected, 0],
+  ['DeadlineExceeded', RequestResult.TimedOut, 0],
+  ['DeadlineExceeded', RequestResult.InternalError, code.workerTimedOut],
+  ['InvalidOperation', RequestResult.InvalidState, 0],
+  ['InternalFailure', RequestResult.InternalError, code.requestFailed],
+  ['NotFound', RequestResult.NotFound, code.actorRouteNotFound]
 ]) {
-  test(`Message Follow preserves Actor ${kind} (${terminalResult}, ${failureCode})`, () =>
-    checkActorFailure(kind, terminalResult, failureCode, relayed)
-  );
+  test(`Message Follow preserves Actor ${kind} (${terminalResult}, ${failureCode})`, async () => {
+    const replies = await dispatchActorRequest((parts) =>
+      followRequest(parts, { terminalResult, failureCode, parts: [] })
+    );
+    assert.deepEqual(replies, [{ terminalResult, failureCode, parts: [] }]);
+    assert.throws(
+      () => readActorCompletion(replies[0]),
+      (error) => error.kind === framework.ZLinkFrameworkErrorKind[kind]
+    );
+  });
 }
 
-test('Message Follow sends an ordinary relay error as one InternalFailure pair', () =>
-  checkActorFailure(
-    'InternalFailure',
-    RequestResult.InternalError,
-    code.requestFailed,
-    true,
-    new Error('ordinary relay failure')
-  )
+test('Actor handler errors retain their message in an Error frame', () =>
+  checkActorError(() => {
+    throw new Error('handler failed');
+  }, 'internal_failure', 'handler failed')
 );
 
-test('Message Follow sends InternalFailure when response encoding throws', () =>
-  checkActorFailure(
-    'InternalFailure',
-    RequestResult.InternalError,
-    code.requestFailed,
-    false,
-    undefined,
-    false,
-    {
+test('Actor response encoding errors retain their message in an Error frame', () =>
+  checkActorError(
+    () => ({
       toJSON() {
         throw new Error('encode failed');
       }
-    }
+    }),
+    'internal_failure',
+    'encode failed'
   )
 );
 
-test('Message Follow does not retry a reply that throws', () =>
-  checkActorFailure(
-    'InternalFailure',
-    RequestResult.InternalError,
-    code.requestFailed,
-    false,
-    undefined,
-    true
-  )
-);
-
-async function checkActorFailure(
-  kind,
-  terminalResult,
-  failureCode,
-  relayed,
-  thrownError,
-  replyThrows = false,
-  returnedResponse = undefined
-) {
-  const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
-  const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
-  const { ReceiveKind } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
-  let dispatched = 0;
-  const replies = [];
-  const spot = new DefaultZLinkSpotManager({
-    spotFactories: [],
-    detachedTaskRunner: {},
-    dispatchEntryActorDelivery() {
-      dispatched++;
-      if (returnedResponse !== undefined) return returnedResponse;
-      if (replyThrows) return { ok: true };
-      if (thrownError !== undefined) throw thrownError;
-      if (relayed) return readActorCompletion({ terminalResult, failureCode, parts: [] });
-      throw new framework.ZLinkFrameworkException(
-        framework.ZLinkFrameworkErrorKind.Unavailable,
-        'Actor Join completion did not release application dispatch.'
-      );
-    }
-  });
-  if (replyThrows) {
-    const header = streamProtocol.encodeStreamHeader({
-      kind: streamProtocol.ZLinkStreamMessageKind.Request,
+test('Message Follow preserves the target Error frame code and message', () => {
+  const frame = streamProtocol.encodeStreamFrame(
+    {
+      kind: streamProtocol.ZLinkStreamMessageKind.Error,
       codec: streamProtocol.ZLinkStreamCodec.Json,
       flags: streamProtocol.ZLinkStreamHeaderFlags.None,
       requestSeq: 1n,
-      name: 'Probe',
+      name: '',
       metadata: new Map()
-    });
-    const parts = [zlink.Message.from(Buffer.from(header)), zlink.Message.from('{}')];
-    let replyAttempts = 0;
-    let failureAttempts = 0;
-    try {
-      await assert.rejects(
-        spot.dispatchMeshActor('remote', 'mesh', { spotId: null, actor: target() }, {
-          kind: ReceiveKind.ActorRequest,
-          sourceBindingGeneration: 0n,
-          parts,
-          reply() {
-            replyAttempts++;
-            throw new Error('reply failed');
-          },
-          replyFailure() {
-            failureAttempts++;
-            return 0;
-          }
-        }),
-        (error) => error.message === 'reply failed'
-      );
-      assert.equal(replyAttempts, 1);
-      assert.equal(failureAttempts, 0);
-      return;
-    } finally {
-      parts.forEach((part) => part.close());
-    }
-  }
-  const targetRelay = new ZLinkActorPacketRelay({
+    },
+    Buffer.from(JSON.stringify({ code: 'unavailable', message: 'target unavailable' }))
+  );
+  return checkActorError(
+    (parts) =>
+      followRequest(parts, {
+        terminalResult: RequestResult.Ok,
+        failureCode: 0,
+        parts: [zlink.Message.from(Buffer.from(frame))]
+      }),
+    'unavailable',
+    'target unavailable'
+  );
+});
+
+test('Actor handler rethrowing another request failure replies with an Error frame', () =>
+  checkActorError(
+    () =>
+      readActorCompletion({
+        terminalResult: RequestResult.TimedOut,
+        failureCode: 0,
+        parts: []
+      }),
+    'deadline_exceeded',
+    `Actor request failed with request result ${RequestResult.TimedOut}.`
+  )
+);
+
+test('Message Follow does not retry a reply that throws', async () => {
+  const replies = [];
+  await assert.rejects(dispatchActorRequest(() => ({ ok: true }), replies, true), /reply failed/);
+  assert.deepEqual(replies.map((reply) => reply.terminalResult), [RequestResult.Ok]);
+});
+
+async function checkActorError(dispatch, code, message) {
+  const replies = await dispatchActorRequest(dispatch);
+  assert.equal(replies.length, 1);
+  const [reply] = replies;
+  assert.equal(reply.terminalResult, RequestResult.Ok);
+  assert.equal(reply.parts.length, 1);
+  const frame = streamProtocol.tryDecodeStreamFrame(reply.parts[0]);
+  const header = streamProtocol.decodeStreamHeader(frame.header);
+  assert.equal(header.kind, streamProtocol.ZLinkStreamMessageKind.Error);
+  assert.deepEqual(JSON.parse(Buffer.from(frame.payload).toString()), { code, message });
+}
+
+function followRequest(parts, completion) {
+  const {
+    ZLinkMeshCompletionTable
+  } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
+  const relay = new ZLinkActorPacketRelay({
     meshRouters: {},
     spotNodeRuntime: () => ({
       meshCompletionTable: () => new ZLinkMeshCompletionTable(),
       meshNode: () => ({
         requestToActor(target, parts, options, complete) {
-          const { record, parts: decoded } = decodeFollowRelay(
-            options.routeFence, parts, { ...options.relay, kind: 'actorRequest' }, options.requestOperation
+          const { record } = decodeFollowRelay(
+            options.routeFence,
+            parts,
+            { ...options.relay, kind: 'actorRequest' },
+            options.requestOperation
           );
           assert.equal(record.kind, 'actorRequest');
           assert.equal(record.messageFollowHopCount, 1);
           const operationId = { high: 0n, low: record.correlation };
-          const input = decoded.map((part) => zlink.Message.from(part));
-          void spot.dispatchMeshActor('remote', 'mesh', { spotId: null, actor: target }, {
-            kind: ReceiveKind.ActorRequest,
-            sourceBindingGeneration: 0n,
-            parts: input,
-            reply(replyParts) {
-              replies.push([RequestResult.Ok, 0]);
-              complete({ operationId, terminalResult: RequestResult.Ok }, () => ({
-                terminalResult: RequestResult.Ok, failureCode: 0,
-                parts: replyParts.map((part) => zlink.Message.from(part))
-              }));
-              return 0;
-            },
-            replyFailure(result, failure) {
-              replies.push([result, failure]);
-              complete({ operationId, terminalResult: result }, () => ({
-                terminalResult: result, failureCode: failure, parts: []
-              }));
-              return 0;
-            }
-          }).finally(() => input.forEach((part) => part.close()));
+          complete({ operationId, terminalResult: completion.terminalResult }, () => completion);
           return operationId;
         }
       })
     })
   });
-  const { coordinator } = harness(1_000, (...args) => targetRelay.relayMessageFollow(...args));
+  const { coordinator } = harness(1_000, (...args) => relay.relayMessageFollow(...args));
   coordinator.begin('actor-1', 1n);
   coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
+  const ref = contextRef(parts, { request: true });
+  return coordinator.capture('remote', 'actor-1', parts, true, undefined, ref);
+}
+
+async function dispatchActorRequest(dispatch, replies = [], replyThrows = false) {
+  const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
+  const { ReceiveKind } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
+  const spot = new DefaultZLinkSpotManager({
+    spotFactories: [],
+    detachedTaskRunner: {},
+    dispatchEntryActorDelivery: ({ parts }) => dispatch(parts)
+  });
   const header = streamProtocol.encodeStreamHeader({
     kind: streamProtocol.ZLinkStreamMessageKind.Request,
     codec: streamProtocol.ZLinkStreamCodec.Json,
@@ -3028,13 +3005,22 @@ async function checkActorFailure(
   });
   const parts = [zlink.Message.from(Buffer.from(header)), zlink.Message.from('{}')];
   try {
-    const ref = contextRef(parts, { request: true });
-    await assert.rejects(
-      coordinator.capture('remote', 'actor-1', parts, true, undefined, ref),
-      (error) => error.kind === framework.ZLinkFrameworkErrorKind[kind]
-    );
-    assert.equal(dispatched, 1);
-    assert.deepEqual(replies, [[terminalResult, failureCode]]);
+    const owner = { spotId: null, actor: targetActorRef() };
+    await spot.dispatchMeshActor('remote', 'mesh', owner, {
+      kind: ReceiveKind.ActorRequest,
+      sourceBindingGeneration: 0n,
+      parts,
+      reply(replyParts) {
+        replies.push({ terminalResult: RequestResult.Ok, failureCode: 0, parts: replyParts });
+        if (replyThrows) throw new Error('reply failed');
+        return 0;
+      },
+      replyFailure(terminalResult, failureCode) {
+        replies.push({ terminalResult, failureCode, parts: [] });
+        return 0;
+      }
+    });
+    return replies;
   } finally {
     parts.forEach((part) => part.close());
   }
