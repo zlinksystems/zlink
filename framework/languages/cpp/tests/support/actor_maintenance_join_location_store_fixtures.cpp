@@ -42,22 +42,34 @@ observed_location_store_t::write (fw::store_write_request_t request)
     std::function<fw::task_t<bool> (const fw::store_write_request_t &)> ready;
     {
         std::lock_guard lock (_mutex);
-        if (_before_write)
+        if (_before_write || _after_intercepted_write)
             ready = _before_write_ready;
     }
+    bool intercepted = false;
     std::function<fw::task_t<void> ()> before_write;
+    std::function<fw::task_t<void> ()> after_intercepted_write;
     if (ready && co_await ready (request)) {
         std::lock_guard lock (_mutex);
-        before_write = std::exchange (_before_write, {});
+        if (_before_write || _after_intercepted_write) {
+            before_write = std::exchange (_before_write, {});
+            after_intercepted_write = std::exchange (_after_intercepted_write, {});
+            intercepted = true;
+        }
     }
     if (before_write)
         co_await before_write ();
     auto result = co_await _inner.write (std::move (request));
-    if (before_write) {
+    if (intercepted) {
         std::lock_guard lock (_mutex);
         _intercepted_write_conflicted = std::holds_alternative<fw::store_write_conflict_t> (result);
+        // The record is stored, and the writer sees a failure.
+        if (std::exchange (_lose_intercepted_reply, false)
+            && std::holds_alternative<fw::store_write_applied_t> (result))
+            result = fw::store_write_corrupt_t{};
     }
     if (std::holds_alternative<fw::store_write_applied_t> (result)) {
+        if (after_intercepted_write)
+            co_await after_intercepted_write ();
         std::function<fw::task_t<void> ()> after_write;
         {
             std::lock_guard lock (_mutex);
@@ -85,11 +97,15 @@ void observed_location_store_t::observe (std::function<fw::task_t<void> ()> afte
 
 void observed_location_store_t::before_next_write_when (
   std::function<fw::task_t<bool> (const fw::store_write_request_t &)> ready,
-  std::function<fw::task_t<void> ()> action)
+  std::function<fw::task_t<void> ()> action,
+  bool lose_reply,
+  std::function<fw::task_t<void> ()> after_action)
 {
     std::lock_guard lock (_mutex);
     _before_write_ready = std::move (ready);
     _before_write = std::move (action);
+    _after_intercepted_write = std::move (after_action);
+    _lose_intercepted_reply = lose_reply;
 }
 
 void observed_location_store_t::before_scan_when (std::function<bool ()> ready,

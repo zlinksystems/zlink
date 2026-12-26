@@ -193,7 +193,10 @@ public sealed class JoinCallbackSendTests
                 .ClaimAsync()
                 .AsTask()
                 .WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.DoesNotContain(trace.JoinCompletions, completion => completion.Node == "source");
+            var completion = Assert.Single(trace.JoinCompletions);
+            Assert.Equal("source", completion.Node);
+            var failed = Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion.Completion);
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failed.Kind);
             Assert.False(state.TryGetSourceSessionRelocation(handoffId, out _));
         }
         finally

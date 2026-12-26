@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
+import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -284,7 +285,8 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
     CompletionStage<ZLinkSpotActorJoinResult> admitCanonicalActorJoin(
             ZLinkActorSpotRoutePackets.TransferRequest request,
             ServiceWireV1.ActorJoin canonicalJoin,
-            byte[] payload) {
+            byte[] payload,
+            ZLinkActivationAdmission.Permit admissionPermit) {
         return host.actorAdmissions()
                 .prepareCanonicalRoutedActor(
                         request,
@@ -296,7 +298,8 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                         actor -> host.notifySpotActorJoined(entrySpot, actor),
                         actorId ->
                                 CompletableFuture.completedFuture(
-                                        ZLinkSpotActorJoinResult.accept()));
+                                        ZLinkSpotActorJoinResult.accept()),
+                        admissionPermit);
     }
 
     private void drainSubscriptions() {

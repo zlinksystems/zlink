@@ -1361,7 +1361,7 @@ public final class ZLinkServiceM6BWireCodec {
                     0,
                     0,
                     null,
-                    true);
+                    hop);
         }
     }
 
@@ -1375,7 +1375,11 @@ public final class ZLinkServiceM6BWireCodec {
             long operationHigh,
             long operationLow,
             Long replyRouteId,
-            boolean followed) {
+            int followHop) {
+        public boolean followed() {
+            return followHop > 0;
+        }
+
         public boolean sameOperation(InstanceSpotMessage other) {
             return sourceNodeRid.equals(other.sourceNodeRid)
                     && sourceNodeGeneration == other.sourceNodeGeneration
@@ -1403,12 +1407,15 @@ public final class ZLinkServiceM6BWireCodec {
                     operationHigh,
                     operationLow,
                     replyRouteId,
-                    false);
+                    0);
         }
 
         public InstanceSpotMessage {
             Objects.requireNonNull(route, "route");
             Objects.requireNonNull(sourceNodeRid, "sourceNodeRid");
+            if (followHop < 0) {
+                throw protocol("Instance follow hop must not be negative");
+            }
         }
     }
 

@@ -131,6 +131,7 @@ bool verify_relocation_readiness_root_rejection ();
 bool verify_close_ends_readiness_registered_behind_it ();
 bool verify_retired_source_keeps_readiness_ended ();
 bool verify_close_follows_readiness_on_a_retired_source ();
+bool verify_relocation_ready_completion_keeps_spot_state_alive ();
 bool verify_relocation_participant_resources (bool fail_reserve, bool abort);
 bool verify_relocation_membership_pending_releases_root_turn ();
 bool verify_teardown_observes_actor_handoff_terminal ();

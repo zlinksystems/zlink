@@ -456,6 +456,9 @@ class stateful_object_runtime_t
     task_t<std::pair<stateful_error_t, object_ref_t>>
     commit_membership_move_async (membership_token_t token);
     task_t<stateful_error_t> abort_membership_move_async (membership_token_t token);
+    // Records a membership that the Actor's authority has already committed on this node.
+    task_t<stateful_error_t>
+    record_membership_async (object_ref_t actor, std::string spot_id, std::string source);
     std::optional<std::string> actor_membership (const object_ref_t &actor) const;
     stateful_error_t destroy_actor (const object_ref_t &actor);
     task_t<stateful_error_t> destroy_actor_async (object_ref_t actor);

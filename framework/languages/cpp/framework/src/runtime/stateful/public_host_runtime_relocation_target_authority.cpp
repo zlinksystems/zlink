@@ -315,13 +315,6 @@ task_t<bool> public_host_runtime_t::finish_relocation_target (
             found->second.authority_fence.reset ();
         }
     });
-    for (const auto &target : attempt.targets) {
-        auto notified = std::make_shared<task_t<bool>> (notify_stateful_owner (target));
-        detail::observe_task_completion (
-          *notified, [self = shared_from_this (), notified] (const result_t<bool> &result) {
-              self->_options.mesh.runtime_failures->capture ([&] { (void) result.value (); });
-          });
-    }
     co_return true;
 }
 

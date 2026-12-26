@@ -831,7 +831,12 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
 
         assertFalse(backend.visible);
         assertTrue(backend.discarded);
-        assertInstanceOf(IllegalStateException.class, stagedFailure.get());
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                assertInstanceOf(
+                                systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                                stagedFailure.get())
+                        .kind());
         assertThrows(
                 IllegalStateException.class,
                 () ->
@@ -1438,5 +1443,52 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                     .discard()
                     .thenCompose(ignored -> discardResult);
         }
+    }
+
+    @Test
+    void discardReturnsActivationAdmissionAndEndsHeldRequestsEvenWhenBackendDiscardFails() {
+        var admission = new ZLinkActivationAdmission(1);
+        var discarded = new java.util.concurrent.atomic.AtomicInteger();
+        var backend =
+                new FakeBackend() {
+                    @Override
+                    public CompletionStage<Void> discard(
+                            Object actor, ZLinkStandaloneActorRelocationStagingOwner.Request req) {
+                        discarded.incrementAndGet();
+                        return CompletableFuture.failedFuture(
+                                new IllegalStateException("injected actor discard failure"));
+                    }
+                };
+        var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend, admission);
+        var id = UUID.randomUUID();
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                id, "actor-a", 7, 11, true, new byte[] {4, 5}, List.of()));
+        var staged = owner.stage(request(id, true), root).toCompletableFuture().join();
+        assertEquals(1, admission.snapshot().active());
+
+        var failures = new ArrayList<Throwable>();
+        assertTrue(
+                owner.acceptIngress(
+                        staged,
+                        ZLinkAcceptedJournalTestRecords.actor(
+                                "actor-a", 1, "probe", Map.of(), new byte[] {1}),
+                        ignored -> {},
+                        failures::add));
+
+        assertThrows(
+                java.util.concurrent.CompletionException.class,
+                () -> owner.discard(staged).toCompletableFuture().join());
+        owner.discard(staged).toCompletableFuture().join();
+        assertEquals(1, discarded.get());
+        assertEquals(0, admission.snapshot().active());
+        assertEquals(1, failures.size());
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                assertInstanceOf(
+                                systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                                failures.getFirst())
+                        .kind());
     }
 }

@@ -171,6 +171,7 @@ class raw_stateful_dispatch_t
     task_t<owner_delivery_t> try_claim_async (object_ref_t owner);
     task_t<stateful_error_t> transfer_application_claim_async (object_ref_t owner,
                                                                std::uint64_t sequence);
+    using relocated_failure_t = std::function<bool (std::uint32_t, std::uint32_t)>;
     // taken receives the original when this admission takes it; its caller replies from
     // it when the turn is not accepted. The original's mailbox credit returns here.
     task_t<stateful_error_t> accept_local (
@@ -179,7 +180,8 @@ class raw_stateful_dispatch_t
       ingress_original_t original,
       std::optional<mesh::service_mailbox_record_t> &taken,
       std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
-      const committed_target_ingress_t *committed_target = nullptr);
+      const committed_target_ingress_t *committed_target = nullptr,
+      relocated_failure_t failure_terminal = {});
     task_t<stateful_error_t>
     complete_async (const stateful_delivery_t &delivery,
                     std::optional<protocol::application_payload_t> reply = std::nullopt);
@@ -232,6 +234,7 @@ class raw_stateful_dispatch_t
         bool request = false;
         std::function<bool (const std::optional<protocol::application_payload_t> &)>
           relocated_terminal;
+        relocated_failure_t relocated_failure;
         accepted_mailbox_reservation_t mailbox_claim;
         bool relocated_completing = false;
     };

@@ -162,6 +162,36 @@ export class ZLinkUserSpotCreationCoordinator {
     const deadlineUnixMs = Date.now() + request.timeoutMs;
     const remainingMs = Math.max(0, request.timeoutMs);
     request.signal?.throwIfAborted();
+    if (this.options.admission !== undefined) {
+      this.options.admission.requireSpotCreate('User Spot create', request.meshName);
+      return await this.options.admission.runMembershipOperation('User Spot create', () =>
+        this.getOrCreateAdmitted(request, materialize, discard, deadlineUnixMs, remainingMs)
+      );
+    }
+    return await this.getOrCreateAdmitted(
+      request,
+      materialize,
+      discard,
+      deadlineUnixMs,
+      remainingMs
+    );
+  }
+
+  private async getOrCreateAdmitted(
+    request: ZLinkUserSpotCreationRequest,
+    materialize: (
+      target: {
+        readonly meshName: string;
+        readonly nodeRid: RoutingId;
+        readonly isLocal: boolean;
+      },
+      authority: ZLinkAuthoritySnapshot,
+      signal: AbortSignal
+    ) => Promise<ZLinkLocalSpotCreateResult>,
+    discard: ((signal?: AbortSignal) => Promise<void>) | undefined,
+    deadlineUnixMs: number,
+    remainingMs: number
+  ): Promise<ZLinkUserSpotCreationResult> {
     const deadline = createObjectOperationDeadline(
       remainingMs,
       'User Spot creation',
@@ -361,6 +391,64 @@ export class ZLinkUserSpotCreationCoordinator {
     };
   }
 
+  async handleNonServingRemoteCreate(
+    record: ServiceUserSpotCreateRecord & { readonly meshName: string },
+    signal?: AbortSignal,
+    refusalKind: ZLinkFrameworkInternalErrorKind = ZLinkFrameworkInternalErrorKind.RouteNotConnected
+  ): Promise<ZLinkUserSpotCreationResult> {
+    const operation = {
+      sourceNodeRid: record.sourceNodeRid as RoutingId,
+      sourceNodeGeneration: record.sourceNodeGeneration,
+      operationId: record.operation
+    };
+    const key = encodeAuthorityKey('user_spot', record.spotId);
+    const current = await readCreationAuthority(
+      this.options.store,
+      key,
+      'User Spot creation',
+      signal
+    );
+    const retained = await this.options.store.readCreationTerminal(operation, signal);
+    if (retained.kind === 'found') {
+      return this.replayCreation(record, retained.terminalEnvelope);
+    }
+    if (current.kind === 'snapshot' && matchesUserSpotReservation(current, record)) {
+      const cleanupDeadline = createObjectOperationDeadline(
+        this.options.cleanupTimeoutMs ?? DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+        'User Spot creation'
+      );
+      try {
+        await this.options.store.abort(
+          {
+            key: { kind: 'user_spot' as const, globalId: record.spotId },
+            reservationId: record.reservation.reservationId,
+            expectedStoreVersion: current.storeVersion.value,
+            target: {
+              meshName: current.allocation.descriptor.meshName,
+              nodeRid: current.allocation.descriptor.rid,
+              nodeLifecycleGeneration: current.allocation.descriptorLifecycleGeneration,
+              owner: {
+                ownerId: current.ownerId,
+                leaseGeneration: current.ownerLeaseGeneration
+              }
+            }
+          },
+          cleanupDeadline.signal
+        );
+      } finally {
+        cleanupDeadline.close();
+      }
+    }
+    const isShutdown = refusalKind === ZLinkFrameworkInternalErrorKind.RuntimeShutdown;
+    throw createInternalFrameworkException(
+      isShutdown
+        ? ZLinkFrameworkInternalErrorKind.RuntimeShutdown
+        : ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+      `User Spot '${record.spotId}' creation target is not accepting new assignments.`,
+      !isShutdown
+    );
+  }
+
   async handleRemoteCreate(
     record: ServiceUserSpotCreateRecord & { readonly meshName: string },
     materialize: (
@@ -449,26 +537,8 @@ export class ZLinkUserSpotCreationCoordinator {
       signal
     );
     const exactIdentity =
-      current.kind !== 'snapshot'
-        ? false
-        : current.allocation.state === 'reserved' &&
-          current.pendingCreation?.reservationId === record.reservation.reservationId &&
-          current.storeVersion.value === record.reservation.expectedStoreVersion &&
-          current.allocation.objectKind === 'user_spot' &&
-          current.allocation.stableType === record.stableType &&
-          current.objectGeneration === record.reservation.objectGeneration &&
-          current.authorityOwnerGeneration === record.reservation.authorityOwnerGeneration &&
-          routingIdsEqual(current.allocation.descriptor.rid, record.reservation.targetNodeRid) &&
-          current.allocation.descriptorLifecycleGeneration ===
-            record.reservation.targetNodeGeneration &&
-          current.ownerId === record.reservation.targetOwnerId &&
-          current.ownerLeaseGeneration === record.reservation.targetOwnerLeaseGeneration &&
-          current.allocation.capacity.actors === 0 &&
-          current.allocation.capacity.spots === record.reservation.pendingCapacityDelta &&
-          current.allocation.capacity.spotType?.objectKind === 'user_spot' &&
-          current.allocation.capacity.spotType.stableType === record.stableType &&
-          current.allocation.capacity.spotType.count === record.reservation.pendingCapacityDelta;
-    if (!exactIdentity || current.kind !== 'snapshot') {
+      current.kind === 'snapshot' && matchesUserSpotReservation(current, record);
+    if (!exactIdentity) {
       const retained = await this.options.store.readCreationTerminal(operation, signal);
       if (retained.kind === 'found') {
         return this.replayCreation(record, retained.terminalEnvelope);
@@ -1160,6 +1230,30 @@ function localCreationRecord(
     },
     deadlineUnixMs: BigInt(deadlineUnixMs)
   };
+}
+
+function matchesUserSpotReservation(
+  current: ZLinkAuthoritySnapshot,
+  record: ServiceUserSpotCreateRecord
+): boolean {
+  return (
+    current.allocation.state === 'reserved' &&
+    current.pendingCreation?.reservationId === record.reservation.reservationId &&
+    current.storeVersion.value === record.reservation.expectedStoreVersion &&
+    current.allocation.objectKind === 'user_spot' &&
+    current.allocation.stableType === record.stableType &&
+    current.objectGeneration === record.reservation.objectGeneration &&
+    current.authorityOwnerGeneration === record.reservation.authorityOwnerGeneration &&
+    routingIdsEqual(current.allocation.descriptor.rid, record.reservation.targetNodeRid) &&
+    current.allocation.descriptorLifecycleGeneration === record.reservation.targetNodeGeneration &&
+    current.ownerId === record.reservation.targetOwnerId &&
+    current.ownerLeaseGeneration === record.reservation.targetOwnerLeaseGeneration &&
+    current.allocation.capacity.actors === 0 &&
+    current.allocation.capacity.spots === record.reservation.pendingCapacityDelta &&
+    current.allocation.capacity.spotType?.objectKind === 'user_spot' &&
+    current.allocation.capacity.spotType.stableType === record.stableType &&
+    current.allocation.capacity.spotType.count === record.reservation.pendingCapacityDelta
+  );
 }
 
 function remoteCreationFingerprint(record: ServiceUserSpotCreateRecord): string {

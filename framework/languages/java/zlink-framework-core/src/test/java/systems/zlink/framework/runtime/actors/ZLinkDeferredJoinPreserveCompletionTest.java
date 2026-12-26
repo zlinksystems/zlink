@@ -1,0 +1,641 @@
+package systems.zlink.framework.runtime.actors;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import org.junit.jupiter.api.Test;
+
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.ZLinkMessageContext;
+import systems.zlink.framework.actors.*;
+import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.messaging.ZLinkMessage;
+import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkSourcePreservedException;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.spots.*;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+final class ZLinkDeferredJoinPreserveCompletionTest {
+    private static final String MESH = "join-preserve-completion";
+    private static final String ACTOR_ID = "preserve-player";
+    private static final String ROOM_ID = "preserve-room";
+    private static final RoutingId SOURCE = RoutingId.from("preserve-source");
+    private static final RoutingId TARGET = RoutingId.from("preserve-target");
+    private static final Duration JOIN_TIMEOUT = Duration.ofMillis(700);
+    private static final Duration WAIT = Duration.ofSeconds(10);
+    private static final ZLinkStoreKey ACTOR_ROW =
+            ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(ACTOR_ID));
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static volatile Observations observations;
+
+    @Test
+    void deferredCrossNodeJoinReportsDeadlineExceededWhenSourceIsPreserved() throws Exception {
+        var evidence = new Observations();
+        observations = evidence;
+        var shared = new ZLinkInMemoryLocationStore();
+        var store = new PreserveFirstStore(shared);
+        try (var source =
+                ZLinkFrameworkRuntimeTestAccess.start(
+                        options(SOURCE, store.sourceStore, null, false))) {
+            awaitReady(source);
+            var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+            try (var target =
+                            ZLinkFrameworkRuntimeTestAccess.start(
+                                    options(TARGET, store.targetStore, endpoint, true));
+                    AutoCloseable release = store::releaseTargetCommit) {
+                awaitReady(target);
+                awaitPeer(source);
+                awaitPeer(target);
+
+                var created =
+                        assertInstanceOf(
+                                ZLinkActorCreateResult.Created.class,
+                                await(source.actorManager().create(ACTOR_ID, "player").submit()));
+                assertEquals(SOURCE, created.actor().nodeRid());
+                evidence.sourceActor =
+                        (Player)
+                                ZLinkFrameworkRuntimeTestAccess.actors(source)
+                                        .localActor(ACTOR_ID)
+                                        .orElseThrow();
+                assertEquals(
+                        TARGET,
+                        await(target.spotManager().getOrCreate(ROOM_ID, "room").submit())
+                                .spot()
+                                .nodeRid());
+
+                assertEquals(
+                        "scheduled",
+                        await(
+                                source.actorClient()
+                                        .requestToActor(ACTOR_ID, new Join())
+                                        .submit(String.class)));
+
+                await(store.targetCommitHeld);
+                await(store.sourcePreserved);
+                evidence.holdCallback = new CompletableFuture<>();
+                store.releaseTargetCommit();
+
+                await(evidence.sourceCallbackEntered);
+                var ping =
+                        source.actorClient()
+                                .requestToActor(ACTOR_ID, new Ping())
+                                .submit(String.class)
+                                .toCompletableFuture();
+                assertFalse(
+                        ping.isDone(), "buffered work must wait until onJoinCompleted finishes");
+                evidence.holdCallback.complete(null);
+
+                var completion = await(evidence.sourceCompletion);
+                var failed = assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, completion);
+                assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, failed.kind());
+                assertEquals("alive", await(ping));
+                assertEquals(List.of("callback-start", "callback-end", "ping"), evidence.events);
+                assertEquals(1, evidence.sourceCallbackCount.get());
+                assertTrue(evidence.targetCompletions.isEmpty());
+                // Flush the target runtime after settlement so any late duplicate completion
+                // would already be recorded.
+                await(ZLinkFrameworkRuntimeTestAccess.actors(target).awaitDrainBarrier());
+                await(target.spotManager().find(ROOM_ID));
+                assertTrue(evidence.targetCompletions.isEmpty());
+            }
+        }
+    }
+
+    @Test
+    void latePreserveSuccessAfterSourceLeaseExpiryDeliversNoResultOrWork() throws Exception {
+        var evidence = new Observations();
+        observations = evidence;
+        var shared = new ZLinkInMemoryLocationStore();
+        var store = new PreserveFirstStore(shared);
+        store.holdPreserveApplied = true;
+        try (var source =
+                ZLinkFrameworkRuntimeTestAccess.start(
+                        options(SOURCE, store.sourceStore, null, false))) {
+            awaitReady(source);
+            var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+            try (var target =
+                            ZLinkFrameworkRuntimeTestAccess.start(
+                                    options(TARGET, store.targetStore, endpoint, true));
+                    AutoCloseable release =
+                            () -> {
+                                store.releasePreserveApplied();
+                                store.releaseSettlementReads();
+                                store.releaseTargetCommit();
+                            }) {
+                awaitReady(target);
+                awaitPeer(source);
+                awaitPeer(target);
+
+                assertInstanceOf(
+                        ZLinkActorCreateResult.Created.class,
+                        await(source.actorManager().create(ACTOR_ID, "player").submit()));
+                evidence.sourceActor =
+                        (Player)
+                                ZLinkFrameworkRuntimeTestAccess.actors(source)
+                                        .localActor(ACTOR_ID)
+                                        .orElseThrow();
+                assertEquals(
+                        TARGET,
+                        await(target.spotManager().getOrCreate(ROOM_ID, "room").submit())
+                                .spot()
+                                .nodeRid());
+
+                assertEquals(
+                        "scheduled",
+                        await(
+                                source.actorClient()
+                                        .requestToActor(ACTOR_ID, new Join())
+                                        .submit(String.class)));
+
+                await(store.targetCommitHeld);
+                await(store.preserveAppliedHeld);
+                // While Preserve result is unknown, source must not deliver any completion.
+                assertEquals(0, evidence.sourceCallbackCount.get());
+                assertEquals(0, evidence.pingCount.get());
+
+                // Expire the source owner lease before the Preserve Stored response is observed.
+                var leaseKey = store.sourceOwnerLeaseKey.get();
+                assertNotNull(leaseKey, "source owner lease key must be recorded");
+                var sourceLocations = ZLinkFrameworkRuntimeTestAccess.locationRuntime(source);
+                var oldToken = sourceLocations.currentOwnerToken();
+                assertTrue(sourceLocations.holdsOwnerLease(oldToken));
+                assertInstanceOf(
+                        ZLinkStoreWriteApplied.class,
+                        await(
+                                shared.write(
+                                        new ZLinkStoreWriteRequest(
+                                                List.of(), List.of(new ZLinkStoreDelete(leaseKey))),
+                                        () -> false)));
+                // Let the host observe the lost lease via its own renewal (§5.1); preserveSource
+                // must NOT re-read the owner lease from the Store after Preserve succeeds.
+                await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(source));
+                assertFalse(
+                        sourceLocations.holdsOwnerLease(oldToken),
+                        "source owner lease must be invalidated locally before Preserve arrives");
+                int leaseReadsBeforePreserveRelease = store.sourceLeaseReads.get();
+
+                // Deliver the late Preserve Stored response and wait for source settlement to end.
+                var sourceActors = ZLinkFrameworkRuntimeTestAccess.actors(source);
+                var moving = sourceActors.awaitMoveCompletion(evidence.sourceActor);
+                store.releasePreserveApplied();
+                await(moving);
+                store.releaseSettlementReads();
+                assertEquals(
+                        leaseReadsBeforePreserveRelease,
+                        store.sourceLeaseReads.get(),
+                        "preserveSource must not re-read the Store after Preserve succeeds");
+                // Wait for the asynchronous retireCommittedRelocationSource teardown to remove
+                // the discarded Actor from the registry.
+                long discardDeadline = System.nanoTime() + WAIT.toNanos();
+                while (sourceActors.localActor(ACTOR_ID).isPresent()
+                        && System.nanoTime() < discardDeadline) {
+                    Thread.yield();
+                }
+                assertTrue(
+                        sourceActors.localActor(ACTOR_ID).isEmpty(),
+                        "source Actor must be discarded when owner lease expired before Preserve"
+                                + " response arrived");
+                assertEquals(0, evidence.sourceCallbackCount.get());
+                assertEquals(0, evidence.pingCount.get());
+                assertFalse(evidence.sourceCompletion.isDone());
+                var term =
+                        source.shutdown(Duration.ofSeconds(5))
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS);
+                assertNotNull(term.outcome());
+            }
+        }
+    }
+
+    @Test
+    void relayedCompletionNotifiesSourceOnlyWhenPreserveConfirmed() throws Exception {
+        var evidence = new Observations();
+        observations = evidence;
+        var shared = new ZLinkInMemoryLocationStore();
+        try (var source =
+                ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, shared, null, false))) {
+            awaitReady(source);
+            assertInstanceOf(
+                    ZLinkActorCreateResult.Created.class,
+                    await(source.actorManager().create(ACTOR_ID, "player").submit()));
+            var player =
+                    (Player)
+                            ZLinkFrameworkRuntimeTestAccess.actors(source)
+                                    .localActor(ACTOR_ID)
+                                    .orElseThrow();
+            evidence.sourceActor = player;
+            var context = (ZLinkActorRuntime.DefaultActorContext) player.context();
+            var call =
+                    new ZLinkActorSpotJoinCall(
+                            context,
+                            ROOM_ID,
+                            ZLinkActorSpotJoinCall.Request.empty(),
+                            Duration.ofSeconds(1),
+                            context.spotJoinServices());
+            var turn = new ZLinkActorCallbackTurn();
+
+            // Simulate target having committed Accepted followed by a source cleanup failure.
+            var cleanupFailure =
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "source cleanup failed after commit");
+            var afterCommit =
+                    call.finishRelayedCompletion(
+                                    ZLinkActorSpotJoinCall.newOperationId(),
+                                    new ZLinkActorJoinOutcome.Relayed(
+                                            CompletableFuture.failedFuture(cleanupFailure)),
+                                    turn)
+                            .toCompletableFuture();
+            assertTrue(afterCommit.isCompletedExceptionally());
+            assertFalse(evidence.sourceCompletion.isDone());
+
+            // SOURCE_LEASE_EXPIRED uses a plain UNAVAILABLE framework exception and must not
+            // notify the source Actor.
+            var leaseExpired =
+                    call.finishRelayedCompletion(
+                                    ZLinkActorSpotJoinCall.newOperationId(),
+                                    new ZLinkActorJoinOutcome.Relayed(
+                                            CompletableFuture.failedFuture(
+                                                    new ZLinkFrameworkException(
+                                                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                            "Actor Join source owner lease expired"
+                                                                    + " or authority is Missing"))),
+                                    turn)
+                            .toCompletableFuture();
+            assertTrue(leaseExpired.isCompletedExceptionally());
+            assertFalse(evidence.sourceCompletion.isDone());
+
+            // Stopping before settlement is confirmed must not notify the source Actor
+            // (membership §4 & §11).
+            var unsettled =
+                    call.finishRelayedCompletion(
+                                    ZLinkActorSpotJoinCall.newOperationId(),
+                                    new ZLinkActorJoinOutcome.Relayed(
+                                            CompletableFuture.failedFuture(
+                                                    new ZLinkAuthorityUnsettledAtStopException())),
+                                    turn)
+                            .toCompletableFuture();
+            assertTrue(unsettled.isCompletedExceptionally());
+            assertFalse(evidence.sourceCompletion.isDone());
+            assertEquals(0, evidence.sourceCallbackCount.get());
+
+            // Confirmed source preservation must notify the source Actor once with
+            // DEADLINE_EXCEEDED.
+            var preservedEvidence = new Observations();
+            preservedEvidence.sourceActor = player;
+            observations = preservedEvidence;
+            await(
+                    call.finishRelayedCompletion(
+                            ZLinkActorSpotJoinCall.newOperationId(),
+                            new ZLinkActorJoinOutcome.Relayed(
+                                    CompletableFuture.failedFuture(
+                                            new ZLinkSourcePreservedException())),
+                            turn));
+            var preserved =
+                    assertInstanceOf(
+                            ZLinkActorJoinCompletion.Failed.class,
+                            await(preservedEvidence.sourceCompletion));
+            assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, preserved.kind());
+            assertEquals(1, preservedEvidence.sourceCallbackCount.get());
+            assertEquals(
+                    "alive",
+                    await(
+                            source.actorClient()
+                                    .requestToActor(ACTOR_ID, new Ping())
+                                    .submit(String.class)));
+            assertEquals(
+                    systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome.STOPPED,
+                    source.shutdown(Duration.ofSeconds(5))
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS)
+                            .outcome());
+        }
+    }
+
+    private static void awaitReady(ZLinkFrameworkRuntime runtime) throws Exception {
+        await(ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime));
+        if (!runtime.isReady()) {
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
+        }
+        assertTrue(runtime.isReady());
+    }
+
+    private static void awaitPeer(ZLinkFrameworkRuntime runtime) throws Exception {
+        var mesh = ZLinkFrameworkRuntimeTestAccess.meshNode(runtime, MESH);
+        var targetRid = mesh.status().routingId().equals(SOURCE) ? TARGET : SOURCE;
+        var ready = new CompletableFuture<Void>();
+        Runnable observe =
+                () -> {
+                    if (mesh.observePeerRoute(targetRid).ready()) {
+                        ready.complete(null);
+                    }
+                };
+        try (var subscription = mesh.onPeerStateChanged(targetRid, observe, () -> {})) {
+            observe.run();
+            await(ready);
+        }
+    }
+
+    private static <T> T await(CompletionStage<T> stage) throws Exception {
+        return stage.toCompletableFuture().get(WAIT.toSeconds(), TimeUnit.SECONDS);
+    }
+
+    private static DefaultZLinkFrameworkOptions options(
+            RoutingId rid, ZLinkLocationStore locations, String peer, boolean hostsRoom) {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(locations);
+        options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+        var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(rid);
+        if (peer != null) {
+            node.peerConnections().connect(peer);
+        }
+        var objects = node.objects().server();
+        objects.addEntrySpot(Entry.class);
+        objects.addActorFactory(
+                "player",
+                Player.class,
+                PlayerFactory.class,
+                factory -> factory.recreateOnRelocation());
+        if (hostsRoom) {
+            objects.addSpotFactory("room", Room.class, factory -> factory.recreateOnRelocation());
+        }
+        return options;
+    }
+
+    private static final class Observations {
+        volatile Player sourceActor;
+        volatile CompletableFuture<Void> holdCallback;
+        final CompletableFuture<Void> sourceCallbackEntered = new CompletableFuture<>();
+        final CompletableFuture<ZLinkActorJoinCompletion> sourceCompletion =
+                new CompletableFuture<>();
+        final AtomicInteger sourceCallbackCount = new AtomicInteger();
+        final AtomicInteger pingCount = new AtomicInteger();
+        final List<String> events = new CopyOnWriteArrayList<>();
+        final List<ZLinkActorJoinCompletion> targetCompletions = new CopyOnWriteArrayList<>();
+    }
+
+    private static final class PreserveFirstStore {
+        final CompletableFuture<Void> targetCommitHeld = new CompletableFuture<>();
+        final CompletableFuture<Void> targetCommitRelease = new CompletableFuture<>();
+        final CompletableFuture<Void> sourcePreserved = new CompletableFuture<>();
+        final CompletableFuture<Void> preserveAppliedHeld = new CompletableFuture<>();
+        final CompletableFuture<Void> preserveAppliedRelease = new CompletableFuture<>();
+        final CompletableFuture<Void> settlementReadsRelease = new CompletableFuture<>();
+        final AtomicReference<ZLinkStoreKey> sourceOwnerLeaseKey = new AtomicReference<>();
+        final AtomicInteger sourceLeaseReads = new AtomicInteger();
+        volatile boolean holdPreserveApplied;
+        final ZLinkLocationStore sourceStore;
+        final ZLinkLocationStore targetStore;
+
+        PreserveFirstStore(ZLinkLocationStore delegate) {
+            this.sourceStore =
+                    new ZLinkLocationStore() {
+                        @Override
+                        public CompletionStage<ZLinkStoreReadResult> read(
+                                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+                            if (key.value().startsWith("owner-lease\0")) {
+                                sourceLeaseReads.incrementAndGet();
+                            }
+                            if (holdPreserveApplied
+                                    && preserveAppliedHeld.isDone()
+                                    && key.equals(ACTOR_ROW)) {
+                                return settlementReadsRelease.thenCompose(
+                                        ignored -> delegate.read(key, cancellation));
+                            }
+                            return delegate.read(key, cancellation);
+                        }
+
+                        @Override
+                        public CompletionStage<ZLinkStoreWriteResult> write(
+                                ZLinkStoreWriteRequest request,
+                                ZLinkStoreCancellation cancellation) {
+                            request.mutations().stream()
+                                    .filter(ZLinkStorePut.class::isInstance)
+                                    .map(ZLinkStorePut.class::cast)
+                                    .filter(put -> put.key().value().startsWith("owner-lease\0"))
+                                    .findFirst()
+                                    .ifPresent(
+                                            put ->
+                                                    sourceOwnerLeaseKey.compareAndSet(
+                                                            null, put.key()));
+                            boolean aborted =
+                                    request.mutations().stream()
+                                            .filter(ZLinkStorePut.class::isInstance)
+                                            .map(ZLinkStorePut.class::cast)
+                                            .filter(put -> put.key().equals(ACTOR_ROW))
+                                            .anyMatch(
+                                                    put ->
+                                                            "aborted"
+                                                                    .equals(
+                                                                            relocationPhase(
+                                                                                    put.bytes())));
+                            return delegate.write(request, cancellation)
+                                    .thenCompose(
+                                            result -> {
+                                                if (aborted
+                                                        && result
+                                                                instanceof ZLinkStoreWriteApplied) {
+                                                    sourcePreserved.complete(null);
+                                                    if (holdPreserveApplied
+                                                            && preserveAppliedHeld.complete(null)) {
+                                                        return preserveAppliedRelease.thenApply(
+                                                                ignored -> result);
+                                                    }
+                                                }
+                                                return CompletableFuture.completedFuture(result);
+                                            });
+                        }
+
+                        @Override
+                        public CompletionStage<ZLinkStoreScanResult> scan(
+                                ZLinkStoreScanRequest request,
+                                ZLinkStoreCancellation cancellation) {
+                            return delegate.scan(request, cancellation);
+                        }
+                    };
+            this.targetStore =
+                    new ZLinkLocationStore() {
+                        @Override
+                        public CompletionStage<ZLinkStoreReadResult> read(
+                                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+                            if (holdPreserveApplied
+                                    && preserveAppliedHeld.isDone()
+                                    && key.equals(ACTOR_ROW)) {
+                                return settlementReadsRelease.thenCompose(
+                                        ignored -> delegate.read(key, cancellation));
+                            }
+                            return delegate.read(key, cancellation);
+                        }
+
+                        @Override
+                        public CompletionStage<ZLinkStoreWriteResult> write(
+                                ZLinkStoreWriteRequest request,
+                                ZLinkStoreCancellation cancellation) {
+                            boolean commitsActor =
+                                    request.mutations().stream()
+                                            .filter(ZLinkStorePut.class::isInstance)
+                                            .map(ZLinkStorePut.class::cast)
+                                            .filter(put -> put.key().equals(ACTOR_ROW))
+                                            .anyMatch(
+                                                    put ->
+                                                            "committed"
+                                                                    .equals(
+                                                                            relocationPhase(
+                                                                                    put.bytes())));
+                            if (commitsActor && targetCommitHeld.complete(null)) {
+                                return targetCommitRelease.thenCompose(
+                                        ignored -> delegate.write(request, cancellation));
+                            }
+                            return delegate.write(request, cancellation);
+                        }
+
+                        @Override
+                        public CompletionStage<ZLinkStoreScanResult> scan(
+                                ZLinkStoreScanRequest request,
+                                ZLinkStoreCancellation cancellation) {
+                            return delegate.scan(request, cancellation);
+                        }
+                    };
+        }
+
+        void releaseTargetCommit() {
+            targetCommitRelease.complete(null);
+        }
+
+        void releasePreserveApplied() {
+            preserveAppliedRelease.complete(null);
+        }
+
+        void releaseSettlementReads() {
+            settlementReadsRelease.complete(null);
+        }
+
+        private static String relocationPhase(byte[] bytes) {
+            try {
+                JsonNode root = JSON.readTree(bytes);
+                JsonNode relocation = root.path("aggregate").get("relocation");
+                if (relocation == null || relocation.isNull()) {
+                    return null;
+                }
+                JsonNode phase = relocation.get("phase");
+                return phase == null || phase.isNull() ? null : phase.asText();
+            } catch (IOException failure) {
+                return null;
+            }
+        }
+    }
+
+    public record Join() {}
+
+    public record Ping() {}
+
+    public record Player(ZLinkActorContext context) implements ZLinkActor {
+        @Override
+        public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion completion) {
+            var evidence = observations;
+            if (this == evidence.sourceActor) {
+                evidence.sourceCallbackCount.incrementAndGet();
+                evidence.events.add("callback-start");
+                var hold = evidence.holdCallback;
+                if (hold != null) {
+                    evidence.sourceCallbackEntered.complete(null);
+                    return hold.thenRun(
+                            () -> {
+                                evidence.events.add("callback-end");
+                                evidence.sourceCompletion.complete(completion);
+                            });
+                }
+                evidence.events.add("callback-end");
+                evidence.sourceCompletion.complete(completion);
+            } else {
+                evidence.targetCompletions.add(completion);
+            }
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class PlayerFactory implements ZLinkActorFactory {
+        @Override
+        public CompletionStage<ZLinkActor> create(ZLinkActorContext context) {
+            return CompletableFuture.completedFuture(new Player(context));
+        }
+    }
+
+    public record Entry(ZLinkEntrySpotContext context) implements ZLinkEntrySpot<Player> {
+        @Override
+        public CompletionStage<Void> onJoinedActor(Player actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onLeaveActor(Player actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public void configure() {
+            context.handlers().addHandler(JoinHandler.class);
+            context.handlers().addHandler(PingHandler.class);
+        }
+    }
+
+    public static final class JoinHandler
+            implements ZLinkEntrySpotActorRequestHandler<Entry, Player, Join, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Entry entry, Player actor, ZLinkMessageContext context, Join request) {
+            actor.context().joinSpot(ROOM_ID, request).timeout(JOIN_TIMEOUT).defer();
+            return CompletableFuture.completedFuture("scheduled");
+        }
+    }
+
+    public static final class PingHandler
+            implements ZLinkEntrySpotActorRequestHandler<Entry, Player, Ping, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Entry entry, Player actor, ZLinkMessageContext context, Ping request) {
+            var evidence = observations;
+            evidence.pingCount.incrementAndGet();
+            evidence.events.add("ping");
+            return CompletableFuture.completedFuture("alive");
+        }
+    }
+
+    public record Room(ZLinkSpotContext context) implements ZLinkSpot<Player> {
+        @Override
+        public CompletionStage<Void> onJoinedActor(Player actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onLeaveActor(Player actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<ZLinkSpotActorJoinResult> onActorJoin(
+                String actorId, ZLinkMessage request) {
+            return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.accept());
+        }
+    }
+}

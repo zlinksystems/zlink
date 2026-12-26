@@ -308,7 +308,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
   std::uint64_t operation_id_high,
   std::uint64_t operation_id_low,
   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  bool *has_reply)
 {
     if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
         co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::not_found,
@@ -404,6 +405,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
         ? spot_actor_join_result_t::accept ()
         : admission_callbacks.join (join_snapshot.spot_instance.get (),
                                     actor_ref.actor_id ().value (), request, serializers);
+    if (has_reply)
+        *has_reply = response.reply.has_value ();
     if (!response.accepted) {
         co_return result_t<actor_join_reply_t>::success (
           actor_join_reply_t{1, actor_ref, framework_reply_or_empty (response.reply, serializers)});
@@ -836,7 +839,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
   service_provider_t &services,
   serializer_registry_t &serializers,
   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  bool *has_reply)
 {
     spot_node_runtime_t owner (_state);
     if (remote_transfer) {
@@ -848,6 +852,7 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
             co_return detail::propagate_failure<actor_join_reply_t> (
               admitted, "remote actor admission failed");
         }
+        *has_reply = admitted.value ().reply.has_value ();
         const auto admission_reply =
           framework_reply_or_empty (admitted.value ().reply, serializers);
         if (!admitted.value ().accepted) {
@@ -922,8 +927,9 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
           actor, node_rid_t::from_string (local_node_rid), request, std::nullopt,
           std::move (actor_context), source_leave, deadline);
     }
-    co_return co_await owner.join_actor_to_spot_erased (
-      actor, spot_id_t (join_spot_id), request, std::nullopt, {}, 0, 0, source_leave, deadline);
+    co_return co_await owner.join_actor_to_spot_erased (actor, spot_id_t (join_spot_id), request,
+                                                        std::nullopt, {}, 0, 0, source_leave,
+                                                        deadline, has_reply);
 }
 
 } // namespace detail

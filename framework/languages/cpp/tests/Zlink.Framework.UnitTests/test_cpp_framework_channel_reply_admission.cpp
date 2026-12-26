@@ -296,8 +296,7 @@ TEST (ChannelHostReplyAdmission, MissingRouteReportsOneTerminalAndReleasesOrdina
         EXPECT_EQ (zlink::framework::dispatch_error_surface_t::channel, errors.front ().surface);
         EXPECT_EQ (zlink::framework::dispatch_message_kind_t::response,
                    errors.front ().message_kind);
-        EXPECT_EQ (zlink::framework::dispatch_error_reason_t::unexpected_reply,
-                   errors.front ().reason);
+        EXPECT_EQ (zlink::framework::dispatch_error_reason_t::stale_target, errors.front ().reason);
         EXPECT_EQ (zlink::framework::dispatch_error_action_t::drop, errors.front ().action);
         EXPECT_TRUE (errors.front ().exception);
         EXPECT_TRUE (errors.front ().error_type && !errors.front ().error_type->empty ());

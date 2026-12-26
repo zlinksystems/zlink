@@ -8,6 +8,7 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
@@ -1763,7 +1764,7 @@ final class ZLinkActorDispatchSerials {
                                     || cause instanceof ExecutionException)
                             && cause.getCause() != null) cause = cause.getCause();
                     if (header != null && header.relocationRedirect() != null) {
-                        if (cause instanceof ZLinkSerialExecutionQueue.RelocatedOwnerException) {
+                        if (ZLinkRelocatedOwnerFailure.matches(cause)) {
                             // The local candidate never ran. Preserve its operation and reply route
                             // through Message Follow (routing spec §2.5), and complete admission
                             // only after the relay accepts the frames.

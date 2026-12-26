@@ -132,6 +132,13 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
               co_await relocation_finalize_steps_t::confirm_fences (this, key, &attempt);
             if (!confirmed)
                 co_return false;
+            for (const auto &target : attempt.targets) {
+                auto notified = std::make_shared<task_t<bool>> (notify_stateful_owner (target));
+                detail::observe_task_completion (*notified, [self = shared_from_this (), notified] (
+                                                              const result_t<bool> &result) {
+                    self->_options.mesh.runtime_failures->capture ([&] { (void) result.value (); });
+                });
+            }
         }
         if (attempt.requires_join_dispatch_open && !attempt.join_dispatch_opened)
             co_return true;
@@ -335,6 +342,17 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
       co_await relocation_finalize_steps_t::confirm_fences (this, key, &attempt);
     if (!confirmed)
         co_return false;
+
+    // Relocation flow §4.6: the targets are Ready here, so the host that opened them notifies
+    // the queues they restored. The Join still orders its Actor's first handler.
+    for (const auto &target : attempt.targets) {
+        auto notified = std::make_shared<task_t<bool>> (notify_stateful_owner (target));
+        detail::observe_task_completion (
+          *notified, [self = shared_from_this (), notified] (const result_t<bool> &result) {
+              self->_options.mesh.runtime_failures->capture ([&] { (void) result.value (); });
+          });
+    }
+
     if (wait_for_join_open) {
         const auto join_opened = co_await _relocation_session_terminal_lane.run_task ([&] {
             const auto found = _relocation_target_attempts.find (key);

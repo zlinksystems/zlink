@@ -218,6 +218,8 @@ final class ZLinkRelocationSettlementFixture {
                             .toCompletableFuture()
                             .join());
             ZLinkAuthoritySnapshot snapshot = authority();
+            var releasedLeases =
+                    java.util.concurrent.ConcurrentHashMap.<ZLinkLocationOwnerToken>newKeySet();
             ZLinkLocationRepository observed =
                     (ZLinkLocationRepository)
                             Proxy.newProxyInstance(
@@ -225,6 +227,10 @@ final class ZLinkRelocationSettlementFixture {
                                     new Class<?>[] {ZLinkLocationRepository.class},
                                     (proxy, method, args) -> {
                                         storeCalls.incrementAndGet();
+                                        if (method.getName().equals("releaseOwnerLease")
+                                                && args[0] instanceof ZLinkLocationOwnerToken t) {
+                                            releasedLeases.add(t);
+                                        }
                                         if (method.getName().equals("read")
                                                 && readAuthority != null
                                                 && authorityKey.equals(args[0])) {
@@ -345,7 +351,18 @@ final class ZLinkRelocationSettlementFixture {
                                     "mesh",
                                     targetRid,
                                     12);
-            var coordinator = new ZLinkAggregateRelocationCoordinator(observed);
+            var coordinator =
+                    new ZLinkAggregateRelocationCoordinator(
+                            observed,
+                            token ->
+                                    !releasedLeases.contains(token)
+                                            && !(locations
+                                                            .readOwnerLease(token.ownerId(), OPEN)
+                                                            .toCompletableFuture()
+                                                            .join()
+                                                    instanceof
+                                                    systems.zlink.framework.runtime.internal
+                                                            .locations.ZLinkOwnerLeaseMissing));
             UUID relocationId = UUID.randomUUID();
             ZLinkSealedActorInventoryFixture.seal(
                     coordinator, relocationId, authorityKey, snapshot, targetAuthority, OPEN);

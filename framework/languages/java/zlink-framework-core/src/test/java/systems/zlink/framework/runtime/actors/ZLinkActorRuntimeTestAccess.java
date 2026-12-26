@@ -79,4 +79,13 @@ public final class ZLinkActorRuntimeTestAccess {
     public static ZLinkActorJoinRelocationPort actorJoinRelocationPort(ZLinkActorRuntime runtime) {
         return runtime.actorJoinRelocationPort;
     }
+
+    public static ZLinkActor actor(ZLinkActorRuntime runtime, String actorId) {
+        return runtime.actorRegistry.actor(actorId);
+    }
+
+    public static void requireDeferredJoinRegistration(ZLinkActorRuntime runtime, String actorId) {
+        ZLinkActor actor = runtime.actorRegistry.actor(actorId);
+        runtime.requireDeferredJoinRegistration(runtime.actorRegistry.context(actor));
+    }
 }

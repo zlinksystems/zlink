@@ -249,6 +249,14 @@ int main (int argc, char **argv)
                                   && verify_close_follows_readiness_on_a_retired_source ();
         return passed ? EXIT_SUCCESS : EXIT_FAILURE;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--readiness-completion-lifetime") {
+        zlink::framework::runtime::configure_handler_coroutine_executor (
+          handler_coroutine_worker_count);
+        scope_exit_t shutdown (
+          [] { zlink::framework::runtime::shutdown_handler_coroutine_executor (); });
+        return verify_relocation_ready_completion_keeps_spot_state_alive () ? EXIT_SUCCESS
+                                                                            : EXIT_FAILURE;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--readiness-before-deferred-join")
         return verify_readiness_before_deferred_join () ? EXIT_SUCCESS : EXIT_FAILURE;
 

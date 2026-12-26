@@ -313,6 +313,12 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             store_calls.fetch_add (1, std::memory_order_relaxed);
             return delegate.finish_relocation (target, prepare);
         }
+        stateful::owner_lease_observation_t observe_owner_lease (
+          const location_owner_token_t &owner,
+          zlink::framework::location_store_cancellation_t cancellation = {}) override
+        {
+            return delegate.observe_owner_lease (owner, cancellation);
+        }
         std::optional<stateful::authority_relocation_reference_t>
         read (stateful::object_kind_t kind, const std::string &key) override
         {

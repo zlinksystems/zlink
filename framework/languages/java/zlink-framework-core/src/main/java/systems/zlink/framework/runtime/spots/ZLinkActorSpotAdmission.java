@@ -11,6 +11,7 @@ import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 
 import zlink.framework.service.v1.ServiceWireV1;
@@ -81,14 +82,18 @@ final class ZLinkActorSpotAdmission {
             byte[] rawRequest,
             InstantSource preparationClock,
             Function<ZLinkActor, CompletionStage<Void>> joinedCallback,
-            Function<String, CompletionStage<ZLinkSpotActorJoinResult>> callback) {
+            Function<String, CompletionStage<ZLinkSpotActorJoinResult>> callback,
+            ZLinkActivationAdmission.Permit admissionPermit) {
         if (!request.admission()) {
             return CompletableFuture.failedFuture(
                     new ZLinkConfigurationException(
                             "canonical actor Join request has the wrong phase"));
         }
         if (draining.getAsBoolean()) {
-            return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.reject());
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                            "Actor join admission is sealed while the host is draining"));
         }
         return systems.zlink.framework.execution.ZLinkSerialExecutionQueue.yieldCurrent(
                         requireActors().readActorJoinAuthority(request.actorId()))
@@ -160,7 +165,8 @@ final class ZLinkActorSpotAdmission {
                                                                                             .getContentType()
                                                                                     : BINARY_CONTENT_TYPE,
                                                                             rawRequest,
-                                                                            preparationDeadline));
+                                                                            preparationDeadline),
+                                                                    admissionPermit);
                                                 }
                                                 return response;
                                             });

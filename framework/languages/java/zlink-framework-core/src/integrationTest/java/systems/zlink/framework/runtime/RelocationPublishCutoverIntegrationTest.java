@@ -93,7 +93,6 @@ final class RelocationPublishCutoverIntegrationTest {
                     await(held ? move.prepare().entered : move.commit().entered);
                     var node = held ? SOURCE : TARGET;
                     publish(node, "event");
-                    awaitMatched(node, "event");
                     // A local publish crosses the infrastructure queue of the Spot it matches.
                     await(
                             ZLinkSpotRuntimeTesting.retainsApplicationAfterPublication(
@@ -120,13 +119,13 @@ final class RelocationPublishCutoverIntegrationTest {
                     var relocation = move.start();
                     // The target has restored the Spot and the source still holds its queue.
                     await(move.prepare().entered);
-                    publishToBoth("held-1");
-                    publishToBoth("held-2");
+                    publish(CLIENT, "held-1");
+                    publish(CLIENT, "held-2");
                     move.prepare().release.complete(null);
                     // The source has closed its subscriptions and the target has opened its own.
                     await(move.commit().entered);
-                    publishToBoth("new-1");
-                    publishToBoth("new-2");
+                    publish(CLIENT, "new-1");
+                    publish(CLIENT, "new-2");
                     assertEquals(List.of(), handled, "the events must wait for the commit");
 
                     move.finish();
@@ -158,13 +157,13 @@ final class RelocationPublishCutoverIntegrationTest {
                 move -> {
                     var relocation = move.start();
                     await(move.prepare().entered);
-                    publishToBoth("held");
+                    publish(CLIENT, "held");
                     assertEquals(List.of(), handled, "the source has stopped the Spot");
                     move.prepare().refuse();
                     await(signal("held@source"));
                     assertNotEquals(
                             ZLinkFrameworkRelocationOutcome.RELOCATED, await(relocation).outcome());
-                    publishToBoth("after");
+                    publish(CLIENT, "after");
                     await(signal("after@source"));
                     assertEquals(List.of("held@source", "after@source"), handled);
                 });
@@ -182,10 +181,10 @@ final class RelocationPublishCutoverIntegrationTest {
                     // A source that has sent the cutover takes the Spot back at this deadline.
                     var relocation = move.start(Duration.ofSeconds(5));
                     await(move.prepare().entered);
-                    publishToBoth("held");
+                    publish(CLIENT, "held");
                     move.prepare().release.complete(null);
                     await(move.commit().entered);
-                    publishToBoth("new");
+                    publish(CLIENT, "new");
                     assertTrue(
                             ZLinkSpotRuntimeTestAccess.hasTemporarySpotIngress(
                                     move.ingress(), SPOT_ID),
@@ -196,28 +195,28 @@ final class RelocationPublishCutoverIntegrationTest {
                     await(signal("held@source"));
                     assertNotEquals(
                             ZLinkFrameworkRelocationOutcome.RELOCATED, await(relocation).outcome());
-                    publishToBoth("after");
+                    publish(CLIENT, "after");
                     await(signal("after@source"));
                     assertEquals(List.of("held@source", "after@source"), handled);
                 });
     }
 
+    /**
+     * Publishes one event and waits until both nodes have decided about it. The publishes of one
+     * sender may overtake each other, so the mark that follows the event is sent once both nodes
+     * have the event.
+     */
     private static void publish(RoutingId node, String name) throws Exception {
         var publisher = entrySpots.get(node).outbound();
         await(publisher.publish(CHANNEL, EVENT_TOPIC, new Event(name)).submit());
+        awaitReceived("event:" + name);
         await(publisher.publish(CHANNEL, MARK_TOPIC, new Mark(name)).submit());
+        awaitReceived("mark:" + name);
     }
 
-    /** Sends one publish to both nodes and waits until each has decided about it. */
-    private static void publishToBoth(String name) throws Exception {
-        publish(CLIENT, name);
-        awaitMatched(SOURCE, name);
-        awaitMatched(TARGET, name);
-    }
-
-    /** A node matches the publishes of one sender in order, so the mark follows its event. */
-    private static void awaitMatched(RoutingId node, String name) throws Exception {
-        await(signal("mark:" + name + "@" + node));
+    private static void awaitReceived(String message) throws Exception {
+        await(signal(message + "@" + SOURCE));
+        await(signal(message + "@" + TARGET));
     }
 
     private static String handledByRoom() throws Exception {
@@ -383,6 +382,7 @@ final class RelocationPublishCutoverIntegrationTest {
     public record Lobby(ZLinkEntrySpotContext context) implements ZLinkEntrySpot<ZLinkActor> {
         @Override
         public void configure() {
+            context.handlers().addHandler(LobbyEvent.class);
             context.handlers().addHandler(LobbyMark.class);
         }
 
@@ -418,6 +418,15 @@ final class RelocationPublishCutoverIntegrationTest {
 
         @Override
         public CompletionStage<Void> onLeaveActor(ZLinkActor actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    @ZLinkSpotSubscription(channelName = CHANNEL, topic = EVENT_TOPIC)
+    public static final class LobbyEvent implements ZLinkSpotSubscriptionHandler<Lobby, Event> {
+        @Override
+        public CompletionStage<Void> handle(Lobby spot, Event message) {
+            signal("event:" + message.name() + "@" + spot.context().nodeRid()).complete(null);
             return CompletableFuture.completedFuture(null);
         }
     }

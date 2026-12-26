@@ -35,6 +35,7 @@ import {
   MeshNodeRuntimeState,
   MeshPeerRuntimeState
 } from '../foundation/service-runtime-contracts';
+import { ServiceRelocationAuthorityError } from '../foundation/service-relocation-coordinator';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -494,6 +495,10 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       const reason: ZLinkDrainForceReason = deadline.signal.aborted
         ? 'deadline_exceeded'
         : classified;
+      if (error instanceof ServiceRelocationAuthorityError) {
+        this.hostRetiringPrepared = false;
+        return { kind: 'forceStopped', reason, error };
+      }
       const rollback = new AbortController();
       const rollbackTimer = setTimeout(
         () =>
