@@ -404,7 +404,7 @@ void configure_app_actor_gateway (
                               "original "
                               "operation"));
                         },
-                        runtime::mesh::mesh_request_surface_t::none, true)
+                        runtime::mesh_request_surface_t::none, true)
                     ? std::make_optional (prepared_operation->first)
                     : std::nullopt;
 

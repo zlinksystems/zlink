@@ -416,7 +416,7 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
       [accepted_term] (foundation::operation_terminal_t terminal, auto) {
           accepted_term->record (terminal);
       },
-      mesh::mesh_request_surface_t::none, true));
+      runtime::mesh_request_surface_t::none, true));
 
     assert (source.pending_operation_count () == 13u);
 
