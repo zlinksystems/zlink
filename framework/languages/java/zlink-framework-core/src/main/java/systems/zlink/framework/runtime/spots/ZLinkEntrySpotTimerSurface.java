@@ -83,7 +83,7 @@ record ZLinkEntrySpotBackedContext(DefaultEntrySpotContext entryContext)
     public ZLinkSpotRelocationReadyCall relocationReady() {
         return () -> {
             throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.NOT_CONFIGURED,
+                    ZLinkFrameworkErrorKind.INVALID_OPERATION,
                     "Entry Spot does not support relocationReady().defer()");
         };
     }
