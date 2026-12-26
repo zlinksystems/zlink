@@ -589,7 +589,7 @@ task_t<void> dispatch_packet_session (
     if (generation) {
         if (packet->deferred_compressed_payload) {
             auto decoded = stream_runtime_t::decode_compressed_packet (
-              *packet->deferred_compressed_payload, state);
+              *packet->deferred_compressed_payload, state, header.codec ());
             if (!decoded)
                 return task_t<void> (detail::result_access_t::failure<void> (decoded.exception ()));
             packet->payload = std::move (decoded.value ());
@@ -2348,13 +2348,14 @@ result_t<void> stream_runtime_t::dispatch_connected_async (
 }
 
 result_t<message_t> stream_runtime_t::decode_compressed_packet (const zlink::message_t &payload,
-                                                                const stream_state_t &state)
+                                                                const stream_state_t &state,
+                                                                stream_codec_t codec)
 {
     auto decoded = decompress_stream_payload (payload, state.compression_codec);
     if (!decoded)
         return detail::result_access_t::failure<message_t> (decoded.exception ());
-    return result_t<message_t>::success (
-      message_t::from_raw (std::move (decoded.value ()), state.serializers));
+    return result_t<message_t>::success (message_t::from_raw (
+      std::move (decoded.value ()), state.serializers, stream_content_type (codec)));
 }
 
 runtime::flow_context_t::scope_t
@@ -2414,7 +2415,8 @@ result_t<void> stream_runtime_t::dispatch_packet (packet_stream_session_t &sessi
     if (compressed && header.unreliable)
         packet->deferred_compressed_payload.emplace (std::move (handler_payload));
     else
-        packet->payload = message_t::from_raw (std::move (handler_payload), _state->serializers);
+        packet->payload = message_t::from_raw (std::move (handler_payload), _state->serializers,
+                                               detail::stream_content_type (header.codec ()));
     return dispatch_application (
       stream, [session = &session, dispatch_stream = std::move (dispatch_stream),
                packet = std::move (packet), current_flow = std::move (current_flow),
@@ -2494,7 +2496,8 @@ result_t<void> stream_runtime_t::dispatch_packet_async (std::optional<runtime::f
     if (compressed && header.unreliable)
         packet->deferred_compressed_payload.emplace (std::move (handler_payload));
     else
-        packet->payload = message_t::from_raw (std::move (handler_payload), _state->serializers);
+        packet->payload = message_t::from_raw (std::move (handler_payload), _state->serializers,
+                                               detail::stream_content_type (header.codec ()));
     return dispatch_application_async (
       stream,
       [session = &session, dispatch_stream = std::move (dispatch_stream),

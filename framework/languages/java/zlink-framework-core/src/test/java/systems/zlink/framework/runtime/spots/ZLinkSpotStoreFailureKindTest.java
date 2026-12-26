@@ -8,6 +8,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -25,6 +26,7 @@ import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -32,7 +34,7 @@ final class ZLinkSpotStoreFailureKindTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void cacheMissSpotOperationClassifiesProviderTimeoutAsUnavailable(boolean request) {
-        var reads = new AtomicInteger();
+        var readsByKey = new ConcurrentHashMap<ZLinkStoreKey, AtomicInteger>();
         var provider =
                 (ZLinkLocationStore)
                         Proxy.newProxyInstance(
@@ -40,7 +42,11 @@ final class ZLinkSpotStoreFailureKindTest {
                                 new Class<?>[] {ZLinkLocationStore.class},
                                 (proxy, method, arguments) -> {
                                     if (method.getName().equals("read")) {
-                                        reads.incrementAndGet();
+                                        readsByKey
+                                                .computeIfAbsent(
+                                                        (ZLinkStoreKey) arguments[0],
+                                                        ignored -> new AtomicInteger())
+                                                .incrementAndGet();
                                         return CompletableFuture.failedFuture(
                                                 new TimeoutException(
                                                         "private Redis command/key details"));
@@ -84,7 +90,10 @@ final class ZLinkSpotStoreFailureKindTest {
             assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
             assertInstanceOf(TimeoutException.class, error.getCause());
             assertFalse(error.getMessage().contains("Redis"));
-            assertEquals(1, reads.get());
+            // A single authority read checks the authority row and its isolation marker once each
+            // in parallel without retrying on provider timeout.
+            assertEquals(2, readsByKey.size());
+            readsByKey.forEach((key, count) -> assertEquals(1, count.get(), key.value()));
         }
     }
 

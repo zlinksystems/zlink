@@ -163,6 +163,7 @@ export interface ZLinkStreamBindingRuntimeOptions {
       }
     | undefined;
   readonly relay?: ZLinkBoundActorRelaySenderOptions['relay'];
+  readonly shutdownSignal?: ZLinkBoundActorRelaySenderOptions['shutdownSignal'];
   readonly notifyDisconnected?: ZLinkBoundActorRelaySenderOptions['notifyDisconnected'];
   readonly flowCreationEnabled?: () => boolean;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;

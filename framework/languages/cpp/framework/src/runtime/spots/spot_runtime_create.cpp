@@ -168,7 +168,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
   std::uint64_t authority_owner_generation,
   std::shared_ptr<runtime::serial_execution_queue_t> retained_queue,
   std::function<task_t<void> (bool)> *preparation_terminal,
-  std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation)
+  std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation,
+  std::string content_type)
 {
     auto context_state = std::make_shared<spot_context_state_t> ();
     const auto id_value = std::string (spot_id);
@@ -275,12 +276,13 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         spot_lifecycle_callbacks_t lifecycle;
         zlink::message_t request;
         std::function<task_t<void> (void *)> staged_restore;
+        std::string content_type;
         spot_create_response_t response = spot_create_response_t::accept ();
         std::optional<message_t> create_reply;
         std::shared_ptr<runtime::host::spot_t> staged_native;
     };
-    const auto turn = std::make_shared<creation_turn_t> (
-      creation_turn_t{plan.lifecycle, std::move (request), staged_restore});
+    const auto turn = std::make_shared<creation_turn_t> (creation_turn_t{
+      plan.lifecycle, std::move (request), staged_restore, std::move (content_type)});
 
     const auto preparation = inherited_operation
                                ? inherited_operation
@@ -355,7 +357,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
                             if (!context_state->is_instance_spot () && plan.lifecycle.on_create)
                                 response = co_await plan.lifecycle.on_create (
                                   context_state->spot_instance.get (), request,
-                                  *context_state->channel_runtime->serializers);
+                                  *context_state->channel_runtime->serializers, turn->content_type);
                         }
                         if (!response.accepted)
                             co_return;
@@ -524,7 +526,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
   std::uint64_t object_generation,
   std::string mesh_name,
   std::uint64_t authority_owner_generation,
-  std::function<task_t<void> (bool)> *preparation_terminal)
+  std::function<task_t<void> (bool)> *preparation_terminal,
+  std::string content_type)
 {
     const auto state = _state;
     spot_node_runtime_t owner (state);
@@ -637,7 +640,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
     try {
         creation = co_await owner.create_spot_context (
           std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
-          std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal);
+          std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal, {},
+          std::move (content_type));
     }
     catch (...) {
         failure = std::current_exception ();

@@ -211,8 +211,8 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         co_return;
     }
     const auto &stored = reading.value ();
-    const auto creation_bytes = stored ? decode_creation_intent (*stored) : std::nullopt;
-    if (!creation_bytes) {
+    const auto creation_intent = stored ? decode_creation_intent (*stored) : std::nullopt;
+    if (!creation_intent) {
         co_await fail_creation ();
         co_return;
     }
@@ -254,10 +254,12 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       std::chrono::milliseconds::zero (),
       std::chrono::ceil<std::chrono::milliseconds> (deadline - std::chrono::system_clock::now ()));
     const auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
-      *actor, fence.target.node_rid, zlink::message_t::from (*creation_bytes), timeout,
-      join_operation, [joining] (result_t<detail::actor_join_reply_t> result) {
+      *actor, fence.target.node_rid, zlink::message_t::from (creation_intent->body), timeout,
+      join_operation,
+      [joining] (result_t<detail::actor_join_reply_t> result) {
           joining->complete (std::move (result));
-      }));
+      },
+      creation_intent->content_type));
     if (!submitted || !submitted.value ()) {
         const auto error = submitted ? submitted.value ().exception () : submitted.exception ();
         if (const auto interrupted = creation_interruption (attempt, deadline, error))

@@ -89,8 +89,23 @@ struct evidence_t
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<std::string> received;
+    std::optional<fw::message_t> fallback_request;
     bool accept = true;
     reply_t reply = reply_t::none;
+
+    void set_fallback_request (fw::message_t request)
+    {
+        std::lock_guard lock (mutex);
+        fallback_request = std::move (request);
+    }
+
+    std::optional<fw::message_t> take_fallback_request ()
+    {
+        std::lock_guard lock (mutex);
+        auto request = std::move (fallback_request);
+        fallback_request.reset ();
+        return request;
+    }
 
     void record (std::string value)
     {
@@ -181,8 +196,6 @@ class member_t final : public fw::actor_t
         co_return;
     }
 
-    fw::message_t creation_request;
-
   private:
     fw::actor_context_t _context;
     std::shared_ptr<evidence_t> _evidence;
@@ -217,18 +230,22 @@ class lobby_t final : public fw::entry_spot_t<member_t>
     void configure () override
     {
         _context.handlers ().add_actor_send<&lobby_t::join> ();
+        _context.handlers ().add_actor_request<&lobby_t::echo_text> ();
         _context.handlers ().add_actor_request<&lobby_t::push> ();
     }
     // Typed empty Protobuf takes the canonical wire path; untyped non-empty raw bytes force
     // the Spot-route JSON admission fallback path.
     void join (member_t &actor, fw::message_context_t &, const move_t &request)
     {
-        if (!actor.creation_request.empty ())
-            actor.context ()
-              .join_spot (fw::spot_id_t (request.target), actor.creation_request)
-              .defer ();
+        if (const auto raw = _evidence->take_fallback_request ())
+            actor.context ().join_spot (fw::spot_id_t (request.target), *raw).defer ();
         else
             actor.context ().join_spot (fw::spot_id_t (request.target), text ("")).defer ();
+    }
+    // Echoes a text reply so the caller receives an untyped raw `message_t` without content type.
+    fw::task_t<text_t> echo_text (member_t &, fw::message_context_t &, const text_t &message)
+    {
+        co_return message;
     }
     // Pushes the message to the bound Session and replies with it.
     fw::task_t<note_t> push (member_t &actor, fw::message_context_t &, const note_t &message)
@@ -236,10 +253,9 @@ class lobby_t final : public fw::entry_spot_t<member_t>
         co_await actor.context ().bound_session ().send (message).async ();
         co_return message;
     }
-    fw::task_t<fw::actor_create_response_t> on_create_actor (member_t &actor,
-                                                             const fw::message_t &request) override
+    fw::task_t<fw::actor_create_response_t> on_create_actor (member_t &,
+                                                             const fw::message_t &) override
     {
-        actor.creation_request = request;
         co_return fw::actor_create_response_t::accept ();
     }
     fw::task_t<void> on_actor_joined (member_t &) override { co_return; }
@@ -493,6 +509,14 @@ class EmptyProtobufPayload : public testing::Test
                 const auto *member = std::get_if<fw::actor_create_created_t> (&created);
                 ASSERT_NE (member, nullptr);
                 ASSERT_EQ (member->actor.node_rid ().value (), member_rid);
+                if (!request_value.empty ()) {
+                    const auto raw = member_host.get_required<fw::actor_client_t> ()
+                                       .request (fw::actor_id_t (id), text (request_value))
+                                       .async_message ()
+                                       .result ();
+                    ASSERT_EQ (no_error, failure (raw));
+                    evidence->set_fallback_request (raw.value ());
+                }
                 evidence->answer (accept, reply);
                 const auto sent = member_host.get_required<fw::actor_client_t> ()
                                     .send (fw::actor_id_t (id), move_t{"join-room"})

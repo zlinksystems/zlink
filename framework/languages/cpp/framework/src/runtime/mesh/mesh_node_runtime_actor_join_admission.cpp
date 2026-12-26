@@ -50,12 +50,17 @@ std::string canonical_actor_join_handoff_id (const std::vector<std::uint8_t> &so
     return handoff_id;
 }
 
-std::optional<runtime::protocol::application_payload_t> canonical_actor_join_application_payload (
-  const std::string &packet_name, const std::string &content_type, const zlink::message_t &payload)
+std::optional<runtime::protocol::application_payload_t>
+canonical_actor_join_application_payload (const std::string &content_type,
+                                          const zlink::message_t &request)
 {
-    if (packet_name.empty () || content_type.empty ())
+    if (content_type.empty () && request.is_empty ())
         return std::nullopt;
-    return runtime::protocol::application_payload_t{packet_name, content_type, payload.to_bytes ()};
+    // Only an Entry Join gets here without knowing the codec. It has no other path to fall back to,
+    // and a request sent without a content type would lose its bytes silently, so it goes as JSON.
+    return runtime::protocol::application_payload_t{
+      "ZLinkFrameworkActorJoinRequest", content_type.empty () ? "application/json" : content_type,
+      request.to_bytes ()};
 }
 
 namespace
