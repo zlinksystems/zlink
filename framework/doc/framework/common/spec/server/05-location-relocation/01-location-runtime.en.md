@@ -2729,7 +2729,8 @@ store record golden fixture. Each item maps to one test.
 - When the first candidate has no room, the source creates on the next candidate, and no reservation or pending capacity
   stays on the first.
 - When `Reserve` fails because of another request's authority record, the candidate isn't excluded and the record is read
-  again: `Create` ends with `AlreadyExists` and `GetOrCreate` with `Existing`.
+  again. If it is `Ready` with the same type, `Create` ends with `AlreadyExists` and `GetOrCreate` with `Existing`. If it is
+  `Creating`, the table in §7 applies.
 - When the connection breaks before the deadline and only command 20 is lost for an Actor or User Spot, the source gets the
   stored `Created` or `Rejected` and doesn't send the request again.
 - When command 20 is lost and the Store does not answer, the call ends with the original failure if the renew timeout expires

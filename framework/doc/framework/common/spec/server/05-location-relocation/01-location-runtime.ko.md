@@ -2313,8 +2313,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   최종 결과 record 외의 생성 record가 생기지 않는다.
 - 여러 source가 한 target에 동시에 만들 때 그 target의 수용 공간을 확보하는 batch는 모두 그 target이 제출한다.
 - 첫 후보에 자리가 없으면 source가 다음 후보에서 만들고, 첫 후보에는 예약과 pending 공간이 남지 않는다.
-- 다른 요청의 authority record 때문에 `Reserve`가 실패하면 후보를 제외하지 않고 다시 읽어, `Create`는 `AlreadyExists`,
-  `GetOrCreate`는 `Existing`으로 끝난다.
+- 다른 요청의 authority record 때문에 `Reserve`가 실패하면 후보를 제외하지 않고 다시 읽는다. 읽은 record가 같은
+  type의 `Ready`이면 `Create`는 `AlreadyExists`, `GetOrCreate`는 `Existing`으로 끝나고, `Creating`이면 §7의 표를 따른다.
 - Actor와 User Spot에서 deadline 전에 연결이 끊겨 command 20만 잃으면 source는 저장된 `Created`와 `Rejected`를 받고,
   요청을 다시 보내지 않는다.
 - Command 20을 잃고 Store가 답하지 않으면, renew timeout이 먼저 끝날 때는 원래의 실패로, 호출의 deadline이 먼저 될 때는 그
