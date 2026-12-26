@@ -196,25 +196,35 @@ void observe_infrastructure_request (
     }
 }
 
+enum class request_submit_outcome_t
+{
+    not_ready,
+    submitted,
+    cancelled
+};
+
 template <typename Parts>
-bool start_admitted_request (const std::shared_ptr<detail::backend::raw_route_port_t> &port,
-                             const admitted_peer_t *peer,
-                             std::span<const std::uint8_t> target_routing_id,
-                             Parts &request_parts,
-                             foundation::operation_registry_t::clock_t::time_point deadline,
-                             const std::shared_ptr<task_completion_source_t<void>> &admitted,
-                             detail::backend::raw_request_callback_t completion,
-                             foundation::operation_submission_t submission)
+request_submit_outcome_t
+start_admitted_request (const std::shared_ptr<detail::backend::raw_route_port_t> &port,
+                        const admitted_peer_t *peer,
+                        std::span<const std::uint8_t> target_routing_id,
+                        Parts &request_parts,
+                        foundation::operation_registry_t::clock_t::time_point deadline,
+                        const std::shared_ptr<task_completion_source_t<void>> &admitted,
+                        detail::backend::raw_request_callback_t completion,
+                        foundation::operation_submission_t submission)
 {
     if (!peer || !peer->ready)
-        return false;
+        return request_submit_outcome_t::not_ready;
     const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
       deadline - foundation::operation_registry_t::clock_t::now ());
     if (remaining <= std::chrono::milliseconds::zero ())
-        return false;
+        return request_submit_outcome_t::not_ready;
+    if (!submission.commit_submit ())
+        return request_submit_outcome_t::cancelled;
     submission.end (port->request (target_routing_id, std::move (request_parts), remaining,
                                    std::move (completion), peer->liveness, admitted));
-    return true;
+    return request_submit_outcome_t::submitted;
 }
 
 // The registry owns the terminal claim for delivered and never-submitted requests.
@@ -312,9 +322,13 @@ task_t<void> run_request_admission (
                                     observe_infrastructure_request (std::move (result), operations,
                                                                     operation, decode_reply);
                                 };
-        if (start_admitted_request (port, peer, target_routing_id, request_parts, deadline,
-                                    admitted, std::move (finish), std::move (submission)))
+        const auto started =
+          start_admitted_request (port, peer, target_routing_id, request_parts, deadline, admitted,
+                                  std::move (finish), std::move (submission));
+        if (started == request_submit_outcome_t::submitted)
             co_return;
+        if (started == request_submit_outcome_t::cancelled || operations->is_draining ())
+            break;
         if (foundation::operation_registry_t::clock_t::now () >= deadline) {
             deliver_request_terminal (operations, operation,
                                       foundation::operation_terminal_t::timed_out,
@@ -590,6 +604,7 @@ task_t<void> raw_mesh_node_owner_t::publish_draining ()
                                                   std::get<1> (publication));
               })
               .get ();
+            (void) _operations->cancel_unsent ();
         }
         catch (...) {
             std::rethrow_exception (
@@ -998,8 +1013,11 @@ std::shared_ptr<task_completion_source_t<void>> raw_mesh_node_owner_t::start_req
                       observe_request (operations, operation, correlation, std::move (result),
                                        request_command, receiver);
                   };
-                  if (!start_admitted_request (port, peer, target_routing_id, wire, deadline,
-                                               value.admitted, finish, std::move (submission))) {
+                  const auto started =
+                    start_admitted_request (port, peer, target_routing_id, wire, deadline,
+                                            value.admitted, finish, std::move (submission));
+                  if (started == request_submit_outcome_t::not_ready
+                      || (started == request_submit_outcome_t::cancelled && receiver)) {
                       std::vector<std::uint8_t> target_owner (target_routing_id.begin (),
                                                               target_routing_id.end ());
                       auto peer_observer = observe_request_peer_on_lane (target_owner);
@@ -1137,7 +1155,8 @@ raw_mesh_node_owner_t::start_send_on_lane (std::span<const std::uint8_t> target_
                      : "completed")
                 + " result=" + std::to_string (static_cast<int> (result)));
           }
-      });
+      },
+      {}, {}, {}, {}, nullptr, true);
     if (value.registered) {
         try {
             auto running = std::move (submission.pending_completion);
@@ -1311,10 +1330,17 @@ task_t<bool> raw_mesh_node_owner_t::request_session_relocation_seal (
     if (timeout <= std::chrono::milliseconds::zero ())
         throw std::invalid_argument ("Session relocation seal timeout must be positive");
     const auto operation = operation_id (seal.relocation.high, seal.relocation.low);
+    auto sink = std::move (callback);
     if (!_operations->register_operation (
-          operation, foundation::operation_registry_t::clock_t::now () + timeout,
-          std::move (callback), {}, {}, {}, detail::current_wait_owner ()))
-        co_return false;
+          operation, foundation::operation_registry_t::clock_t::now () + timeout, std::move (sink),
+          {}, {}, {}, detail::current_wait_owner ())) {
+        if (_operations->is_draining () && sink)
+            sink (foundation::operation_terminal_t::shutdown,
+                  result_t<zlink::message_t>::success ({}));
+        co_return _operations->is_draining ();
+    }
+    if (!_operations->mark_submitted (operation))
+        co_return true;
     if (co_await send_session_relocation_seal (target_routing_id, seal))
         co_return true;
     (void) _operations->fail (operation, foundation::operation_terminal_t::transport_failed);
@@ -1410,7 +1436,7 @@ task_t<relocation_prepare_response_t> raw_mesh_node_owner_t::request_relocation_
         std::lock_guard lifecycle_lock (_lifecycle_mutex);
         port = _port;
         if (!port || timeout <= std::chrono::milliseconds::zero ())
-            co_return relocation_prepare_response_t{};
+            co_return relocation_prepare_response_t{.shutting_down = _operations->is_draining ()};
         id = operation_id (_topology.local_descriptor ().lifecycle_generation,
                            take_reply_route_id_locked ());
     }
@@ -1421,7 +1447,7 @@ task_t<relocation_prepare_response_t> raw_mesh_node_owner_t::request_relocation_
                 result_t<completion_t>::success ({terminal, std::move (frame.value ())}));
           },
           target_routing_id, {}, {}, detail::current_wait_owner ()))
-        co_return relocation_prepare_response_t{};
+        co_return relocation_prepare_response_t{.shutting_down = _operations->is_draining ()};
     auto observe = [operations = _operations,
                     id] (result_t<detail::backend::raw_request_completion_t> settled) {
         if (!settled) {
@@ -1454,6 +1480,8 @@ task_t<relocation_prepare_response_t> raw_mesh_node_owner_t::request_relocation_
       target_routing_id, protocol::service_wire_parts (parts), {}, deadline, completion->task (),
       {}, std::move (observe), {}, prepare.target.target_node_generation);
     const auto [terminal, frame] = co_await pending;
+    if (terminal == foundation::operation_terminal_t::shutdown)
+        co_return relocation_prepare_response_t{.shutting_down = true};
     if (terminal != foundation::operation_terminal_t::completed)
         co_return relocation_prepare_response_t{};
     // Exact-identity fencing (spec 15 §4.2 / spec 28): a reply whose
@@ -1610,7 +1638,8 @@ bool raw_mesh_node_owner_t::register_prepared_local_operation (
   const local_operation_reservation_t &reservation,
   foundation::operation_registry_t::clock_t::time_point deadline,
   foundation::operation_registry_t::callback_t &&callback,
-  mesh_request_surface_t request_surface)
+  mesh_request_surface_t request_surface,
+  bool submitted)
 {
     if (!callback)
         throw std::invalid_argument ("local operation callback is required");
@@ -1622,7 +1651,7 @@ bool raw_mesh_node_owner_t::register_prepared_local_operation (
               || request_surface == mesh_request_surface_t::actor
             ? request_identity (protocol::wire_operation_id_t{operation.high, operation.low})
             : std::nullopt,
-          detail::current_wait_owner ()))
+          detail::current_wait_owner (), nullptr, submitted))
         return false;
     return true;
 }
@@ -1631,12 +1660,13 @@ task_t<std::optional<foundation::call_id_t>> raw_mesh_node_owner_t::register_loc
   foundation::operation_registry_t::clock_t::time_point deadline,
   foundation::operation_registry_t::callback_t callback,
   std::optional<foundation::call_id_t> requested,
-  mesh_request_surface_t request_surface)
+  mesh_request_surface_t request_surface,
+  bool submitted)
 {
     const auto reservation = co_await prepare_local_operation_async (requested);
     if (!reservation
         || !register_prepared_local_operation (*reservation, deadline, std::move (callback),
-                                               request_surface))
+                                               request_surface, submitted))
         co_return std::nullopt;
     co_return reservation->first;
 }
@@ -2068,16 +2098,21 @@ task_t<bool> raw_mesh_node_owner_t::request_bound_session_bind (
                   result_t<zlink::message_t>::success ({}));
         co_return true;
     }
-    registered = operations->register_operation (
-      id, deadline,
-      foundation::completion_sink_t::with_reply (
-        [callback = std::move (callback), terminal_wake] (auto terminal, auto payload) {
-            terminal_wake->complete (result_t<void>::success ());
-            callback (terminal, std::move (payload));
-        }),
-      target_routing_id, {}, {}, detail::current_wait_owner ());
-    if (!registered)
+    auto sink = foundation::completion_sink_t::with_reply (
+      [callback = std::move (callback), terminal_wake] (auto terminal, auto payload) {
+          terminal_wake->complete (result_t<void>::success ());
+          callback (terminal, std::move (payload));
+      });
+    registered = operations->register_operation (id, deadline, std::move (sink), target_routing_id,
+                                                 {}, {}, detail::current_wait_owner ());
+    if (!registered) {
+        if (operations->is_draining () && sink) {
+            sink (foundation::operation_terminal_t::shutdown,
+                  result_t<zlink::message_t>::success ({}));
+            co_return true;
+        }
         co_return false;
+    }
 
     auto peer_observer = co_await _lane.run_task (
       [this, target_routing_id] { return observe_request_peer_on_lane (target_routing_id); });
@@ -2144,7 +2179,9 @@ raw_mesh_node_owner_t::request_bound_session_close (protocol::bound_session_clos
         }),
       0, std::move (submit));
     if (!submitted)
-        completion->complete (result_t<void>::failure (framework_error_kind_t::unavailable,
+        completion->complete (result_t<void>::failure (_operations->is_draining ()
+                                                         ? framework_error_kind_t::shutting_down
+                                                         : framework_error_kind_t::unavailable,
                                                        "Session close was not admitted"));
     co_await completion->task ();
 }
@@ -2229,16 +2266,21 @@ raw_mesh_node_owner_t::request_actor_create (std::vector<std::uint8_t> target_ro
                   result_t<zlink::message_t>::success ({}));
         co_return true;
     }
-    registered = operations->register_operation (
-      id, deadline,
-      foundation::completion_sink_t::with_reply (
-        [callback = std::move (callback), terminal_wake] (auto terminal, auto payload) {
-            terminal_wake->complete (result_t<void>::success ());
-            callback (terminal, std::move (payload));
-        }),
-      target_routing_id, {}, {}, detail::current_wait_owner ());
-    if (!registered)
+    auto sink = foundation::completion_sink_t::with_reply (
+      [callback = std::move (callback), terminal_wake] (auto terminal, auto payload) {
+          terminal_wake->complete (result_t<void>::success ());
+          callback (terminal, std::move (payload));
+      });
+    registered = operations->register_operation (id, deadline, std::move (sink), target_routing_id,
+                                                 {}, {}, detail::current_wait_owner ());
+    if (!registered) {
+        if (operations->is_draining () && sink) {
+            sink (foundation::operation_terminal_t::shutdown,
+                  result_t<zlink::message_t>::success ({}));
+            co_return true;
+        }
         co_return false;
+    }
 
     co_return co_await submit_registered_request (
       std::move (port), observe_request_peer (target_routing_id), operations, id, target_routing_id,
@@ -2328,7 +2370,8 @@ task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
                   result_t<completion_t>::success ({terminal, std::move (reply)}));
             }),
           target_routing_id, {}, {}, detail::current_wait_owner ())) {
-        outcome.failure = actor_join_wire_failure_t::unavailable;
+        outcome.failure = _operations->is_draining () ? actor_join_wire_failure_t::shutting_down
+                                                      : actor_join_wire_failure_t::unavailable;
         co_return outcome;
     }
     auto observe = [operations = _operations, id, correlation = request.correlation] (
@@ -2364,6 +2407,7 @@ task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
         outcome.failure =
           terminal == terminal_t::timed_out        ? actor_join_wire_failure_t::deadline_exceeded
           : terminal == terminal_t::protocol_error ? actor_join_wire_failure_t::protocol_error
+          : terminal == terminal_t::shutdown       ? actor_join_wire_failure_t::shutting_down
                                                    : actor_join_wire_failure_t::unavailable;
         co_return outcome;
     }
@@ -2507,10 +2551,17 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
     }
     const auto id = operation_id (local.lifecycle_generation, correlation);
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
+    auto sink = std::move (callback).with_admission (admitted);
     if (!_operations->register_operation (
-          id, deadline, std::move (callback).with_admission (admitted), target_routing_id,
+          id, deadline, std::move (sink), target_routing_id,
           mesh_request_metric_t (_request_metrics, mesh_request_surface_t::instance_spot),
-          request_identity (request.operation), detail::current_wait_owner ())) {
+          request_identity (request.operation), detail::current_wait_owner (), nullptr,
+          local_target)) {
+        if (_operations->is_draining () && sink) {
+            sink (foundation::operation_terminal_t::shutdown,
+                  result_t<zlink::message_t>::success ({}));
+            co_return true;
+        }
         co_return false;
     }
     if (local_target) {
@@ -2620,14 +2671,18 @@ task_t<bool> raw_mesh_node_owner_t::request_infrastructure (
     }
     const auto id = operation_id (local.lifecycle_generation, correlation);
     auto ended = std::make_shared<task_completion_source_t<void>> ();
-    if (!_operations->register_operation (
-          id, deadline,
-          foundation::completion_sink_t::with_reply (
-            [ended, callback = std::move (callback)] (auto terminal, auto payload) {
-                ended->complete (result_t<void>::success ());
-                callback (terminal, std::move (payload));
-            }),
-          target_routing_id, {}, {}, detail::current_wait_owner ())) {
+    auto sink = foundation::completion_sink_t::with_reply (
+      [ended, callback = std::move (callback)] (auto terminal, auto payload) {
+          ended->complete (result_t<void>::success ());
+          callback (terminal, std::move (payload));
+      });
+    if (!_operations->register_operation (id, deadline, std::move (sink), target_routing_id, {}, {},
+                                          detail::current_wait_owner ())) {
+        if (_operations->is_draining () && sink) {
+            sink (foundation::operation_terminal_t::shutdown,
+                  result_t<zlink::message_t>::success ({}));
+            co_return true;
+        }
         co_return false;
     }
     auto dispatch = [this, target_routing_id, header, decode_reply, deadline,
@@ -2640,6 +2695,8 @@ task_t<bool> raw_mesh_node_owner_t::request_infrastructure (
             co_return true;
         }
         if (target_routing_id == local.node_routing_id) {
+            if (!_operations->mark_submitted (id))
+                co_return true;
             const auto accepted = _mailbox.try_enqueue (service_mailbox_record_t::from_parts (
               owner_key (local.node_routing_id), service_mailbox_domain_t::infrastructure,
               detail::backend::materialize_binding_parts ({header (correlation)}),

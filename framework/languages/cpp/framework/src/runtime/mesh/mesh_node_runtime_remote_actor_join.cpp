@@ -451,6 +451,13 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
                     framework_error_kind_t::deadline_exceeded,
                     "wire Actor join deadline elapsed before a reply"),
                   "wire Actor join deadline elapsed before a reply");
+            case runtime::mesh::actor_join_wire_failure_t::shutting_down:
+                co_return co_await fail_remote_actor_join (
+                  *s,
+                  result_t<actor_join_reply_t>::failure (
+                    framework_error_kind_t::shutting_down,
+                    "wire Actor join was cancelled during host shutdown"),
+                  "wire Actor join was cancelled during host shutdown");
             case runtime::mesh::actor_join_wire_failure_t::unavailable:
             default:
                 co_return co_await fail_remote_actor_join (

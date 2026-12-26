@@ -530,6 +530,8 @@ mesh_node_runtime_t::bind_application_actor_session (const actor_ref_t &actor,
                                             ? framework_error_kind_t::protocol_error
                                           : terminal == terminal_t::timed_out
                                             ? framework_error_kind_t::deadline_exceeded
+                                          : terminal == terminal_t::shutdown
+                                            ? framework_error_kind_t::shutting_down
                                             : framework_error_kind_t::unavailable;
                         completion->complete (
                           result_t<runtime::protocol::stream_bind_reply_t>::failure (
@@ -628,10 +630,13 @@ mesh_node_runtime_t::retire_application_actor_session (runtime::stateful::stream
                       runtime::foundation::completion_payload_t payload) {
             using terminal_t = runtime::foundation::operation_terminal_t;
             if (terminal != terminal_t::completed) {
-                completion->complete (result_t<runtime::protocol::reply_header_t>::failure (
+                const auto kind =
                   terminal == terminal_t::protocol_error ? framework_error_kind_t::protocol_error
-                                                         : framework_error_kind_t::unavailable,
-                  "retired Actor session binding did not complete"));
+                  : terminal == terminal_t::timed_out    ? framework_error_kind_t::deadline_exceeded
+                  : terminal == terminal_t::shutdown     ? framework_error_kind_t::shutting_down
+                                                         : framework_error_kind_t::unavailable;
+                completion->complete (result_t<runtime::protocol::reply_header_t>::failure (
+                  kind, "retired Actor session binding did not complete"));
                 return;
             }
             completion->complete (

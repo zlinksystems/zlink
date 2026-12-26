@@ -616,8 +616,17 @@ class actor_client_impl_t final : public actor_client_t,
         }
         catch (...) {
             const auto failure = std::current_exception ();
-            operation.registry->fail (operation.id,
-                                      runtime::foundation::operation_terminal_t::transport_failed,
+            auto terminal = runtime::foundation::operation_terminal_t::transport_failed;
+            try {
+                std::rethrow_exception (failure);
+            }
+            catch (const framework_exception_t &error) {
+                if (error.kind () == framework_error_kind_t::shutting_down)
+                    terminal = runtime::foundation::operation_terminal_t::shutdown;
+            }
+            catch (...) {
+            }
+            operation.registry->fail (operation.id, terminal,
                                       detail::result_access_t::failure<zlink::message_t> (failure));
             // Without a physical producer, the registry's terminal is the result.
             // A rejected continuation may follow a timeout whose callback is queued.

@@ -177,7 +177,9 @@ mesh_node_runtime_t::request_actor_join_spot_route (const runtime::spot_address_
       operation, zlink::send_flags_t::none, timeout);
     if (submitted != zlink::submit_result_t::ok) {
         co_return result_t<runtime::messaging::message_parts_t>::failure (
-          framework_error_kind_t::internal_failure,
+          submitted == zlink::submit_result_t::terminated
+            ? framework_error_kind_t::shutting_down
+            : framework_error_kind_t::internal_failure,
           "Actor transfer route request was not submitted");
     }
     auto completed = co_await await_completion (operation);
@@ -250,7 +252,10 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
                                      target.object_generation, parts, operation, timeout);
         if (submitted != zlink::submit_result_t::ok) {
             co_return result_t<actor_join_reply_t>::failure (
-              framework_error_kind_t::internal_failure, "Actor Spot join was not submitted");
+              submitted == zlink::submit_result_t::terminated
+                ? framework_error_kind_t::shutting_down
+                : framework_error_kind_t::internal_failure,
+              "Actor Spot join was not submitted");
         }
         auto completed = co_await await_completion (operation);
         auto joined =

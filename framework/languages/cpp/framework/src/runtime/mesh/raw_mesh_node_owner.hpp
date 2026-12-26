@@ -102,6 +102,7 @@ struct relocation_prepare_response_t
 {
     std::optional<protocol::relocation_ready_t> ready;
     std::optional<protocol::relocation_failed_t> failed;
+    bool shutting_down = false;
 };
 
 /* actorJoin(28) originate outcome. Spec 32 §5 requires the semantic owner
@@ -116,7 +117,8 @@ enum class actor_join_wire_failure_t
 {
     unavailable,
     deadline_exceeded,
-    protocol_error
+    protocol_error,
+    shutting_down
 };
 
 struct actor_join_wire_outcome_t
@@ -267,12 +269,14 @@ class raw_mesh_node_owner_t
       const local_operation_reservation_t &reservation,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t &&callback,
-      mesh_request_surface_t request_surface = mesh_request_surface_t::none);
+      mesh_request_surface_t request_surface = mesh_request_surface_t::none,
+      bool submitted = false);
     task_t<std::optional<foundation::call_id_t>> register_local_operation_async (
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t callback,
       std::optional<foundation::call_id_t> requested = std::nullopt,
-      mesh_request_surface_t request_surface = mesh_request_surface_t::none);
+      mesh_request_surface_t request_surface = mesh_request_surface_t::none,
+      bool submitted = false);
     bool complete_local_operation (
       const foundation::call_id_t &operation,
       foundation::operation_registry_t::before_dispatch_t before_dispatch = {});

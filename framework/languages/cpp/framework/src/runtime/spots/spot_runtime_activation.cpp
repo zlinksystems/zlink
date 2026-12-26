@@ -298,6 +298,9 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
     // Host relocation §15: Draining finishes accepted operations. A Join stays
     // moving until its completion ordering ends (Spot-Actor membership §4), so
     // the shutdown Close retires its Actor only after that move closes.
+    // Host relocation §14: cancel unsent source_reserved moves so shutdown does
+    // not wait for transfers that never left the source.
+    fail_handoff_backlog (_state, _state->actor_transfer_coordinator->cancel_reserved_sources ());
     const auto moves_closed =
       _state->actor_transfer_coordinator->wait_for_source_completions ().result_for (remaining ());
     if (!moves_closed || !*moves_closed)

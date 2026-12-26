@@ -209,6 +209,9 @@ result_t<void> actor_transfer_coordinator_t::try_claim_source_on_lane (const std
                                                                        move_state_t move)
 {
     assert (_lane.is_on_lane ());
+    if (_source_draining)
+        return result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                        "Actor transfer coordinator is draining");
     if (_source_claims_sealed)
         return result_t<void>::failure (framework_error_kind_t::unavailable,
                                         "Actor maintenance inventory is sealed");
@@ -337,6 +340,32 @@ actor_transfer_coordinator_t::cancel_move (const std::string &actor_key,
           erase_move_on_lane (actor_key, source_cleanup);
           auto discarded = _backlogs.extract (actor_key);
           return discarded ? std::move (discarded.mapped ()) : std::vector<handoff_packet_t>{};
+      })
+      .get ();
+}
+
+std::vector<handoff_packet_t> actor_transfer_coordinator_t::cancel_reserved_sources ()
+{
+    return _lane
+      .run ([this] {
+          _source_draining = true;
+          std::vector<std::string> reserved_keys;
+          for (const auto &[key, move] : _moves) {
+              if (move.phase == actor_move_phase_t::source_reserved)
+                  reserved_keys.push_back (key);
+          }
+          std::vector<handoff_packet_t> discarded;
+          for (const auto &key : reserved_keys) {
+              erase_move_on_lane (key);
+              if (auto backlog = _backlogs.extract (key)) {
+                  auto &packets = backlog.mapped ();
+                  for (auto &packet : packets)
+                      discarded.push_back (std::move (packet));
+              }
+          }
+          if (!reserved_keys.empty () && _activity_handler)
+              _activity_handler ();
+          return discarded;
       })
       .get ();
 }

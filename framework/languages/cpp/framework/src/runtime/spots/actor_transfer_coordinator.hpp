@@ -267,6 +267,8 @@ class actor_transfer_coordinator_t
     cancel_move (const std::string &actor_key,
                  std::string expected_source_transfer = {},
                  const lane_completion_waiter_t *source_cleanup = nullptr);
+    // Enters source draining and removes only unsent source_reserved moves.
+    std::vector<handoff_packet_t> cancel_reserved_sources ();
     void mark_reconcile (const std::string &actor_key,
                          std::chrono::steady_clock::duration bound,
                          std::optional<reconcile_target_context_t> context = std::nullopt);
@@ -568,6 +570,7 @@ class actor_transfer_coordinator_t
     result_t<void> try_claim_source_on_lane (const std::string &actor_key, move_state_t move);
     // Existing source claims keep their native admission until terminal.
     bool _source_claims_sealed = false;
+    bool _source_draining = false;
 
     mutable runtime::state_lane_t _lane;
     // Earliest due instant, written on the lane. A lane turn that adds a

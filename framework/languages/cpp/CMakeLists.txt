@@ -1962,6 +1962,27 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;topology;liveness;raw-binding"
     TIMEOUT 30)
 
+  zlink_framework_cpp_add_test_program(test_cpp_framework_draining_presubmit_cancel
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_draining_presubmit_cancel.cpp)
+  target_compile_features(test_cpp_framework_draining_presubmit_cancel PRIVATE cxx_std_20)
+  target_include_directories(test_cpp_framework_draining_presubmit_cancel PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_dependencies(test_cpp_framework_draining_presubmit_cancel zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_draining_presubmit_cancel PRIVATE
+    opentelemetry-cpp::metrics
+    zlink_framework_m6b_runtime
+    zlink_framework
+    Threads::Threads)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_draining_presubmit_cancel
+    COMMAND test_cpp_framework_draining_presubmit_cancel
+    LABELS "framework-unit;framework-regression;liveness;termination"
+    TIMEOUT 30)
+
   add_executable(test_cpp_framework_m6b_runtime
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6b_accepted_ingress.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6b_actor_authority.cpp
