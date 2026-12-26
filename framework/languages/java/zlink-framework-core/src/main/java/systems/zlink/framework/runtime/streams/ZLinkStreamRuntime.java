@@ -2570,7 +2570,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkTelemetryOwner.log(
                     flow.telemetryHost(),
                     LOGGER,
-                    Level.INFO,
+                    Level.FINE,
                     () ->
                             "STREAM end utc="
                                     + java.time.Instant.now()

@@ -40,6 +40,7 @@ public final class GameSession implements ZLinkSession {
     }
 
     private void logSession(String event, ZLinkStreamError error) {
+        recordBoundActorId();
         System.err.println(
                 "gateway utc="
                         + Instant.now()
@@ -57,6 +58,11 @@ public final class GameSession implements ZLinkSession {
                                         + error.disconnectReason()
                                         + " message="
                                         + error.message()));
+    }
+
+    private void recordBoundActorId() {
+        var bound = context.actors().bound();
+        if (!bound.isEmpty()) lastBoundActorId = bound.get(0).actorId();
     }
 
     @Override
@@ -108,12 +114,14 @@ public final class GameSession implements ZLinkSession {
             return actorClient.sendToActor(message.actorId(), message).submit();
         }
         if ("JoinWorldMsg".equals(dispatch.packetName())) {
-            return join(dispatch, payload);
+            return join(dispatch, payload).thenRun(this::recordBoundActorId);
         }
         if (context.actors().bound().size() != 1) {
             throw new IllegalStateException("JoinWorldMsg must bind an actor before game traffic");
         }
-        return context.actors().bound().get(0).relay(dispatch, payload);
+        var actor = context.actors().bound().get(0);
+        lastBoundActorId = actor.actorId();
+        return actor.relay(dispatch, payload);
     }
 
     private CompletionStage<Void> join(ZLinkSessionDispatchContext dispatch, ZLinkMessage payload) {
@@ -142,11 +150,7 @@ public final class GameSession implements ZLinkSession {
                                             : ((ZLinkActorCreateResult.Existing) result).actor();
                             return context.actors()
                                     .bindOrGet(actorRef)
-                                    .thenCompose(
-                                            actor -> {
-                                                lastBoundActorId = actor.actorId();
-                                                return actor.relay(dispatch, payload);
-                                            });
+                                    .thenCompose(actor -> actor.relay(dispatch, payload));
                         });
         // --8<-- [end:doc-zw-session-bind]
     }
