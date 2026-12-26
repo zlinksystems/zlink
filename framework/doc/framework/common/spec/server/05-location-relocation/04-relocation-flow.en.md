@@ -368,8 +368,8 @@ Once CAS succeeds, the target fixes the ordered durable backlog in this order.
 2. Work the source relayed before the cutover boundary
 3. Work the temporary queue accepted after that
 
-It then switches the temporary route to the regular dispatch route and finishes the
-required lifecycle callbacks.
+It then switches the temporary route to the regular dispatch route. For a bound Actor it sends the
+route update to the Session owner, finishes the required lifecycle callbacks, and opens dispatch.
 
 **The backlog secures the queue order of handler turns before ordinary ingress, and this
 guarantee is not implemented by running callbacks while holding exclusive access.** That
@@ -391,7 +391,8 @@ when its callback turn becomes runnable.
 The target sends no separate completion reply to the source after finishing owner
 change, queue merge, and application dispatch opening. For a bound Actor, the target
 runtime notifies the Session owner with a one-way control to apply the target binding
-route, submit held messages, and release the seal (§7).
+route, submit held messages, and release the seal (§7). It sends this control right after the
+regular-route switch and doesn't wait for lifecycle callbacks or the dispatch opening.
 
 ```mermaid
 sequenceDiagram
@@ -439,7 +440,7 @@ sequenceDiagram
     end
     alt target confirmed as owner
         B->>B: [local] merge saved work, pre-boundary relay, then remaining temporary work in order
-        B->>B: [local] switch regular route · finish lifecycle · open dispatch
+        B->>B: [local] switch regular route · dispatch closed
         opt Actor is bound to a Session
             B->>S: [send] apply target route · submit held · release seal
             alt that update processed within SessionRelocationSealTimeout(default 3,000ms)
@@ -448,6 +449,7 @@ sequenceDiagram
                 S->>S: [local] close physical Session and clean binding/held/seal
             end
         end
+        B->>B: [local] finish lifecycle · open dispatch
         alt target handles a send
             B->>B: [local] run send handler · no response
         else target handles a request

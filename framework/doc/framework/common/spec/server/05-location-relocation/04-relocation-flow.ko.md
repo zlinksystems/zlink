@@ -325,7 +325,8 @@ CAS가 성공하면 target은 다음 순서의 ordered durable backlog를 확정
 2. Source가 전환 경계보다 앞에 relay한 작업
 3. 그 뒤 temporary queue가 수락한 작업
 
-그다음 temporary route를 기존 dispatch route로 전환하고 필요한 lifecycle callback을 끝낸다.
+그다음 temporary route를 기존 dispatch route로 전환한다. Bound Actor가 있으면 Session owner에 route 갱신을 보내고, 필요한
+lifecycle callback을 끝낸 뒤 dispatch를 연다.
 
 **Backlog가 ordinary ingress보다 먼저 handler turn의 queue 순서를 확보하며, 이 보장을
 배타적 접근을 쥔 채 callback을 실행하는 방식으로 구현하지 않는다.** 그 방식은 외부
@@ -343,7 +344,8 @@ lifecycle을 유지하고 callback turn이 runnable할 때 해당 ingress 규칙
 
 Target은 owner 변경, queue 병합과 application dispatch 개방을 끝낸 뒤 source에 별도의 완료
 reply를 보내지 않는다. Bound Actor라면 target runtime이 Session owner에 target binding
-route 적용, held message 제출과 seal 해제를 one-way control로 알린다(§7).
+route 적용, held message 제출과 seal 해제를 one-way control로 알린다(§7). 이 control은 regular route로 전환한 뒤 바로 보내며
+lifecycle callback과 dispatch 개방을 기다리지 않는다.
 
 ```mermaid
 sequenceDiagram
@@ -391,7 +393,7 @@ sequenceDiagram
     end
     alt target이 owner로 기록됨
         B->>B: [local] saved work·boundary 전 relay·나머지 temporary 순서로 병합
-        B->>B: [local] regular route 전환 · lifecycle 완료 · dispatch 개방
+        B->>B: [local] regular route 전환 · dispatch 닫힘
         opt Actor가 Session에 bind되어 있음
             B->>S: [send] target route 적용·held 제출·seal 해제
             alt SessionRelocationSealTimeout(기본 3,000ms) 안에 그 update 처리
@@ -400,6 +402,7 @@ sequenceDiagram
                 S->>S: [local] physical Session 종료와 binding·held·seal 정리
             end
         end
+        B->>B: [local] lifecycle 완료 · dispatch 개방
         alt target이 send를 처리함
             B->>B: [local] send handler 실행 · 응답 없음
         else target이 request를 처리함

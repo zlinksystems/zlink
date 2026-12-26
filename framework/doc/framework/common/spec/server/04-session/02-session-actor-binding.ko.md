@@ -683,6 +683,11 @@ owner는 seal timeout과 같은 terminal로 physical Session을 한 번 닫고 b
 state를 정리한다. Target authority는 이미 commit됐으므로 source route로 되돌리거나 source 쪽 route를
 다시 준비하지 않는다.
 
+Target은 lifecycle callback과 dispatch 개방을 기다리지 않고 command 44 commit을 제출한다
+([Spot과 Actor membership §4.2](../03-spot-actor/05-spot-actor-membership.ko.md#42-다른-node의-spot으로-actor를-join하는-순서)).
+제출한 뒤 dispatch를 열기 전에 그 Actor를 쓸 수 없게 되어도 이동과 binding route를 되돌리지 않는다. Physical Session과
+binding은 유지하며, 그 Actor로 가는 request는 `Unavailable`로 끝난다.
+
 Cutover와 command 44는 one-way라 response 유실 상태를 만들지 않는다. 짧은 handoff
 동안의 server 간 전송은 TCP의 순서와 재전송에 의존한다. `send`는 별도 application
 ACK를 추가하지 않으며, `request`는 기존 correlation, deadline과 caller retry 계약을
@@ -1047,6 +1052,11 @@ lane 정책 타입, 검증 지점 하나)은 [§10](#10-실행과-수명)·[§11
 - Command 44가 `SessionRelocationSealTimeout`(기본 3,000 ms) 안에 오지 않으면 physical session이
   닫히고 그 binding의 held message는 전달되지 않는다.
 - Timeout 뒤 또는 중복으로 온 command 44는 route를 다시 바꾸지 않고 Warning만 남긴다.
+- Target의 `OnJoinedActor`나 Join completion callback이 아직 끝나지 않았어도 Session owner의 route는 target으로 바뀐다. 그 뒤 Session에서
+  보낸 message는 callback이 끝나 dispatch가 열린 뒤, 이동할 때 옮긴 작업 다음에 한 번 실행된다. `SpotWide`·`PerActor` User Spot
+  이동과 host `Relocate`에서도 route 갱신은 dispatch 개방을 기다리지 않는다.
+- Route가 바뀐 뒤 dispatch를 열기 전에 target Actor를 쓸 수 없게 되면 client connection은 유지되고 그 Actor로 보낸 request는
+  `Unavailable`로 끝난다.
 - Actor relocation으로 binding이 seal된 동안 current binding 판정을 통과한 Actor→Session push는 route update나
   seal 해제를 기다리지 않고 STREAM session에 제출된다.
 - Relay-ready 전에 target이 명시적으로 실패하면 held message가 source route로 처리되고 connection은
