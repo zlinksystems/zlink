@@ -9,7 +9,7 @@ using StackExchange.Redis;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Dispatch;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 using Zlink.Samples.Logging;
 
 namespace Bingo.Server.Matchmaking;
@@ -33,10 +33,10 @@ public static class MatchmakingServerHostFactory
         builder.Services.AddZLinkFramework(options =>
         {
             options.AddLocationStore(
-                new ZLinkRedisLocationStore(redis =>
+                new ZLinkEtcdLocationStore(etcd =>
                 {
-                    redis.ConnectionString = configuration.RedisEndpoint;
-                    redis.KeyPrefix = configuration.RedisKeyPrefix;
+                    etcd.Endpoints.Add(configuration.LocationEndpoint);
+                    etcd.Namespace = configuration.LocationNamespace;
                 })
             );
             options.ConfigureDispatch().Diagnostics.SetLevel(configuration.DiagnosticsLevel);

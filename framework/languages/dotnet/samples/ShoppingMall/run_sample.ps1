@@ -2,10 +2,12 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "shoppingmall-dotnet"
 $RunId = "$PID-$([Guid]::NewGuid().ToString('N'))"
 $RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 $WaitAttempts = 300
 $LogDir = Join-Path $RunDir "logs"
@@ -171,7 +173,9 @@ try {
 
     Invoke-SampleDotnetBuild (Join-Path $ScriptDir "ShoppingMall.csproj")
 
-    $redis = Start-SampleRedisContainer "zlink-shoppingmall-dotnet-redis"
+    $location = Start-SampleLocationContainer -Scope "dotnet-shoppingmall"
+$LocationContainer = $location.ContainerId
+$redis = Start-SampleRedisContainer "zlink-shoppingmall-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     $SHOPPINGMALL_REDIS_ENDPOINT = $redis.Endpoint
     Wait-SampleTcpEndpoint "redis" "tcp://$SHOPPINGMALL_REDIS_ENDPOINT"
@@ -179,6 +183,8 @@ try {
         LogDirectory = $SampleLogDir
         RedisEndpoint = $SHOPPINGMALL_REDIS_ENDPOINT
         RedisKeyPrefix = $SHOPPINGMALL_REDIS_KEY_PREFIX
+        LocationEndpoint = $location.Endpoint
+        LocationNamespace = $location.Namespace
     }
     $configFiles = @{}
     $roles = @{
@@ -317,4 +323,5 @@ finally {
     if ($RunSucceeded) {
         Write-Host "shoppingmall-placement=completed"
     }
+    Remove-SampleLocationContainer $LocationContainer
 }

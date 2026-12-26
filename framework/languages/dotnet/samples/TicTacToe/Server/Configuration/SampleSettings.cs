@@ -12,8 +12,8 @@ internal sealed record SampleSettings(
     IReadOnlyList<string> ApiChannelPeerEndpoints,
     string PlayEndpoint,
     IReadOnlyList<string> PlayEndpoints,
-    string RedisEndpoint,
-    string RedisKeyPrefix,
+    string LocationEndpoint,
+    string LocationNamespace,
     string LogDirectory
 )
 {
@@ -33,8 +33,8 @@ internal sealed record SampleSettings(
             [],
             string.Empty,
             playEndpoints,
-            RequireString(section, nameof(RedisEndpoint)),
-            RequireString(section, nameof(RedisKeyPrefix)),
+            RequireString(section, nameof(LocationEndpoint)),
+            RequireString(section, nameof(LocationNamespace)),
             RequireString(section, nameof(LogDirectory))
         );
     }
@@ -51,8 +51,8 @@ internal sealed record SampleSettings(
             RequireTcpEndpointList(section, nameof(ApiChannelPeerEndpoints), 2),
             RequireString(section, nameof(PlayEndpoint)),
             RequireList(section, nameof(PlayEndpoints), 2),
-            RequireString(section, nameof(RedisEndpoint)),
-            RequireString(section, nameof(RedisKeyPrefix)),
+            RequireString(section, nameof(LocationEndpoint)),
+            RequireString(section, nameof(LocationNamespace)),
             RequireString(section, nameof(LogDirectory))
         );
     }

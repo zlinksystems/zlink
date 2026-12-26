@@ -2,10 +2,11 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "supportchat-dotnet"
 $RunId = "$PID-$([Guid]::NewGuid().ToString('N'))"
-$RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 $LogDir = Join-Path $RunDir "logs"
 $SampleLogDir = Join-Path $RunDir "sample-logs"
@@ -53,16 +54,14 @@ try {
     $SUPPORTCHAT_API_MESH_ENDPOINT = "tcp://127.0.0.1:$($ports[1])"
     $SUPPORTCHAT_SESSION_MESH_ENDPOINT = "tcp://127.0.0.1:$($ports[2])"
     $SUPPORTCHAT_STREAM_ENDPOINT = "tcp://127.0.0.1:$($ports[3])"
-    $SUPPORTCHAT_REDIS_KEY_PREFIX = "supportchat:dotnet:${RunId}:"
+    $location.Namespace = "supportchat:dotnet:${RunId}:"
 
-    $redis = Start-SampleRedisContainer "zlink-supportchat-dotnet-redis"
-    $RedisContainer = $redis.ContainerId
-    $SUPPORTCHAT_REDIS_ENDPOINT = $redis.Endpoint
-    Wait-SampleTcpEndpoint "redis" "tcp://$SUPPORTCHAT_REDIS_ENDPOINT" -Attempts $SupportChatWaitAttempts
+    $location = Start-SampleLocationContainer -Scope "dotnet-supportchat"
+$LocationContainer = $location.ContainerId
     $common = @{
         LogDirectory = $SampleLogDir
-        RedisEndpoint = $SUPPORTCHAT_REDIS_ENDPOINT
-        RedisKeyPrefix = $SUPPORTCHAT_REDIS_KEY_PREFIX
+        LocationEndpoint = $location.Endpoint
+        LocationNamespace = $location.Namespace
     }
     $supportConfigFile = Join-Path $RunDir "appsettings.support.json"
     $apiConfigFile = Join-Path $RunDir "appsettings.api.json"
@@ -118,15 +117,13 @@ try {
 finally {
     Remove-SampleConfigurationFiles -RunDirectory $RunDir
     Stop-SampleProcesses
-    if ($RedisContainer) {
-        Remove-SampleRedisContainer $RedisContainer
-    }
     if (-not $RunSucceeded -or $env:SUPPORTCHAT_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
     }
     else {
         Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
     }
+    Remove-SampleLocationContainer $LocationContainer
 }
 
 Write-Host "supportchat-placement=completed"

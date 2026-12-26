@@ -14,7 +14,7 @@ namespace ZLink.Framework.Perf;
 // (an Actor-less SpotWide User Spot) makes one RequestToChannel. The measured operation starts right before that
 // remote call and ends after the reply is validated (after the turn is regained); driver time is kept apart as
 // driver.latency.*. Streams are assigned to SpotIds round-robin, so no Actor queue takes part.
-// request; ordinary or yield x 1 or 16 Spots; payload 4096 bytes. Store: run Docker Redis (Spot addresses and
+// request; ordinary or yield x 1 or 16 Spots; payload 4096 bytes. Store: run the etcd Location server (Spot addresses and
 // automatic mesh). Null: physical connections, worker, Actor, fanout; suspended/resumed turns, resume latency and
 // mailbox depth have no public observation. Yield calls are the application's calls, not proven turn suspensions.
 public sealed class S2sSpotToChannelRequestEchoScenario(

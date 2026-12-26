@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Dispatch;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 using ZoneWorld.Server.Configuration;
 using ZoneWorld.Server.Gateway.Infrastructure.ZLink.Sessions;
 using ZoneWorld.Shared.Contracts;
@@ -30,10 +30,10 @@ builder.Services.AddSingleton<RelocationProbeService>();
 builder.Services.AddZLinkFramework(options =>
 {
     options.AddLocationStore(
-        new ZLinkRedisLocationStore(redis =>
+        new ZLinkEtcdLocationStore(etcd =>
         {
-            redis.ConnectionString = shared.RedisEndpoint;
-            redis.KeyPrefix = shared.RedisKeyPrefix;
+            etcd.Endpoints.Add(shared.LocationEndpoint);
+            etcd.Namespace = shared.LocationNamespace;
         })
     );
     options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);

@@ -17,13 +17,21 @@ bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 
 **Linux · macOS · WSL — bash**
 
 ```bash title="linux"
-docker run --rm -d -p 6379:6379 --name zlink-tutorial-dotnet-redis redis:7.2-alpine
+printf '{"data":"/data/store","namespace":"zlink-tutorial","listen":"0.0.0.0:2379","allowPlaintext":true}\n' > location.json
+container=$(docker create --name zlink-tutorial-dotnet-location -p 127.0.0.1:2379:2379 ghcr.io/zlinksystems/zlink-location:0.37.0)
+docker cp location.json "$container:/etc/zlink-location/location.json"
+docker start "$container"
+rm -f location.json
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-docker run --rm -d -p 6379:6379 --name zlink-tutorial-dotnet-redis redis:7.2-alpine
+'{"data":"/data/store","namespace":"zlink-tutorial","listen":"0.0.0.0:2379","allowPlaintext":true}' | Set-Content -NoNewline -Encoding utf8 location.json
+$container = docker create --name zlink-tutorial-dotnet-location -p 127.0.0.1:2379:2379 ghcr.io/zlinksystems/zlink-location:0.37.0
+docker cp location.json "${container}:/etc/zlink-location/location.json"
+docker start $container
+Remove-Item location.json
 ```
 
 ## 내려받기와 설치
@@ -132,7 +140,7 @@ for pid in "$(cat client.pid)" "$(cat server.pid)"; do
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
 done
-docker rm -f zlink-tutorial-dotnet-redis 2>/dev/null || true
+docker rm -f zlink-tutorial-dotnet-location 2>/dev/null || true
 ```
 
 **Windows — PowerShell 7**
@@ -143,7 +151,7 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Linux 블록의 `|| true`와 같다. 지울 컨테이너가 없어도 종료는 성공이다.
-docker rm -f zlink-tutorial-dotnet-redis *>$null || $null
+docker rm -f zlink-tutorial-dotnet-location *>$null || $null
 ```
 
 ## IDE에서 열기
@@ -154,14 +162,10 @@ Rider 또는 Visual Studio 2022·2026에서 `Tutorial.sln`을 연다. `Server`�
 
 ## 문제 해결
 
-- **Docker가 실행 중이 아니다 / Redis에 연결할 수 없다** — Docker Desktop(또는
-  Docker Engine)을 시작하고 위 "전제 조건"의 `docker run` 명령으로 Redis를 다시
-  실행한다.
-- **6379 포트가 이미 쓰이고 있다** — `redis-cli -h 127.0.0.1 -p 6379 ping`의 응답이
-  `PONG`이면 기존 Redis를 사용할 수 있다. 이 경우 위 `docker run` 명령을 생략하고,
-  이전 tutorial process를 종료한 뒤 아래 `zlink-tutorial:*` 키 정리 명령을 실행한다.
-  그런 다음 Server와 Client를 다시 실행한다. 기존 Redis를 사용했다면 "종료" 절의
-  `docker rm` 명령은 실행하지 않는다.
+- **Docker가 실행 중이 아니다 / Location server에 연결할 수 없다** — Docker Engine을
+  시작하고 위 Location server 명령을 다시 실행한다.
+- **2379 포트가 이미 쓰이고 있다** — 이전 `zlink-tutorial-dotnet-location` 컨테이너를
+  종료한 뒤 다시 시작한다.
 - **`dotnet`이 호환되는 SDK가 없다고 한다** — .NET 8.0 이상 SDK를 설치한다.
 - **Fixed RID 재claim은 게시 전에 대기한다.** 이전 owner lease가 무효라고 확인되거나
   descriptor가 Missing인 첫 관찰부터 대기를 시작한다. 정상 종료로 descriptor를 지운 뒤
@@ -169,19 +173,8 @@ Rider 또는 Visual Studio 2022·2026에서 `Tutorial.sln`을 연다. `Server`�
   게시한다. 이 동안 host는 `Preparing`에 머물며 owner lease renew interval마다 다시 claim한다.
   강제 종료에서는 이전 owner lease가 기본 TTL 30초 동안 유효할 수 있어
   ([owner lease 기본값](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L706-L714)),
-  기본 설정의 가장 이른 재생성 시점은 마지막 성공 갱신 요청 시작 후 약 45초다. 아래 명령으로
-  이 tutorial의 `zlink-tutorial:*` 키만 삭제하면 만료 전 owner lease 대기는 피할 수 있지만,
-  Missing descriptor의 첫 관찰부터 15초 대기는 적용된다. 같은 Redis의 다른 키는 지우지 않는다.
-
-  ```bash
-  redis-cli --scan --pattern 'zlink-tutorial:*' | xargs -r redis-cli del
-  ```
-
-  Windows에서는 같은 Redis에 연결된 `redis-cli`로 다음 명령을 실행한다.
-
-  ```powershell
-  redis-cli --scan --pattern 'zlink-tutorial:*' | ForEach-Object { redis-cli DEL $_ | Out-Null }
-  ```
+  기본 설정의 가장 이른 재생성 시점은 마지막 성공 갱신 요청 시작 후 약 45초다.
+  새로 시작하려면 tutorial의 Location server 컨테이너를 제거하고 위 명령으로 다시 만든다.
 
 ## 프로젝트
 
@@ -456,7 +449,6 @@ curl http://127.0.0.1:5080/status
 | `fanout-publish-register` | `Client/Program.cs` |
 | `fanout-call` | `Client/Program.cs` |
 | `location-store` | `Server/Program.cs` |
-| `relocation-store` | `Server/Program.cs` |
 | `location-store-client` | `Client/Program.cs` |
 | `object-server` | `Server/Program.cs` |
 | `spot-contracts` | `Shared/Contracts.cs` |
@@ -521,5 +513,4 @@ curl http://127.0.0.1:5080/status
 | Entry Spot의 Actor handler는 `IZLinkEntrySpotActor*Handler`다 | 06장 §5.1 표에 없다 |
 | session handler는 자동 스캔되지 않고 packet 이름을 명시해 등록한다 | 09장에 명시가 없다 |
 | `Client.Reply`는 Request에만 답한다. Send에는 `Client.Send`로 민다 | 09장에 구분이 없다 |
-| Instance Spot factory를 등록하면 Relocation Store도 필수다 | 06장에 없다 |
 | Location Store가 있으면 fanout 구독자는 publisher를 자동으로 찾는다. 수동 `Connect`를 함께 쓰면 거부된다 | 05장에 없다 |

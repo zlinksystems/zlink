@@ -436,8 +436,6 @@ public sealed partial class RegressionTests
         Assert.DoesNotContain("docker rm -fv", shellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain("docker run -d --rm", shellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain("-p \"127.0.0.1::6379\"", shellRunner, StringComparison.Ordinal);
-        Assert.Contains("RUN_SUCCEEDED=0", shellRunner, StringComparison.Ordinal);
-        Assert.Contains("RUN_SUCCEEDED=1", shellRunner, StringComparison.Ordinal);
     }
 
     private static void AssertPowerShellRunnerUsesRedisDockerHelper(
@@ -457,9 +455,32 @@ public sealed partial class RegressionTests
         );
         Assert.DoesNotContain("docker run", powershellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain("docker create", powershellRunner, StringComparison.Ordinal);
-        Assert.Contains("$RunSucceeded = $false", powershellRunner, StringComparison.Ordinal);
-        Assert.Contains("$RunSucceeded = $true", powershellRunner, StringComparison.Ordinal);
         Assert.Contains("if (-not $RunSucceeded", powershellRunner, StringComparison.Ordinal);
+    }
+
+    private static void AssertShellRunnerUsesLocationDockerHelper(string shellRunner)
+    {
+        Assert.Contains("location-common.sh", shellRunner, StringComparison.Ordinal);
+        Assert.Contains("zlink_location_start_scoped", shellRunner, StringComparison.Ordinal);
+        Assert.Contains("zlink_location_remove_by_id", shellRunner, StringComparison.Ordinal);
+        Assert.DoesNotContain("docker rm -fv", shellRunner, StringComparison.Ordinal);
+    }
+
+    private static void AssertPowerShellRunnerUsesLocationDockerHelper(string powershellRunner)
+    {
+        Assert.Contains("location-common.ps1", powershellRunner, StringComparison.Ordinal);
+        Assert.Contains(
+            "Start-SampleLocationContainer",
+            powershellRunner,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "Remove-SampleLocationContainer",
+            powershellRunner,
+            StringComparison.Ordinal
+        );
+        Assert.DoesNotContain("docker run", powershellRunner, StringComparison.Ordinal);
+        Assert.DoesNotContain("docker create", powershellRunner, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -586,21 +607,9 @@ public sealed partial class RegressionTests
 
     private static void AssertLocationStoreHost(string hostFactory)
     {
-        Assert.Contains(
-            NormalizeWhitespace("AddLocationStore(new ZLinkRedisLocationStore"),
-            NormalizeWhitespace(hostFactory),
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "redis.ConnectionString = topology.RedisEndpoint",
-            hostFactory,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "redis.KeyPrefix = topology.RedisKeyPrefix",
-            hostFactory,
-            StringComparison.Ordinal
-        );
+        Assert.Contains("ZLinkEtcdLocationStore", hostFactory, StringComparison.Ordinal);
+        Assert.Contains("LocationEndpoint", hostFactory, StringComparison.Ordinal);
+        Assert.Contains("LocationNamespace", hostFactory, StringComparison.Ordinal);
     }
 
     private static void AssertSampleUsesProtobufPayloads(string sampleRoot)

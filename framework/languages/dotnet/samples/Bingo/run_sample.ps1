@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "bingo-dotnet"
 $RunId = "$PID-$([Guid]::NewGuid().ToString('N'))"
@@ -11,6 +12,7 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 New-Item -ItemType Directory -Force -Path $SampleLogDir | Out-Null
 $BINGO_LOG_DIR = $SampleLogDir
 $RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 
 function Set-DefaultValue {
@@ -68,7 +70,9 @@ try {
     Set-DefaultValue "BINGO_API_A_MATCHMAKING_ENDPOINT" "tcp://127.0.0.1:$($ports[8])"
     Set-DefaultValue "BINGO_API_B_MATCHMAKING_ENDPOINT" "tcp://127.0.0.1:$($ports[9])"
     Set-DefaultValue "BINGO_MATCHMAKING_MESH_ENDPOINT" "tcp://127.0.0.1:$($ports[10])"
-    $redis = Start-SampleRedisContainer "zlink-bingo-dotnet-redis"
+    $location = Start-SampleLocationContainer -Scope "dotnet-bingo"
+$LocationContainer = $location.ContainerId
+$redis = Start-SampleRedisContainer "zlink-bingo-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     $BINGO_REDIS_ENDPOINT = $redis.Endpoint
     Wait-SampleTcpEndpoint "redis" "tcp://$BINGO_REDIS_ENDPOINT"
@@ -77,6 +81,8 @@ try {
         LogDirectory = $SampleLogDir
         RedisEndpoint = $BINGO_REDIS_ENDPOINT
         RedisKeyPrefix = $BINGO_REDIS_KEY_PREFIX
+        LocationEndpoint = $location.Endpoint
+        LocationNamespace = $location.Namespace
     }
     $roles = @{
         "api-a" = $common + @{ NodeName = "a"; MeshEndpoint = $BINGO_API_A_MESH_ENDPOINT; MatchmakingMeshEndpoint = $BINGO_API_A_MATCHMAKING_ENDPOINT }
@@ -185,4 +191,5 @@ finally {
     else {
         Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
     }
+    Remove-SampleLocationContainer $LocationContainer
 }

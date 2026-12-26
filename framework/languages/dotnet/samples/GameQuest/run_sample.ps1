@@ -2,10 +2,12 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "gamequest-dotnet"
 $RunId = "$PID-$([Guid]::NewGuid().ToString('N'))"
 $RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 $RunFinalized = $false
 $GameQuestWaitAttempts = 300
@@ -78,7 +80,9 @@ try {
 
     Invoke-SampleDotnetBuild (Join-Path $ScriptDir "GameQuest.csproj")
 
-    $redis = Start-SampleRedisContainer "zlink-gamequest-dotnet-redis"
+    $location = Start-SampleLocationContainer -Scope "dotnet-gamequest"
+$LocationContainer = $location.ContainerId
+$redis = Start-SampleRedisContainer "zlink-gamequest-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     $GAMEQUEST_REDIS_ENDPOINT = $redis.Endpoint
     Wait-SampleTcpEndpoint "redis" "tcp://$GAMEQUEST_REDIS_ENDPOINT"
@@ -86,6 +90,8 @@ try {
         LogDirectory = $SampleLogDir
         RedisEndpoint = $GAMEQUEST_REDIS_ENDPOINT
         RedisKeyPrefix = $GAMEQUEST_REDIS_KEY_PREFIX
+        LocationEndpoint = $location.Endpoint
+        LocationNamespace = $location.Namespace
     }
     $configFiles = @{}
     $roles = @{
@@ -238,4 +244,5 @@ finally {
             Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
         }
     }
+    Remove-SampleLocationContainer $LocationContainer
 }

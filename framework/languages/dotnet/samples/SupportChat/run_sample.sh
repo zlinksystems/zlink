@@ -4,8 +4,8 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../redis-common.sh"
+source "${SCRIPT_DIR}/../location-common.sh"
 RUN_DIR="$(mktemp -d)"
-RUN_ID="$(basename "${RUN_DIR}")-$$-${RANDOM}"
 LOG_DIR="${RUN_DIR}/logs"
 SAMPLE_LOG_DIR="${RUN_DIR}/sample-logs"
 SUPPORTCHAT_LOG_DIR="${SAMPLE_LOG_DIR}"
@@ -14,16 +14,12 @@ SUPPORTCHAT_WAIT_ATTEMPTS=300
 SUPPORTCHAT_WAIT_INTERVAL_SECONDS=0.1
 
 PIDS=()
-REDIS_CONTAINER=""
 RUN_SUCCEEDED=0
-SUPPORTCHAT_REDIS_KEY_PREFIX="supportchat:dotnet:${RUN_ID}:"
 
 cleanup() {
   find "${RUN_DIR}" -type f -name "*.json" -delete 2>/dev/null || true
   zlink_sample_stop_processes "${PIDS[@]}"
-  if [[ -n "${REDIS_CONTAINER}" ]]; then
-    zlink_redis_remove_by_id "${REDIS_CONTAINER}" || true
-  fi
+  zlink_location_remove_by_id "${LOCATION_CONTAINER:-}" || true
   zlink_sample_copy_evidence "${RUN_DIR}" "SupportChat"
   if [[ "${RUN_SUCCEEDED}" == "1" ]]; then
     rm -rf "${RUN_DIR}"
@@ -32,6 +28,8 @@ cleanup() {
   fi
 }
 trap zlink_sample_exit_trap EXIT
+LOCATION_CONTAINER=""
+read -r LOCATION_CONTAINER ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"$(zlink_location_start_scoped dotnet-supportchat)"
 
 read -r -a PORTS <<<"$(zlink_sample_pick_ports 4)"
 
@@ -116,21 +114,18 @@ if ! command -v docker >/dev/null 2>&1; then
   echo "Docker is required to run the SupportChat sample." >&2
   exit 1
 fi
-REDIS_CONTAINER="zlink-supportchat-dotnet-redis-${RUN_ID}"
-zlink_redis_start_scoped_assign REDIS_CONTAINER SUPPORTCHAT_REDIS_ENDPOINT "zlink-supportchat-dotnet-redis" redis:7.2-alpine
-wait_port redis "tcp://${SUPPORTCHAT_REDIS_ENDPOINT}"
 SUPPORT_CONFIG_FILE="${RUN_DIR}/appsettings.support.json"
 API_CONFIG_FILE="${RUN_DIR}/appsettings.api.json"
 SESSION_CONFIG_FILE="${RUN_DIR}/appsettings.session.json"
 CLIENT_CONFIG_FILE="${RUN_DIR}/appsettings.client.json"
 cat >"$SUPPORT_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${SUPPORTCHAT_LOG_DIR}","RedisEndpoint":"${SUPPORTCHAT_REDIS_ENDPOINT}","RedisKeyPrefix":"${SUPPORTCHAT_REDIS_KEY_PREFIX}","MeshEndpoint":"${SUPPORTCHAT_SUPPORT_MESH_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${SUPPORTCHAT_LOG_DIR}","LocationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","LocationNamespace":"${ZLINK_LOCATION_NAMESPACE}","MeshEndpoint":"${SUPPORTCHAT_SUPPORT_MESH_ENDPOINT}"}}
 EOF
 cat >"$API_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${SUPPORTCHAT_LOG_DIR}","RedisEndpoint":"${SUPPORTCHAT_REDIS_ENDPOINT}","RedisKeyPrefix":"${SUPPORTCHAT_REDIS_KEY_PREFIX}","MeshEndpoint":"${SUPPORTCHAT_API_MESH_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${SUPPORTCHAT_LOG_DIR}","LocationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","LocationNamespace":"${ZLINK_LOCATION_NAMESPACE}","MeshEndpoint":"${SUPPORTCHAT_API_MESH_ENDPOINT}"}}
 EOF
 cat >"$SESSION_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${SUPPORTCHAT_LOG_DIR}","RedisEndpoint":"${SUPPORTCHAT_REDIS_ENDPOINT}","RedisKeyPrefix":"${SUPPORTCHAT_REDIS_KEY_PREFIX}","MeshEndpoint":"${SUPPORTCHAT_SESSION_MESH_ENDPOINT}","StreamEndpoint":"${SUPPORTCHAT_STREAM_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${SUPPORTCHAT_LOG_DIR}","LocationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","LocationNamespace":"${ZLINK_LOCATION_NAMESPACE}","MeshEndpoint":"${SUPPORTCHAT_SESSION_MESH_ENDPOINT}","StreamEndpoint":"${SUPPORTCHAT_STREAM_ENDPOINT}"}}
 EOF
 cat >"$CLIENT_CONFIG_FILE" <<EOF
 {"Client":{"LogDirectory":"${SUPPORTCHAT_LOG_DIR}","StreamEndpoint":"${SUPPORTCHAT_STREAM_ENDPOINT}"}}

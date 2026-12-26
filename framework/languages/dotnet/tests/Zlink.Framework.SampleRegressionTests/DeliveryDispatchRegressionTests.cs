@@ -205,11 +205,7 @@ public sealed partial class RegressionTests
             shellRunner,
             StringComparison.Ordinal
         );
-        AssertShellRunnerUsesRedisDockerHelper(
-            shellRunner,
-            "zlink-deliverydispatch-dotnet-redis",
-            "DELIVERYDISPATCH_REDIS_ENDPOINT"
-        );
+        AssertShellRunnerUsesLocationDockerHelper(shellRunner);
         Assert.Contains("write_role_config", shellRunner, StringComparison.Ordinal);
         Assert.Contains("deliverydispatch=completed", shellRunner, StringComparison.Ordinal);
         Assert.Contains(
@@ -245,11 +241,7 @@ public sealed partial class RegressionTests
             powershellRunner,
             StringComparison.Ordinal
         );
-        AssertPowerShellRunnerUsesRedisDockerHelper(
-            powershellRunner,
-            "zlink-deliverydispatch-dotnet-redis"
-        );
-        Assert.Contains("if ($RedisContainer)", powershellRunner, StringComparison.Ordinal);
+        AssertPowerShellRunnerUsesLocationDockerHelper(powershellRunner);
         Assert.Contains("Write-RoleConfig", powershellRunner, StringComparison.Ordinal);
         Assert.Contains("deliverydispatch=completed", powershellRunner, StringComparison.Ordinal);
         Assert.Contains(
@@ -341,8 +333,8 @@ public sealed partial class RegressionTests
             AssertLocationStoreHost(ReadSource(hostFactory));
         }
 
-        Assert.Contains("전용 Docker Redis", readme, StringComparison.Ordinal);
-        Assert.Contains("외부 Redis endpoint", readme, StringComparison.Ordinal);
+        Assert.Contains("Location server", readme, StringComparison.Ordinal);
+        Assert.Contains("Location server endpoint", readme, StringComparison.Ordinal);
         Assert.Contains("`run_sample.sh`와 `run_sample.ps1`", readme, StringComparison.Ordinal);
         Assert.Contains("AssignDeliveryMsg", readme, StringComparison.Ordinal);
         Assert.DoesNotContain("`AssignDelivery`", readme, StringComparison.Ordinal);

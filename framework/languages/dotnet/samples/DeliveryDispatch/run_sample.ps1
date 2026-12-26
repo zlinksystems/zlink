@@ -2,9 +2,10 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "deliverydispatch-dotnet"
-$RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 $LogDir = Join-Path $RunDir "logs"
 $WorkDir = Join-Path $RunDir "work"
@@ -43,7 +44,7 @@ try {
     } else { 0 }
     $ports = New-SamplePorts -Count 9 -BasePort $basePort
 
-    $RedisKeyPrefix = "deliverydispatch:dotnet:${PID}:$([Guid]::NewGuid().ToString('N')):"
+    $LocationNamespace = "deliverydispatch:dotnet:${PID}:$([Guid]::NewGuid().ToString('N')):"
     $DispatchHttp = "http://127.0.0.1:$($ports[0])"
     $DispatchMesh = "tcp://127.0.0.1:$($ports[1])"
     $TrackingMesh = "tcp://127.0.0.1:$($ports[2])"
@@ -54,10 +55,8 @@ try {
     $CourierNode1Mesh = "tcp://127.0.0.1:$($ports[7])"
     $CourierNode2Mesh = "tcp://127.0.0.1:$($ports[8])"
 
-    $redis = Start-SampleRedisContainer "zlink-deliverydispatch-dotnet-redis"
-    $RedisContainer = $redis.ContainerId
-    $RedisEndpoint = $redis.Endpoint
-    Wait-DeliveryDispatchTcpEndpoint "redis" "tcp://$RedisEndpoint"
+    $location = Start-SampleLocationContainer -Scope "dotnet-deliverydispatch"
+$LocationContainer = $location.ContainerId
 
     # Each role gets one configuration file. The runner picks this run's ports, but it hands them
     # over in a file rather than through the environment
@@ -83,8 +82,7 @@ try {
             } }
         } else {
             $topology = @{
-                redisEndpoint = $RedisEndpoint; redisKeyPrefix = $RedisKeyPrefix
-                meshEndpoint = $meshEndpoint
+                LocationEndpoint = $location.Endpoint; LocationNamespace = $location.Namespace;meshEndpoint = $meshEndpoint
             }
             switch ($Role) {
                 "dispatch" { $topology.dispatchHttpUrl = $DispatchHttp }
@@ -161,13 +159,11 @@ try {
 finally {
     Remove-SampleConfigurationFiles -RunDirectory $RunDir
     Stop-SampleProcesses
-    if ($RedisContainer) {
-        Remove-SampleRedisContainer $RedisContainer
-    }
     if (-not $RunSucceeded -or $env:DELIVERYDISPATCH_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
     }
     else {
         Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
     }
+    Remove-SampleLocationContainer $LocationContainer
 }

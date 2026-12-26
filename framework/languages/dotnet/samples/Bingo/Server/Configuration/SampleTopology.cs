@@ -74,6 +74,8 @@ public sealed record SampleRuntimeConfiguration<TNode>(
     string LogDirectory,
     string RedisEndpoint,
     string RedisKeyPrefix,
+    string LocationEndpoint,
+    string LocationNamespace,
     ZLinkDiagnosticsLevel DiagnosticsLevel
 );
 
@@ -83,6 +85,8 @@ public sealed class SampleConfiguration
     public string LogDirectory { get; init; } = "";
     public string RedisEndpoint { get; init; } = "";
     public string RedisKeyPrefix { get; init; } = "";
+    public string LocationEndpoint { get; init; } = "";
+    public string LocationNamespace { get; init; } = "";
     public string MeshEndpoint { get; init; } = "";
     public string MatchmakingMeshEndpoint { get; init; } = "";
     public string StreamEndpoint { get; init; } = "";
@@ -94,6 +98,8 @@ public sealed class SampleConfiguration
         Require(nameof(LogDirectory), LogDirectory);
         Require(nameof(RedisEndpoint), RedisEndpoint);
         Require(nameof(RedisKeyPrefix), RedisKeyPrefix);
+        Require(nameof(LocationEndpoint), LocationEndpoint);
+        Require(nameof(LocationNamespace), LocationNamespace);
         ParseDiagnosticsLevel();
         if (!allowSingleNodeName && NodeName is not ("a" or "b"))
             throw new InvalidOperationException("Bingo Sample.NodeName must be 'a' or 'b'.");
@@ -126,6 +132,8 @@ public sealed class SampleConfiguration
             LogDirectory,
             RedisEndpoint,
             RedisKeyPrefix,
+            LocationEndpoint,
+            LocationNamespace,
             ParseDiagnosticsLevel()
         );
     }

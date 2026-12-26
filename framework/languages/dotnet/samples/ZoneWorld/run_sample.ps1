@@ -8,6 +8,7 @@ Set-StrictMode -Version Latest
 
 $ScriptDir = $PSScriptRoot
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 function Resolve-ZoneWorldRunnerArguments {
     param([string[]]$Arguments)
@@ -55,6 +56,7 @@ $LogDir = Join-Path $RunDir "logs"
 $ConfigDir = Join-Path $RunDir "config"
 New-Item -ItemType Directory -Force -Path $LogDir, $ConfigDir | Out-Null
 $RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 $NodeProcesses = @{}
 $ClientRunNumber = 0
@@ -546,12 +548,16 @@ try {
     $GatewayEndpoint = "ws://127.0.0.1:$($ports[6])"
     $OpsEndpoint = "ws://127.0.0.1:$($ports[4])"
     $BrowserPreviewPort = $ports[8]
-    $redis = Start-SampleRedisContainer "zlink-zoneworld-dotnet-redis"
+    $location = Start-SampleLocationContainer -Scope "dotnet-zoneworld"
+$LocationContainer = $location.ContainerId
+$redis = Start-SampleRedisContainer "zlink-zoneworld-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     Wait-SampleTcpEndpoint "redis" "tcp://$($redis.Endpoint)"
     $SharedSettings = @{
         redisEndpoint = $redis.Endpoint
         redisKeyPrefix = "zoneworld-$([Guid]::NewGuid().ToString('N')):"
+        locationEndpoint = $location.Endpoint
+        locationNamespace = $location.Namespace
         logDirectory = $LogDir
     }
 
@@ -830,7 +836,8 @@ finally {
     try { Stop-SampleProcesses }
     catch { $cleanupFailures += $_.Exception.Message }
     if ($RedisContainer) {
-        try { Remove-SampleRedisContainer $RedisContainer }
+        try { Remove-SampleRedisContainer $RedisContainer
+ }
         catch { $cleanupFailures += "Redis cleanup failed: $($_.Exception.Message)" }
     }
     if (-not $RunSucceeded -or $cleanupFailures.Count -gt 0 -or $env:ZONEWORLD_KEEP_RUN_DIR -eq "1") {
@@ -842,4 +849,5 @@ finally {
     if ($cleanupFailures.Count -gt 0) {
         throw ($cleanupFailures -join [Environment]::NewLine)
     }
+    Remove-SampleLocationContainer $LocationContainer
 }

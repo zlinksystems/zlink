@@ -21,13 +21,21 @@ Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows Power
 **Linux · macOS · WSL — bash**
 
 ```bash title="linux"
-docker run --rm -d -p 6379:6379 --name zlink-tutorial-dotnet-redis redis:7.2-alpine
+printf '{"data":"/data/store","namespace":"zlink-tutorial","listen":"0.0.0.0:2379","allowPlaintext":true}\n' > location.json
+container=$(docker create --name zlink-tutorial-dotnet-location -p 127.0.0.1:2379:2379 ghcr.io/zlinksystems/zlink-location:0.37.0)
+docker cp location.json "$container:/etc/zlink-location/location.json"
+docker start "$container"
+rm -f location.json
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-docker run --rm -d -p 6379:6379 --name zlink-tutorial-dotnet-redis redis:7.2-alpine
+'{"data":"/data/store","namespace":"zlink-tutorial","listen":"0.0.0.0:2379","allowPlaintext":true}' | Set-Content -NoNewline -Encoding utf8 location.json
+$container = docker create --name zlink-tutorial-dotnet-location -p 127.0.0.1:2379:2379 ghcr.io/zlinksystems/zlink-location:0.37.0
+docker cp location.json "${container}:/etc/zlink-location/location.json"
+docker start $container
+Remove-Item location.json
 ```
 
 ## Download and install
@@ -143,7 +151,7 @@ for pid in "$(cat client.pid)" "$(cat server.pid)"; do
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
 done
-docker rm -f zlink-tutorial-dotnet-redis 2>/dev/null || true
+docker rm -f zlink-tutorial-dotnet-location 2>/dev/null || true
 ```
 
 **Windows — PowerShell 7**
@@ -154,7 +162,7 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Same as `|| true` in the Linux block: a failed removal does not fail shutdown.
-docker rm -f zlink-tutorial-dotnet-redis *>$null || $null
+docker rm -f zlink-tutorial-dotnet-location *>$null || $null
 ```
 
 ## Opening it in an IDE
@@ -165,15 +173,10 @@ order. Stop with the IDE's Stop button.
 
 ## Troubleshooting
 
-- **Docker is not running / cannot connect to Redis** -- start Docker Desktop
-  (or your Docker Engine) and start Redis again with the `docker run` command
-  under Prerequisites.
-- **Port 6379 is already in use** -- if `redis-cli -h 127.0.0.1 -p 6379 ping`
-  returns `PONG`, use the existing Redis and skip the `docker run` command
-  above. Stop any processes from a previous tutorial run, execute the
-  `zlink-tutorial:*` key cleanup command below, then restart the Server and
-  Client. When using an existing Redis, skip the `docker rm` command under
-  Stop.
+- **Docker is not running / cannot connect to the Location server** -- start
+  Docker and start the Location server again with the command under Prerequisites.
+- **Port 2379 is already in use** -- stop the previous
+  `zlink-tutorial-dotnet-location` container and start it again.
 - **`dotnet` reports no compatible SDK** -- install the .NET 8.0 (or newer)
   SDK.
 - **Fixed RID reclaim waits before publication.** The wait starts when the
@@ -186,19 +189,7 @@ order. Stop with the IDE's Stop button.
   valid for up to 30 seconds (the default TTL)
   ([default owner lease settings](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L706-L714)),
   making the earliest recreation about 45 seconds after the last successful
-  renewal started. Clearing only this tutorial's `zlink-tutorial:*` keys
-  avoids waiting for that stale lease; a missing descriptor still waits 15
-  seconds from its first observation. Leave other keys in that Redis intact:
-
-  ```bash
-  redis-cli --scan --pattern 'zlink-tutorial:*' | xargs -r redis-cli del
-  ```
-
-  On Windows, run this with `redis-cli` connected to the same Redis:
-
-  ```powershell
-  redis-cli --scan --pattern 'zlink-tutorial:*' | ForEach-Object { redis-cli DEL $_ | Out-Null }
-  ```
+  renewal started. To start fresh, remove and recreate the tutorial Location server container.
 
 ## HttpClient
 

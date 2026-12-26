@@ -5,6 +5,8 @@ namespace ZoneWorld.Server.Configuration;
 public sealed record ZoneWorldSettings(
     string RedisEndpoint,
     string RedisKeyPrefix,
+    string LocationEndpoint,
+    string LocationNamespace,
     string LogDirectory
 );
 
@@ -59,6 +61,8 @@ public sealed record ZoneWorldConfiguration(
     {
         Required(Shared.RedisEndpoint, nameof(Shared.RedisEndpoint));
         Required(Shared.RedisKeyPrefix, nameof(Shared.RedisKeyPrefix));
+        Required(Shared.LocationEndpoint, nameof(Shared.LocationEndpoint));
+        Required(Shared.LocationNamespace, nameof(Shared.LocationNamespace));
         Required(Shared.LogDirectory, nameof(Shared.LogDirectory));
 
         var roles = new object?[] { ZoneNode, Gateway, Ops, Client }.Count(value =>

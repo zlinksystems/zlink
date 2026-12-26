@@ -11,13 +11,13 @@
   <ItemGroup Condition="'$(ZLinkTutorialFramework)' == 'true' and '$(ZLinkTutorialUseLocalSource)' != 'true'">
     <PackageReference Include="Zlink.Framework" />
     <PackageReference Include="Zlink.Framework.AspNetCore" />
-    <PackageReference Include="Zlink.Framework.Locations.Redis" />
+    <PackageReference Include="Zlink.Framework.Locations.Etcd" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(ZLinkTutorialFramework)' == 'true' and '$(ZLinkTutorialUseLocalSource)' == 'true'">
     <ProjectReference Include="$(ZLinkTutorialDotnetRoot)/src/Zlink.Framework/Zlink.Framework.csproj" />
     <ProjectReference Include="$(ZLinkTutorialDotnetRoot)/src/Zlink.Framework.AspNetCore/Zlink.Framework.AspNetCore.csproj" />
-    <ProjectReference Include="$(ZLinkTutorialDotnetRoot)/src/Zlink.Framework.Locations.Redis/Zlink.Framework.Locations.Redis.csproj" />
+    <ProjectReference Include="$(ZLinkTutorialDotnetRoot)/src/Zlink.Framework.Locations.Etcd/Zlink.Framework.Locations.Etcd.csproj" />
   </ItemGroup>
 
   <!-- 외부 client는 framework가 아니라 stream connector만 참조한다. -->

@@ -10,7 +10,7 @@ using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Contracts.Spots;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 using Zlink.Samples.Logging;
 
 namespace GameQuest.QuestMission;
@@ -40,10 +40,10 @@ internal static class Program
         builder.Services.AddZLinkFramework(options =>
         {
             options.AddLocationStore(
-                new ZLinkRedisLocationStore(redis =>
+                new ZLinkEtcdLocationStore(etcd =>
                 {
-                    redis.ConnectionString = topology.RedisEndpoint;
-                    redis.KeyPrefix = topology.RedisKeyPrefix;
+                    etcd.Endpoints.Add(topology.LocationEndpoint);
+                    etcd.Namespace = topology.LocationNamespace;
                 })
             );
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);

@@ -4,6 +4,7 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../redis-common.sh"
+source "${SCRIPT_DIR}/../location-common.sh"
 RUN_DIR="$(mktemp -d)"
 RUN_ID="$(basename "${RUN_DIR}")-$$-${RANDOM}"
 LOG_DIR="${RUN_DIR}/logs"
@@ -20,6 +21,7 @@ WAIT_ATTEMPTS=300
 cleanup() {
   find "${RUN_DIR}" -type f -name "*.json" -delete 2>/dev/null || true
   zlink_sample_stop_processes "${PIDS[@]}"
+  zlink_location_remove_by_id "${LOCATION_CONTAINER:-}" || true
   if [[ -n "${REDIS_CONTAINER}" ]]; then
     zlink_redis_remove_by_id "${REDIS_CONTAINER}" || true
   fi
@@ -31,6 +33,8 @@ cleanup() {
   fi
 }
 trap zlink_sample_exit_trap EXIT
+LOCATION_CONTAINER=""
+read -r LOCATION_CONTAINER ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"$(zlink_location_start_scoped dotnet-gamequest)"
 
 dotnet build "${SCRIPT_DIR}/GameQuest.csproj" --maxcpucount:1
 
@@ -208,16 +212,24 @@ CLIENT_CONFIG_FILE="${RUN_DIR}/appsettings.client.json"
 CLOSE_REPLAY_RELEASE_FILE="${RUN_DIR}/close-replay-release"
 OWNER_LOSS_RELEASE_FILE="${RUN_DIR}/owner-loss-release"
 cat >"$MISSION_A_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${GAMEQUEST_LOG_DIR}","RedisEndpoint":"${GAMEQUEST_REDIS_ENDPOINT}","RedisKeyPrefix":"${GAMEQUEST_REDIS_KEY_PREFIX}","InstanceName":"mission-a","GameApiAHttpBaseUrl":"${GAMEQUEST_GAMEAPI_A_HTTP_BASE_URL}","MissionAHttpBaseUrl":"${GAMEQUEST_MISSION_A_HTTP_URL}","MissionAMeshEndpoint":"${GAMEQUEST_MISSION_A_MESH_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${GAMEQUEST_LOG_DIR}","RedisEndpoint":"${GAMEQUEST_REDIS_ENDPOINT}","RedisKeyPrefix":"${GAMEQUEST_REDIS_KEY_PREFIX}",
+    "LocationEndpoint": "${ZLINK_LOCATION_ENDPOINT}",
+    "LocationNamespace": "${ZLINK_LOCATION_NAMESPACE}","InstanceName":"mission-a","GameApiAHttpBaseUrl":"${GAMEQUEST_GAMEAPI_A_HTTP_BASE_URL}","MissionAHttpBaseUrl":"${GAMEQUEST_MISSION_A_HTTP_URL}","MissionAMeshEndpoint":"${GAMEQUEST_MISSION_A_MESH_ENDPOINT}"}}
 EOF
 cat >"$MISSION_B_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${GAMEQUEST_LOG_DIR}","RedisEndpoint":"${GAMEQUEST_REDIS_ENDPOINT}","RedisKeyPrefix":"${GAMEQUEST_REDIS_KEY_PREFIX}","InstanceName":"mission-b","GameApiAHttpBaseUrl":"${GAMEQUEST_GAMEAPI_A_HTTP_BASE_URL}","MissionBHttpBaseUrl":"${GAMEQUEST_MISSION_B_HTTP_URL}","MissionBMeshEndpoint":"${GAMEQUEST_MISSION_B_MESH_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${GAMEQUEST_LOG_DIR}","RedisEndpoint":"${GAMEQUEST_REDIS_ENDPOINT}","RedisKeyPrefix":"${GAMEQUEST_REDIS_KEY_PREFIX}",
+    "LocationEndpoint": "${ZLINK_LOCATION_ENDPOINT}",
+    "LocationNamespace": "${ZLINK_LOCATION_NAMESPACE}","InstanceName":"mission-b","GameApiAHttpBaseUrl":"${GAMEQUEST_GAMEAPI_A_HTTP_BASE_URL}","MissionBHttpBaseUrl":"${GAMEQUEST_MISSION_B_HTTP_URL}","MissionBMeshEndpoint":"${GAMEQUEST_MISSION_B_MESH_ENDPOINT}"}}
 EOF
 cat >"$API_A_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${GAMEQUEST_LOG_DIR}","RedisEndpoint":"${GAMEQUEST_REDIS_ENDPOINT}","RedisKeyPrefix":"${GAMEQUEST_REDIS_KEY_PREFIX}","InstanceName":"api-a","GameApiAHttpBaseUrl":"${GAMEQUEST_GAMEAPI_A_HTTP_BASE_URL}","GameApiAStreamBindEndpoint":"${GAMEQUEST_API_A_STREAM_BIND_ENDPOINT}","GameApiAMeshEndpoint":"${GAMEQUEST_GAMEAPI_A_MESH_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${GAMEQUEST_LOG_DIR}","RedisEndpoint":"${GAMEQUEST_REDIS_ENDPOINT}","RedisKeyPrefix":"${GAMEQUEST_REDIS_KEY_PREFIX}",
+    "LocationEndpoint": "${ZLINK_LOCATION_ENDPOINT}",
+    "LocationNamespace": "${ZLINK_LOCATION_NAMESPACE}","InstanceName":"api-a","GameApiAHttpBaseUrl":"${GAMEQUEST_GAMEAPI_A_HTTP_BASE_URL}","GameApiAStreamBindEndpoint":"${GAMEQUEST_API_A_STREAM_BIND_ENDPOINT}","GameApiAMeshEndpoint":"${GAMEQUEST_GAMEAPI_A_MESH_ENDPOINT}"}}
 EOF
 cat >"$API_B_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${GAMEQUEST_LOG_DIR}","RedisEndpoint":"${GAMEQUEST_REDIS_ENDPOINT}","RedisKeyPrefix":"${GAMEQUEST_REDIS_KEY_PREFIX}","InstanceName":"api-b","GameApiBHttpBaseUrl":"${GAMEQUEST_GAMEAPI_B_HTTP_BASE_URL}","GameApiBStreamBindEndpoint":"${GAMEQUEST_API_B_STREAM_BIND_ENDPOINT}","GameApiBMeshEndpoint":"${GAMEQUEST_GAMEAPI_B_MESH_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${GAMEQUEST_LOG_DIR}","RedisEndpoint":"${GAMEQUEST_REDIS_ENDPOINT}","RedisKeyPrefix":"${GAMEQUEST_REDIS_KEY_PREFIX}",
+    "LocationEndpoint": "${ZLINK_LOCATION_ENDPOINT}",
+    "LocationNamespace": "${ZLINK_LOCATION_NAMESPACE}","InstanceName":"api-b","GameApiBHttpBaseUrl":"${GAMEQUEST_GAMEAPI_B_HTTP_BASE_URL}","GameApiBStreamBindEndpoint":"${GAMEQUEST_API_B_STREAM_BIND_ENDPOINT}","GameApiBMeshEndpoint":"${GAMEQUEST_GAMEAPI_B_MESH_ENDPOINT}"}}
 EOF
 cat >"$CLIENT_CONFIG_FILE" <<EOF
 {

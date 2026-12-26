@@ -684,16 +684,7 @@ public sealed partial class RegressionTests
     public void DotnetSampleRunnersSeparateCheckedRedisAndApplicationPorts()
     {
         var sampleRoot = Path.Combine(ResolveDotnetRoot(), "samples");
-        var samples = new[]
-        {
-            "TicTacToe",
-            "Bingo",
-            "SupportChat",
-            "ShoppingMall",
-            "DeliveryDispatch",
-            "GameQuest",
-            "ZoneWorld",
-        };
+        var samples = new[] { "Bingo", "ShoppingMall", "GameQuest", "ZoneWorld" };
 
         foreach (var sample in samples)
         {
@@ -717,6 +708,28 @@ public sealed partial class RegressionTests
             var powershellRunner = ReadSource(Path.Combine(sampleRoot, sample, "run_sample.ps1"));
             Assert.Contains("New-SamplePorts", powershellRunner, StringComparison.Ordinal);
             Assert.Contains(
+                "Start-SampleRedisContainer",
+                powershellRunner,
+                StringComparison.Ordinal
+            );
+            AssertShellRunnerUsesLocationDockerHelper(shellRunner);
+            AssertPowerShellRunnerUsesLocationDockerHelper(powershellRunner);
+        }
+
+        foreach (var sample in new[] { "DeliveryDispatch", "SupportChat", "TicTacToe" })
+        {
+            var shellRunner = ReadSource(Path.Combine(sampleRoot, sample, "run_sample.sh"));
+            var powershellRunner = ReadSource(Path.Combine(sampleRoot, sample, "run_sample.ps1"));
+            Assert.Single(Regex.Matches(shellRunner, @"zlink_sample_pick_ports \d+").Cast<Match>());
+            Assert.Contains("New-SamplePorts", powershellRunner, StringComparison.Ordinal);
+            AssertShellRunnerUsesLocationDockerHelper(shellRunner);
+            AssertPowerShellRunnerUsesLocationDockerHelper(powershellRunner);
+            Assert.DoesNotContain(
+                "zlink_redis_start_scoped_assign",
+                shellRunner,
+                StringComparison.Ordinal
+            );
+            Assert.DoesNotContain(
                 "Start-SampleRedisContainer",
                 powershellRunner,
                 StringComparison.Ordinal

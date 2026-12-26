@@ -15,7 +15,7 @@ On Windows PowerShell:
 ```
 
 The runner starts `play-a`, `play-b`, `api-a`, and `api-b`, waits for their
-stream, MeshNode, HTTP, and Redis endpoints, runs this client, and stops the
+stream, MeshNode, HTTP, and Location server endpoints, runs this client, and stops the
 servers. The API creates the game Spot through `IZLinkSpotManager`; the
 framework selects its Play owner. To run the client against already running
 roles:

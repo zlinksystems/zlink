@@ -500,6 +500,7 @@ public sealed partial class RegressionTests
             "zlink-bingo-dotnet-redis",
             "BINGO_REDIS_ENDPOINT"
         );
+        AssertShellRunnerUsesLocationDockerHelper(shellRunner);
         Assert.DoesNotContain(
             "if [[ -z \"${BINGO_REDIS_ENDPOINT:-}\" ]]",
             shellRunner,
@@ -543,6 +544,7 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
         AssertPowerShellRunnerUsesRedisDockerHelper(powershellRunner, "zlink-bingo-dotnet-redis");
+        AssertPowerShellRunnerUsesLocationDockerHelper(powershellRunner);
         Assert.Contains("if ($RedisContainer)", powershellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "if (-not $BINGO_REDIS_ENDPOINT)",
@@ -640,22 +642,10 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
 
-        Assert.Contains(
-            "always provisions a dedicated Redis Docker",
-            readme,
-            StringComparison.Ordinal
-        );
-        Assert.Contains("does not", readme, StringComparison.Ordinal);
-        Assert.Contains("reuse an externally supplied Redis", readme, StringComparison.Ordinal);
+        Assert.Contains("per-run etcd Location server", readme, StringComparison.Ordinal);
+        Assert.Contains("separate Redis container", readme, StringComparison.Ordinal);
         Assert.Contains("endpoint", readme, StringComparison.Ordinal);
-        Assert.Contains("sample name and execution id", readme, StringComparison.Ordinal);
         Assert.Contains("public endpoints", readme, StringComparison.Ordinal);
         Assert.DoesNotContain("waits briefly", readme, StringComparison.Ordinal);
-        Assert.Contains(
-            "parallel sample runs do not share location store",
-            readme,
-            StringComparison.Ordinal
-        );
-        Assert.Contains("or reservation keys", readme, StringComparison.Ordinal);
     }
 }

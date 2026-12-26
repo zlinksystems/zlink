@@ -30,8 +30,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\run_sample.ps1
   `InstanceSpot("gamequest.player-quest")`를 명시하며, Framework가 owner node를 선택한다.
 - `Server/QuestMission/`은 actor-free Instance Spot factory를 제공하고, quest event stream replay와
   projection 갱신을 담당한다.
-- 서버 프로세스들은 별도 registry 서비스 없이 공유 Redis location store에 위치를 등록하고
-  자동 연결한다. quest event stream, read model, gameplay fact도 같은 실행의 Redis에 저장한다.
+- 서버 프로세스들은 별도 registry 서비스 없이 전용 etcd Location server에 위치를 등록하고
+  자동 연결한다. quest event stream, read model, gameplay fact는 실행별 Redis에 저장한다.
   session binding은 framework actor/session lifecycle이 location store를 통해 관리하며, 샘플이
   별도 binding schema를 만들지 않는다.
 - GameApi는 `IZLinkSpotManager.GetOrCreate`나 특정 NodeRid를 사용하지 않는다. 같은 Player ID의

@@ -9,7 +9,7 @@ using TicTacToe.Shared.Contracts;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Dispatch;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 using Zlink.Samples.Logging;
 
 namespace TicTacToe.Server.Play;
@@ -41,10 +41,10 @@ internal sealed class PlayServer(SampleSettings settings)
             locations.RouteCacheMaxAge = TimeSpan.Zero;
             locations.MessageFollowDuration = TimeSpan.FromSeconds(5);
             options.AddLocationStore(
-                new ZLinkRedisLocationStore(redis =>
+                new ZLinkEtcdLocationStore(etcd =>
                 {
-                    redis.ConnectionString = settings.RedisEndpoint;
-                    redis.KeyPrefix = settings.RedisKeyPrefix;
+                    etcd.Endpoints.Add(settings.LocationEndpoint);
+                    etcd.Namespace = settings.LocationNamespace;
                 })
             );
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);

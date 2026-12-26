@@ -33,6 +33,8 @@ public static class QuestStatuses
 public sealed record GameQuestTopology(
     string RedisEndpoint,
     string RedisKeyPrefix,
+    string LocationEndpoint,
+    string LocationNamespace,
     string GameApiAHttpBaseUrl,
     string GameApiBHttpBaseUrl,
     string MissionAHttpBaseUrl,
@@ -63,6 +65,8 @@ public sealed record GameQuestTopology(
         var topology = new GameQuestTopology(
             settings.RedisEndpoint,
             settings.RedisKeyPrefix,
+            settings.LocationEndpoint,
+            settings.LocationNamespace,
             settings.GameApiAHttpBaseUrl,
             settings.GameApiBHttpBaseUrl,
             settings.MissionAHttpBaseUrl,
@@ -123,6 +127,8 @@ public sealed class GameQuestConfiguration
     public string LogDirectory { get; init; } = "";
     public string RedisEndpoint { get; init; } = "";
     public string RedisKeyPrefix { get; init; } = "";
+    public string LocationEndpoint { get; init; } = "";
+    public string LocationNamespace { get; init; } = "";
     public string GameApiAHttpBaseUrl { get; init; } = "";
     public string GameApiBHttpBaseUrl { get; init; } = "";
     public string MissionAHttpBaseUrl { get; init; } = "";
@@ -140,6 +146,8 @@ public sealed class GameQuestConfiguration
         Require(LogDirectory, nameof(LogDirectory));
         Require(RedisEndpoint, nameof(RedisEndpoint));
         Require(RedisKeyPrefix, nameof(RedisKeyPrefix));
+        Require(LocationEndpoint, nameof(LocationEndpoint));
+        Require(LocationNamespace, nameof(LocationNamespace));
         var isB = InstanceName.EndsWith("-b", StringComparison.Ordinal);
         if (role == "api")
         {

@@ -177,7 +177,7 @@ public sealed record Workload(
     int socketSendTimeoutMs
 );
 
-// Perf spec §20: the run-owned Redis and this cell's namespace; null when the scenario needs no Store.
+// Perf spec §20: the run-owned etcd Location server and this cell's namespace; null when the scenario needs no Store.
 public sealed record StoreConfig(
     string provider,
     string endpoint,

@@ -4,6 +4,7 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../redis-common.sh"
+source "${SCRIPT_DIR}/../location-common.sh"
 RUN_DIR="$(mktemp -d)"
 RUN_ID="$(basename "${RUN_DIR}")-$$-${RANDOM}"
 LOG_DIR="${RUN_DIR}/logs"
@@ -19,6 +20,7 @@ WAIT_ATTEMPTS=300
 cleanup() {
   find "${RUN_DIR}" -type f -name "*.json" -delete 2>/dev/null || true
   zlink_sample_stop_processes "${PIDS[@]}"
+  zlink_location_remove_by_id "${LOCATION_CONTAINER:-}" || true
   if [[ -n "${REDIS_CONTAINER}" ]]; then
     zlink_redis_remove_by_id "${REDIS_CONTAINER}" || true
   fi
@@ -31,6 +33,8 @@ cleanup() {
   fi
 }
 trap zlink_sample_exit_trap EXIT
+LOCATION_CONTAINER=""
+read -r LOCATION_CONTAINER ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"$(zlink_location_start_scoped dotnet-shoppingmall)"
 
 read -r -a PORTS <<<"$(zlink_sample_pick_ports 8)"
 
@@ -254,16 +258,24 @@ API_A_CONFIG_FILE="${RUN_DIR}/appsettings.api-a.json"
 API_B_CONFIG_FILE="${RUN_DIR}/appsettings.api-b.json"
 CLIENT_CONFIG_FILE="${RUN_DIR}/appsettings.client.json"
 cat >"$WORKFLOW_A_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${SHOPPINGMALL_LOG_DIR}","RedisEndpoint":"${SHOPPINGMALL_REDIS_ENDPOINT}","RedisKeyPrefix":"${SHOPPINGMALL_REDIS_KEY_PREFIX}","InstanceId":"workflow-a","WorkflowAHttpUrl":"${SHOPPINGMALL_WORKFLOW_A_HTTP_URL}","WorkflowAMeshEndpoint":"${SHOPPINGMALL_WORKFLOW_A_MESH_ENDPOINT}","WorkflowBMeshEndpoint":"${SHOPPINGMALL_WORKFLOW_B_MESH_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${SHOPPINGMALL_LOG_DIR}","RedisEndpoint":"${SHOPPINGMALL_REDIS_ENDPOINT}","RedisKeyPrefix":"${SHOPPINGMALL_REDIS_KEY_PREFIX}",
+    "LocationEndpoint": "${ZLINK_LOCATION_ENDPOINT}",
+    "LocationNamespace": "${ZLINK_LOCATION_NAMESPACE}","InstanceId":"workflow-a","WorkflowAHttpUrl":"${SHOPPINGMALL_WORKFLOW_A_HTTP_URL}","WorkflowAMeshEndpoint":"${SHOPPINGMALL_WORKFLOW_A_MESH_ENDPOINT}","WorkflowBMeshEndpoint":"${SHOPPINGMALL_WORKFLOW_B_MESH_ENDPOINT}"}}
 EOF
 cat >"$WORKFLOW_B_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${SHOPPINGMALL_LOG_DIR}","RedisEndpoint":"${SHOPPINGMALL_REDIS_ENDPOINT}","RedisKeyPrefix":"${SHOPPINGMALL_REDIS_KEY_PREFIX}","InstanceId":"workflow-b","WorkflowBHttpUrl":"${SHOPPINGMALL_WORKFLOW_B_HTTP_URL}","WorkflowBMeshEndpoint":"${SHOPPINGMALL_WORKFLOW_B_MESH_ENDPOINT}","WorkflowAMeshEndpoint":"${SHOPPINGMALL_WORKFLOW_A_MESH_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${SHOPPINGMALL_LOG_DIR}","RedisEndpoint":"${SHOPPINGMALL_REDIS_ENDPOINT}","RedisKeyPrefix":"${SHOPPINGMALL_REDIS_KEY_PREFIX}",
+    "LocationEndpoint": "${ZLINK_LOCATION_ENDPOINT}",
+    "LocationNamespace": "${ZLINK_LOCATION_NAMESPACE}","InstanceId":"workflow-b","WorkflowBHttpUrl":"${SHOPPINGMALL_WORKFLOW_B_HTTP_URL}","WorkflowBMeshEndpoint":"${SHOPPINGMALL_WORKFLOW_B_MESH_ENDPOINT}","WorkflowAMeshEndpoint":"${SHOPPINGMALL_WORKFLOW_A_MESH_ENDPOINT}"}}
 EOF
 cat >"$API_A_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${SHOPPINGMALL_LOG_DIR}","RedisEndpoint":"${SHOPPINGMALL_REDIS_ENDPOINT}","RedisKeyPrefix":"${SHOPPINGMALL_REDIS_KEY_PREFIX}","InstanceId":"api-a","ApiAHttpUrl":"${SHOPPINGMALL_API_A_HTTP_URL}","ApiAMeshEndpoint":"${SHOPPINGMALL_API_A_MESH_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${SHOPPINGMALL_LOG_DIR}","RedisEndpoint":"${SHOPPINGMALL_REDIS_ENDPOINT}","RedisKeyPrefix":"${SHOPPINGMALL_REDIS_KEY_PREFIX}",
+    "LocationEndpoint": "${ZLINK_LOCATION_ENDPOINT}",
+    "LocationNamespace": "${ZLINK_LOCATION_NAMESPACE}","InstanceId":"api-a","ApiAHttpUrl":"${SHOPPINGMALL_API_A_HTTP_URL}","ApiAMeshEndpoint":"${SHOPPINGMALL_API_A_MESH_ENDPOINT}"}}
 EOF
 cat >"$API_B_CONFIG_FILE" <<EOF
-{"Sample":{"LogDirectory":"${SHOPPINGMALL_LOG_DIR}","RedisEndpoint":"${SHOPPINGMALL_REDIS_ENDPOINT}","RedisKeyPrefix":"${SHOPPINGMALL_REDIS_KEY_PREFIX}","InstanceId":"api-b","ApiBHttpUrl":"${SHOPPINGMALL_API_B_HTTP_URL}","ApiBMeshEndpoint":"${SHOPPINGMALL_API_B_MESH_ENDPOINT}"}}
+{"Sample":{"LogDirectory":"${SHOPPINGMALL_LOG_DIR}","RedisEndpoint":"${SHOPPINGMALL_REDIS_ENDPOINT}","RedisKeyPrefix":"${SHOPPINGMALL_REDIS_KEY_PREFIX}",
+    "LocationEndpoint": "${ZLINK_LOCATION_ENDPOINT}",
+    "LocationNamespace": "${ZLINK_LOCATION_NAMESPACE}","InstanceId":"api-b","ApiBHttpUrl":"${SHOPPINGMALL_API_B_HTTP_URL}","ApiBMeshEndpoint":"${SHOPPINGMALL_API_B_MESH_ENDPOINT}"}}
 EOF
 cat >"$CLIENT_CONFIG_FILE" <<EOF
 {"Client":{"LogDirectory":"${SHOPPINGMALL_LOG_DIR}","ApiAHttpUrl":"${SHOPPINGMALL_API_A_HTTP_URL}","ApiBHttpUrl":"${SHOPPINGMALL_API_B_HTTP_URL}"}}

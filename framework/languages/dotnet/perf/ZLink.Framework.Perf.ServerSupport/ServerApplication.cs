@@ -9,7 +9,7 @@ using Systems.Zlink;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 
 namespace ZLink.Framework.Perf;
 
@@ -75,13 +75,13 @@ public static class ServerApplication
                 );
             options.ConfigureNetwork().BindHost = "127.0.0.1";
             options.ConfigureNetwork().AdvertiseHost = "127.0.0.1";
-            // Perf spec §20: the run-owned Docker Redis, one namespace per cell; only Store scenarios carry it.
+            // Perf spec §20: the run-owned etcd Location server, one namespace per cell; only Store scenarios carry it.
             if (config.store is not null)
                 options.AddLocationStore(
-                    new ZLinkRedisLocationStore(redis =>
+                    new ZLinkEtcdLocationStore(etcd =>
                     {
-                        redis.ConnectionString = config.store.endpoint;
-                        redis.KeyPrefix = config.store.@namespace + ":";
+                        etcd.Endpoints.Add(config.store.endpoint);
+                        etcd.Namespace = config.store.@namespace + ":";
                     })
                 );
             configure(options);

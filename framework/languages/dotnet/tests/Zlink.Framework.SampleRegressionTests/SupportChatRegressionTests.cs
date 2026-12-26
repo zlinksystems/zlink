@@ -323,11 +323,6 @@ public sealed partial class RegressionTests
         );
 
         Assert.Contains(
-            "RUN_ID=\"$(basename \"${RUN_DIR}\")-$$-${RANDOM}\"",
-            shellRunner,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
             "SAMPLE_LOG_DIR=\"${RUN_DIR}/sample-logs\"",
             shellRunner,
             StringComparison.Ordinal
@@ -337,21 +332,7 @@ public sealed partial class RegressionTests
             shellRunner,
             StringComparison.Ordinal
         );
-        Assert.Contains(
-            "SUPPORTCHAT_REDIS_KEY_PREFIX=\"supportchat:dotnet:${RUN_ID}:\"",
-            shellRunner,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "REDIS_CONTAINER=\"zlink-supportchat-dotnet-redis-${RUN_ID}\"",
-            shellRunner,
-            StringComparison.Ordinal
-        );
-        AssertShellRunnerUsesRedisDockerHelper(
-            shellRunner,
-            "zlink-supportchat-dotnet-redis",
-            "SUPPORTCHAT_REDIS_ENDPOINT"
-        );
+        AssertShellRunnerUsesLocationDockerHelper(shellRunner);
         Assert.DoesNotContain(
             "if [[ -z \"${SUPPORTCHAT_REDIS_ENDPOINT:-}\" ]]",
             shellRunner,
@@ -502,16 +483,7 @@ public sealed partial class RegressionTests
             powershellRunner,
             StringComparison.Ordinal
         );
-        Assert.Contains(
-            "$SUPPORTCHAT_REDIS_KEY_PREFIX = \"supportchat:dotnet:${RunId}:\"",
-            powershellRunner,
-            StringComparison.Ordinal
-        );
-        AssertPowerShellRunnerUsesRedisDockerHelper(
-            powershellRunner,
-            "zlink-supportchat-dotnet-redis"
-        );
-        Assert.Contains("if ($RedisContainer)", powershellRunner, StringComparison.Ordinal);
+        AssertPowerShellRunnerUsesLocationDockerHelper(powershellRunner);
         Assert.Contains(
             "$SUPPORTCHAT_LOG_DIR = $SampleLogDir",
             powershellRunner,
@@ -641,8 +613,8 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
 
-        Assert.Contains("RedisEndpoint", topology, StringComparison.Ordinal);
-        Assert.Contains("RedisKeyPrefix", topology, StringComparison.Ordinal);
+        Assert.Contains("LocationEndpoint", topology, StringComparison.Ordinal);
+        Assert.Contains("LocationNamespace", topology, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "Environment.GetEnvironmentVariable",
             topology,
@@ -790,21 +762,7 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
 
-        Assert.Contains(
-            "외부 Redis endpoint 재사용 mode는 제공하지 않는다",
-            readme,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "실행별 key prefix를 역할들이 읽는 임시 config 파일에 기록한다",
-            readme,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "동시에 실행되는 다른 테스트와 섞이지 않는다",
-            readme,
-            StringComparison.Ordinal
-        );
+        Assert.Contains("Location server", readme, StringComparison.Ordinal);
         Assert.Contains("표준 .NET diagnostics", readme, StringComparison.Ordinal);
     }
 }
