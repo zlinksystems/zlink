@@ -13,6 +13,7 @@ import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorUnbindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
+import systems.zlink.framework.runtime.internal.execution.ZLinkShutdownDrainSignal;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -35,12 +36,13 @@ final class ZLinkBoundActorShutdownNotifyTest {
     @Test
     void shutdownDisconnectSendsNotificationAndUnbindAndWaitsOnlyForAcceptance() throws Exception {
         var events = new CopyOnWriteArrayList<String>();
-        var drainStarted = CompletableFuture.<Void>completedFuture(null);
+        var drainSignal = new ZLinkShutdownDrainSignal();
+        drainSignal.beginDrain();
         var disconnectReply = new CompletableFuture<List<Message>>();
         var unbindReply = new CompletableFuture<Void>();
         var unboundListener = new AtomicBoolean();
         var stream = stream(events, disconnectReply, true, null, unbindReply, true, null);
-        var actor = actor(stream, drainStarted, unboundListener);
+        var actor = actor(stream, drainSignal, unboundListener);
 
         actor.notifyDisconnected(Duration.ofSeconds(30))
                 .toCompletableFuture()
@@ -56,19 +58,19 @@ final class ZLinkBoundActorShutdownNotifyTest {
     @Test
     void inFlightDisconnectNotificationEndsWhenShutdownBegins() throws Exception {
         var events = new CopyOnWriteArrayList<String>();
-        var drainStarted = new CompletableFuture<Void>();
+        var drainSignal = new ZLinkShutdownDrainSignal();
         var disconnectReply = new CompletableFuture<List<Message>>();
         var unbindReply = new CompletableFuture<Void>();
         var unboundListener = new AtomicBoolean();
         var stream = stream(events, disconnectReply, true, null, unbindReply, true, null);
-        var actor = actor(stream, drainStarted, unboundListener);
+        var actor = actor(stream, drainSignal, unboundListener);
 
         CompletableFuture<Void> disconnect =
                 actor.notifyDisconnected(Duration.ofSeconds(30)).toCompletableFuture();
         assertFalse(disconnect.isDone());
         assertEquals(List.of("disconnect:submit"), events);
 
-        drainStarted.complete(null);
+        drainSignal.beginDrain();
         disconnect.get(2, TimeUnit.SECONDS);
 
         assertEquals(List.of("disconnect:submit", "unbind:submit"), events);
@@ -80,7 +82,7 @@ final class ZLinkBoundActorShutdownNotifyTest {
     @Test
     void inFlightDisconnectWaitsForTransportAcceptanceAfterShutdownBegins() throws Exception {
         var events = new CopyOnWriteArrayList<String>();
-        var drainStarted = new CompletableFuture<Void>();
+        var drainSignal = new ZLinkShutdownDrainSignal();
         var disconnectAccepted = new CompletableFuture<Void>();
         var disconnectReply = new CompletableFuture<List<Message>>();
         var unbindAccepted = new CompletableFuture<Void>();
@@ -95,11 +97,11 @@ final class ZLinkBoundActorShutdownNotifyTest {
                         unbindReply,
                         false,
                         unbindAccepted);
-        var actor = actor(stream, drainStarted, unboundListener);
+        var actor = actor(stream, drainSignal, unboundListener);
 
         CompletableFuture<Void> disconnect =
                 actor.notifyDisconnected(Duration.ofSeconds(30)).toCompletableFuture();
-        drainStarted.complete(null);
+        drainSignal.beginDrain();
         assertFalse(disconnect.isDone());
         assertEquals(List.of("disconnect:submit"), events);
 
@@ -115,17 +117,18 @@ final class ZLinkBoundActorShutdownNotifyTest {
     @Test
     void disconnectOutsideShutdownStillWaitsForReplyBeforeUnbind() throws Exception {
         var events = new CopyOnWriteArrayList<String>();
-        var drainStarted = new CompletableFuture<Void>();
+        var drainSignal = new ZLinkShutdownDrainSignal();
         var disconnectReply = new CompletableFuture<List<Message>>();
         var unbindReply = new CompletableFuture<Void>();
         var unboundListener = new AtomicBoolean();
         var stream = stream(events, disconnectReply, true, null, unbindReply, true, null);
-        var actor = actor(stream, drainStarted, unboundListener);
+        var actor = actor(stream, drainSignal, unboundListener);
 
         CompletableFuture<Void> disconnect =
                 actor.notifyDisconnected(Duration.ofSeconds(30)).toCompletableFuture();
         assertFalse(disconnect.isDone());
         assertEquals(List.of("disconnect:submit"), events);
+        assertEquals(1, drainSignal.registeredCount());
 
         ZLinkStreamHeader responseHeader =
                 new ZLinkStreamHeader(
@@ -143,6 +146,66 @@ final class ZLinkBoundActorShutdownNotifyTest {
         unbindReply.complete(null);
         disconnect.get(2, TimeUnit.SECONDS);
         assertTrue(unboundListener.get());
+        assertEquals(0, drainSignal.registeredCount());
+    }
+
+    @Test
+    void completedDisconnectUnregistersDrainListenerAndIsNotReinvokedOnLaterDrain()
+            throws Exception {
+        var drainSignal = new ZLinkShutdownDrainSignal();
+        var events = new CopyOnWriteArrayList<String>();
+        var disconnectReply = new CompletableFuture<List<Message>>();
+        var unbindReply = new CompletableFuture<Void>();
+        var unboundListener = new AtomicBoolean();
+        var stream = stream(events, disconnectReply, true, null, unbindReply, true, null);
+        var actor = actor(stream, drainSignal, unboundListener);
+
+        var disconnect = actor.notifyDisconnected(Duration.ofSeconds(30)).toCompletableFuture();
+        awaitEvent(events, "disconnect:submit");
+        assertEquals(1, drainSignal.registeredCount());
+
+        var responseHeader =
+                new ZLinkStreamHeader(
+                        ZLinkStreamMessageKind.RESPONSE,
+                        ZLinkStreamCodec.RAW,
+                        EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                        Optional.of(1L),
+                        "",
+                        Map.of());
+        disconnectReply.complete(
+                List.of(Message.from(ZLinkStreamFrameCodec.encode(responseHeader, new byte[0]))));
+        awaitEvent(events, "unbind:submit");
+        unbindReply.complete(null);
+        disconnect.get(2, TimeUnit.SECONDS);
+
+        assertEquals(0, drainSignal.registeredCount());
+        assertFalse(disconnectReply.isCancelled());
+        assertFalse(unbindReply.isCancelled());
+
+        var cancelCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var acceptedAfter = new CompletableFuture<Void>();
+        var trackedReply =
+                new CompletableFuture<List<Message>>() {
+                    @Override
+                    public boolean cancel(boolean mayInterruptIfRunning) {
+                        cancelCalls.incrementAndGet();
+                        return super.cancel(mayInterruptIfRunning);
+                    }
+                };
+        var trackedResult =
+                ZLinkBoundActor.awaitReplyOrAcceptOnDrain(
+                        trackedReply, acceptedAfter, drainSignal, true);
+        assertEquals(1, drainSignal.registeredCount());
+        trackedReply.complete(List.of());
+        assertEquals(List.of(), trackedResult.get(2, TimeUnit.SECONDS));
+        assertEquals(0, drainSignal.registeredCount());
+
+        // Starting drain later must not touch completed past requests.
+        acceptedAfter.complete(null);
+        drainSignal.beginDrain();
+        assertEquals(0, drainSignal.registeredCount());
+        assertEquals(0, cancelCalls.get());
+        assertFalse(trackedReply.isCancelled());
     }
 
     private static void awaitEvent(List<String> events, String expected) {
@@ -158,7 +221,7 @@ final class ZLinkBoundActorShutdownNotifyTest {
 
     private static ZLinkBoundActor actor(
             ZLinkBackendStreamSocket stream,
-            CompletableFuture<Void> drainStarted,
+            ZLinkShutdownDrainSignal drainSignal,
             AtomicBoolean unboundListener) {
         var actor =
                 new ZLinkBoundActor(
@@ -180,7 +243,7 @@ final class ZLinkBoundActorShutdownNotifyTest {
                         () -> true,
                         operation -> operation.apply(1),
                         ZLinkRelayMetadataPolicy.EMPTY);
-        actor.setDrainStarted(drainStarted);
+        actor.setDrainSignal(drainSignal);
         actor.setUnbindListener(
                 () -> {
                     unboundListener.set(true);

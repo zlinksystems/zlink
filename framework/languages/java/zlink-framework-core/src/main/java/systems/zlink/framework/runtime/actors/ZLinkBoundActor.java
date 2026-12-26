@@ -18,6 +18,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkShutdownDrainSignal;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
@@ -40,7 +41,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -67,11 +68,11 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     private Supplier<CompletionStage<Void>> unbindListener =
             () -> CompletableFuture.completedFuture(null);
     private volatile boolean nativeRebound;
-    private volatile CompletableFuture<Void> drainStarted;
+    private volatile ZLinkShutdownDrainSignal drainSignal;
     private CompletableFuture<Void> disconnect;
 
-    void setDrainStarted(CompletableFuture<Void> drainStarted) {
-        this.drainStarted = drainStarted;
+    void setDrainSignal(ZLinkShutdownDrainSignal drainSignal) {
+        this.drainSignal = drainSignal;
     }
 
     ZLinkBoundActor(
@@ -609,7 +610,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                                             stream.unbindActor(sessionRid, ref.actorId())
                                                     .submit(timeout, unbindAccepted),
                                             unbindAccepted,
-                                            drainStarted,
+                                            drainSignal,
                                             false);
                             return unbind.handle(
                                     (ignored, unbindError) -> {
@@ -666,7 +667,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                             ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT,
                             accepted,
                             true);
-            return awaitReplyOrAcceptOnDrain(reply, accepted, drainStarted, true)
+            return awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal, true)
                     .thenAccept(
                             response -> {
                                 if (response == null) {
@@ -684,24 +685,35 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     static <T> CompletableFuture<T> awaitReplyOrAcceptOnDrain(
             CompletionStage<T> replyStage,
             CompletableFuture<Void> accepted,
-            CompletableFuture<Void> drainStarted,
+            ZLinkShutdownDrainSignal drainSignal,
             boolean closeListOnDiscard) {
         CompletableFuture<T> reply = replyStage.toCompletableFuture();
-        if (drainStarted == null) {
+        if (drainSignal == null) {
             return reply;
         }
         CompletableFuture<T> result = new CompletableFuture<>();
-        AtomicBoolean claimedByResult = new AtomicBoolean();
+        if (reply.isDone()) {
+            reply.whenComplete(
+                    (value, failure) -> {
+                        if (failure == null) {
+                            result.complete(value);
+                            accepted.complete(null);
+                        } else {
+                            accepted.completeExceptionally(failure);
+                            result.completeExceptionally(failure);
+                        }
+                    });
+            return result;
+        }
+        Runnable noop = () -> {};
+        AtomicReference<Runnable> unregisterDrain = new AtomicReference<>(noop);
         reply.whenComplete(
                 (value, failure) -> {
+                    unregisterDrain.getAndSet(noop).run();
                     if (failure == null) {
-                        accepted.complete(null);
                         boolean delivered = result.complete(value);
-                        if (delivered) {
-                            claimedByResult.set(true);
-                        } else if (closeListOnDiscard
-                                && !claimedByResult.get()
-                                && value instanceof List<?> list) {
+                        accepted.complete(null);
+                        if (!delivered && closeListOnDiscard && value instanceof List<?> list) {
                             @SuppressWarnings("unchecked")
                             List<Message> messages = (List<Message>) list;
                             Message.closeAll(messages);
@@ -711,18 +723,31 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                         result.completeExceptionally(failure);
                     }
                 });
-        drainStarted
-                .thenCompose(ignored -> accepted)
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure == null) {
-                                if (result.complete(null)) {
-                                    reply.cancel(false);
-                                }
-                            } else {
-                                result.completeExceptionally(failure);
+        Runnable unregister =
+                drainSignal.register(
+                        () -> {
+                            if (result.isDone()) {
+                                return;
                             }
+                            accepted.whenComplete(
+                                    (ignored, failure) -> {
+                                        if (failure == null) {
+                                            if (result.complete(null)) {
+                                                reply.cancel(false);
+                                            }
+                                        } else {
+                                            result.completeExceptionally(failure);
+                                        }
+                                    });
                         });
+        if (result.isDone()) {
+            unregister.run();
+        } else {
+            unregisterDrain.set(unregister);
+            if (result.isDone()) {
+                unregisterDrain.getAndSet(noop).run();
+            }
+        }
         return result;
     }
 }

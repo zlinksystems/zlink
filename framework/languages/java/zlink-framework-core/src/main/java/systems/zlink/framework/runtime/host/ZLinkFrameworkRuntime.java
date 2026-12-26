@@ -2663,19 +2663,11 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 });
     }
 
-    private Duration meshCloseLinger() {
-        if (!hostStop.draining() || hostStop.forcing() || hostStop.forced().isDone()) {
-            return Duration.ZERO;
-        }
-        ZLinkDrainDeadline deadline = hostStop.deadline();
-        if (deadline == null) {
-            return Duration.ZERO;
-        }
-        long remainingNanos = deadline.remainingNanos();
-        if (remainingNanos < 1_000_000L) {
-            return Duration.ZERO;
-        }
-        return Duration.ofMillis(Math.min(1000L, remainingNanos / 1_000_000L));
+    Duration meshCloseLinger() {
+        return ZLinkMeshNodesRuntime.closeLinger(
+                hostStop.draining(),
+                hostStop.forcing() || hostStop.forced().isDone(),
+                hostStop.deadline());
     }
 
     private void closeBackendContext() {

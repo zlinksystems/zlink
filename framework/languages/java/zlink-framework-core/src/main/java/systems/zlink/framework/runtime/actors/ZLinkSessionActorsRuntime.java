@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestCalls;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkShutdownDrainSignal;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -111,12 +112,12 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private long nextFallbackIngressSequence = 1;
     int nextActorSlot = 1;
     private ZLinkRelayMetadataPolicy metadataPolicy = ZLinkRelayMetadataPolicy.EMPTY;
-    private volatile CompletableFuture<Void> drainStarted;
+    private volatile ZLinkShutdownDrainSignal drainSignal;
     private boolean relocationStopped;
     private boolean relocationFailed;
 
-    public ZLinkSessionActorsRuntime drainStarted(CompletableFuture<Void> drainStarted) {
-        this.drainStarted = drainStarted;
+    public ZLinkSessionActorsRuntime drainSignal(ZLinkShutdownDrainSignal drainSignal) {
+        this.drainSignal = drainSignal;
         return this;
     }
 
@@ -699,7 +700,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                                                                 operation),
                                                                                 metadataPolicy);
                                                                 binding.set(actor);
-                                                                actor.setDrainStarted(drainStarted);
+                                                                actor.setDrainSignal(drainSignal);
                                                                 actor.setUnbindListener(
                                                                         () -> removeBinding(actor));
                                                                 return actor;
@@ -820,8 +821,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                                                             operation),
                                                                             metadataPolicy);
                                                             binding.set(boundActor);
-                                                            boundActor.setDrainStarted(
-                                                                    drainStarted);
+                                                            boundActor.setDrainSignal(drainSignal);
                                                             boundActor.setUnbindListener(
                                                                     () ->
                                                                             removeBinding(

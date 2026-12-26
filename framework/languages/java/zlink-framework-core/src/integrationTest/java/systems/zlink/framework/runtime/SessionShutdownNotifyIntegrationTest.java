@@ -349,13 +349,24 @@ final class SessionShutdownNotifyIntegrationTest {
 
                 // The Actor host holds onDisconnectActor open (so neither the disconnect reply
                 // nor an unbind reply queued behind the turn completes before shutdown deadline).
+                long started = System.nanoTime();
                 ZLinkFrameworkTerminationResult result =
                         sessionHost
                                 .shutdown(SHORT_SHUTDOWN_DEADLINE)
                                 .toCompletableFuture()
                                 .get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
                 assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
                 assertEquals(ZLinkFrameworkTerminationReason.NONE, result.reason());
+                assertTrue(
+                        elapsedMillis < SHORT_SHUTDOWN_DEADLINE.toMillis(),
+                        "shutdown should complete within deadline "
+                                + SHORT_SHUTDOWN_DEADLINE.toMillis()
+                                + " ms, took "
+                                + elapsedMillis
+                                + " ms");
+                await(actorObs.firstDisconnect);
+                assertEquals(1, actorObs.disconnectCount.get());
                 assertFalse(actorObs.disconnectRelease.isDone());
             } finally {
                 actorObs.disconnectRelease.complete(null);
@@ -389,13 +400,22 @@ final class SessionShutdownNotifyIntegrationTest {
                 await(actorObs.firstDisconnect);
                 assertFalse(sessionObs.disconnected.isDone());
 
+                long started = System.nanoTime();
                 ZLinkFrameworkTerminationResult result =
                         sessionHost
                                 .shutdown(SHORT_SHUTDOWN_DEADLINE)
                                 .toCompletableFuture()
                                 .get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
                 assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
                 assertEquals(ZLinkFrameworkTerminationReason.NONE, result.reason());
+                assertTrue(
+                        elapsedMillis < SHORT_SHUTDOWN_DEADLINE.toMillis(),
+                        "shutdown should complete within deadline "
+                                + SHORT_SHUTDOWN_DEADLINE.toMillis()
+                                + " ms, took "
+                                + elapsedMillis
+                                + " ms");
                 assertFalse(actorObs.disconnectRelease.isDone());
             } finally {
                 actorObs.disconnectRelease.complete(null);
@@ -462,13 +482,22 @@ final class SessionShutdownNotifyIntegrationTest {
                 actorHost.close();
                 awaitActorPeerGone(sessionHost, actorHost);
 
+                long started = System.nanoTime();
                 ZLinkFrameworkTerminationResult result =
                         sessionHost
                                 .shutdown(SHORT_SHUTDOWN_DEADLINE)
                                 .toCompletableFuture()
                                 .get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+                long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
                 assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
                 assertEquals(ZLinkFrameworkTerminationReason.NONE, result.reason());
+                assertTrue(
+                        elapsedMillis < SHORT_SHUTDOWN_DEADLINE.toMillis(),
+                        "shutdown should complete within deadline "
+                                + SHORT_SHUTDOWN_DEADLINE.toMillis()
+                                + " ms, took "
+                                + elapsedMillis
+                                + " ms");
             } finally {
                 await(connector.close().submit());
             }

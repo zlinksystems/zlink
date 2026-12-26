@@ -5,6 +5,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -23,6 +24,24 @@ import java.util.function.Supplier;
  * set. The host records this object before calling {@code start}.
  */
 public final class ZLinkMeshNodesRuntime implements AutoCloseable {
+    public static final Duration MAX_CLOSE_LINGER = Duration.ofMillis(1000);
+
+    public static Duration closeLinger(
+            boolean draining, boolean forced, ZLinkDrainDeadline deadline) {
+        if (!draining || forced || deadline == null) {
+            return Duration.ZERO;
+        }
+        return closeLinger(deadline.remainingNanos());
+    }
+
+    public static Duration closeLinger(long remainingNanos) {
+        if (remainingNanos < 1_000_000L) {
+            return Duration.ZERO;
+        }
+        return Duration.ofMillis(
+                Math.min(MAX_CLOSE_LINGER.toMillis(), remainingNanos / 1_000_000L));
+    }
+
     //  Written only by start, which runs in the host's constructor before
     //  the host is published; read afterwards.
     private final List<ZLinkInternalMeshNode> nodes = new ArrayList<>();

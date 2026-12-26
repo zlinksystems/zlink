@@ -10,10 +10,15 @@ import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.sockets.RouterSocket;
+import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
+import systems.zlink.framework.runtime.mesh.ZLinkMeshNodesRuntime;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -21,20 +26,82 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 final class ZLinkJavaRawMeshNodeCloseLingerTest {
     @Test
     void closeLingerFloorsSubMillisecondToZeroAndCapsAtOneSecond() {
-        assertEquals(Duration.ZERO, ZLinkJavaRawMeshNode.closeLinger(-1L));
-        assertEquals(Duration.ZERO, ZLinkJavaRawMeshNode.closeLinger(0L));
-        assertEquals(Duration.ZERO, ZLinkJavaRawMeshNode.closeLinger(999_999L));
-        assertEquals(Duration.ofMillis(1), ZLinkJavaRawMeshNode.closeLinger(1_000_000L));
-        assertEquals(Duration.ofMillis(450), ZLinkJavaRawMeshNode.closeLinger(450_900_000L));
-        assertEquals(Duration.ofMillis(1000), ZLinkJavaRawMeshNode.closeLinger(1_000_000_000L));
-        assertEquals(Duration.ofMillis(1000), ZLinkJavaRawMeshNode.closeLinger(5_000_000_000L));
+        assertEquals(Duration.ZERO, ZLinkMeshNodesRuntime.closeLinger(-1L));
+        assertEquals(Duration.ZERO, ZLinkMeshNodesRuntime.closeLinger(0L));
+        assertEquals(Duration.ZERO, ZLinkMeshNodesRuntime.closeLinger(999_999L));
+        assertEquals(Duration.ofMillis(1), ZLinkMeshNodesRuntime.closeLinger(1_000_000L));
+        assertEquals(Duration.ofMillis(450), ZLinkMeshNodesRuntime.closeLinger(450_900_000L));
+        assertEquals(Duration.ofMillis(1000), ZLinkMeshNodesRuntime.closeLinger(1_000_000_000L));
+        assertEquals(Duration.ofMillis(1000), ZLinkMeshNodesRuntime.closeLinger(5_000_000_000L));
+        assertEquals(
+                Duration.ZERO,
+                ZLinkMeshNodesRuntime.closeLinger(false, false, deadline(5_000_000_000L)));
+        assertEquals(
+                Duration.ZERO,
+                ZLinkMeshNodesRuntime.closeLinger(true, true, deadline(5_000_000_000L)));
+        assertEquals(Duration.ZERO, ZLinkMeshNodesRuntime.closeLinger(true, false, null));
+    }
+
+    @Test
+    void frameworkRuntimeMeshCloseLingerPolicyCoversNormalForcedExpiredAndDirectClose()
+            throws Exception {
+        // Direct close (not draining) passes a supplier returning ZERO.
+        var directLinger = new AtomicReference<Duration>();
+        try (var host = startRuntimeWithLingerSpy(directLinger, null)) {
+            assertEquals(Duration.ZERO, ZLinkFrameworkRuntimeTestAccess.meshCloseLinger(host));
+        }
+        assertEquals(Duration.ZERO, directLinger.get());
+
+        // Normal shutdown: verify cap (1000ms), partial remaining, <1ms, expired, and forced stop
+        // directly against ZLinkFrameworkRuntime.meshCloseLinger().
+        var shutdownLinger = new AtomicReference<Duration>();
+        var capturedSupplier = new AtomicReference<Supplier<Duration>>();
+        var runtimeRef = new AtomicReference<ZLinkFrameworkRuntime>();
+        var host =
+                startRuntimeWithLingerSpy(
+                        shutdownLinger,
+                        (supplier) -> {
+                            capturedSupplier.set(supplier);
+                            var runtime = runtimeRef.get();
+                            // Still inside real shutdown() with hostStop.draining() == true.
+                            var original =
+                                    ZLinkFrameworkRuntimeTestAccess.replaceStopDeadline(
+                                            runtime, deadline(Duration.ofSeconds(5).toNanos()));
+                            try {
+                                assertEquals(Duration.ofMillis(1000), supplier.get());
+                                ZLinkFrameworkRuntimeTestAccess.replaceStopDeadline(
+                                        runtime, deadline(450_900_000L));
+                                assertEquals(Duration.ofMillis(450), supplier.get());
+                                ZLinkFrameworkRuntimeTestAccess.replaceStopDeadline(
+                                        runtime, deadline(999_999L));
+                                assertEquals(Duration.ZERO, supplier.get());
+                                ZLinkFrameworkRuntimeTestAccess.replaceStopDeadline(
+                                        runtime, deadline(0L));
+                                assertEquals(Duration.ZERO, supplier.get());
+                                ZLinkFrameworkRuntimeTestAccess.replaceStopDeadline(
+                                        runtime, deadline(-Duration.ofSeconds(1).toNanos()));
+                                assertEquals(Duration.ZERO, supplier.get());
+                                ZLinkFrameworkRuntimeTestAccess.replaceStopDeadline(
+                                        runtime, deadline(Duration.ofSeconds(5).toNanos()));
+                                ZLinkFrameworkRuntimeTestAccess.forceStopForTest(runtime);
+                                assertEquals(Duration.ZERO, supplier.get());
+                            } finally {
+                                ZLinkFrameworkRuntimeTestAccess.replaceStopDeadline(
+                                        runtime, original);
+                            }
+                        });
+        runtimeRef.set(host);
+        host.shutdown(Duration.ofSeconds(5)).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertEquals(Duration.ofMillis(1000), shutdownLinger.get());
     }
 
     @Test
@@ -112,7 +179,7 @@ final class ZLinkJavaRawMeshNodeCloseLingerTest {
             try {
                 Fixture f = openFixture(context, spy);
                 Supplier<Duration> supplier =
-                        () -> ZLinkJavaRawMeshNode.closeLinger(deadline.remainingNanos());
+                        () -> ZLinkMeshNodesRuntime.closeLinger(deadline.remainingNanos());
                 f.node.setCloseLingerSupplier(supplier);
                 long intentId = f.node.connectPeer(f.endpoint + "-peer", RoutingId.from("peer-1"));
                 assertTrue(intentId > 0);
@@ -126,6 +193,53 @@ final class ZLinkJavaRawMeshNodeCloseLingerTest {
                 spy.closeRemaining();
             }
         }
+    }
+
+    private static ZLinkFrameworkRuntime startRuntimeWithLingerSpy(
+            AtomicReference<Duration> observedAtClose,
+            java.util.function.Consumer<Supplier<Duration>> onClose) {
+        var options = new DefaultZLinkFrameworkOptions();
+        var mesh = options.addRouteMesh("mesh");
+        mesh.setRoutingId(RoutingId.from("linger-policy-" + System.nanoTime()));
+        mesh.listen("tcp://127.0.0.1:0");
+        var provider =
+                ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                        new ZLinkJavaBackendAdapterFactory(),
+                        node -> {
+                            var supplierRef = new AtomicReference<Supplier<Duration>>();
+                            return (ZLinkInternalMeshNode)
+                                    Proxy.newProxyInstance(
+                                            ZLinkInternalMeshNode.class.getClassLoader(),
+                                            new Class<?>[] {ZLinkInternalMeshNode.class},
+                                            (proxy, method, args) -> {
+                                                if ("setCloseLingerSupplier"
+                                                        .equals(method.getName())) {
+                                                    @SuppressWarnings("unchecked")
+                                                    Supplier<Duration> supplier =
+                                                            (Supplier<Duration>) args[0];
+                                                    supplierRef.set(supplier);
+                                                    return method.invoke(node, args);
+                                                }
+                                                if ("close".equals(method.getName())) {
+                                                    Supplier<Duration> supplier = supplierRef.get();
+                                                    if (supplier != null) {
+                                                        observedAtClose.set(supplier.get());
+                                                        if (onClose != null) {
+                                                            onClose.accept(supplier);
+                                                        }
+                                                    }
+                                                    return method.invoke(node, args);
+                                                }
+                                                return method.invoke(node, args);
+                                            });
+                        });
+        return ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                options,
+                provider,
+                systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
+                        .reflection(),
+                null,
+                new ZLinkFrameworkRuntimeTestAccess.Construction());
     }
 
     private record Fixture(ZLinkJavaRawMeshNode node, String endpoint) {}
