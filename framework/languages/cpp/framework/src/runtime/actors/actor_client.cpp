@@ -334,8 +334,9 @@ class actor_client_impl_t final : public actor_client_t,
                                                  admitted);
         try {
             const auto actor_id_value = std::string (actor_id.value ());
-            auto lookup_stop = std::make_shared<std::stop_source> ();
-            auto lookup = resolve_actor (actor_id_value, lookup_stop->get_token ());
+            auto lookup_cancellation = std::make_shared<lookup_cancellation_t> ();
+            auto lookup = resolve_actor (actor_id_value, lookup_cancellation->stop.get_token (),
+                                         lookup_cancellation);
             auto ended_task = operation.completion->task ();
             auto winner = std::make_shared<task_completion_source_t<bool>> ();
             {
@@ -347,28 +348,36 @@ class actor_client_impl_t final : public actor_client_t,
                   });
                 detail::observe_task_terminal (
                   ended_task, [weak_winner = std::weak_ptr{winner},
-                               weak_stop = std::weak_ptr{lookup_stop}] (const auto &) {
-                      if (const auto stop = weak_stop.lock ())
-                          stop->request_stop ();
+                               weak_cancel = std::weak_ptr{lookup_cancellation},
+                               weak_self = weak_from_this ()] (const auto &) {
+                      if (const auto cancel = weak_cancel.lock ()) {
+                          if (const auto self = weak_self.lock ())
+                              cancel->cancel (&self->_route_cache_gate);
+                          else
+                              cancel->cancel (nullptr);
+                      }
                       if (const auto settled = weak_winner.lock ())
                           settled->complete (result_t<bool>::success (false));
                   });
             }
             const bool lookup_won = co_await winner->task ();
             if (!lookup_won) {
-                lookup_stop->request_stop ();
-                const auto ended = co_await await_result (ended_task);
+                lookup_cancellation->cancel (&_route_cache_gate);
+                const auto ended = co_await await_result (std::move (ended_task));
                 co_return detail::propagate_failure<message_t> (
                   ended, "Actor request ended during lookup");
             }
-            auto actor = co_await await_result (lookup);
+            auto actor = co_await await_result (std::move (lookup));
             const auto deadline = operation.registry->deadline (operation.id);
-            if (!deadline || *deadline <= std::chrono::steady_clock::now ()
-                || operation.registry->is_draining ()) {
+            const auto now = std::chrono::steady_clock::now ();
+            if (!deadline || *deadline <= now || operation.registry->is_draining ()) {
                 if (deadline && operation.registry->is_draining ())
                     operation.registry->fail (operation.id,
                                               runtime::foundation::operation_terminal_t::shutdown);
-                const auto ended = co_await await_result (ended_task);
+                else if (deadline && *deadline <= now)
+                    operation.registry->fail (operation.id,
+                                              runtime::foundation::operation_terminal_t::timed_out);
+                const auto ended = co_await await_result (std::move (ended_task));
                 co_return detail::propagate_failure<message_t> (
                   ended, "Actor request ended during lookup");
             }
@@ -392,8 +401,8 @@ class actor_client_impl_t final : public actor_client_t,
                   detail::result_access_t::failure<zlink::message_t> (failure.exception ()));
                 co_return failure;
             }
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
-              *deadline - std::chrono::steady_clock::now ());
+            const auto remaining =
+              std::chrono::duration_cast<std::chrono::milliseconds> (*deadline - now);
             const auto request_id =
               _request_id_prefix + std::to_string (_request_id_seq.fetch_add (1));
             auto submitted =
@@ -432,26 +441,82 @@ class actor_client_impl_t final : public actor_client_t,
         location_owner_token_t owner;
     };
 
-    task_t<resolved_actor_t> resolve_actor (std::string actor_id, std::stop_token cancellation = {})
+    struct lookup_cancellation_t
+    {
+        std::stop_source stop;
+        std::atomic_bool cancelled{false};
+
+        void cancel (std::mutex *cache_gate) noexcept
+        {
+            if (cache_gate != nullptr) {
+                std::lock_guard lock (*cache_gate);
+                cancelled.store (true, std::memory_order_release);
+            } else {
+                cancelled.store (true, std::memory_order_release);
+            }
+            // Invoke stop callbacks outside _route_cache_gate.
+            stop.request_stop ();
+        }
+
+        bool stop_requested (std::stop_token token) const noexcept
+        {
+            return cancelled.load (std::memory_order_acquire) || token.stop_requested ();
+        }
+    };
+
+    task_t<resolved_actor_t>
+    resolve_actor (std::string actor_id,
+                   std::stop_token cancellation = {},
+                   std::shared_ptr<lookup_cancellation_t> lookup_cancellation = {})
     {
         const auto lifetime = shared_from_this ();
+        const auto cancelled = [&] () noexcept {
+            return lookup_cancellation ? lookup_cancellation->stop_requested (cancellation)
+                                       : cancellation.stop_requested ();
+        };
+        if (cancelled ()) {
+            co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::shutting_down,
+                                                           "actor lookup cancelled");
+        }
         const auto runtime = first_mesh_node ();
         if (!runtime) {
             co_return result_t<resolved_actor_t>::failure (
               framework_error_kind_t::unavailable, "actor lookup requires a running MeshNode");
         }
         if (_location_options.route_cache_max_age > std::chrono::milliseconds::zero ()) {
-            std::lock_guard lock (_route_cache_gate);
-            const auto cached = _route_cache.find (actor_id);
-            if (cached != _route_cache.end ()) {
-                if (std::chrono::steady_clock::now () < cached->second.expires_at) {
-                    co_return result_t<resolved_actor_t>::success (cached->second.actor);
+            std::optional<resolved_actor_t> hit;
+            bool aborted = false;
+            {
+                std::lock_guard lock (_route_cache_gate);
+                if (cancelled ()) {
+                    aborted = true;
+                } else {
+                    const auto cached = _route_cache.find (actor_id);
+                    if (cached != _route_cache.end ()) {
+                        if (std::chrono::steady_clock::now () < cached->second.expires_at)
+                            hit = cached->second.actor;
+                        else
+                            _route_cache.erase (cached);
+                    }
                 }
-                _route_cache.erase (cached);
             }
+            if (aborted) {
+                co_return result_t<resolved_actor_t>::failure (
+                  framework_error_kind_t::shutting_down, "actor lookup cancelled");
+            }
+            if (hit)
+                co_return result_t<resolved_actor_t>::success (std::move (*hit));
+        }
+        if (cancelled ()) {
+            co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::shutting_down,
+                                                           "actor lookup cancelled");
         }
         auto read = co_await await_result (
           _store->read_authority (actor_authority_key (actor_id), cancellation));
+        if (cancelled ()) {
+            co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::shutting_down,
+                                                           "actor lookup cancelled");
+        }
         if (!read) {
             co_return detail::propagate_failure<resolved_actor_t> (read,
                                                                    "actor authority lookup failed");
@@ -481,18 +546,33 @@ class actor_client_impl_t final : public actor_client_t,
                            static_cast<std::uint64_t> (snapshot->owner.lease_generation),
                            snapshot->owner};
         const auto lease_lifetime =
-          co_await _store->owner_admission_lifetime (snapshot->owner, cancellation);
-        if (!cancellation.stop_requested ()
-            && _location_options.route_cache_max_age > std::chrono::milliseconds::zero ()
-            && lease_lifetime) {
-            const auto lifetime =
+          co_await await_result (_store->owner_admission_lifetime (snapshot->owner, cancellation));
+        if (cancelled ()) {
+            co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::shutting_down,
+                                                           "actor lookup cancelled");
+        }
+        if (_location_options.route_cache_max_age > std::chrono::milliseconds::zero ()
+            && lease_lifetime && lease_lifetime.value ()) {
+            const auto cache_lifetime =
               std::min (std::chrono::duration_cast<std::chrono::steady_clock::duration> (
                           _location_options.route_cache_max_age),
-                        *lease_lifetime);
-            if (lifetime > std::chrono::steady_clock::duration::zero ()) {
-                std::lock_guard lock (_route_cache_gate);
-                _route_cache.insert_or_assign (
-                  actor_id, cached_actor_t{resolved, std::chrono::steady_clock::now () + lifetime});
+                        *lease_lifetime.value ());
+            if (cache_lifetime > std::chrono::steady_clock::duration::zero ()) {
+                bool aborted = false;
+                {
+                    std::lock_guard lock (_route_cache_gate);
+                    if (cancelled ()) {
+                        aborted = true;
+                    } else {
+                        _route_cache.insert_or_assign (
+                          actor_id, cached_actor_t{resolved, std::chrono::steady_clock::now ()
+                                                               + cache_lifetime});
+                    }
+                }
+                if (aborted) {
+                    co_return result_t<resolved_actor_t>::failure (
+                      framework_error_kind_t::shutting_down, "actor lookup cancelled");
+                }
             }
         }
         co_return result_t<resolved_actor_t>::success (std::move (resolved));

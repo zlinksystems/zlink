@@ -35,20 +35,38 @@ class live_location_reader_t final
     task_t<std::optional<std::chrono::steady_clock::duration>>
     owner_admission_lifetime (std::string owner_id, location_store_cancellation_t cancellation = {})
     {
+        if (cancellation.stop_requested ()) {
+            co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
+              framework_error_kind_t::shutting_down, "location lookup cancelled");
+        }
+        const auto fencing_margin = _options.owner_lease_fencing_margin;
         const auto lease = co_await _store->read_owner_lease (std::move (owner_id), cancellation);
+        if (cancellation.stop_requested ()) {
+            co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
+              framework_error_kind_t::shutting_down, "location lookup cancelled");
+        }
         const auto *found = std::get_if<owner_lease_found_t> (&lease);
         if (found == nullptr)
             co_return std::nullopt;
-        co_return admission_lifetime (found->token, found);
+        co_return admission_lifetime (found->token, found, fencing_margin);
     }
 
     task_t<std::optional<std::chrono::steady_clock::duration>>
     owner_admission_lifetime (location_owner_token_t owner,
                               location_store_cancellation_t cancellation = {})
     {
+        if (cancellation.stop_requested ()) {
+            co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
+              framework_error_kind_t::shutting_down, "location lookup cancelled");
+        }
+        const auto fencing_margin = _options.owner_lease_fencing_margin;
         const auto lease = co_await _store->read_owner_lease (owner.owner_id, cancellation);
+        if (cancellation.stop_requested ()) {
+            co_return result_t<std::optional<std::chrono::steady_clock::duration>>::failure (
+              framework_error_kind_t::shutting_down, "location lookup cancelled");
+        }
         const auto *found = std::get_if<owner_lease_found_t> (&lease);
-        co_return admission_lifetime (owner, found);
+        co_return admission_lifetime (owner, found, fencing_margin);
     }
 
   private:
@@ -58,16 +76,17 @@ class live_location_reader_t final
                && found->lease_expires_at > found->store_now;
     }
 
-    std::optional<std::chrono::steady_clock::duration>
-    admission_lifetime (const location_owner_token_t &owner, const owner_lease_found_t *found) const
+    static std::optional<std::chrono::steady_clock::duration>
+    admission_lifetime (const location_owner_token_t &owner,
+                        const owner_lease_found_t *found,
+                        std::chrono::system_clock::duration fencing_margin)
     {
         if (owner.owner_id.empty () || owner.lease_generation <= 0
             || !owner_is_available (owner.lease_generation, found)
             || found->token.owner_id != owner.owner_id) {
             return std::nullopt;
         }
-        const auto remaining =
-          found->lease_expires_at - found->store_now - _options.owner_lease_fencing_margin;
+        const auto remaining = found->lease_expires_at - found->store_now - fencing_margin;
         if (remaining <= std::chrono::system_clock::duration::zero ()) {
             return std::nullopt;
         }
@@ -122,6 +141,7 @@ class live_location_reader_t final
                        std::stop_token cancellation = {})
     {
         const auto observed = mesh_observation (mesh_name);
+        const auto fencing_margin = _options.owner_lease_fencing_margin;
         auto observation = std::make_shared<mesh_observation_t> ();
         auto &sources = observation->sources;
         std::map<std::string,
@@ -153,8 +173,8 @@ class live_location_reader_t final
                 }
                 const auto &lease_observation = leases.at (descriptor.owner_id);
                 const auto *lease = std::get_if<owner_lease_found_t> (&lease_observation.first);
-                const auto lifetime =
-                  admission_lifetime ({descriptor.owner_id, descriptor.lease_generation}, lease);
+                const auto lifetime = admission_lifetime (
+                  {descriptor.owner_id, descriptor.lease_generation}, lease, fencing_margin);
                 const auto deadline = lifetime ? lease_observation.second + *lifetime
                                                : std::chrono::steady_clock::time_point{};
                 sources.push_back ({std::move (descriptor), deadline});
@@ -262,14 +282,26 @@ class live_location_reader_t final
     task_t<authority_read_result_t> read_authority (authority_key_t key,
                                                     location_store_cancellation_t cancellation = {})
     {
+        if (cancellation.stop_requested ()) {
+            return task_t<authority_read_result_t> (result_t<authority_read_result_t>::failure (
+              framework_error_kind_t::shutting_down, "location lookup cancelled"));
+        }
         return _store->read_authority (std::move (key), std::move (cancellation));
     }
 
     task_t<bool> owner_available (location_owner_token_t owner,
                                   location_store_cancellation_t cancellation = {})
     {
+        if (cancellation.stop_requested ()) {
+            co_return result_t<bool>::failure (framework_error_kind_t::shutting_down,
+                                               "location lookup cancelled");
+        }
         auto result =
           co_await await_result (_store->read_owner_lease (owner.owner_id, cancellation));
+        if (cancellation.stop_requested ()) {
+            co_return result_t<bool>::failure (framework_error_kind_t::shutting_down,
+                                               "location lookup cancelled");
+        }
         if (!result.has_value ())
             co_return detail::propagate_failure<bool> (result, "owner lease lookup failed");
         const auto *found = std::get_if<owner_lease_found_t> (&result.value ());
