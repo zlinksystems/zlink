@@ -152,6 +152,7 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
 
         private CompletionStage<ZLinkActorCreateResult> startOperation() {
             ZLinkActorRuntime.requireActorId(actorId);
+            ZLinkActorRuntime.requireActorType(actorType);
             CompletionStage<ZLinkActorCreateResult> failure =
                     systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls.beginOneWay(
                             submitted, this);

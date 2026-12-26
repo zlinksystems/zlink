@@ -2995,9 +2995,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     private Class<? extends ZLinkActorFactory> requireFactory(String actorType) {
-        if (actorType == null || actorType.isBlank()) {
-            throw new ZLinkConfigurationException("actorType is required");
-        }
+        requireActorType(actorType);
         Class<? extends ZLinkActorFactory> factory = factories.get(actorType);
         if (factory == null) {
             throw new ZLinkFrameworkException(
@@ -3010,6 +3008,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     static void requireActorId(String actorId) {
         if (actorId == null || actorId.isBlank()) {
             throw new ZLinkConfigurationException("actorId is required");
+        }
+    }
+
+    static void requireActorType(String actorType) {
+        if (actorType == null || actorType.isBlank()) {
+            throw new ZLinkConfigurationException("actorType is required");
         }
     }
 

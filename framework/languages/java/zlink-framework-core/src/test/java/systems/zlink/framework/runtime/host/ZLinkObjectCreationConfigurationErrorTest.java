@@ -71,6 +71,18 @@ final class ZLinkObjectCreationConfigurationErrorTest {
     }
 
     @Test
+    void objectRoleMeshWithoutLocationStoreFailsHostStartupWithNotConfigured() {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addRouteMesh("mesh-a").listen("tcp://127.0.0.1:0").objects().client();
+        options.addRouteMesh("mesh-b").listen("tcp://127.0.0.1:0").objects().client();
+        ZLinkConfigurationException error =
+                assertThrows(
+                        ZLinkConfigurationException.class,
+                        () -> ZLinkFrameworkRuntimeTestAccess.start(options));
+        assertEquals(ZLinkFrameworkErrorKind.NOT_CONFIGURED, error.kind(), error.getMessage());
+    }
+
+    @Test
     void omittedInMeshWithoutObjectRoleMeshFailsUserSpotAndActorCreationWithNotConfiguredStage()
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
@@ -308,6 +320,8 @@ final class ZLinkObjectCreationConfigurationErrorTest {
     @Test
     void invalidActorIdFailsBeforeShutdownAndDoesNotMarkCallSubmitted() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addRouteMesh("mesh-a").listen("tcp://127.0.0.1:0").objects().client();
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var createCall = runtime.actorManager().create("", "player");
             assertThrows(ZLinkConfigurationException.class, createCall::submit);
@@ -317,10 +331,23 @@ final class ZLinkObjectCreationConfigurationErrorTest {
             assertThrows(ZLinkConfigurationException.class, getOrCreateCall::submit);
             assertThrows(ZLinkConfigurationException.class, getOrCreateCall::submit);
 
+            var blankTypeCreate = runtime.actorManager().create("actor-1", " ").inMesh("missing");
+            assertThrows(ZLinkConfigurationException.class, blankTypeCreate::submit);
+            assertThrows(ZLinkConfigurationException.class, blankTypeCreate::submit);
+
+            var blankTypeGetOrCreate =
+                    runtime.actorManager().getOrCreate("actor-1", "").inMesh("missing");
+            assertThrows(ZLinkConfigurationException.class, blankTypeGetOrCreate::submit);
+            assertThrows(ZLinkConfigurationException.class, blankTypeGetOrCreate::submit);
+
             runtime.close();
             var closedCreateCall = runtime.actorManager().create("", "player");
             assertThrows(ZLinkConfigurationException.class, closedCreateCall::submit);
             assertThrows(ZLinkConfigurationException.class, closedCreateCall::submit);
+
+            var closedBlankType = runtime.actorManager().create("actor-1", " ");
+            assertThrows(ZLinkConfigurationException.class, closedBlankType::submit);
+            assertThrows(ZLinkConfigurationException.class, closedBlankType::submit);
         }
     }
 
