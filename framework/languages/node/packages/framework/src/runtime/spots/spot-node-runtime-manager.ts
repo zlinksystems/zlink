@@ -171,6 +171,7 @@ export interface ZLinkSpotNodeRuntimeManagerOptions {
   readonly applicationJobQueue?: ApplicationJobQueue;
   readonly applicationJobReceiveFlowFailureSink?: (error: unknown) => void;
   readonly peerAdmissionSealed?: (meshName: string) => boolean;
+  readonly preSubmitAbortSignal?: () => AbortSignal | undefined;
   readonly meshRecordDispatcher?: (
     meshName: string,
     owner: ReadyRecord,
@@ -393,7 +394,8 @@ export class ZLinkSpotNodeRuntimeManager {
         applicationJobQueue: this.applicationJobQueue,
         infrastructureTaskRunner: this.options.detachedTaskRunner,
         applicationJobReceiveFlowFailureSink: this.options.applicationJobReceiveFlowFailureSink,
-        peerAdmissionSealed: () => this.options.peerAdmissionSealed?.(spotNodeName) ?? false
+        peerAdmissionSealed: () => this.options.peerAdmissionSealed?.(spotNodeName) ?? false,
+        preSubmitAbortSignal: this.options.preSubmitAbortSignal?.()
       });
       if (this.options.requests !== undefined) node.setRequestRuntime?.(this.options.requests);
       if (this.options.dispatchErrors !== undefined) {

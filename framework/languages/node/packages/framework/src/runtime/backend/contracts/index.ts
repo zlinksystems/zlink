@@ -1015,6 +1015,7 @@ export interface ZLinkMeshBackendAdapter {
       readonly diagnosticLease?: import('../../diagnostics/message-flow-delivery').ZLinkTelemetryLease;
       readonly infrastructureTaskRunner?: import('../../spots/spot-actor-join-dispatch').ZLinkDetachedTaskRunner;
       readonly peerAdmissionSealed?: () => boolean;
+      readonly preSubmitAbortSignal?: AbortSignal;
     }
   ): ZLinkBackendMeshNode;
 }
