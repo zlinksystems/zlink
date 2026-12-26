@@ -157,7 +157,7 @@ ClientServer listener가 소유한다([Backpressure](33-backpressure.ko.md)).
 | `ownerLeaseFencingMargin` | 만료 전에 권한을 반납하는 여유 | 5초 |
 | `pollingInterval` | 변경 알림이 없는 store를 다시 읽는 주기 | 1초 |
 | `storeFailureGrace` | store 장애를 견디는 기간 | 30초 |
-| `OwnerIsolationTimeout` | store에 닿지 못하고 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간. 같은 namespace의 모든 host에서 `ownerLeaseTtl`과의 차이를 같게 둔다 | `ownerLeaseTtl` + 30초(60초) |
+| `ownerIsolationTimeout` | store에 닿지 못하고 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간. 같은 namespace의 모든 host에서 `ownerLeaseTtl`과의 차이를 같게 둔다 | `ownerLeaseTtl` + 30초(60초) |
 | `routeCacheMaxAge` | 조회한 위치를 재사용하는 기간 | 15초 |
 | `messageFollowDuration` | 이전 owner가 새 owner로 message를 전달하는 기간 | 30초 |
 | `sessionRelocationSealTimeout` | session 경로 갱신을 기다리는 상한 | 3초 |
@@ -168,7 +168,7 @@ ClientServer listener가 소유한다([Backpressure](33-backpressure.ko.md)).
 
 **lease 값은 함께 움직인다.** `max(OwnerLeaseRenewInterval, OwnerLeaseRenewTimeout) + OwnerLeaseRenewTimeout`이
 `OwnerLeaseTtl - OwnerLeaseFencingMargin`보다 작아야 한다. 기본값은 8초와 25초로 이 관계를
-만족한다. `OwnerIsolationTimeout`이 들어가는 관계도 둘 있으며, 이 값을 따로 정하지 않아도 확인한다. `15초 + OwnerLeaseTtl + OwnerLeaseRenewInterval + 2 × OwnerLeaseRenewTimeout`이
+만족한다. `ownerIsolationTimeout`이 들어가는 관계도 둘 있으며, 이 값을 따로 정하지 않아도 확인한다. `15초 + OwnerLeaseTtl + OwnerLeaseRenewInterval + 2 × OwnerLeaseRenewTimeout`이
 `OwnerIsolationTimeout + OwnerLeaseFencingMargin`보다 작아야 하고(기본값 56초와 65초),
 `0.0005 × (OwnerIsolationTimeout + OwnerLeaseFencingMargin) + 1초`가 `ownerLeaseFencingMargin` 이하여야 한다. 하나라도 어기면 시작이
 실패한다. `routeCacheMaxAge`는 `messageFollowDuration`
