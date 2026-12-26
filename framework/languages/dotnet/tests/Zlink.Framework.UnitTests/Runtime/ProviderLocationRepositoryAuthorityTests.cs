@@ -5086,9 +5086,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 loserFailure.TrySetResult(exception);
             };
 
-            // Advancing past FixedRidReleaseWait wakes both hosts' heartbeats at once;
-            // hold loser's descriptor read until winner is Serving so the claim order
-            // is deterministic rather than decided by thread-pool scheduling.
+            // Both hosts can compete on their next heartbeat renewal after advancing past
+            // FixedRidReleaseWait; hold loser's descriptor read until winner is Serving so
+            // the claim order is deterministic rather than decided by renewal timing.
             loserStore.HoldNextDescriptorRead();
             time.Advance(FixedRidReleaseWait);
             await WaitForHostStateAsync(winnerHost, ZLinkFrameworkRuntimeState.Serving);
@@ -5211,15 +5211,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Equal(0, loserStore.DescriptorWriteCount);
 
             var winnerLocationRuntime = winnerServices.GetRequiredService<ZLinkLocationRuntime>();
-            var loserLocationRuntime = loserServices.GetRequiredService<ZLinkLocationRuntime>();
-            var boundedFailure = loserFailure.Task.WaitAsync(TimeSpan.FromSeconds(30));
-            while (!boundedFailure.IsCompleted)
-            {
-                if (!await loserLocationRuntime.RenewOwnerLeaseOnceAsync())
-                    break;
-                await Task.WhenAny(boundedFailure, Task.Delay(20));
-            }
-            var failure = await boundedFailure;
+            // Wait for the next real background heartbeat renewal to resume the deferred
+            // start and confirm the conflict against the live winner.
+            var failure = await loserFailure.Task.WaitAsync(TimeSpan.FromSeconds(30));
             Assert.IsType<Zlink.Framework.Contracts.Errors.ZLinkConfigurationException>(failure);
             Assert.Equal(ZLinkFrameworkRuntimeState.Error, loserHost.Status.State);
             Assert.Equal(0, loserStore.DescriptorWriteCount);
