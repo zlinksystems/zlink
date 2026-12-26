@@ -100,7 +100,7 @@ class bingo_client_scenario_t
             trace ("observe reward events");
             auto observation_state_task = observer.wait_for<bingo_observation_state_notify_t> ()
                                             .where (
-                                              [&room_id] (
+                                              [room_id] (
                                                 const bingo_observation_state_message_t &message) {
                                                   const auto &payload = message.payload;
                                                   return payload.state ().room_id () == room_id;
@@ -108,7 +108,7 @@ class bingo_client_scenario_t
                                             .async ();
             auto reward_task = observer.wait_for<bingo_reward_announced_notify_t> ()
                                  .where (
-                                   [&room_id] (const bingo_reward_announced_message_t &message) {
+                                   [room_id] (const bingo_reward_announced_message_t &message) {
                                        const auto &payload = message.payload;
                                        return payload.room_id () == room_id;
                                    })
