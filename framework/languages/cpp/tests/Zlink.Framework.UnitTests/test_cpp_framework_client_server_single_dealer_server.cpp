@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "client_server_single_dealer_test_support.hpp"
+#include "runtime/client_server/server_owner_registry.hpp"
 
 #include <google/protobuf/wrappers.pb.h>
 
 #include <algorithm>
+#include <limits>
 
 namespace
 {
@@ -1579,6 +1581,62 @@ TEST (ClientServerSingleDealer, Transfers17MiBSendRequestAndReplyWithoutConfigur
           large_payload_state_t::first_mismatch (*expected_reply, reply_bytes);
         EXPECT_FALSE (reply_mismatch.has_value ())
           << "17 MiB reply payload mismatch at byte " << reply_mismatch.value_or (0);
+    }
+}
+
+// Spec 00-foundation/06-framework-api.ko.md §4:
+// Store-backed Server applies positive max_message_size verbatim as a 64-bit byte limit
+// without uint32_t truncation, saturates the 32-bit wire descriptor field at UINT32_MAX,
+// and leaves Core at -1 (unlimited) when unset or 0.
+TEST (ClientServerSingleDealer, StoreServerApplies64BitMaxMessageSizeWithoutTruncation)
+{
+    constexpr auto u32_max_u = std::numeric_limits<std::uint32_t>::max ();
+    constexpr auto u32_max = static_cast<std::int64_t> (u32_max_u);
+
+    struct case_t
+    {
+        const char *label;
+        std::optional<std::int64_t> configured;
+        std::int64_t expected_socket_bytes;
+        std::uint32_t expected_descriptor_bytes;
+    };
+
+    const case_t cases[] = {
+      {"unset", std::nullopt, -1, 0u},
+      {"zero", 0, -1, 0u},
+      {"uint32_max", u32_max, u32_max, u32_max_u},
+      {"4GiB", u32_max + 1, u32_max + 1, u32_max_u},
+      {"4GiB_plus_1", u32_max + 2, u32_max + 2, u32_max_u},
+    };
+
+    for (const auto &tc : cases) {
+        SCOPED_TRACE (tc.label);
+        const std::string channel_name = std::string ("store-max-bytes-") + tc.label;
+        auto builder = fw::test::runtime_failure_builder ();
+        auto cap = builder.channel (channel_name).enable_server ().bind ("tcp://127.0.0.1:0");
+        if (tc.configured.has_value ())
+            cap.max_message_size (zlink::byte_size_t::bytes (*tc.configured));
+        auto channel_runtime = fw::detail::channel_runtime_t::from (builder.message_bus ());
+        channel_runtime.bind_core_context (std::make_shared<zlink::context_t> ());
+        const auto channel = channel_runtime.channel_snapshots ().front ();
+
+        zlink::poller_t poller;
+        auto registry = std::make_shared<cs::server_owner_registry_t> (
+          builder.message_bus (), true, std::map<std::string, std::string>{}, nullptr);
+        ASSERT_EQ (cs::server_owner_registry_t::path_t::store, registry->path_for (channel));
+
+        cs::raw_client_server_server_options_t transport;
+        transport.transport_poller = &poller;
+        transport.transport_poller_slot = 1;
+        transport.transport_monitor_slot = 2;
+        const auto server = registry->start (channel, std::move (transport));
+        ASSERT_NE (nullptr, server);
+
+        EXPECT_EQ (tc.expected_socket_bytes,
+                   server->router ().options ().max_message_size ().bytes ());
+        EXPECT_EQ (tc.expected_descriptor_bytes, server->descriptor ().effective_max_message_bytes);
+
+        registry->finish_stop (channel.name);
     }
 }
 
