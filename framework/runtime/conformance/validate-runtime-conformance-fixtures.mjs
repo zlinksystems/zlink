@@ -4346,10 +4346,8 @@ function validateActorJoinSealedRemote(fixture) {
   assert.deepEqual(fixture.senderLanguages, languages);
   assert.deepEqual(Object.keys(fixture.ownerLanguages).sort(), languages);
   for (const [owner, status] of Object.entries(fixture.ownerLanguages)) {
-    assert.ok(['enabled', 'expected-failure-before-5974'].includes(status), `${owner}: ${status}`);
+    assert.equal(status, 'enabled', `${owner}: ${status}`);
   }
-  // Node owner rejects sealed late requests on main (#5809); other owners turn on with their fixes.
-  assert.equal(fixture.ownerLanguages.node, 'enabled');
   const { expect } = fixture;
   // PM 11-27 (#5788): the late request is rejected at once with Unavailable; the send is dropped.
   assert.equal(expect.requestErrorKind, 'unavailable');
