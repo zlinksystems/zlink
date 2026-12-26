@@ -42,7 +42,7 @@ func TestRawCore11AllowlistMatchesHeadersAndCgo(t *testing.T) {
 	if err := json.Unmarshal(body, &allowlist); err != nil {
 		t.Fatal(err)
 	}
-	if allowlist.Schema != 1 || allowlist.CoreVersion != "1.34.4" {
+	if allowlist.Schema != 1 || allowlist.CoreVersion != "1.34.5" {
 		t.Fatalf("unexpected raw Core allowlist identity: schema=%d version=%q", allowlist.Schema, allowlist.CoreVersion)
 	}
 
