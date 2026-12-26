@@ -2252,7 +2252,7 @@ Actor의 route·connection이 유지되는 조건은
 <a id="binding-route-ack"></a>
 ### Session Actor 위치 갱신
 
-Target runtime이 Location Store CAS와 target queue 개방 뒤 Session owner에게 `[send]`로
+Target runtime이 Location Store CAS와 regular route 전환 뒤, dispatch 개방을 기다리지 않고 Session owner에게 `[send]`로
 전달하는 command 44 route update다. Session owner는 이 update로 binding route를 바꾸고
 seal 중 보관한 message를 제출한다. Reply는 없으며 reserved command 45
 `sessionRelocationRouted`를 보내거나 수락하지 않는다.

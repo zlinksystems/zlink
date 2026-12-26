@@ -38,7 +38,7 @@ runtime이 진행 중인 relocation을 자동으로 이어받는 기능은 제�
 |---|---|
 | Application | Host relocation을 요청하거나 Actor Join을 등록한다. State 보존이 필요하면 object 종류에 맞는 relocation adapter를 제공한다. |
 | Source runtime | 현재 application turn을 끝내고 새 dispatch를 중단한다. 갈무리한 application state, 실행하지 않은 기존 작업과 timer를 target에 직접 전송하고, 그 payload 전체를 [§4.4](#44-ordered-relay와-one-way-cutover)의 authority 판정이 끝날 때까지 memory에 유지한다. 이전 주소로 계속 도착하는 message를 target에 relay한다. Location Store owner는 변경하지 않는다. |
-| Target runtime | Temporary queue를 먼저 준비하고 object를 생성·복원한다. boundary 전 relay batch와 cutover를 검증한 뒤에만 Location Store CAS를 실행하고, 성공한 경우에만 target queue를 연다. Bound Actor라면 그 뒤 Session owner에 target route 적용과 seal 해제를 알린다. |
+| Target runtime | Temporary queue를 먼저 준비하고 object를 생성·복원한다. boundary 전 relay batch와 cutover를 검증한 뒤에만 Location Store CAS를 실행하고, 성공한 경우에만 작업을 실제 queue에 넣고 regular route로 전환한다. Bound Actor라면 이어서 Session owner에 target route 적용과 seal 해제를 알리고, 그다음 lifecycle을 끝내고 dispatch를 연다([§4.6](#46-target은-기존-작업부터-점진적으로-queue를-연다)). |
 | Session owner | Bound Actor의 physical Session을 유지한다. 이 handoff에서 요청받는 역할은 §7이 정의하며, 실제 처리는 [Session과 Actor binding 「8」](../04-session/02-session-actor-binding.ko.md#8-actor-relocation-중-session의-책임)이 소유한다. |
 | Location Store | 현재 owner, object generation과 membership을 보관한다. 예상한 source 값이 그대로일 때만 target이 요청한 값을 한 번에 반영한다. |
 | Transport | Authenticated peer, node 실행 세대와 frame 형식을 확인한다. 같은 TCP connection으로 보낸 relay와 전환 경계의 순서를 유지한다. |
@@ -325,7 +325,8 @@ CAS가 성공하면 target은 다음 순서의 ordered durable backlog를 확정
 2. Source가 전환 경계보다 앞에 relay한 작업
 3. 그 뒤 temporary queue가 수락한 작업
 
-그다음 temporary route를 기존 dispatch route로 전환하고 필요한 lifecycle callback을 끝낸다.
+그다음 temporary route를 기존 dispatch route로 전환한다. Bound Actor가 있으면 Session owner에 route 갱신을 보내고, 필요한
+lifecycle callback을 끝낸 뒤 dispatch를 연다.
 
 **Backlog가 ordinary ingress보다 먼저 handler turn의 queue 순서를 확보하며, 이 보장을
 배타적 접근을 쥔 채 callback을 실행하는 방식으로 구현하지 않는다.** 그 방식은 외부
@@ -343,7 +344,8 @@ lifecycle을 유지하고 callback turn이 runnable할 때 해당 ingress 규칙
 
 Target은 owner 변경, queue 병합과 application dispatch 개방을 끝낸 뒤 source에 별도의 완료
 reply를 보내지 않는다. Bound Actor라면 target runtime이 Session owner에 target binding
-route 적용, held message 제출과 seal 해제를 one-way control로 알린다(§7).
+route 적용, held message 제출과 seal 해제를 one-way control로 알린다(§7). 이 control은 regular route로 전환한 뒤 바로 보내며
+lifecycle callback과 dispatch 개방을 기다리지 않는다.
 
 ```mermaid
 sequenceDiagram
@@ -391,7 +393,7 @@ sequenceDiagram
     end
     alt target이 owner로 기록됨
         B->>B: [local] saved work·boundary 전 relay·나머지 temporary 순서로 병합
-        B->>B: [local] regular route 전환 · lifecycle 완료 · dispatch 개방
+        B->>B: [local] regular route 전환 · dispatch 닫힘
         opt Actor가 Session에 bind되어 있음
             B->>S: [send] target route 적용·held 제출·seal 해제
             alt SessionRelocationSealTimeout(기본 3,000ms) 안에 그 update 처리
@@ -400,6 +402,7 @@ sequenceDiagram
                 S->>S: [local] physical Session 종료와 binding·held·seal 정리
             end
         end
+        B->>B: [local] lifecycle 완료 · dispatch 개방
         alt target이 send를 처리함
             B->>B: [local] send handler 실행 · 응답 없음
         else target이 request를 처리함

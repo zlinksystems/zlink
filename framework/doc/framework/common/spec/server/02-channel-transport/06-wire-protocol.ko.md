@@ -748,8 +748,8 @@ Target은 CAS가 성공하면 다음 순서로 queue와 lifecycle을 연다.
 1. 저장된 기존 작업과 timer를 target execution queue에 넣는다.
 2. Cutover 앞까지 relay된 작업을 그 뒤에 넣는다.
 3. Temporary queue에 추가로 들어온 작업을 넣고 dispatch 경로를 전환한다.
-4. 필요한 lifecycle callback을 끝내고 application dispatch를 연다.
-5. Target runtime이 Session owner에게 command 44 route update를 `[send]`로 전달한다.
+4. Target runtime이 Session owner에게 command 44 route update를 `[send]`로 전달한다. 5번을 기다리지 않는다.
+5. 필요한 lifecycle callback을 끝내고 application dispatch를 연다.
 
 서로 다른 TCP connection에서 온 message 사이의 전역 순서는 보장하지 않는다. Target queue가
 수락한 순서만 유지한다. 현재 Actor·Spot을 실제로 실행하며 그 application queue를 관리하는
