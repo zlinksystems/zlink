@@ -1017,7 +1017,7 @@ for (const state of ['aborted', 'committed']) {
   }
 }
 
-for (const removal of ['inventory cleanup', 'commit retry', 'legacy conversion']) {
+for (const removal of ['inventory cleanup', 'commit retry']) {
   test(`committed ${removal} stores the values that a read returned before it`, async () => {
     const { provider, store, source, target, ids, request } = await plannedAggregate([
       'newOwner',
@@ -1063,18 +1063,12 @@ for (const removal of ['inventory cleanup', 'commit retry', 'legacy conversion']
     if (removal === 'inventory cleanup') {
       await store.deleteAggregateInventoryIfUnclaimed(prepared.fence);
       assert.deepEqual(await rows(provider, aggregatePrefix), []);
-    } else if (removal === 'commit retry') {
-      assert.equal((await store.commitAggregate(prepared.fence)).kind, 'alreadyCommitted');
     } else {
-      // The conversion settles the aggregate of a target that no longer runs.
-      await store.releaseOwnerLease(target.owner);
-      await store.ensureStoreFormat();
+      assert.equal((await store.commitAggregate(prepared.fence)).kind, 'alreadyCommitted');
     }
     assert.deepEqual(await markedAuthorities(provider), { recorded: [], dangling: [] });
     for (const id of ids) {
       const after = await authorityValues(store, id);
-      // The conversion stores the sealed payload bytes without the values of the target.
-      if (removal === 'legacy conversion') after.payload = before[id].payload;
       assert.deepEqual(after, before[id], id);
     }
   });

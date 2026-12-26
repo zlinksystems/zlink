@@ -88,7 +88,7 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
         mutations: [
           {
             kind: 'put',
-            key: { value: 'zlink:v11:authority-owner-counter' },
+            key: { value: 'zlink:v12:generation-floor' },
             bytes: Buffer.from(String(previousOwnerGeneration + 2n))
           }
         ]
