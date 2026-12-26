@@ -505,6 +505,7 @@ void stateful_object_runtime_t::expire_message_follow_notifications (std::uint64
             if (seal == _relocation_seals.end ()
                 || seal->second.ingress_phase != relocation_ingress_phase_t::follow_only)
                 return;
+            seal->second.message_follow_expired = true;
             clear_message_follow_keys_on_lane (seal->second);
         });
     }
@@ -540,6 +541,8 @@ task_t<bool> stateful_object_runtime_t::try_begin_message_follow_notification (
         if (object == _objects.end () || !finalized_relocation_source_on_lane (object->second))
             return false;
         auto &seal = _relocation_seals.at (object->second.barrier_generation);
+        if (seal.message_follow_expired)
+            return false;
         if (match_relocation_follow_source (
               object->second.reference, seal.source_fence, source.object_generation,
               source.authority_owner_generation, source.target_node_routing_id,
@@ -570,6 +573,8 @@ task_t<bool> stateful_object_runtime_t::complete_message_follow_notification (
         if (object == _objects.end () || !finalized_relocation_source_on_lane (object->second))
             return false;
         const auto &seal = _relocation_seals.at (object->second.barrier_generation);
+        if (seal.message_follow_expired)
+            return false;
         const detail::message_follow_suppression_key_t key{source, target};
         if (std::find (seal.message_follow_keys.begin (), seal.message_follow_keys.end (), key)
             == seal.message_follow_keys.end ())

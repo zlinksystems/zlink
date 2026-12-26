@@ -676,6 +676,7 @@ class stateful_object_runtime_t
         std::function<void (const object_ref_t &, const turn_record_t &)> deliver;
         protocol::request_source_fence_t source_fence;
         std::vector<detail::message_follow_suppression_key_t> message_follow_keys;
+        bool message_follow_expired = false;
     };
 
     std::optional<retained_relocation_source_t>

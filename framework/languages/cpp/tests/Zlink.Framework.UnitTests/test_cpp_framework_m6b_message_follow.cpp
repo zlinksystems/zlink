@@ -455,8 +455,9 @@ void verify_message_follow_route_admission_and_suppression ()
         return std::tuple{created_spot.object, actor_ref, sealed.seal.token, src, dst};
     };
 
-    // 1. Expiry via maintenance_runtime's callback reclaims keys, rejects late completion,
-    //    allows reusing the exact same key without stale sent state, and is lifetime-safe.
+    // 1. Expiry via maintenance_runtime's callback reclaims keys, rejects re-registration
+    //    and late completion on the same expired seal, permits new notifications on a new
+    //    seal after replacement/re-relocation, and is lifetime-safe.
     std::function<void ()> dangling_expiry;
     {
         stateful::stateful_object_runtime_t objects;
@@ -473,18 +474,88 @@ void verify_message_follow_route_admission_and_suppression ()
         assert (expire);
         expire ();
         assert (objects.message_follow_suppression_size () == 0);
+        // Same expired seal must reject re-registration and keep suppression registry empty.
+        assert (!objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+        assert (objects.message_follow_suppression_size () == 0);
         // Late completions after expiry must return false and leave the registry empty.
         assert (
           !objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
         assert (
           !objects.complete_message_follow_notification (spot, src, dst, false).result ().value ());
         assert (objects.message_follow_suppression_size () == 0);
-        // Reusing the same key succeeds because sent_until_expiry was reclaimed.
-        assert (objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+
+        // Replacement and re-relocation produce a new seal that accepts notifications again.
+        auto returned = spot;
+        returned.authority_owner_generation = spot.authority_owner_generation + 2;
+        stateful::frozen_object_state_t returned_state;
+        returned_state.owner = returned;
+        returned_state.stable_type = "room";
+        assert (objects.restore_relocation (returned_state, returned, {"restore-after-expiry", 1})
+                  .result ()
+                  .value ()
+                == stateful::stateful_error_t::none);
+        assert (objects.commit_relocation_restore (returned, {"restore-after-expiry", 1})
+                == stateful::stateful_error_t::none);
+        const auto re_sealed =
+          objects.try_seal_relocation_aggregate ({returned}).result ().value ();
+        assert (re_sealed.error == stateful::stateful_error_t::none);
+        assert (re_sealed.seal.token != token);
+        const protocol::request_source_fence_t re_fence{
+          "owner-a", 17, zlink::routing_id_t::from ("node-a").to_bytes (), 11};
+        const auto re_boundary =
+          objects.begin_relocation_boundary (re_sealed.seal.token, {}, re_fence);
+        assert (re_boundary.first == stateful::stateful_error_t::none);
+        assert (objects.finalize_relocation_cutover (re_sealed.seal.token).result ().value ()
+                == stateful::stateful_error_t::none);
+        const protocol::spot_route_fence_t re_src{returned.key,
+                                                  returned.object_generation,
+                                                  re_fence.node_routing_id,
+                                                  re_fence.node_generation,
+                                                  returned.authority_owner_generation,
+                                                  re_fence.lease_generation};
+        const protocol::spot_route_fence_t re_dst{returned.key,
+                                                  returned.object_generation,
+                                                  zlink::routing_id_t::from ("node-b").to_bytes (),
+                                                  12,
+                                                  returned.authority_owner_generation + 1,
+                                                  18};
+        assert (objects.try_begin_message_follow_notification (returned, re_src, re_dst)
+                  .result ()
+                  .value ());
         assert (objects.message_follow_suppression_size () == 1);
         dangling_expiry = std::move (expire);
     }
     dangling_expiry ();
+
+    // 1b. Delivery started before expiry, expiry runs, post-expiry forward succeeds:
+    //     try_begin and late completions on the expired seal are rejected with size 0.
+    {
+        stateful::stateful_object_runtime_t objects;
+        const auto [spot, unused_actor, token, src, dst] =
+          make_spot_follow_runtime (objects, "expiring-inflight-spot");
+        (void) unused_actor;
+        assert (objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+        assert (objects.message_follow_suppression_size () == 1);
+
+        auto expire = objects.message_follow_expiry_callback (token);
+        assert (expire);
+        expire ();
+        assert (objects.message_follow_suppression_size () == 0);
+
+        auto dst_post_expiry = dst;
+        ++dst_post_expiry.authority_owner_generation;
+        assert (!objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+        assert (!objects.try_begin_message_follow_notification (spot, src, dst_post_expiry)
+                   .result ()
+                   .value ());
+        assert (objects.message_follow_suppression_size () == 0);
+
+        assert (
+          !objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
+        assert (
+          !objects.complete_message_follow_notification (spot, src, dst, false).result ().value ());
+        assert (objects.message_follow_suppression_size () == 0);
+    }
 
     // 2. Single-object remnant replacement (restore_relocation) reclaims keys.
     {
