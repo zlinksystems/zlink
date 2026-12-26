@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -247,6 +248,14 @@ struct creation_case_param_t
     object_t object;
     bool remote;
 };
+
+void PrintTo (const creation_case_param_t &param, std::ostream *os)
+{
+    *os << (param.object == object_t::actor       ? "Actor"
+            : param.object == object_t::user_spot ? "UserSpot"
+                                                  : "InstanceSpot")
+        << (param.remote ? "Remote" : "Local");
+}
 
 struct creation_outcome_t
 {
