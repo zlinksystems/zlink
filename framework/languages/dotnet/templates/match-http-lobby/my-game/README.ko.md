@@ -18,7 +18,7 @@ flowchart LR
     end
     players[Players] -->|STREAM| session["Session node"]
     session -->|relay| matchA
-    lobby -->|Find room| location[(Location server Location Store)]
+    lobby -->|Find room| location[(Location Store)]
     matchA -->|Location / lease| location
     matchA <-->|relocation| matchB
     players -->|HTTP| lobby["API node (matchmaking)"]

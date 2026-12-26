@@ -206,7 +206,7 @@ Validated against the published Framework 0.35.0 packages.
 
 ## Deployment sequence
 
-Start Location server, then play nodes (region) and the play node (dungeon), and finally the session node. Supply each executable with `--config server/config/<node>.json`; production settings must use reachable listener endpoints, a shared Location server endpoint, and the same world key prefix. `RegionLimit` is the Framework stable-type limit per play node (region) and must allow the surviving node to receive the drained node's instances. `Capacity` is the application membership limit and must be identical across play nodes (region).
+Start a dedicated Location server for each independent game environment, then play nodes (region) and the play node (dungeon), and finally the session node. Supply each executable with `--config server/config/<node>.json`; configure reachable endpoints and the same `LocationNamespace` on the Location server and every node. `RegionLimit` is the Framework stable-type limit per play node (region) and must allow the surviving node to receive the drained node's instances. `Capacity` is the application membership limit and must be identical across play nodes (region).
 
 Send `drain` to the play node (region)'s stdin. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`, then send `shutdown` and verify `STOPPED` before starting the replacement with the same configuration. Game state relocation stores player positions, movement sequences, and remaining movement-budget milliseconds; it does not store process timestamps. Framework owns membership, routing, binding, and leases. `Contracts.cs` defines the allowed regions, `MaxReplicasPerRegion`, `MaxStep`, and `MaxSafeInteger`.
 

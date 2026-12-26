@@ -35,7 +35,7 @@ Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/dot
 
 Run one scenario with `./run-e2e.sh --scenario matchmaking`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-Use this template's domain as a reference when designing an FPS server in a separate project. This .NET 8 project runs a Session node, play nodes A and B (match), and a Location server Location Store. Entry Spots forward players to a fixed Matchmaking User Spot; same-mode players join dynamic Room User Spots. Public Framework and connector packages are pinned to 0.35.0 in `Directory.Packages.props`. The [README](README.md) owns execution, deployment and known issues; [zlink.structure.json](zlink.structure.json) describes initial topology and ordered scenarios.
+Use this template's domain as a reference when designing an FPS server in a separate project. This .NET 8 project runs a Session node, play nodes A and B (match), and a Location server backed by a Location Store. Entry Spots forward players to a fixed Matchmaking User Spot; same-mode players join dynamic Room User Spots. Public Framework and connector packages are pinned to 0.35.0 in `Directory.Packages.props`. The [README](README.md) owns execution, deployment and known issues; [zlink.structure.json](zlink.structure.json) describes initial topology and ordered scenarios.
 
 Run from this project root with Docker Compose v2 and Linux containers:
 

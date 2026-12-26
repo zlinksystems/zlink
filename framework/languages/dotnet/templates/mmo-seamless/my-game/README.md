@@ -1,6 +1,6 @@
 # MyGame MMORPG seamless world
 
-This project runs a Session node, two play nodes (zone), a play node (dungeon), and a Location server Location Store. It includes a C# e2e client. Use the extension points in [AGENTS.md](AGENTS.md) when designing game server code in a new project.
+This project runs a Session node, two play nodes (zone), a play node (dungeon), and a Location server backed by a Location Store. It includes a C# e2e client. Use the extension points in [AGENTS.md](AGENTS.md) when designing game server code in a new project.
 
 ```mermaid
 flowchart LR
@@ -14,7 +14,7 @@ flowchart LR
     zoneA -->|relocation| zoneB
     zoneB -->|border pub/sub| zoneA
     zoneB -->|GetOrCreate| instance
-    zoneB -->|Location / lease| location[(Location server Location Store)]
+    zoneB -->|Location / lease| location[(Location Store)]
 ```
 
 The initial `zlink.structure.json` uses the landing page's `mmo-seamless` composition. The structure checker accepts additional or reordered nodes, Spots and edges when identifiers, references, configuration paths and IDs, configured Zone IDs, and declared channel and Spot types agree with the format and server contracts. Runtime relocation can change the owner recorded in Location server without changing the initial structure definition.
@@ -220,7 +220,7 @@ Validated against the published Framework 0.35.0 packages.
 
 ## Deployment sequence
 
-The JSON files in `server/config/` are examples. Set a reachable Location server endpoint and a shared, isolated key prefix for each game environment. Set routable mesh endpoints and the public Session STREAM endpoint. Configure authentication before exposing this minimal example to players.
+The JSON files in `server/config/` are examples. Use a dedicated Location server for each independent game environment, and set the same `LocationNamespace` on that server and every node. Set reachable Location server, routable mesh, and public Session STREAM endpoints. Configure authentication before exposing this minimal example to players.
 
 1. Start Location server. For local manual deployment, use `docker compose -p my-game-local up -d --wait location` and obtain its chosen host port with `docker compose -p my-game-local port location 2379`.
 2. Start Zone A using `server/config/zone-a.json`. Wait for its `READY` response after Zones 1–3 are created.

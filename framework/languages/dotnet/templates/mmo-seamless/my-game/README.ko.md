@@ -8,7 +8,7 @@
 
 시나리오 하나만 실행하려면 `./run-e2e.sh --scenario cross`를 사용합니다. 마지막 request의 응답을 받은 뒤 연결을 닫습니다. send 직후 연결을 닫으면 서버가 메시지를 처리하지 못할 수 있습니다.
 
-Session node, Zone play node 두 개, Dungeon play node, Location server Location Store로 구성합니다. C# e2e 클라이언트를 포함합니다. zlink.structure.json은 초기 구성을 나타내며, 식별자, 참조, 설정 경로, 등록과 용량이 일치하면 구조 검사는 추가 노드·Spot·연결과 순서 변경을 허용합니다.
+Session node, Zone play node 두 개, Dungeon play node, Location Store를 사용하는 Location server로 구성합니다. C# e2e 클라이언트를 포함합니다. zlink.structure.json은 초기 구성을 나타내며, 식별자, 참조, 설정 경로, 등록과 용량이 일치하면 구조 검사는 추가 노드·Spot·연결과 순서 변경을 허용합니다.
 
 ```mermaid
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
     zoneA -->|relocation| zoneB
     zoneB -->|border pub/sub| zoneA
     zoneB -->|GetOrCreate| instance
-    zoneB -->|Location / lease| location[(Location server Location Store)]
+    zoneB -->|Location / lease| location[(Location Store)]
 ```
 
 이 템플릿은 참고용입니다. 새 게임을 개발할 때는 새 프로젝트를 만들고, 이 템플릿의 구조와 규칙을 참고해 해당 게임의 노드, Spot, Actor, 메시지를 설계합니다. 템플릿의 이름이나 내용을 바꿔 게임 프로젝트로 사용하지 않습니다.

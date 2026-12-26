@@ -173,7 +173,7 @@ PowerShell 7:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner checks `zlink.structure.json`, starts Location server with a unique Compose project and key prefix, starts Lobby, instanceA, instanceB and Session, and cleans up its own processes and containers. Listeners bind port zero; clients use the endpoints published by Framework. Each run keeps configurations, stdout and stderr in `.logs/run-<id>/`. Node stderr includes message-flow diagnostics at Normal level.
+The runner checks `zlink.structure.json`, starts a dedicated Location server in a unique Compose project, starts Lobby, instanceA, instanceB and Session, and cleans up its own processes and containers. Configure the same `LocationNamespace` on the Location server and every node. Listeners bind port zero; clients use the endpoints published by Framework. Each run keeps configurations, stdout and stderr in `.logs/run-<id>/`. Node stderr includes message-flow diagnostics at Normal level.
 
 | Scenario | Assertions |
 | --- | --- |

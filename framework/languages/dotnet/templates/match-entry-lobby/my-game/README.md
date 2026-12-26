@@ -207,6 +207,6 @@ Validated against the published Framework 0.35.0 packages.
 
 Wait for the bootstrap owner to report `READY` before starting another play node (match). Its public GetOrCreate completes while it is the only placement candidate, so the fixed Matchmaking Spot starts on its declared owner.
 
-Start Location server, then match A (which bootstraps `matchmaking`), match B, and Session, using each project's `--config server/config/<node>.json` argument. Configure production Location server endpoints, unique key prefixes and listener addresses. Both play nodes register relocation adapters and the same stable types.
+Start a dedicated Location server for this run, then match A (which bootstraps `matchmaking`), match B, and Session, using each project's `--config server/config/<node>.json` argument. Configure the same `LocationNamespace` on the Location server and every node, with reachable endpoints and listener addresses. Both play nodes register relocation adapters and the same stable types.
 
 Send `drain` on the selected play node (match)'s standard input. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, then `SAFE_TO_SHUTDOWN`. Send `shutdown`, require successful process termination, and start the same role with the same configuration. Read actual bound endpoints from `READY` JSON. The isolated runner performs this sequence without client reconnection.
