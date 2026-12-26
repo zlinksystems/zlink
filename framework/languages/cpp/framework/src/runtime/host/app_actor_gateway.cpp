@@ -542,6 +542,8 @@ void configure_app_actor_gateway (
         const std::optional<runtime::stateful::stream_binding_t> &binding) -> task_t<void> {
           if (!binding)
               co_return;
+          const auto timeout = request_timeout;
+          const bool is_draining = draining && draining->load (std::memory_order_acquire);
           const auto mesh = std::find_if (
             weak_mesh_nodes.begin (), weak_mesh_nodes.end (), [&] (const auto &candidate) {
                 return detail::lock_runtime_owner (candidate)->mesh_name ()
@@ -552,13 +554,13 @@ void configure_app_actor_gateway (
                                            "Actor disconnect RouteMesh was not found");
           const auto owner = detail::lock_runtime_owner (*mesh);
           bool accept_only = false;
-          if (draining && draining->load (std::memory_order_acquire)) {
+          if (is_draining) {
               const auto local_rid = co_await owner->routing_id_async ();
               accept_only = !local_rid || binding->actor.node_id != local_rid->to_string ()
                             || binding->target_node_generation
                                  != owner->native_node ().status ().lifecycle_generation ();
           }
-          co_await owner->notify_application_actor_disconnected (actor, *binding, request_timeout,
+          co_await owner->notify_application_actor_disconnected (actor, *binding, timeout,
                                                                  accept_only);
           co_return;
       });
