@@ -16,8 +16,8 @@ ZLINK_CPP_BUILD_DIR=../build-redis-vcpkg ./run_cross_language_smoke.sh
   (또는 `-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=ON`)
 - C++ 호스트 타깃: `cmake --build <build-dir> --target zlink_cpp_cross_language_host`
 - `build-xlang.sh`는 STREAM kind 6(`zlink_kind6`) 전용이므로 etcd/gRPC와 `zlink_cpp_cross_language_host`를 켜지 않는다.
-- 저장소 지원 범위: `actor-destroy`, `login-admission-queue`, `spot-publish`(16셀 전체), `remote-actor-create`(4셀 전체), 비 C++ `user-spot-join`/`entry-spot-join`/`relocation` 셀은 etcd를 사용한다. C++의 `preserve_state`/`recreate` relocation store가 필요한 셀(`user-spot-join`, `entry-spot-join`, `outage-relocation`의 C++ 포함 셀)은 `#624` ②·③ 병합 전까지 Redis를 사용하며, Java 호스트가 `--redis-endpoint`를 거부하므로 해당 C++↔Java 혼합 셀은 `#624` 대기 범위다.
-- 비 C++ `entry-spot-join` 셀(`entry-spot-join-dotnet-java`, `entry-spot-join-java-dotnet`, `entry-spot-join-dotnet-node`, `entry-spot-join-node-dotnet`, `entry-spot-join-java-node`, `entry-spot-join-node-java`)은 etcd를 사용하며 `entry_join_store_fence_etcd`를 직접 검증한다.
+- 저장소 지원 범위: `actor-destroy`, `login-admission-queue`, `spot-publish`(16셀 전체), `remote-actor-create`(4셀 전체), 그리고 C++이 포함되지 않은 `user-spot-join`/`entry-spot-join`/`relocation`/`outage-relocation` 셀은 etcd를 사용한다. C++의 `preserve_state`/`recreate` relocation store가 필요한 셀(`user-spot-join`, `entry-spot-join`, `outage-relocation`의 C++ 포함 셀)은 `#624` ②·③ 병합 전까지 Redis를 사용하며, Java 호스트가 `--redis-endpoint`를 거부하므로 해당 C++↔Java 혼합 셀은 `#624` 대기 범위다.
+- 비 C++ `entry-spot-join` 셀(`entry-spot-join-dotnet-java`, `entry-spot-join-java-dotnet`, `entry-spot-join-dotnet-node`, `entry-spot-join-node-dotnet`, `entry-spot-join-java-node`, `entry-spot-join-node-java`)은 개별 선택자로 실행하며 etcd를 사용하고 `entry_join_store_fence_etcd`를 직접 검증한다. `entry-spot-join` 묶음 선택자는 C++ 포함 셀만 순회한다.
 - .NET 피어: `framework/languages/dotnet/cross-language/Zlink.Framework.TestHost` (`dotnet run`)
 - Node 피어: `node_peer_host.js` (Node workspace의 배포된 `packages/*/dist` 사용)
 - 실행 로그를 남기려면 `ZLINK_CPP_CROSS_KEEP_RUN_DIR=1`
