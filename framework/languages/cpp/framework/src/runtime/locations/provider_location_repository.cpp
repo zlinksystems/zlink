@@ -203,9 +203,10 @@ task_t<location_page_t<T>> provider_location_repository_t::list_descriptors (
                                   && row_prefix.starts_with (store_observation_t::mesh_node_prefix);
     const auto observer = watch_mesh_nodes ? _observation.peer_owner_observer ()
                                            : std::shared_ptr<peer_owner_observer_t>{};
-    const auto read_identity = observer
-                                 ? capture_mesh_scan_identity (page.continuation_token, observer)
-                                 : std::optional<owner_lease_read_order_t::read_identity_t>{};
+    const std::string scan_prefix = row_prefix;
+    const auto read_identity =
+      observer ? _observation.capture_scan_identity (scan_prefix, page.continuation_token, observer)
+               : std::optional<owner_lease_read_order_t::read_identity_t>{};
     store_scan_request_t request{
       std::move (row_prefix),
       page.continuation_token
@@ -233,7 +234,8 @@ task_t<location_page_t<T>> provider_location_repository_t::list_descriptors (
         }
     }
     if constexpr (std::is_same_v<T, mesh_node_descriptor_t>) {
-        if (observer && read_identity && !output.items.empty ()) {
+        if (observer && read_identity && !output.items.empty ()
+            && read_identity->store_epoch == observer->store_epoch ()) {
             try {
                 observer->on_mesh_nodes_read (*read_identity, output.items);
             }
@@ -243,8 +245,13 @@ task_t<location_page_t<T>> provider_location_repository_t::list_descriptors (
         }
     }
     if (found->next_cursor) {
-        if (observer && read_identity)
-            remember_mesh_scan_cursor (found->next_cursor->value, *read_identity);
+        if (watch_mesh_nodes && observer) {
+            if (read_identity)
+                _observation.remember_scan_cursor (scan_prefix, found->next_cursor->value,
+                                                   *read_identity);
+            else
+                _observation.forget_scan_cursor (scan_prefix, found->next_cursor->value);
+        }
         output.continuation_token = found->next_cursor->value;
     }
     if (unreadable)
@@ -473,46 +480,6 @@ provider_location_repository_t::try_decode_mesh_node (const std::vector<std::byt
     }
     catch (...) {
         return std::nullopt;
-    }
-}
-
-std::optional<owner_lease_read_order_t::read_identity_t>
-provider_location_repository_t::capture_mesh_scan_identity (
-  const std::optional<std::string> &continuation_token,
-  const std::shared_ptr<peer_owner_observer_t> &observer)
-{
-    if (!observer)
-        return std::nullopt;
-    if (continuation_token) {
-        const std::lock_guard lock (_mesh_scan_identities_mutex);
-        const auto found = _mesh_scan_identities_by_cursor.find (*continuation_token);
-        if (found != _mesh_scan_identities_by_cursor.end ()) {
-            const auto identity = found->second->second;
-            _mesh_scan_identities_order.erase (found->second);
-            _mesh_scan_identities_by_cursor.erase (found);
-            return identity;
-        }
-    }
-    return owner_lease_read_order_t::begin (observer->store_epoch ());
-}
-
-void provider_location_repository_t::remember_mesh_scan_cursor (
-  const std::string &cursor, owner_lease_read_order_t::read_identity_t read_identity)
-{
-    constexpr std::size_t k_max_remembered_cursors = 1024;
-    const std::lock_guard lock (_mesh_scan_identities_mutex);
-    if (const auto found = _mesh_scan_identities_by_cursor.find (cursor);
-        found != _mesh_scan_identities_by_cursor.end ()) {
-        found->second->second = read_identity;
-        _mesh_scan_identities_order.splice (_mesh_scan_identities_order.begin (),
-                                            _mesh_scan_identities_order, found->second);
-        return;
-    }
-    _mesh_scan_identities_order.emplace_front (cursor, read_identity);
-    _mesh_scan_identities_by_cursor.emplace (cursor, _mesh_scan_identities_order.begin ());
-    if (_mesh_scan_identities_order.size () > k_max_remembered_cursors) {
-        _mesh_scan_identities_by_cursor.erase (_mesh_scan_identities_order.back ().first);
-        _mesh_scan_identities_order.pop_back ();
     }
 }
 

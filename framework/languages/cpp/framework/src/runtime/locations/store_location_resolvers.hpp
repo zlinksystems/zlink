@@ -74,7 +74,9 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     bool invalidate_spot_address_if_matches (std::string_view spot_id,
                                              const spot_address_t &expected) override;
 
-    void observe_authority_version (const authority_key_t &key, std::optional<std::string> version);
+    void observe_authority_version (const authority_key_t &key,
+                                    std::optional<std::string> version,
+                                    std::optional<std::uint64_t> read_sequence = std::nullopt);
 
     void invalidate_all_routes_after_store_recovery () override;
 
@@ -108,55 +110,66 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
         std::optional<user_spot_authority_state_t> spot_state;
     };
 
+    struct admit_authority_result_t
+    {
+        std::optional<ready_authority_t> authority;
+        bool owner_lease_invalid = false;
+    };
+
     struct resolved_actor_address_t
     {
         spot_address_t address;
         std::optional<std::chrono::system_clock::time_point> owner_lease_expires_at;
     };
 
-    task_t<std::optional<resolved_actor_address_t>>
-    project_actor_address (std::string actor_id, authority_read_result_t read);
+    struct project_actor_result_t
+    {
+        std::optional<resolved_actor_address_t> resolved;
+        bool owner_lease_invalid = false;
+    };
+
+    task_t<project_actor_result_t> project_actor_address (std::string actor_id,
+                                                          authority_read_result_t read);
 
     struct spot_route_read_t
     {
+        std::uint64_t read_sequence = 0;
         std::optional<std::string> version;
     };
 
-    struct cached_address_t
-    {
-        spot_address_t address;
-        route_cache_entry_meta_t meta;
-    };
+    using route_lookup_t = route_cache_table_t<spot_address_t>::lookup_result_t;
 
-    struct route_lookup_t
-    {
-        route_cache_action_t action = route_cache_action_t::evict;
-        std::optional<spot_address_t> address;
-    };
+    std::uint64_t current_recovery_generation_owned () const noexcept;
 
-    route_lookup_t lookup_route (std::map<std::string, cached_address_t> &routes,
-                                 std::string_view key);
+    route_lookup_t lookup_route (route_cache_table_t<spot_address_t> &routes, std::string_view key);
 
-    void record_route_retry_failed (std::map<std::string, cached_address_t> &routes,
-                                    std::string_view key);
+    void record_route_retry_failed (route_cache_table_t<spot_address_t> &routes,
+                                    std::string_view key,
+                                    const route_revalidation_handle_t &handle);
 
-    void evict_route_if_matches (std::map<std::string, cached_address_t> &routes,
+    void release_route_retry (route_cache_table_t<spot_address_t> &routes,
+                              std::string_view key,
+                              const route_revalidation_handle_t &handle);
+
+    void evict_route_if_matches (route_cache_table_t<spot_address_t> &routes,
                                  std::string_view key,
-                                 std::string_view expected_version);
+                                 const route_revalidation_handle_t &handle);
 
     task_t<void>
-    cache_ready_route (std::map<std::string, cached_address_t> &routes,
+    cache_ready_route (route_cache_table_t<spot_address_t> &routes,
                        std::string key,
                        spot_address_t address,
                        std::optional<std::chrono::system_clock::time_point> owner_lease_expires_at,
+                       std::uint64_t start_recovery_generation,
+                       std::uint64_t read_sequence,
+                       std::optional<route_revalidation_handle_t> expected_handle = std::nullopt,
                        std::shared_ptr<spot_route_read_t> read = {});
 
     task_t<bool> creation_target_is_live (const object_creation_target_t &target);
 
-    task_t<std::optional<ready_authority_t>>
-    admit_ready_authority (authority_read_result_t read,
-                           std::optional<std::string_view> spot_id,
-                           bool instance_intent = false);
+    task_t<admit_authority_result_t> admit_ready_authority (authority_read_result_t read,
+                                                            std::optional<std::string_view> spot_id,
+                                                            bool instance_intent = false);
 
     static void apply_authority (spot_address_t &address, const authority_snapshot_t &authority);
 
@@ -173,8 +186,8 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
 
     mutable state_lane_t _lane;
     std::map<std::string, std::shared_ptr<spot_route_read_t>> _spot_route_reads;
-    std::map<std::string, cached_address_t> _spot_routes;
-    std::map<std::string, cached_address_t> _actor_routes;
+    route_cache_table_t<spot_address_t> _spot_routes;
+    route_cache_table_t<spot_address_t> _actor_routes;
     std::uint64_t _store_recovery_generation = 0;
 };
 

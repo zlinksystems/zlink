@@ -33,6 +33,7 @@ class store_observation_t
     // The counters of single IDs are permanent, so the least recently used one is forgotten beyond
     // this many.
     static constexpr std::size_t remembered_id_counters = 10'000;
+    static constexpr std::size_t remembered_scan_cursors = 1024;
     static constexpr std::string_view owner_lease_prefix{"owner-lease\0", 12};
     static constexpr std::string_view mesh_node_prefix{"mesh-node\0", 10};
 
@@ -73,6 +74,7 @@ class store_observation_t
         std::int64_t before = 0;
         std::shared_ptr<peer_owner_observer_t> peer_observer;
         std::optional<owner_lease_read_order_t::read_identity_t> read_identity;
+        std::string scan_prefix;
         peer_watch_t peer_watch = peer_watch_t::none;
     };
 
@@ -91,7 +93,18 @@ class store_observation_t
 
     asked_t started () const;
     asked_t read_started (const store_key_t &key) const;
-    asked_t scan_started (const store_scan_request_t &request) const;
+    asked_t scan_started (const store_scan_request_t &request);
+
+    // Single owner for multi-page scan read_identity propagation (owner-lease\0 and mesh-node\0).
+    // Returns nullopt when a continuation cursor has no known first-page provenance.
+    std::optional<owner_lease_read_order_t::read_identity_t>
+    capture_scan_identity (std::string_view prefix,
+                           const std::optional<std::string> &cursor,
+                           const std::shared_ptr<peer_owner_observer_t> &observer);
+    void remember_scan_cursor (std::string_view prefix,
+                               const std::string &cursor,
+                               owner_lease_read_order_t::read_identity_t read_identity);
+    void forget_scan_cursor (std::string_view prefix, const std::string &cursor);
 
     void answered (const asked_t &asked, const store_key_t &key, const store_read_result_t &answer);
     void answered (const asked_t &asked,
@@ -124,12 +137,17 @@ class store_observation_t
     void notify_mesh_node (const asked_t &asked, const store_read_result_t &answer) const;
     void notify_owner_lease_scan (const asked_t &asked, const store_scan_page_t &page) const;
 
+    static std::string scan_cursor_key (std::string_view prefix, std::string_view cursor);
+
     counter_t (*const _classify) (const store_key_t &);
     const peer_decoders_t _decoders;
     mutable std::mutex _mutex;
     std::shared_ptr<known_store_t> _current;
     std::shared_ptr<const listener_t> _listener;
     std::shared_ptr<peer_owner_observer_t> _peer_observer;
+    std::mutex _scan_cursors_mutex;
+    std::list<std::pair<std::string, owner_lease_read_order_t::read_identity_t>> _scan_cursor_order;
+    std::unordered_map<std::string, decltype (_scan_cursor_order)::iterator> _scan_cursors_by_key;
 };
 
 } // namespace zlink::framework::runtime

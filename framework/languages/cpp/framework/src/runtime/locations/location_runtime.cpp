@@ -1454,7 +1454,8 @@ location_runtime_t::location_runtime_t (
   location_repository_t &store,
   location_options_t options,
   std::string owner_id,
-  std::function<void (authority_key_t, std::optional<std::string>)> observe_route) :
+  std::function<void (authority_key_t, std::optional<std::string>, std::optional<std::uint64_t>)>
+    observe_route) :
     _store (&store),
     _options (options),
     _execution (std::make_shared<execution_state_t> (

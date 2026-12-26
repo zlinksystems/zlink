@@ -19,6 +19,8 @@
 #include "runtime/locations/route_cache_policy.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/user_spot_authority_payload.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
@@ -416,6 +418,143 @@ TEST (RememberedPeerOwner, ExpiredRouteCache_RetainsKnownTargetsAndPreservesOneW
     const auto unknown = resolvers.resolve_actor_address ("unknown-actor").result ();
     EXPECT_FALSE (unknown.has_value ());
     EXPECT_EQ (fw::detail::failure_kind (unknown), fw::framework_error_kind_t::unavailable);
+}
+
+TEST (RememberedPeerOwner,
+      ExpiredRouteCache_RealActorClientPreservesOneWayOrderAndLateShutdownSafety)
+{
+    controllable_repository_t store;
+    const auto core_context = std::make_shared<zlink::context_t> ();
+    const auto make_runtime = [core_context] (std::string rid) {
+        auto state = fw::test::runtime_failure_fixture<fw::detail::mesh_node_builder_state_t> (
+          "mesh-oneway-order");
+        state->listen_endpoint = "tcp://127.0.0.1:0";
+        state->routing_id = zlink::routing_id_t::from (std::move (rid));
+        state->core_context = core_context;
+        return std::make_shared<fw::detail::mesh_node_runtime_t> (state);
+    };
+    auto source = make_runtime ("oneway-order-source");
+    auto target = make_runtime ("oneway-order-target");
+    target->configure_stateful_dispatch (
+      [] (sf::accepted_record_authority_query_t query)
+        -> fw::task_t<std::optional<sf::accepted_record_authority_t>> {
+          co_return sf::accepted_record_authority_t{
+            {"oneway-source-owner", 1, query.source_node_routing_id, query.source_node_generation},
+            1};
+      });
+    target->start ().result ().value ();
+    source->start ().result ().value ();
+
+    const auto target_owner =
+      std::get<fw::owner_lease_claimed_t> (
+        store.claim_owner_lease ("oneway-target-owner", 60s).result ().value ())
+        .token;
+    const auto target_status = target->status ();
+    const fw::mesh_node_descriptor_t target_desc{.mesh_name = "mesh-oneway-order",
+                                                 .rid = target_status.routing_id (),
+                                                 .lifecycle_generation =
+                                                   target_status.lifecycle_generation (),
+                                                 .descriptor_revision = 1,
+                                                 .endpoint = target_status.local_endpoint (),
+                                                 .object_role = fw::object_role_t::server,
+                                                 .state = fw::framework_runtime_state_t::serving,
+                                                 .security_identity = "oneway-order-test",
+                                                 .owner_id = target_owner.owner_id,
+                                                 .lease_generation = target_owner.lease_generation};
+    ASSERT_EQ (store.update_mesh_node (target_desc, fw::location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status,
+               fw::location_write_status_t::stored);
+    seed_actor_and_spot (store, "mesh-oneway-order", target_desc, target_owner, "actor-order",
+                         "spot-order");
+
+    source->connect_peer (target_status.routing_id (), target_status.local_endpoint (),
+                          target_status.lifecycle_generation ());
+    const auto discard = [] (const host::ready_record_t &, const host::receive_record_t &,
+                             std::vector<zlink::message_t>, auto) {};
+    const auto connect_deadline = std::chrono::steady_clock::now () + 5s;
+    while (!source->has_admitted_peer (target_status.routing_id (),
+                                       target_status.lifecycle_generation ())
+           && std::chrono::steady_clock::now () < connect_deadline) {
+        (void) source->dispatch_ready (discard).result ();
+        (void) target->dispatch_ready (discard).result ();
+        std::this_thread::sleep_for (1ms);
+    }
+    ASSERT_TRUE (source->has_admitted_peer (target_status.routing_id (),
+                                            target_status.lifecycle_generation ()));
+
+    fw::location_options_t options;
+    options.route_cache_max_age = 40ms;
+    options.owner_lease_renew_interval = 5s;
+    auto tracker = std::make_shared<rt::peer_owner_tracker_t> (store);
+    auto reader = std::make_shared<rt::live_location_reader_t> (store, options, tracker);
+    fw::serializer_registry_t serializers;
+    serializers.add<std::string> (
+      [] (const std::string &value) { return fw::encoded_payload_t::from_string (value); },
+      [] (const fw::encoded_payload_t &value) { return value.to_string (); }, "application/json");
+    auto client = rt::make_actor_client (reader, serializers, {source}, {}, options);
+
+    const auto collect_actor_payloads = [&target] (std::size_t expected_count,
+                                                   std::chrono::milliseconds budget) {
+        std::vector<std::string> payloads;
+        const auto deadline = std::chrono::steady_clock::now () + budget;
+        while (payloads.size () < expected_count && std::chrono::steady_clock::now () < deadline) {
+            const auto pumped = target->native_node ()
+                                  .transport ()
+                                  .pump_one (mesh::service_liveness_registry_t::clock_t::now ())
+                                  .result ()
+                                  .value ();
+            EXPECT_NE (pumped, mesh::raw_mesh_pump_result_t::protocol_error);
+            while (auto claim = target->native_node ().transport ().mailbox ().try_claim (
+                     mesh::service_mailbox_domain_t::application, 16, 1024 * 1024)) {
+                for (const auto &slot : claim->records) {
+                    const auto &record = *slot;
+                    if (record.service_header ().kind == protocol::service_command_t::kActorSend) {
+                        auto parts =
+                          protocol::decode_service_multipart (record.parts ().back ().copy ());
+                        EXPECT_FALSE (parts.empty ());
+                        if (!parts.empty ()) {
+                            const auto bytes = protocol::message_bytes (parts.back ());
+                            payloads.emplace_back (reinterpret_cast<const char *> (bytes.data ()),
+                                                   bytes.size ());
+                        }
+                    }
+                }
+                EXPECT_TRUE (target->native_node ().transport ().mailbox ().release (*claim));
+            }
+            if (payloads.size () < expected_count)
+                std::this_thread::sleep_for (1ms);
+        }
+        return payloads;
+    };
+
+    // Warm the actor route cache with one initial send.
+    ASSERT_TRUE (
+      client->send (fw::actor_id_t ("actor-order"), std::string ("warmup")).async ().result ());
+    ASSERT_EQ (collect_actor_payloads (1, 2s), std::vector<std::string>{"warmup"});
+
+    // Expire route cache, hold the first background revalidation, and send 5 numbered one-ways.
+    std::this_thread::sleep_for (80ms);
+    store.hold_all (true);
+    store.reset_counts ();
+    for (int seq = 1; seq <= 5; ++seq) {
+        ASSERT_TRUE (
+          client->send (fw::actor_id_t ("actor-order"), std::to_string (seq)).async ().result ());
+    }
+    EXPECT_EQ (collect_actor_payloads (5, 2s), (std::vector<std::string>{"1", "2", "3", "4", "5"}));
+    // Verify no duplicate/extra frame arrives after the 5 sequential sends.
+    EXPECT_TRUE (collect_actor_payloads (1, 20ms).empty ());
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
+    EXPECT_EQ (store.failed_reads.load (std::memory_order_relaxed), 0);
+
+    // Destroy client and reader handle while the background revalidation is still held, then
+    // release the Store read and confirm late completion is harmless.
+    source->stop ();
+    target->stop ();
+    client.reset ();
+    reader.reset ();
+    store.hold_all (false);
 }
 
 TEST (RememberedPeerOwner, ExistingInstanceSpot_MessageDuringStoreOutage)

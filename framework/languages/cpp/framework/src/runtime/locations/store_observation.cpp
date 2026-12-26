@@ -123,8 +123,70 @@ store_observation_t::asked_t store_observation_t::read_started (const store_key_
     return asked;
 }
 
-store_observation_t::asked_t
-store_observation_t::scan_started (const store_scan_request_t &request) const
+std::string store_observation_t::scan_cursor_key (std::string_view prefix, std::string_view cursor)
+{
+    std::string key;
+    const auto prefix_size = std::to_string (prefix.size ());
+    key.reserve (prefix_size.size () + 1 + prefix.size () + cursor.size ());
+    key.append (prefix_size);
+    key.push_back (':');
+    key.append (prefix);
+    key.append (cursor);
+    return key;
+}
+
+std::optional<owner_lease_read_order_t::read_identity_t>
+store_observation_t::capture_scan_identity (std::string_view prefix,
+                                            const std::optional<std::string> &cursor,
+                                            const std::shared_ptr<peer_owner_observer_t> &observer)
+{
+    if (!observer)
+        return std::nullopt;
+    if (cursor) {
+        const auto key = scan_cursor_key (prefix, *cursor);
+        const std::lock_guard lock (_scan_cursors_mutex);
+        const auto found = _scan_cursors_by_key.find (key);
+        if (found == _scan_cursors_by_key.end ())
+            return std::nullopt;
+        const auto identity = found->second->second;
+        _scan_cursor_order.erase (found->second);
+        _scan_cursors_by_key.erase (found);
+        return identity;
+    }
+    return owner_lease_read_order_t::begin (observer->store_epoch ());
+}
+
+void store_observation_t::remember_scan_cursor (
+  std::string_view prefix,
+  const std::string &cursor,
+  owner_lease_read_order_t::read_identity_t read_identity)
+{
+    const auto key = scan_cursor_key (prefix, cursor);
+    const std::lock_guard lock (_scan_cursors_mutex);
+    if (const auto found = _scan_cursors_by_key.find (key); found != _scan_cursors_by_key.end ()) {
+        found->second->second = read_identity;
+        _scan_cursor_order.splice (_scan_cursor_order.begin (), _scan_cursor_order, found->second);
+        return;
+    }
+    _scan_cursor_order.emplace_front (key, read_identity);
+    _scan_cursors_by_key.emplace (key, _scan_cursor_order.begin ());
+    if (_scan_cursor_order.size () > remembered_scan_cursors) {
+        _scan_cursors_by_key.erase (_scan_cursor_order.back ().first);
+        _scan_cursor_order.pop_back ();
+    }
+}
+
+void store_observation_t::forget_scan_cursor (std::string_view prefix, const std::string &cursor)
+{
+    const auto key = scan_cursor_key (prefix, cursor);
+    const std::lock_guard lock (_scan_cursors_mutex);
+    if (const auto found = _scan_cursors_by_key.find (key); found != _scan_cursors_by_key.end ()) {
+        _scan_cursor_order.erase (found->second);
+        _scan_cursors_by_key.erase (found);
+    }
+}
+
+store_observation_t::asked_t store_observation_t::scan_started (const store_scan_request_t &request)
 {
     asked_t asked;
     std::shared_ptr<peer_owner_observer_t> peer_observer;
@@ -134,8 +196,11 @@ store_observation_t::scan_started (const store_scan_request_t &request) const
         peer_observer = _peer_observer;
     }
     if (peer_observer && request.prefix.starts_with (owner_lease_prefix)) {
+        const auto cursor =
+          request.cursor ? std::optional<std::string>{request.cursor->value} : std::nullopt;
         asked.peer_watch = peer_watch_t::owner_lease_scan;
-        asked.read_identity = owner_lease_read_order_t::begin (peer_observer->store_epoch ());
+        asked.scan_prefix = request.prefix;
+        asked.read_identity = capture_scan_identity (request.prefix, cursor, peer_observer);
         asked.peer_observer = std::move (peer_observer);
     }
     return asked;
@@ -160,7 +225,8 @@ void store_observation_t::answered (const asked_t &asked,
             }
         }
     }
-    if (asked.peer_observer && asked.read_identity) {
+    if (asked.peer_observer && asked.read_identity
+        && asked.read_identity->store_epoch == asked.peer_observer->store_epoch ()) {
         if (asked.peer_watch == peer_watch_t::owner_lease)
             notify_owner_lease (asked, key, answer);
         else if (asked.peer_watch == peer_watch_t::mesh_node)
@@ -196,8 +262,17 @@ void store_observation_t::answered (const asked_t &asked, const store_scan_resul
         return;
     if (asked.store)
         received (asked, page->store_now);
+    if (asked.peer_watch != peer_watch_t::owner_lease_scan)
+        return;
+    if (page->next_cursor) {
+        if (asked.read_identity)
+            remember_scan_cursor (asked.scan_prefix, page->next_cursor->value,
+                                  *asked.read_identity);
+        else
+            forget_scan_cursor (asked.scan_prefix, page->next_cursor->value);
+    }
     if (asked.peer_observer && asked.read_identity
-        && asked.peer_watch == peer_watch_t::owner_lease_scan) {
+        && asked.read_identity->store_epoch == asked.peer_observer->store_epoch ()) {
         notify_owner_lease_scan (asked, *page);
     }
 }

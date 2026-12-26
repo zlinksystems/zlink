@@ -3,6 +3,7 @@
 
 #include "runtime/operations/call_id.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/owner_lease_read_order.hpp"
 #include "runtime/locations/store_time.hpp"
 #include "runtime/locations/sha256.hpp"
 
@@ -777,7 +778,10 @@ class location_repository_t
     {
         std::function<bool ()> admit;
         std::function<void (authority_key_t, authority_snapshot_t)> observe;
-        std::function<void (authority_key_t, std::optional<std::string>)> observe_route;
+        // Reports a Spot or Actor authority version with the operation's start sequence.
+        std::function<void (
+          authority_key_t, std::optional<std::string>, std::optional<std::uint64_t>)>
+          observe_route;
         // Closes the admission of each isolated ID, then returns the IDs whose cleanup has not ended.
         std::function<task_t<std::set<std::string>> (isolated_authorities_t,
                                                      runtime::isolation_attempt_t)>
@@ -945,12 +949,14 @@ class location_repository_t
     task_t<authority_read_result_t>
     read_stored_authority (authority_key_t key, location_store_cancellation_t cancellation = {})
     {
+        const auto read_sequence = runtime::owner_lease_read_order_t::begin (0).sequence;
         auto result = co_await read_authority_core (key, cancellation);
         const auto access = std::atomic_load (&_access);
         const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
         if (access && access->observe_route)
-            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
-                                                 : std::nullopt);
+            access->observe_route (
+              key, snapshot ? std::make_optional (snapshot->store_version) : std::nullopt,
+              read_sequence);
         if (access && access->observe && snapshot)
             access->observe (std::move (key), *snapshot);
         co_return result;
@@ -965,18 +971,20 @@ class location_repository_t
     {
         if (!std::holds_alternative<authority_delete_t> (mutation))
             require_admission ();
+        const auto read_sequence = runtime::owner_lease_read_order_t::begin (0).sequence;
         auto result = co_await compare_exchange_authority_core (
           key, std::move (expected_store_version), std::move (mutation), cancellation);
         const auto access = std::atomic_load (&_access);
         if (access && access->observe_route) {
             if (const auto *stored = std::get_if<authority_stored_t> (&result))
-                access->observe_route (key, stored->snapshot.store_version);
+                access->observe_route (key, stored->snapshot.store_version, read_sequence);
             else if (std::holds_alternative<authority_deleted_t> (result))
-                access->observe_route (key, std::nullopt);
+                access->observe_route (key, std::nullopt, read_sequence);
             else if (const auto *conflict = std::get_if<authority_conflict_t> (&result)) {
                 const auto *current = std::get_if<authority_snapshot_t> (&conflict->current);
-                access->observe_route (key, current ? std::make_optional (current->store_version)
-                                                    : std::nullopt);
+                access->observe_route (
+                  key, current ? std::make_optional (current->store_version) : std::nullopt,
+                  read_sequence);
             }
         }
         co_return result;

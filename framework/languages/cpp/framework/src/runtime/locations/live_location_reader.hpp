@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <stop_token>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace zlink::framework::runtime
@@ -58,6 +59,27 @@ class live_location_reader_t final
         std::chrono::system_clock::time_point expires_at{};
     };
 
+    enum class owner_lease_invalid_reason_t
+    {
+        missing,
+        token_mismatch,
+        expired,
+        fencing_margin_exhausted
+    };
+
+    struct owner_lease_invalid_t
+    {
+        owner_lease_invalid_reason_t reason = owner_lease_invalid_reason_t::missing;
+    };
+
+    using owner_lease_window_result_t = std::variant<owner_lease_window_t, owner_lease_invalid_t>;
+
+    std::uint64_t store_recovery_generation () const noexcept
+    {
+        const auto tracker = peer_owner_tracker ();
+        return tracker ? tracker->store_epoch () : 0;
+    }
+
     using confirmed_store_time_fn_t =
       std::function<std::optional<std::chrono::system_clock::time_point> ()>;
 
@@ -77,30 +99,37 @@ class live_location_reader_t final
         return fn ? fn () : std::nullopt;
     }
 
-    task_t<std::optional<owner_lease_window_t>> owner_lease_window (location_owner_token_t owner)
+    // Distinguishes confirmed-invalid leases from Store communication failures (§4.1, §7.3).
+    // Captures fencing margin before suspending so no `this` access occurs after co_await.
+    task_t<owner_lease_window_result_t> owner_lease_window (location_owner_token_t owner)
     {
-        const auto lease = co_await _store->read_owner_lease (owner.owner_id);
-        const auto *found = std::get_if<owner_lease_found_t> (&lease);
-        const auto lifetime = admission_lifetime (owner, found);
-        if (!lifetime)
-            co_return std::nullopt;
-        co_return owner_lease_window_t{*lifetime, found->lease_expires_at};
+        const auto fencing_margin = _options.owner_lease_fencing_margin;
+        auto read_task = _store->read_owner_lease (owner.owner_id);
+        const auto lease = co_await std::move (read_task);
+        co_return evaluate_owner_lease_window (owner, lease, fencing_margin);
     }
 
     task_t<std::optional<std::chrono::steady_clock::duration>>
     owner_admission_lifetime (std::string owner_id)
     {
-        const auto lease = co_await _store->read_owner_lease (std::move (owner_id));
+        const auto fencing_margin = _options.owner_lease_fencing_margin;
+        auto read_task = _store->read_owner_lease (std::move (owner_id));
+        const auto lease = co_await std::move (read_task);
         const auto *found = std::get_if<owner_lease_found_t> (&lease);
         if (found == nullptr)
             co_return std::nullopt;
-        co_return admission_lifetime (found->token, found);
+        const auto evaluated = evaluate_owner_lease_window (found->token, lease, fencing_margin);
+        const auto *window = std::get_if<owner_lease_window_t> (&evaluated);
+        co_return window
+          ? std::optional<std::chrono::steady_clock::duration>{window->admission_lifetime}
+          : std::nullopt;
     }
 
     task_t<std::optional<std::chrono::steady_clock::duration>>
     owner_admission_lifetime (location_owner_token_t owner)
     {
-        const auto window = co_await owner_lease_window (std::move (owner));
+        const auto result = co_await owner_lease_window (std::move (owner));
+        const auto *window = std::get_if<owner_lease_window_t> (&result);
         co_return window
           ? std::optional<std::chrono::steady_clock::duration>{window->admission_lifetime}
           : std::nullopt;
@@ -113,20 +142,41 @@ class live_location_reader_t final
                && found->lease_expires_at > found->store_now;
     }
 
+    static owner_lease_window_result_t
+    evaluate_owner_lease_window (const location_owner_token_t &owner,
+                                 const owner_lease_read_result_t &lease,
+                                 std::chrono::milliseconds fencing_margin)
+    {
+        if (owner.owner_id.empty () || owner.lease_generation <= 0)
+            return owner_lease_invalid_t{owner_lease_invalid_reason_t::token_mismatch};
+        const auto *found = std::get_if<owner_lease_found_t> (&lease);
+        if (found == nullptr)
+            return owner_lease_invalid_t{owner_lease_invalid_reason_t::missing};
+        if (found->token.owner_id != owner.owner_id
+            || found->token.lease_generation != owner.lease_generation) {
+            return owner_lease_invalid_t{owner_lease_invalid_reason_t::token_mismatch};
+        }
+        if (found->lease_expires_at <= found->store_now)
+            return owner_lease_invalid_t{owner_lease_invalid_reason_t::expired};
+        const auto remaining = found->lease_expires_at - found->store_now - fencing_margin;
+        if (remaining <= std::chrono::system_clock::duration::zero ())
+            return owner_lease_invalid_t{owner_lease_invalid_reason_t::fencing_margin_exhausted};
+        return owner_lease_window_t{
+          std::chrono::duration_cast<std::chrono::steady_clock::duration> (remaining),
+          found->lease_expires_at};
+    }
+
     std::optional<std::chrono::steady_clock::duration>
     admission_lifetime (const location_owner_token_t &owner, const owner_lease_found_t *found) const
     {
-        if (owner.owner_id.empty () || owner.lease_generation <= 0
-            || !owner_is_available (owner.lease_generation, found)
-            || found->token.owner_id != owner.owner_id) {
+        if (found == nullptr)
             return std::nullopt;
-        }
-        const auto remaining =
-          found->lease_expires_at - found->store_now - _options.owner_lease_fencing_margin;
-        if (remaining <= std::chrono::system_clock::duration::zero ()) {
-            return std::nullopt;
-        }
-        return std::chrono::duration_cast<std::chrono::steady_clock::duration> (remaining);
+        const auto evaluated =
+          evaluate_owner_lease_window (owner, *found, _options.owner_lease_fencing_margin);
+        const auto *window = std::get_if<owner_lease_window_t> (&evaluated);
+        return window
+                 ? std::optional<std::chrono::steady_clock::duration>{window->admission_lifetime}
+                 : std::nullopt;
     }
 
   public:

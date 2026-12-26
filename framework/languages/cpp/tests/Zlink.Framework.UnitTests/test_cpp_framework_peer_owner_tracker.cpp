@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/in_memory_location_repository_test_access.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/owner_lease_read_order.hpp"
@@ -8,6 +11,7 @@
 #include "runtime/locations/route_cache_policy.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/store_observation.hpp"
+#include "runtime/locations/user_spot_authority_payload.hpp"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -22,6 +26,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -216,12 +221,24 @@ class controlled_repository_t final : public in_memory_location_repository_t
                                                                   cancellation);
     }
 
+    task_t<authority_read_result_t>
+    read_authority_core (authority_key_t key,
+                         location_store_cancellation_t cancellation = {}) override
+    {
+        authority_reads.fetch_add (1, std::memory_order_relaxed);
+        if (on_read_authority)
+            return on_read_authority (std::move (key));
+        return in_memory_location_repository_t::read_authority_core (std::move (key), cancellation);
+    }
+
     std::atomic<int> descriptor_reads{0};
     std::atomic<int> lease_reads{0};
+    std::atomic<int> authority_reads{0};
     std::function<task_t<location_page_t<mesh_node_descriptor_t>> (std::string,
                                                                    location_page_request_t)>
       on_list_mesh_nodes;
     std::function<task_t<owner_lease_read_result_t> (std::string)> on_read_owner_lease;
+    std::function<task_t<authority_read_result_t> (authority_key_t)> on_read_authority;
 };
 
 template <typename T> task_t<T> ready_task (T value)
@@ -564,17 +581,29 @@ TEST (PeerOwnerTracker, RouteCachePolicy_RetainsOnOutageAndRetriesAtRenewInterva
     const auto t0 = std::chrono::steady_clock::now ();
     auto entry =
       route_cache_policy_t::make_entry (t0, options.route_cache_max_age, at_sec (30), "10", 1);
+    EXPECT_NE (entry.entry_id, 0U);
 
     EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 50ms, options, 1, at_sec (10)),
                route_cache_action_t::hit);
     // Past RouteCacheMaxAge -> revalidate once.
     EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 150ms, options, 1, at_sec (10)),
                route_cache_action_t::revalidate);
-    route_cache_policy_t::record_retry_started (entry);
+    const auto attempt_1 = route_cache_policy_t::record_retry_started (entry);
+    EXPECT_NE (attempt_1, 0U);
     EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 160ms, options, 1, at_sec (10)),
                route_cache_action_t::use_retained_during_outage);
+    // Mismatched attempt_id must not clear the active attempt.
+    EXPECT_FALSE (route_cache_policy_t::record_retry_failed (entry, attempt_1 + 1, t0 + 160ms));
+    EXPECT_FALSE (route_cache_policy_t::clear_retry_in_flight (entry, attempt_1 + 1));
+    EXPECT_EQ (entry.active_attempt_id, attempt_1);
+    // Non-communication release clears in-flight without imposing renew-interval backoff.
+    EXPECT_TRUE (route_cache_policy_t::clear_retry_in_flight (entry, attempt_1));
+    EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 161ms, options, 1, at_sec (10)),
+               route_cache_action_t::revalidate);
     // Communication failure retains entry and throttles retries for owner_lease_renew_interval.
-    route_cache_policy_t::record_retry_failed (entry, t0 + 160ms);
+    const auto attempt_2 = route_cache_policy_t::record_retry_started (entry);
+    EXPECT_NE (attempt_2, attempt_1);
+    EXPECT_TRUE (route_cache_policy_t::record_retry_failed (entry, attempt_2, t0 + 170ms));
     EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 300ms, options, 1, at_sec (10)),
                route_cache_action_t::use_retained_during_outage);
     EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 700ms, options, 1, at_sec (10)),
@@ -589,11 +618,11 @@ TEST (PeerOwnerTracker, RouteCachePolicy_RetainsOnOutageAndRetriesAtRenewInterva
     disabled.route_cache_max_age = 0ms;
     EXPECT_EQ (route_cache_policy_t::evaluate (entry, t0 + 50ms, disabled, 1, at_sec (10)),
                route_cache_action_t::evict);
-    // StoreVersion comparison and communication failure classification.
-    EXPECT_TRUE (route_cache_policy_t::is_higher_store_version ("10", "11"));
-    EXPECT_FALSE (route_cache_policy_t::is_higher_store_version ("10", "10"));
-    EXPECT_FALSE (route_cache_policy_t::is_higher_store_version ("10", "9"));
-    EXPECT_TRUE (route_cache_policy_t::is_higher_store_version ("opaque-a", "opaque-b"));
+    // StoreVersion is opaque (§3.3): equality only, no numeric ordering.
+    EXPECT_TRUE (route_cache_policy_t::store_versions_equal ("10", "10"));
+    EXPECT_FALSE (route_cache_policy_t::store_versions_equal ("10", "9"));
+    EXPECT_FALSE (route_cache_policy_t::store_versions_equal ("10", "11"));
+    EXPECT_FALSE (route_cache_policy_t::store_versions_equal ("opaque-a", "opaque-b"));
     EXPECT_TRUE (
       route_cache_policy_t::is_communication_failure (framework_error_kind_t::unavailable));
     EXPECT_TRUE (
@@ -602,4 +631,495 @@ TEST (PeerOwnerTracker, RouteCachePolicy_RetainsOnOutageAndRetriesAtRenewInterva
       route_cache_policy_t::is_communication_failure (framework_error_kind_t::not_found));
     EXPECT_FALSE (
       route_cache_policy_t::is_communication_failure (framework_error_kind_t::data_lost));
+    EXPECT_FALSE (
+      route_cache_policy_t::is_communication_failure (framework_error_kind_t::internal_failure));
+}
+
+namespace
+{
+authority_snapshot_t
+make_ready_spot_authority (const std::string &spot_id,
+                           const location_owner_token_t &owner,
+                           const std::string &store_version,
+                           user_spot_authority_state_t state = user_spot_authority_state_t::ready,
+                           std::uint64_t authority_owner_generation = 1)
+{
+    const auto node_rid =
+      node_rid_t::from_string (zlink::routing_id_t::from ("peer-s").to_string ());
+    return authority_snapshot_t{
+      .store_version = store_version,
+      .payload = encode_user_spot_authority_payload (
+        {.state = state,
+         .stable_type = "room",
+         .spot_id = spot_id,
+         .owner_id = owner.owner_id,
+         .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+         .mesh_name = "mesh-a",
+         .node_rid = node_rid,
+         .node_generation = 1}),
+      .object_generation = 1,
+      .authority_owner_generation = authority_owner_generation,
+      .owner = owner,
+      .allocation = {.state = placement_allocation_state_t::active,
+                     .object_kind = placement_object_kind_t::user_spot,
+                     .stable_type = "room",
+                     .target = {"mesh-a", node_rid, 1, owner}}};
+}
+
+authority_snapshot_t make_ready_actor_authority (const std::string &actor_id,
+                                                 const std::string &spot_id,
+                                                 const location_owner_token_t &owner,
+                                                 const std::string &store_version)
+{
+    const auto node_rid =
+      node_rid_t::from_string (zlink::routing_id_t::from ("peer-a").to_string ());
+    return authority_snapshot_t{
+      .store_version = store_version,
+      .payload = encode_actor_authority_payload (
+        {.stable_type = "worker",
+         .actor_id = actor_id,
+         .current_spot_id = spot_id,
+         .current_spot_generation = 1,
+         .current_spot_kind = actor_authority_spot_kind_t::user,
+         .owner_id = owner.owner_id,
+         .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+         .mesh_name = "mesh-a",
+         .node_rid = node_rid,
+         .node_generation = 1}),
+      .object_generation = 1,
+      .authority_owner_generation = 1,
+      .owner = owner,
+      .allocation = {.state = placement_allocation_state_t::active,
+                     .object_kind = placement_object_kind_t::actor,
+                     .stable_type = "worker",
+                     .target = {"mesh-a", node_rid, 1, owner}}};
+}
+} // namespace
+
+TEST (PeerOwnerTracker, RouteCache_NonCommunicationErrorAndNonReadyResponsesDoNotStickRetry)
+{
+    controlled_repository_t store;
+    const auto owner = std::get<owner_lease_claimed_t> (
+                         store.claim_owner_lease ("owner-err", 60s).result ().value ())
+                         .token;
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-err"), make_ready_spot_authority ("spot-err", owner, "1"));
+    in_memory_location_repository_test_access_t::seed (
+      store, actor_authority_key ("actor-err"),
+      make_ready_actor_authority ("actor-err", "spot-err", owner, "1"));
+
+    location_options_t options;
+    options.route_cache_max_age = 30ms;
+    options.owner_lease_renew_interval = 10s;
+    store_location_resolvers_t resolvers (store, options);
+
+    ASSERT_TRUE (resolvers.resolve_spot_address ("mesh-a", "spot-err").result ().value ());
+    ASSERT_TRUE (resolvers.resolve_actor_address ("actor-err").result ().value ());
+    std::this_thread::sleep_for (60ms);
+
+    // First revalidation hits internal_failure -> retry flag must be released immediately.
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    store.on_read_authority = [] (authority_key_t) {
+        return task_t<authority_read_result_t> (result_t<authority_read_result_t>::failure (
+          framework_error_kind_t::internal_failure, "simulated decode failure"));
+    };
+    EXPECT_EQ (
+      detail::failure_kind (resolvers.resolve_spot_address ("mesh-a", "spot-err").result ()),
+      framework_error_kind_t::internal_failure);
+    EXPECT_EQ (detail::failure_kind (resolvers.resolve_actor_address ("actor-err").result ()),
+               framework_error_kind_t::internal_failure);
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 2);
+
+    // Second call immediately re-queries Store (not stuck on retry_in_flight or renew backoff).
+    store.on_read_authority = nullptr;
+    ASSERT_TRUE (resolvers.resolve_spot_address ("mesh-a", "spot-err").result ().value ());
+    ASSERT_TRUE (resolvers.resolve_actor_address ("actor-err").result ().value ());
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 4);
+
+    // Non-Ready Spot response (closing) evicts the previously cached Ready entry.
+    std::this_thread::sleep_for (60ms);
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-err"),
+      make_ready_spot_authority ("spot-err", owner, "2", user_spot_authority_state_t::closing));
+    const auto closing = resolvers.resolve_spot_address ("mesh-a", "spot-err").result ().value ();
+    ASSERT_TRUE (closing);
+    EXPECT_EQ (closing->authority_state, user_spot_authority_state_t::closing);
+
+    // Next call must query Store again because closing evicted the Ready cache entry.
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-err"),
+      make_ready_spot_authority ("spot-err", owner, "3", user_spot_authority_state_t::ready));
+    const auto ready_again =
+      resolvers.resolve_spot_address ("mesh-a", "spot-err").result ().value ();
+    ASSERT_TRUE (ready_again);
+    EXPECT_EQ (ready_again->store_version, "3");
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
+
+    // generation == 0 response evicts cached Ready entry as well.
+    std::this_thread::sleep_for (60ms);
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-err"),
+      make_ready_spot_authority ("spot-err", owner, "4", user_spot_authority_state_t::ready, 0));
+    ASSERT_TRUE (resolvers.resolve_spot_address ("mesh-a", "spot-err").result ().value ());
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-err"),
+      make_ready_spot_authority ("spot-err", owner, "5", user_spot_authority_state_t::ready, 1));
+    const auto recovered = resolvers.resolve_spot_address ("mesh-a", "spot-err").result ().value ();
+    ASSERT_TRUE (recovered);
+    EXPECT_EQ (recovered->store_version, "5");
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
+}
+
+TEST (PeerOwnerTracker, RouteCache_ConfirmedInvalidLeaseAndNewAuthorityLeaseFailureEvict)
+{
+    controlled_repository_t store;
+    const auto owner = std::get<owner_lease_claimed_t> (
+                         store.claim_owner_lease ("owner-inv", 60s).result ().value ())
+                         .token;
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-inv"), make_ready_spot_authority ("spot-inv", owner, "1"));
+    in_memory_location_repository_test_access_t::seed (
+      store, actor_authority_key ("actor-inv"),
+      make_ready_actor_authority ("actor-inv", "spot-inv", owner, "1"));
+
+    location_options_t options;
+    options.route_cache_max_age = 30ms;
+    options.owner_lease_renew_interval = 10s;
+    live_location_reader_t reader (store, options);
+    store_location_resolvers_t resolvers (reader, options);
+
+    // Verify owner_lease_window returns distinct invalid reasons.
+    store.on_read_owner_lease = [] (std::string) {
+        return ready_task<owner_lease_read_result_t> (owner_lease_missing_t{});
+    };
+    const auto missing_win = reader.owner_lease_window (owner).result ().value ();
+    ASSERT_TRUE (
+      std::holds_alternative<live_location_reader_t::owner_lease_invalid_t> (missing_win));
+    EXPECT_EQ (std::get<live_location_reader_t::owner_lease_invalid_t> (missing_win).reason,
+               live_location_reader_t::owner_lease_invalid_reason_t::missing);
+    store.on_read_owner_lease = [owner] (std::string) {
+        return ready_task<owner_lease_read_result_t> (owner_lease_found_t{
+          {owner.owner_id, owner.lease_generation + 1}, at_sec (60), at_sec (10)});
+    };
+    const auto wrong_win = reader.owner_lease_window (owner).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<live_location_reader_t::owner_lease_invalid_t> (wrong_win));
+    EXPECT_EQ (std::get<live_location_reader_t::owner_lease_invalid_t> (wrong_win).reason,
+               live_location_reader_t::owner_lease_invalid_reason_t::token_mismatch);
+
+    // Warm both caches with a live lease.
+    store.on_read_owner_lease = nullptr;
+    ASSERT_TRUE (resolvers.resolve_spot_address ("mesh-a", "spot-inv").result ().value ());
+    ASSERT_TRUE (resolvers.resolve_actor_address ("actor-inv").result ().value ());
+    std::this_thread::sleep_for (60ms);
+
+    // Confirmed Missing lease must evict and fail (never reuse old route or throttle retry).
+    store.on_read_owner_lease = [] (std::string) {
+        return ready_task<owner_lease_read_result_t> (owner_lease_missing_t{});
+    };
+    const auto spot_res = resolvers.resolve_spot_address ("mesh-a", "spot-inv").result ();
+    const auto actor_res = resolvers.resolve_actor_address ("actor-inv").result ();
+    EXPECT_FALSE (spot_res.has_value ());
+    EXPECT_EQ (detail::failure_kind (spot_res), framework_error_kind_t::unavailable);
+    EXPECT_FALSE (actor_res.has_value ());
+    EXPECT_EQ (detail::failure_kind (actor_res), framework_error_kind_t::unavailable);
+
+    // Immediately re-resolving with a live lease succeeds (not throttled).
+    store.on_read_owner_lease = nullptr;
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    ASSERT_TRUE (resolvers.resolve_spot_address ("mesh-a", "spot-inv").result ().value ());
+    ASSERT_TRUE (resolvers.resolve_actor_address ("actor-inv").result ().value ());
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 2);
+
+    // Revalidation reads new authority v2, then lease lookup fails with comm error -> must evict
+    // v1 immediately rather than continuing to return v1.
+    std::this_thread::sleep_for (60ms);
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-inv"), make_ready_spot_authority ("spot-inv", owner, "2"));
+    in_memory_location_repository_test_access_t::seed (
+      store, actor_authority_key ("actor-inv"),
+      make_ready_actor_authority ("actor-inv", "spot-inv", owner, "2"));
+    store.on_read_owner_lease = [] (std::string) {
+        return task_t<owner_lease_read_result_t> (result_t<owner_lease_read_result_t>::failure (
+          framework_error_kind_t::unavailable, "simulated lease outage"));
+    };
+    EXPECT_FALSE (resolvers.resolve_spot_address ("mesh-a", "spot-inv").result ().has_value ());
+    EXPECT_FALSE (resolvers.resolve_actor_address ("actor-inv").result ().has_value ());
+
+    // Entry was evicted, so next call immediately queries Store again.
+    store.on_read_owner_lease = nullptr;
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    const auto spot_v2 = resolvers.resolve_spot_address ("mesh-a", "spot-inv").result ().value ();
+    ASSERT_TRUE (spot_v2);
+    EXPECT_EQ (spot_v2->store_version, "2");
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
+}
+
+TEST (PeerOwnerTracker, RouteCache_OpaqueStoreVersionAndReadOrder)
+{
+    controlled_repository_t store;
+    const auto owner = std::get<owner_lease_claimed_t> (
+                         store.claim_owner_lease ("owner-ver", 60s).result ().value ())
+                         .token;
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-ver"), make_ready_spot_authority ("spot-ver", owner, "10"));
+    location_options_t options;
+    options.route_cache_max_age = 10s;
+    store_location_resolvers_t resolvers (store, options);
+
+    ASSERT_TRUE (resolvers.resolve_spot_address ("mesh-a", "spot-ver").result ().value ());
+
+    // Reverse numeric string "9" with newer read sequence MUST evict "10" (§3.3).
+    const auto newer_seq = owner_lease_read_order_t::begin (0).sequence;
+    resolvers.observe_authority_version (spot_authority_key ("spot-ver"), "9", newer_seq);
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    in_memory_location_repository_test_access_t::seed (
+      store, spot_authority_key ("spot-ver"),
+      make_ready_spot_authority ("spot-ver", owner, "opaque-new"));
+    ASSERT_TRUE (resolvers.resolve_spot_address ("mesh-a", "spot-ver").result ().value ());
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
+
+    // Delayed non-numeric "opaque-old" with OLDER read sequence must NOT evict "opaque-new".
+    const auto older_seq = newer_seq; // started before "opaque-new" was resolved.
+    resolvers.observe_authority_version (spot_authority_key ("spot-ver"), "opaque-old", older_seq);
+    store.authority_reads.store (0, std::memory_order_relaxed);
+    ASSERT_TRUE (resolvers.resolve_spot_address ("mesh-a", "spot-ver").result ().value ());
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 0);
+
+    // Newer non-numeric "opaque-next" evicts "opaque-new".
+    const auto latest_seq = owner_lease_read_order_t::begin (0).sequence;
+    resolvers.observe_authority_version (spot_authority_key ("spot-ver"), "opaque-next",
+                                         latest_seq);
+    ASSERT_TRUE (resolvers.resolve_spot_address ("mesh-a", "spot-ver").result ().value ());
+    EXPECT_EQ (store.authority_reads.load (std::memory_order_relaxed), 1);
+}
+
+TEST (PeerOwnerTracker, RealProviderObservation_LeaseTokenMismatchRereadsDescriptorOnce)
+{
+    const auto peer = make_descriptor ("mesh-a", "peer-real", 1, "owner-real", 1);
+    std::atomic<int> descriptor_scans{0};
+    std::atomic<int> lease_reads{0};
+    scripted_location_store_t raw_store;
+    raw_store.on_scan = [peer, &descriptor_scans] (store_scan_request_t) {
+        descriptor_scans.fetch_add (1, std::memory_order_relaxed);
+        store_scan_page_t page;
+        page.store_now = at_sec (10);
+        page.items.push_back (
+          {{mesh_node_key ("mesh-a", peer.rid)},
+           {encode_mesh_record_json (peer), {"v1"}, std::nullopt, at_sec (10)}});
+        return ready_task<store_scan_result_t> (std::move (page));
+    };
+    raw_store.on_read = [&lease_reads] (store_key_t key) {
+        if (key.value == owner_lease_key ("owner-real")) {
+            lease_reads.fetch_add (1, std::memory_order_relaxed);
+            // Lease reports generation 2 while descriptor stays at generation 1.
+            return ready_task<store_read_result_t> (store_found_t{
+              {encode_owner_lease_json ("owner-real", 2), {"v2"}, at_sec (60), at_sec (10)}});
+        }
+        return ready_task<store_read_result_t> (store_missing_t{at_sec (10)});
+    };
+
+    provider_location_repository_t repository (raw_store);
+    auto tracker = std::make_shared<peer_owner_tracker_t> (repository);
+    repository.set_peer_owner_observer (tracker);
+
+    const auto resolved = tracker->resolve ("mesh-a", peer.rid.to_bytes (), 1).result ().value ();
+    EXPECT_FALSE (resolved);
+    // Initial descriptor scan + exactly one reread even though store_observation_t applied the
+    // mismatching lease response under a newer read sequence first.
+    EXPECT_EQ (descriptor_scans.load (std::memory_order_relaxed), 2);
+    EXPECT_EQ (lease_reads.load (std::memory_order_relaxed), 2);
+}
+
+TEST (PeerOwnerTracker, MultiPageLeaseAndMeshScansIgnoreStaleSecondPageAndUnknownCursor)
+{
+    const auto peer = make_descriptor ("mesh-a", "peer-scan", 1, "owner-scan", 1);
+    const auto connected = [] (const zlink::routing_id_t &, std::uint64_t) { return true; };
+
+    // 1. Two-page owner-lease\0 scan with interleaved Missing.
+    {
+        controlled_repository_t dummy_store;
+        auto tracker = std::make_shared<peer_owner_tracker_t> (dummy_store);
+        const auto init_desc_id = owner_lease_read_order_t::begin (tracker->store_epoch ());
+        const auto init_lease_id = owner_lease_read_order_t::begin (tracker->store_epoch ());
+        tracker->observe_descriptors ("mesh-a", init_desc_id, {peer}, connected);
+        tracker->on_owner_lease_read (
+          "owner-scan", init_lease_id,
+          owner_lease_found_t{{"owner-scan", 1}, at_sec (60), at_sec (10)});
+        ASSERT_TRUE (tracker->cached ("mesh-a", peer.rid.to_bytes (), 1));
+
+        store_observation_t observation (
+          [] (const store_key_t &) { return store_observation_t::counter_t::none; },
+          {[] (const store_found_t &found) -> std::optional<owner_lease_found_t> {
+               return owner_lease_found_t{
+                 {"owner-scan", 1}, *found.value.expires_at, found.value.store_now};
+           },
+           nullptr});
+        observation.observe_peer_owners (tracker);
+
+        const store_scan_request_t page1_req{std::string (store_observation_t::owner_lease_prefix),
+                                             std::nullopt, 1};
+        const auto page1_asked = observation.scan_started (page1_req);
+        store_scan_page_t page1{{}, store_scan_cursor_t{"lease-c2"}, at_sec (11)};
+        observation.answered (page1_asked, page1);
+
+        // Interleaved single-key Missing read invalidates the lease.
+        const store_key_t lease_key{owner_lease_key ("owner-scan")};
+        const auto missing_asked = observation.read_started (lease_key);
+        observation.answered (missing_asked, lease_key, store_missing_t{at_sec (12)});
+        EXPECT_FALSE (tracker->cached ("mesh-a", peer.rid.to_bytes (), 1));
+
+        // Second page from old snapshot must carry page 1's sequence and MUST NOT restore lease.
+        const store_scan_request_t page2_req{std::string (store_observation_t::owner_lease_prefix),
+                                             store_scan_cursor_t{"lease-c2"}, 1};
+        const auto page2_asked = observation.scan_started (page2_req);
+        store_scan_page_t page2;
+        page2.store_now = at_sec (13);
+        page2.items.push_back (
+          {{owner_lease_key ("owner-scan")},
+           {encode_owner_lease_json ("owner-scan", 1), {"v1"}, at_sec (60), at_sec (13)}});
+        observation.answered (page2_asked, page2);
+        EXPECT_FALSE (tracker->cached ("mesh-a", peer.rid.to_bytes (), 1));
+
+        // Unknown continuation cursor must be ignored completely.
+        const auto unknown_asked =
+          observation.scan_started ({std::string (store_observation_t::owner_lease_prefix),
+                                     store_scan_cursor_t{"unknown-cursor"}, 1});
+        observation.answered (unknown_asked, page2);
+        EXPECT_FALSE (tracker->cached ("mesh-a", peer.rid.to_bytes (), 1));
+    }
+
+    // 2. Two-page owner-lease\0 scan and mesh-node\0 scan with interleaved store_replaced.
+    {
+        scripted_location_store_t raw_store;
+        const auto new_desc = make_descriptor ("mesh-a", "peer-scan", 1, "owner-scan", 2);
+        raw_store.on_scan = [peer, new_desc] (store_scan_request_t req) {
+            store_scan_page_t page;
+            page.store_now = at_sec (10);
+            if (req.prefix.starts_with (store_observation_t::mesh_node_prefix)) {
+                if (!req.cursor) {
+                    page.next_cursor = store_scan_cursor_t{"mesh-c2"};
+                } else {
+                    page.items.push_back (
+                      {{mesh_node_key ("mesh-a", peer.rid)},
+                       {encode_mesh_record_json (peer), {"v1"}, std::nullopt, at_sec (10)}});
+                }
+            }
+            return ready_task<store_scan_result_t> (std::move (page));
+        };
+        provider_location_repository_t repository (raw_store);
+        auto tracker = std::make_shared<peer_owner_tracker_t> (repository);
+        repository.set_peer_owner_observer (tracker);
+
+        const auto p1 = repository.list_mesh_nodes_core ("mesh-a").result ().value ();
+        ASSERT_TRUE (p1.continuation_token.has_value ());
+        tracker->store_replaced ();
+
+        // Populate new epoch with generation 2; stale page 2 (generation 1) from old epoch must
+        // not overwrite it.
+        const auto new_desc_id = owner_lease_read_order_t::begin (tracker->store_epoch ());
+        const auto new_lease_id = owner_lease_read_order_t::begin (tracker->store_epoch ());
+        tracker->observe_descriptors ("mesh-a", new_desc_id, {new_desc}, connected);
+        tracker->on_owner_lease_read (
+          "owner-scan", new_lease_id,
+          owner_lease_found_t{{"owner-scan", 2}, at_sec (60), at_sec (10)});
+        (void) repository.list_mesh_nodes_core ("mesh-a", {128, p1.continuation_token})
+          .result ()
+          .value ();
+        // Unknown mesh cursor must also be ignored.
+        (void) repository
+          .list_mesh_nodes_core ("mesh-a", {128, std::optional<std::string>{"unknown-mesh-cursor"}})
+          .result ()
+          .value ();
+
+        const auto cached = tracker->cached ("mesh-a", peer.rid.to_bytes (), 1);
+        ASSERT_TRUE (cached);
+        EXPECT_EQ (cached->lease_generation, 2);
+    }
+}
+
+TEST (PeerOwnerTracker, OwnerIndexRemainsConsistentAcrossABATransitions)
+{
+    controlled_repository_t store;
+    peer_owner_tracker_t tracker (store);
+    const auto desc_a = make_descriptor ("mesh-a", "peer-aba", 1, "owner-A", 1);
+    const auto desc_b = make_descriptor ("mesh-a", "peer-aba", 1, "owner-B", 1);
+    const auto connected = [] (const zlink::routing_id_t &, std::uint64_t) { return true; };
+
+    tracker.observe_descriptors ("mesh-a", owner_lease_read_order_t::begin (tracker.store_epoch ()),
+                                 {desc_a}, connected);
+
+    std::atomic<bool> start{false};
+    std::vector<std::thread> workers;
+    workers.reserve (4);
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back ([&] {
+            while (!start.load (std::memory_order_acquire))
+                std::this_thread::yield ();
+            for (int i = 0; i < 200; ++i) {
+                const auto seq_b = owner_lease_read_order_t::begin (tracker.store_epoch ());
+                tracker.on_mesh_nodes_read (seq_b, {desc_b});
+                const auto seq_a = owner_lease_read_order_t::begin (tracker.store_epoch ());
+                tracker.on_mesh_nodes_read (seq_a, {desc_a});
+            }
+        });
+    }
+    start.store (true, std::memory_order_release);
+    for (auto &worker : workers)
+        worker.join ();
+
+    // Stabilize descriptor on owner-A and verify owner-A lease Missing invalidates it.
+    tracker.on_mesh_nodes_read (owner_lease_read_order_t::begin (tracker.store_epoch ()), {desc_a});
+    tracker.on_owner_lease_read ("owner-A",
+                                 owner_lease_read_order_t::begin (tracker.store_epoch ()),
+                                 owner_lease_found_t{{"owner-A", 1}, at_sec (60), at_sec (10)});
+    ASSERT_TRUE (tracker.cached ("mesh-a", desc_a.rid.to_bytes (), 1));
+    tracker.on_owner_lease_read (
+      "owner-A", owner_lease_read_order_t::begin (tracker.store_epoch ()), owner_lease_missing_t{});
+    EXPECT_FALSE (tracker.cached ("mesh-a", desc_a.rid.to_bytes (), 1));
+}
+
+TEST (PeerOwnerTracker, RouteCacheTable_StaleHandleCannotOverwriteOrResurrectOrClearNewAttempt)
+{
+    location_options_t options;
+    options.route_cache_max_age = 100ms;
+    options.owner_lease_renew_interval = 500ms;
+    const auto t0 = std::chrono::steady_clock::now ();
+    route_cache_table_t<std::string> table;
+
+    // Seed v1 (entry_id = e1), start revalidation attempt a1.
+    ASSERT_TRUE (
+      table.commit ("k", "v1", t0, options.route_cache_max_age, at_sec (60), "1", 0, 0, 1));
+    const auto lookup_v1 = table.lookup ("k", t0 + 150ms, options, 0, at_sec (10));
+    ASSERT_EQ (lookup_v1.action, route_cache_action_t::revalidate);
+    ASSERT_TRUE (lookup_v1.handle);
+
+    // 1. Delete v1 while a1 is in flight -> late a1 completion must NOT resurrect it.
+    table.erase ("k");
+    EXPECT_FALSE (table.commit ("k", "v2-late", t0 + 160ms, options.route_cache_max_age,
+                                at_sec (60), "2", 0, 0, 2, lookup_v1.handle));
+    EXPECT_FALSE (table.contains ("k"));
+
+    // 2. Re-insert v1 with the SAME version ("1") -> gets new entry_id e2.
+    ASSERT_TRUE (table.commit ("k", "v1-reinserted", t0 + 170ms, options.route_cache_max_age,
+                               at_sec (60), "1", 0, 0, 3));
+    const auto lookup_v1_new = table.lookup ("k", t0 + 300ms, options, 0, at_sec (10));
+    ASSERT_EQ (lookup_v1_new.action, route_cache_action_t::revalidate);
+    ASSERT_NE (lookup_v1_new.handle.entry_id, lookup_v1.handle.entry_id);
+
+    // Stale handle from e1 must NOT evict, overwrite, fail, or release e2's active attempt.
+    EXPECT_FALSE (table.evict_if_matches ("k", lookup_v1.handle));
+    EXPECT_FALSE (table.record_retry_failed ("k", lookup_v1.handle, t0 + 310ms));
+    EXPECT_FALSE (table.release_retry ("k", lookup_v1.handle));
+    EXPECT_FALSE (table.commit ("k", "v2-late", t0 + 310ms, options.route_cache_max_age,
+                                at_sec (60), "2", 0, 0, 4, lookup_v1.handle));
+    EXPECT_EQ (table.at_for_test ("k").value, "v1-reinserted");
+    EXPECT_EQ (table.at_for_test ("k").meta.active_attempt_id, lookup_v1_new.handle.attempt_id);
+
+    // 3. Recovery generation bump rejects stale commit from generation 0.
+    EXPECT_FALSE (table.commit ("k", "v2-old-gen", t0 + 320ms, options.route_cache_max_age,
+                                at_sec (60), "2", 0, 1, 5, lookup_v1_new.handle));
+    EXPECT_FALSE (table.commit ("k", "v3-old-gen", t0 + 320ms, options.route_cache_max_age,
+                                at_sec (60), "3", 0, 1, 6));
 }

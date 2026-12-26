@@ -56,8 +56,10 @@ void app_state_t::framework_assembly_t::register_location_services (
                     runtime::peer_owner_tracker_t> (provider);
                   auto runtime = std::make_unique<runtime::location_runtime_t> (
                     provider.get_required<location_repository_t> (), location_options,
-                    [resolver] (authority_key_t key, std::optional<std::string> version) {
-                        resolver->observe_authority_version (key, std::move (version));
+                    [resolver] (authority_key_t key, std::optional<std::string> version,
+                                std::optional<std::uint64_t> read_sequence) {
+                        resolver->observe_authority_version (key, std::move (version),
+                                                             read_sequence);
                     });
                   runtime->bind_monitoring (monitoring);
                   const auto right = runtime->execution_right ();

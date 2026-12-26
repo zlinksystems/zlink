@@ -386,11 +386,6 @@ class provider_location_repository_t final : public location_repository_t
     static std::optional<owner_lease_found_t> try_decode_owner_lease (const store_found_t &found);
     static std::optional<mesh_node_descriptor_t>
     try_decode_mesh_node (const std::vector<std::byte> &bytes);
-    std::optional<owner_lease_read_order_t::read_identity_t>
-    capture_mesh_scan_identity (const std::optional<std::string> &continuation_token,
-                                const std::shared_ptr<peer_owner_observer_t> &observer);
-    void remember_mesh_scan_cursor (const std::string &cursor,
-                                    owner_lease_read_order_t::read_identity_t read_identity);
     inline static const store_key_t counter_key{std::string (prefix) + "owner-counter"};
     inline static const store_key_t generation_floor_key{"zlink:v12:generation-floor"};
 
@@ -918,11 +913,6 @@ class provider_location_repository_t final : public location_repository_t
     capacity_metrics_t _capacity_metrics;
     store_observation_t _observation{&classify_counter,
                                      {&try_decode_owner_lease, &try_decode_mesh_node}};
-    std::mutex _mesh_scan_identities_mutex;
-    std::list<std::pair<std::string, owner_lease_read_order_t::read_identity_t>>
-      _mesh_scan_identities_order;
-    std::unordered_map<std::string, decltype (_mesh_scan_identities_order)::iterator>
-      _mesh_scan_identities_by_cursor;
     provider_boundary_t _store;
     mutable std::mutex _store_id_mutex;
     std::optional<store_id_t> _store_id;

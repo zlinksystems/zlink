@@ -88,43 +88,29 @@ struct store_state_t
     explicit store_state_t (std::uint64_t epoch_value) : epoch (epoch_value) {}
 
     const std::uint64_t epoch;
+    // Lock order: map_mutex -> entry->mutex -> state_mutex.
+    // Protects both peers and peers_by_owner so descriptor changes and owner index updates are
+    // atomic (prevents A->B->A index loss).
     std::mutex map_mutex;
     std::unordered_map<peer_key_t, std::shared_ptr<peer_entry_t>, peer_key_hash_t> peers;
-    // Leaf mutex: never acquire map_mutex or entry->mutex while holding owner_index_mutex.
-    std::mutex owner_index_mutex;
     std::unordered_map<std::string, std::unordered_set<peer_key_t, peer_key_hash_t>> peers_by_owner;
 };
 
 using store_state_ptr_t = std::shared_ptr<store_state_t>;
 
-void index_owner (const store_state_ptr_t &state,
-                  const std::string &owner_id,
-                  const peer_key_t &key)
+void index_owner_locked (store_state_t &state, const std::string &owner_id, const peer_key_t &key)
 {
-    const std::lock_guard lock (state->owner_index_mutex);
-    state->peers_by_owner[owner_id].insert (key);
+    state.peers_by_owner[owner_id].insert (key);
 }
 
-void unindex_owner (const store_state_ptr_t &state,
-                    const std::string &owner_id,
-                    const peer_key_t &key)
+void unindex_owner_locked (store_state_t &state, const std::string &owner_id, const peer_key_t &key)
 {
-    const std::lock_guard lock (state->owner_index_mutex);
-    const auto found = state->peers_by_owner.find (owner_id);
-    if (found == state->peers_by_owner.end ())
+    const auto found = state.peers_by_owner.find (owner_id);
+    if (found == state.peers_by_owner.end ())
         return;
     found->second.erase (key);
     if (found->second.empty ())
-        state->peers_by_owner.erase (found);
-}
-
-std::vector<peer_key_t> indexed_keys (const store_state_ptr_t &state, const std::string &owner_id)
-{
-    const std::lock_guard lock (state->owner_index_mutex);
-    const auto found = state->peers_by_owner.find (owner_id);
-    if (found == state->peers_by_owner.end ())
-        return {};
-    return {found->second.begin (), found->second.end ()};
+        state.peers_by_owner.erase (found);
 }
 
 void dispatch_completion (const peer_owner_tracker_t::completion_executor_t &executor,
@@ -214,38 +200,28 @@ struct peer_owner_tracker_t::context_t
         return entry->verified;
     }
 
-    // Must be called with entry->mutex held. Returns {old_owner_to_unindex, new_owner_to_index}
-    // so owner index mutations happen outside entry->mutex.
-    std::pair<std::optional<std::string>, std::optional<std::string>> apply_descriptor_locked (
-      peer_entry_t &entry, std::uint64_t sequence, const descriptor_ptr_t &descriptor) const
+    // Must be called with state->map_mutex AND entry->mutex held (in that order).
+    // Updates entry->descriptor and peers_by_owner atomically so A->B->A races cannot drop A.
+    void apply_descriptor_locked (store_state_t &state,
+                                  const peer_key_t &key,
+                                  peer_entry_t &entry,
+                                  std::uint64_t sequence,
+                                  const descriptor_ptr_t &descriptor) const
     {
-        std::pair<std::optional<std::string>, std::optional<std::string>> reindex;
         if (!owner_lease_read_order_t::should_apply (entry.applied_descriptor_seq, sequence))
-            return reindex;
+            return;
         const auto previous = entry.descriptor;
         entry.applied_descriptor_seq = sequence;
         entry.descriptor = descriptor;
         if (!previous || previous->owner_id != descriptor->owner_id) {
             if (previous)
-                reindex.first = previous->owner_id;
-            reindex.second = descriptor->owner_id;
+                unindex_owner_locked (state, previous->owner_id, key);
+            index_owner_locked (state, descriptor->owner_id, key);
         }
         if (entry.verified && entry.verified->token != token_of (*descriptor))
             entry.verified.reset ();
         else if (entry.verified && entry.verified->token == token_of (*descriptor))
             entry.verified->descriptor = descriptor;
-        return reindex;
-    }
-
-    void update_owner_index (
-      const store_state_ptr_t &expected_state,
-      const peer_key_t &key,
-      const std::pair<std::optional<std::string>, std::optional<std::string>> &reindex) const
-    {
-        if (reindex.first)
-            unindex_owner (expected_state, *reindex.first, key);
-        if (reindex.second)
-            index_owner (expected_state, *reindex.second, key);
     }
 
     // Must be called with entry->mutex held.
@@ -360,6 +336,12 @@ struct peer_owner_tracker_t::context_t
               }
               bool reread_descriptor = false;
               descriptor_ptr_t updated_descriptor;
+              const auto *found_lease = std::get_if<owner_lease_found_t> (&result.value ());
+              // Even if store_observation_t applied the same response under a newer sequence
+              // first, compare the returned lease directly against expected_token so the
+              // single descriptor reread still happens on token mismatch.
+              const bool response_token_mismatch =
+                found_lease != nullptr && !expected_token.matches (found_lease->token);
               const bool reached_expiry = ctx->lease_reached_expiry (result.value ());
               {
                   const std::lock_guard lock (entry->mutex);
@@ -373,7 +355,7 @@ struct peer_owner_tracker_t::context_t
                             entry->descriptor && token_of (*entry->descriptor) != expected_token;
                           if (descriptor_token_changed)
                               updated_descriptor = entry->descriptor;
-                          else if (lease_token_mismatch)
+                          else if (lease_token_mismatch || response_token_mismatch)
                               reread_descriptor = true;
                       }
                   }
@@ -404,44 +386,43 @@ struct peer_owner_tracker_t::context_t
             ctx->finish_validation (expected_state, entry, target, std::current_exception ());
             return;
         }
-        detail::observe_task_terminal (*pending, [pending, ctx, expected_state, key, entry,
-                                                  desc_identity, target, allow_reread_on_mismatch] (
-                                                   const result_t<descriptor_ptr_t> &result) {
-            if (!result.has_value ()) {
-                ctx->finish_validation (expected_state, entry, target, result.exception ());
-                return;
-            }
-            const auto &found = result.value ();
-            if (!found) {
-                ctx->finish_validation (expected_state, entry, target, {});
-                return;
-            }
-            descriptor_ptr_t next_descriptor;
-            std::pair<std::optional<std::string>, std::optional<std::string>> reindex;
-            bool current = false;
-            {
-                const std::lock_guard lock (entry->mutex);
-                current = ctx->is_current_entry (expected_state, *entry);
-                if (current) {
-                    reindex = ctx->apply_descriptor_locked (*entry, desc_identity.sequence, found);
-                    if (!entry->verified)
-                        next_descriptor = entry->descriptor;
-                }
-            }
-            if (current)
-                ctx->update_owner_index (expected_state, key, reindex);
-            if (current && !next_descriptor && !ctx->load_usable_verified (entry)) {
-                const std::lock_guard lock (entry->mutex);
-                if (ctx->is_current_entry (expected_state, *entry))
-                    next_descriptor = entry->descriptor;
-            }
-            if (!current || !next_descriptor) {
-                ctx->finish_validation (expected_state, entry, target, {});
-                return;
-            }
-            verify_lease (ctx, expected_state, key, entry, next_descriptor, target,
-                          allow_reread_on_mismatch);
-        });
+        detail::observe_task_terminal (
+          *pending, [pending, ctx, expected_state, key, entry, desc_identity, target,
+                     allow_reread_on_mismatch] (const result_t<descriptor_ptr_t> &result) {
+              if (!result.has_value ()) {
+                  ctx->finish_validation (expected_state, entry, target, result.exception ());
+                  return;
+              }
+              const auto &found = result.value ();
+              if (!found) {
+                  ctx->finish_validation (expected_state, entry, target, {});
+                  return;
+              }
+              descriptor_ptr_t next_descriptor;
+              bool current = false;
+              {
+                  const std::lock_guard map_lock (expected_state->map_mutex);
+                  const std::lock_guard entry_lock (entry->mutex);
+                  current = ctx->is_current_entry (expected_state, *entry);
+                  if (current) {
+                      ctx->apply_descriptor_locked (*expected_state, key, *entry,
+                                                    desc_identity.sequence, found);
+                      if (!entry->verified)
+                          next_descriptor = entry->descriptor;
+                  }
+              }
+              if (current && !next_descriptor && !ctx->load_usable_verified (entry)) {
+                  const std::lock_guard lock (entry->mutex);
+                  if (ctx->is_current_entry (expected_state, *entry))
+                      next_descriptor = entry->descriptor;
+              }
+              if (!current || !next_descriptor) {
+                  ctx->finish_validation (expected_state, entry, target, {});
+                  return;
+              }
+              verify_lease (ctx, expected_state, key, entry, next_descriptor, target,
+                            allow_reread_on_mismatch);
+          });
     }
 
     static void complete_if_still_current (const std::shared_ptr<context_t> &ctx,
@@ -483,7 +464,6 @@ struct peer_owner_tracker_t::context_t
                     candidates.emplace_back (key, entry);
             }
         }
-        std::vector<std::pair<peer_key_t, std::string>> unindexed;
         for (const auto &[key, entry] : candidates) {
             if (is_connected
                 && is_connected (zlink::routing_id_t::from (key.node_rid), key.node_generation))
@@ -491,28 +471,21 @@ struct peer_owner_tracker_t::context_t
             const auto usable = load_usable_verified (entry);
             if (usable)
                 continue;
-            std::optional<std::string> owner_to_unindex;
-            {
-                const std::lock_guard map_lock (expected_state->map_mutex);
-                const auto found = expected_state->peers.find (key);
-                if (found == expected_state->peers.end () || found->second != entry)
-                    continue;
-                const std::lock_guard entry_lock (entry->mutex);
-                if (entry->applied_descriptor_seq > read_identity.sequence
-                    || entry->applied_lease_seq > read_identity.sequence || entry->verified
-                    || entry->in_flight) {
-                    continue;
-                }
-                if (entry->descriptor)
-                    owner_to_unindex = entry->descriptor->owner_id;
-                entry->removed = true;
-                expected_state->peers.erase (found);
+            const std::lock_guard map_lock (expected_state->map_mutex);
+            const auto found = expected_state->peers.find (key);
+            if (found == expected_state->peers.end () || found->second != entry)
+                continue;
+            const std::lock_guard entry_lock (entry->mutex);
+            if (entry->applied_descriptor_seq > read_identity.sequence
+                || entry->applied_lease_seq > read_identity.sequence || entry->verified
+                || entry->in_flight) {
+                continue;
             }
-            if (owner_to_unindex)
-                unindexed.emplace_back (key, std::move (*owner_to_unindex));
+            if (entry->descriptor)
+                unindex_owner_locked (*expected_state, entry->descriptor->owner_id, key);
+            entry->removed = true;
+            expected_state->peers.erase (found);
         }
-        for (const auto &[key, owner_id] : unindexed)
-            unindex_owner (expected_state, owner_id, key);
     }
 
     location_repository_t *const store;
@@ -710,36 +683,27 @@ void peer_owner_tracker_t::observe_descriptors (
         seen.insert (key);
         const bool connected =
           is_connected && is_connected (descriptor.rid, descriptor.lifecycle_generation);
+        const auto shared_descriptor = std::make_shared<const mesh_node_descriptor_t> (descriptor);
+        const std::lock_guard map_lock (state->map_mutex);
+        if (!_ctx->is_current_state (state))
+            return;
         std::shared_ptr<peer_entry_t> entry;
-        {
-            const std::lock_guard lock (state->map_mutex);
-            if (!_ctx->is_current_state (state))
-                return;
-            if (connected) {
-                auto &slot = state->peers[key];
-                if (!slot)
-                    slot = std::make_shared<peer_entry_t> ();
-                entry = slot;
-            } else {
-                const auto found = state->peers.find (key);
-                if (found != state->peers.end ())
-                    entry = found->second;
-            }
+        if (connected) {
+            auto &slot = state->peers[key];
+            if (!slot)
+                slot = std::make_shared<peer_entry_t> ();
+            entry = slot;
+        } else {
+            const auto found = state->peers.find (key);
+            if (found != state->peers.end ())
+                entry = found->second;
         }
         if (!entry)
             continue;
-        std::pair<std::optional<std::string>, std::optional<std::string>> reindex;
-        bool current = false;
-        const auto shared_descriptor = std::make_shared<const mesh_node_descriptor_t> (descriptor);
-        {
-            const std::lock_guard lock (entry->mutex);
-            current = _ctx->is_current_entry (state, *entry);
-            if (current)
-                reindex =
-                  _ctx->apply_descriptor_locked (*entry, read_identity.sequence, shared_descriptor);
-        }
-        if (current)
-            _ctx->update_owner_index (state, key, reindex);
+        const std::lock_guard entry_lock (entry->mutex);
+        if (_ctx->is_current_entry (state, *entry))
+            _ctx->apply_descriptor_locked (*state, key, *entry, read_identity.sequence,
+                                           shared_descriptor);
     }
     _ctx->prune_absent_entries (state, mesh_name, read_identity, seen, is_connected);
 }
@@ -754,26 +718,18 @@ void peer_owner_tracker_t::on_mesh_nodes_read (
     for (const auto &descriptor : descriptors) {
         const peer_key_t key{descriptor.mesh_name, descriptor.rid.to_bytes (),
                              descriptor.lifecycle_generation};
-        std::shared_ptr<peer_entry_t> entry;
-        {
-            const std::lock_guard lock (state->map_mutex);
-            const auto found = state->peers.find (key);
-            if (found == state->peers.end ())
-                continue;
-            entry = found->second;
-        }
-        std::pair<std::optional<std::string>, std::optional<std::string>> reindex;
-        bool current = false;
         const auto shared_descriptor = std::make_shared<const mesh_node_descriptor_t> (descriptor);
-        {
-            const std::lock_guard lock (entry->mutex);
-            current = _ctx->is_current_entry (state, *entry);
-            if (current)
-                reindex =
-                  _ctx->apply_descriptor_locked (*entry, read_identity.sequence, shared_descriptor);
-        }
-        if (current)
-            _ctx->update_owner_index (state, key, reindex);
+        const std::lock_guard map_lock (state->map_mutex);
+        if (!_ctx->is_current_state (state))
+            return;
+        const auto found = state->peers.find (key);
+        if (found == state->peers.end ())
+            continue;
+        const auto &entry = found->second;
+        const std::lock_guard entry_lock (entry->mutex);
+        if (_ctx->is_current_entry (state, *entry))
+            _ctx->apply_descriptor_locked (*state, key, *entry, read_identity.sequence,
+                                           shared_descriptor);
     }
 }
 
@@ -785,20 +741,24 @@ void peer_owner_tracker_t::on_owner_lease_read (
     const auto state = _ctx->current_state ();
     if (owner_id.empty () || read_identity.store_epoch != state->epoch)
         return;
-    const auto keys = indexed_keys (state, owner_id);
-    if (keys.empty ())
+    std::vector<std::shared_ptr<peer_entry_t>> entries;
+    {
+        const std::lock_guard map_lock (state->map_mutex);
+        const auto indexed = state->peers_by_owner.find (owner_id);
+        if (indexed == state->peers_by_owner.end ())
+            return;
+        entries.reserve (indexed->second.size ());
+        for (const auto &key : indexed->second) {
+            const auto found = state->peers.find (key);
+            if (found != state->peers.end ())
+                entries.push_back (found->second);
+        }
+    }
+    if (entries.empty ())
         return;
     const bool reached_expiry = _ctx->lease_reached_expiry (result);
     std::vector<std::function<void ()>> completions;
-    for (const auto &key : keys) {
-        std::shared_ptr<peer_entry_t> entry;
-        {
-            const std::lock_guard lock (state->map_mutex);
-            const auto found = state->peers.find (key);
-            if (found == state->peers.end ())
-                continue;
-            entry = found->second;
-        }
+    for (const auto &entry : entries) {
         completion_ptr_t waiter;
         std::optional<verified_owner_t> updated;
         {

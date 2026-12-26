@@ -31,6 +31,7 @@
 #include <system_error>
 #include <utility>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 namespace zlink::framework
@@ -209,13 +210,15 @@ class actor_client_impl_t final : public actor_client_t,
     friend struct actor_client_test_access_t;
 
   public:
-    actor_client_impl_t (live_location_reader_t &store,
+    actor_client_impl_t (std::shared_ptr<live_location_reader_t> owned_store,
+                         live_location_reader_t &store,
                          serializer_registry_t &serializers,
                          std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_nodes,
                          std::shared_ptr<actor_location_observer_t> actor_locations,
                          location_options_t options,
                          std::function<void ()> admit_call,
                          dispatch_options_t dispatch) :
+        _owned_store (std::move (owned_store)),
         _store (&store),
         _serializers (detail::serializer_registry_access_t::retain (serializers)),
         _mesh_nodes (std::move (mesh_nodes)),
@@ -242,7 +245,11 @@ class actor_client_impl_t final : public actor_client_t,
         }
     }
 
-    ~actor_client_impl_t () override { release_message_follow_subscriptions (); }
+    ~actor_client_impl_t () override
+    {
+        _stopping.store (true, std::memory_order_release);
+        release_message_follow_subscriptions ();
+    }
 
     task_t<void> send_to_ref (actor_ref_t actor, std::string packet_name, message_t message)
     {
@@ -401,18 +408,68 @@ class actor_client_impl_t final : public actor_client_t,
         location_owner_token_t owner;
     };
 
-    static task_t<void> revalidate_actor_bg (std::shared_ptr<actor_client_impl_t> self,
-                                             std::string actor_id,
-                                             std::string expected_version)
+    static bool is_different_authority (const resolved_actor_t &cached,
+                                        std::string_view cached_version,
+                                        const authority_snapshot_t &snapshot)
     {
-        auto read =
-          co_await await_result (self->_store->read_authority (actor_authority_key (actor_id)));
+        const auto target_rid =
+          zlink::routing_id_t::from (std::string (snapshot.allocation.target.node_rid.value ()))
+            .to_string ();
+        return !route_cache_policy_t::store_versions_equal (cached_version, snapshot.store_version)
+               || cached.mesh_name != snapshot.allocation.target.mesh_name
+               || cached.native_ref.node_rid ().value () != target_rid
+               || cached.node_generation != snapshot.allocation.target.node_lifecycle_generation
+               || cached.framework_ref.object_generation () != snapshot.object_generation
+               || cached.authority_owner_generation != snapshot.authority_owner_generation
+               || cached.owner.owner_id != snapshot.owner.owner_id
+               || cached.owner.lease_generation != snapshot.owner.lease_generation;
+    }
+
+    struct bg_revalidation_guard_t
+    {
+        std::weak_ptr<actor_client_impl_t> weak_self;
+        std::string actor_id;
+        route_revalidation_handle_t handle;
+        bool settled = false;
+
+        ~bg_revalidation_guard_t () noexcept
+        {
+            if (settled || !handle)
+                return;
+            if (const auto self = weak_self.lock ())
+                self->release_retry (actor_id, handle);
+        }
+    };
+
+    static task_t<void> revalidate_actor_bg (std::weak_ptr<actor_client_impl_t> weak_self,
+                                             std::shared_ptr<live_location_reader_t> owned_store,
+                                             std::string actor_id,
+                                             resolved_actor_t retained,
+                                             route_revalidation_handle_t handle)
+    {
+        bg_revalidation_guard_t guard{weak_self, actor_id, handle, false};
+        const auto read_sequence = owner_lease_read_order_t::begin (0).sequence;
+        task_t<authority_read_result_t> read_task;
+        {
+            const auto self = weak_self.lock ();
+            if (!self || self->_stopping.load (std::memory_order_acquire))
+                co_return;
+            read_task = self->_store->read_authority (actor_authority_key (actor_id));
+        }
+        auto read = co_await await_result (std::move (read_task));
         if (!read.has_value ()) {
-            if (route_cache_policy_t::is_communication_failure (detail::failure_kind (read)))
-                self->record_retry_failed (actor_id);
+            if (route_cache_policy_t::is_communication_failure (detail::failure_kind (read))) {
+                if (const auto self = weak_self.lock ();
+                    self && !self->_stopping.load (std::memory_order_acquire)) {
+                    self->record_retry_failed (actor_id, handle);
+                    guard.settled = true;
+                }
+            }
             co_return;
         }
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read.value ());
+        const bool saw_new_authority =
+          snapshot && is_different_authority (retained, handle.store_version, *snapshot);
         const auto projection =
           snapshot && snapshot->allocation.state == placement_allocation_state_t::active
               && snapshot->allocation.object_kind == placement_object_kind_t::actor
@@ -420,7 +477,11 @@ class actor_client_impl_t final : public actor_client_t,
                 snapshot->payload, snapshot->object_generation, actor_id)
             : std::nullopt;
         if (!projection || projection->spot_id.empty ()) {
-            self->evict_cached_route_if_version (actor_id, expected_version);
+            if (const auto self = weak_self.lock ();
+                self && !self->_stopping.load (std::memory_order_acquire)) {
+                self->evict_cached_route (actor_id, handle);
+                guard.settled = true;
+            }
             co_return;
         }
         auto resolved =
@@ -432,53 +493,80 @@ class actor_client_impl_t final : public actor_client_t,
                            snapshot->authority_owner_generation,
                            static_cast<std::uint64_t> (snapshot->owner.lease_generation),
                            snapshot->owner};
-        const auto lease =
-          co_await await_result (self->_store->owner_lease_window (snapshot->owner));
+        task_t<live_location_reader_t::owner_lease_window_result_t> lease_task;
+        {
+            const auto self = weak_self.lock ();
+            if (!self || self->_stopping.load (std::memory_order_acquire))
+                co_return;
+            lease_task = self->_store->owner_lease_window (snapshot->owner);
+        }
+        const auto lease = co_await await_result (std::move (lease_task));
+        const auto self = weak_self.lock ();
+        if (!self || self->_stopping.load (std::memory_order_acquire))
+            co_return;
         if (!lease.has_value ()) {
-            if (route_cache_policy_t::is_communication_failure (detail::failure_kind (lease)))
-                self->record_retry_failed (actor_id);
+            if (route_cache_policy_t::is_communication_failure (detail::failure_kind (lease))) {
+                if (saw_new_authority)
+                    self->evict_cached_route (actor_id, handle);
+                else
+                    self->record_retry_failed (actor_id, handle);
+                guard.settled = true;
+            }
             co_return;
         }
-        if (!lease.value ()) {
-            self->evict_cached_route_if_version (actor_id, expected_version);
+        const auto *window =
+          std::get_if<live_location_reader_t::owner_lease_window_t> (&lease.value ());
+        if (window == nullptr) {
+            self->evict_cached_route (actor_id, handle);
+            guard.settled = true;
             co_return;
         }
-        self->store_cached_route (actor_id, std::move (resolved), lease.value ()->expires_at,
-                                  snapshot->store_version);
+        self->store_cached_route (actor_id, std::move (resolved), window->expires_at,
+                                  snapshot->store_version, handle.recovery_generation,
+                                  read_sequence, handle);
+        (void) owned_store;
     }
 
-    void record_retry_failed (const std::string &actor_id)
+    void record_retry_failed (const std::string &actor_id,
+                              const route_revalidation_handle_t &handle)
     {
         const auto now = std::chrono::steady_clock::now ();
         std::lock_guard lock (_route_cache_gate);
-        const auto found = _route_cache.find (actor_id);
-        if (found != _route_cache.end ())
-            route_cache_policy_t::record_retry_failed (found->second.meta, now);
+        (void) _route_cache.record_retry_failed (actor_id, handle, now);
     }
 
-    void evict_cached_route_if_version (const std::string &actor_id,
-                                        const std::string &expected_version)
+    void release_retry (const std::string &actor_id,
+                        const route_revalidation_handle_t &handle) noexcept
     {
         std::lock_guard lock (_route_cache_gate);
-        const auto found = _route_cache.find (actor_id);
-        if (found != _route_cache.end () && found->second.meta.store_version == expected_version)
-            _route_cache.erase (found);
+        (void) _route_cache.release_retry (actor_id, handle);
     }
 
-    void store_cached_route (const std::string &actor_id,
-                             resolved_actor_t resolved,
-                             std::chrono::system_clock::time_point owner_lease_expires_at,
-                             std::string store_version)
+    void evict_cached_route (const std::string &actor_id,
+                             const route_revalidation_handle_t &handle) noexcept
+    {
+        std::lock_guard lock (_route_cache_gate);
+        (void) _route_cache.evict_if_matches (actor_id, handle);
+    }
+
+    void store_cached_route (
+      const std::string &actor_id,
+      resolved_actor_t resolved,
+      std::chrono::system_clock::time_point owner_lease_expires_at,
+      std::string store_version,
+      std::uint64_t start_recovery_generation,
+      std::uint64_t read_sequence,
+      const std::optional<route_revalidation_handle_t> &expected_handle = std::nullopt)
     {
         if (_location_options.route_cache_max_age <= std::chrono::milliseconds::zero ())
             return;
+        const auto current_recovery_generation = _store->store_recovery_generation ();
         const auto now = std::chrono::steady_clock::now ();
         std::lock_guard lock (_route_cache_gate);
-        auto meta =
-          route_cache_policy_t::make_entry (now, _location_options.route_cache_max_age,
-                                            owner_lease_expires_at, std::move (store_version), 0);
-        _route_cache.insert_or_assign (actor_id,
-                                       cached_actor_t{std::move (resolved), std::move (meta)});
+        (void) _route_cache.commit (actor_id, std::move (resolved), now,
+                                    _location_options.route_cache_max_age, owner_lease_expires_at,
+                                    std::move (store_version), start_recovery_generation,
+                                    current_recovery_generation, read_sequence, expected_handle);
     }
 
     task_t<resolved_actor_t> resolve_actor (std::string actor_id, bool background_retry = false)
@@ -489,48 +577,67 @@ class actor_client_impl_t final : public actor_client_t,
               framework_error_kind_t::unavailable, "actor lookup requires a running MeshNode");
         }
         std::optional<resolved_actor_t> retained;
-        std::string retained_version;
+        route_revalidation_handle_t handle;
         bool revalidating = false;
+        const auto start_recovery_generation = _store->store_recovery_generation ();
         if (_location_options.route_cache_max_age > std::chrono::milliseconds::zero ()) {
             const auto confirmed = _store->confirmed_store_time ();
             const auto now = std::chrono::steady_clock::now ();
             std::lock_guard lock (_route_cache_gate);
-            const auto cached = _route_cache.find (actor_id);
-            if (cached != _route_cache.end ()) {
-                const auto action = route_cache_policy_t::evaluate (
-                  cached->second.meta, now, _location_options, 0, confirmed);
-                if (action == route_cache_action_t::hit
-                    || action == route_cache_action_t::use_retained_during_outage) {
-                    co_return result_t<resolved_actor_t>::success (cached->second.actor);
-                }
-                if (action == route_cache_action_t::evict) {
-                    _route_cache.erase (cached);
-                } else {
-                    route_cache_policy_t::record_retry_started (cached->second.meta);
-                    retained = cached->second.actor;
-                    retained_version = cached->second.meta.store_version;
-                    revalidating = true;
-                }
+            const auto lookup = _route_cache.lookup (actor_id, now, _location_options,
+                                                     start_recovery_generation, confirmed);
+            if (lookup.action == route_cache_action_t::hit
+                || lookup.action == route_cache_action_t::use_retained_during_outage) {
+                co_return result_t<resolved_actor_t>::success (*lookup.value);
+            }
+            if (lookup.action == route_cache_action_t::revalidate && lookup.value) {
+                retained = std::move (*lookup.value);
+                handle = lookup.handle;
+                revalidating = true;
             }
         }
         if (revalidating && background_retry) {
-            auto pending = std::make_shared<task_t<void>> (
-              revalidate_actor_bg (shared_from_this (), actor_id, retained_version));
-            detail::observe_task_terminal (*pending,
-                                           [pending] (const result_t<void> &) noexcept {});
+            try {
+                auto pending = std::make_shared<task_t<void>> (revalidate_actor_bg (
+                  weak_from_this (), _owned_store, actor_id, *retained, handle));
+                detail::observe_task_terminal (*pending,
+                                               [pending] (const result_t<void> &) noexcept {});
+            }
+            catch (...) {
+                release_retry (actor_id, handle);
+            }
             co_return result_t<resolved_actor_t>::success (std::move (*retained));
         }
+        struct fg_revalidation_guard_t
+        {
+            actor_client_impl_t *self;
+            const std::string &actor_id;
+            const route_revalidation_handle_t &handle;
+            bool settled;
+
+            ~fg_revalidation_guard_t () noexcept
+            {
+                if (!settled && handle)
+                    self->release_retry (actor_id, handle);
+            }
+        } guard{this, actor_id, handle, !revalidating};
+
+        const auto read_sequence = owner_lease_read_order_t::begin (0).sequence;
         auto read = co_await await_result (_store->read_authority (actor_authority_key (actor_id)));
         if (!read) {
             if (revalidating
                 && route_cache_policy_t::is_communication_failure (detail::failure_kind (read))) {
-                record_retry_failed (actor_id);
+                record_retry_failed (actor_id, handle);
+                guard.settled = true;
                 co_return result_t<resolved_actor_t>::success (std::move (*retained));
             }
             co_return detail::propagate_failure<resolved_actor_t> (read,
                                                                    "actor authority lookup failed");
         }
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read.value ());
+        const bool saw_new_authority =
+          revalidating && snapshot
+          && is_different_authority (*retained, handle.store_version, *snapshot);
         const auto projection =
           snapshot && snapshot->allocation.state == placement_allocation_state_t::active
               && snapshot->allocation.object_kind == placement_object_kind_t::actor
@@ -538,14 +645,18 @@ class actor_client_impl_t final : public actor_client_t,
                 snapshot->payload, snapshot->object_generation, actor_id)
             : std::nullopt;
         if (!projection) {
-            if (revalidating)
-                evict_cached_route_if_version (actor_id, retained_version);
+            if (revalidating) {
+                evict_cached_route (actor_id, handle);
+                guard.settled = true;
+            }
             co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::not_found,
                                                            "actor route was not found");
         }
         if (projection->spot_id.empty ()) {
-            if (revalidating)
-                evict_cached_route_if_version (actor_id, retained_version);
+            if (revalidating) {
+                evict_cached_route (actor_id, handle);
+                guard.settled = true;
+            }
             co_return result_t<resolved_actor_t>::failure (framework_error_kind_t::not_found,
                                                            "actor SPOT route was not found");
         }
@@ -564,18 +675,33 @@ class actor_client_impl_t final : public actor_client_t,
             if (revalidating
                 && route_cache_policy_t::is_communication_failure (
                   detail::failure_kind (lease_result))) {
-                record_retry_failed (actor_id);
+                if (saw_new_authority) {
+                    evict_cached_route (actor_id, handle);
+                    guard.settled = true;
+                    co_return detail::propagate_failure<resolved_actor_t> (
+                      lease_result, "actor owner lease lookup failed");
+                }
+                record_retry_failed (actor_id, handle);
+                guard.settled = true;
                 co_return result_t<resolved_actor_t>::success (std::move (*retained));
             }
             co_return detail::propagate_failure<resolved_actor_t> (
               lease_result, "actor owner lease lookup failed");
         }
-        if (lease_result.value ()) {
-            store_cached_route (actor_id, resolved, lease_result.value ()->expires_at,
-                                snapshot->store_version);
-        } else if (revalidating) {
-            evict_cached_route_if_version (actor_id, retained_version);
+        const auto *window =
+          std::get_if<live_location_reader_t::owner_lease_window_t> (&lease_result.value ());
+        if (window == nullptr) {
+            if (revalidating) {
+                evict_cached_route (actor_id, handle);
+                guard.settled = true;
+            }
+            co_return result_t<resolved_actor_t>::failure (
+              framework_error_kind_t::unavailable, "Location authority owner lease is unavailable");
         }
+        store_cached_route (actor_id, resolved, window->expires_at, snapshot->store_version,
+                            start_recovery_generation, read_sequence,
+                            revalidating ? std::optional<route_revalidation_handle_t>{handle}
+                                         : std::nullopt);
         co_return result_t<resolved_actor_t>::success (std::move (resolved));
     }
 
@@ -841,17 +967,17 @@ class actor_client_impl_t final : public actor_client_t,
             return;
         }
         std::lock_guard lock (_route_cache_gate);
-        const auto found =
-          _route_cache.find (std::string (actor.framework_ref.actor_id ().value ()));
-        if (found == _route_cache.end ())
-            return;
-        const auto &cached = found->second.actor;
-        if (cached.framework_ref.object_generation () == actor.framework_ref.object_generation ()
-            && cached.native_ref.node_rid ().value () == actor.native_ref.node_rid ().value ()
-            && cached.node_generation == actor.node_generation
-            && cached.authority_owner_generation == actor.authority_owner_generation
-            && cached.owner_lease_generation == actor.owner_lease_generation)
-            _route_cache.erase (found);
+        (void) _route_cache.erase_if_matches (
+          actor.framework_ref.actor_id ().value (), [&] (const auto &entry) {
+              const auto &cached = entry.value;
+              return cached.framework_ref.object_generation ()
+                       == actor.framework_ref.object_generation ()
+                     && cached.native_ref.node_rid ().value ()
+                          == actor.native_ref.node_rid ().value ()
+                     && cached.node_generation == actor.node_generation
+                     && cached.authority_owner_generation == actor.authority_owner_generation
+                     && cached.owner_lease_generation == actor.owner_lease_generation;
+          });
     }
 
     void invalidate_cached_route_on_message_follow (
@@ -863,18 +989,15 @@ class actor_client_impl_t final : public actor_client_t,
             || source->object_generation != target->object_generation)
             return;
         std::lock_guard lock (_route_cache_gate);
-        const auto found = _route_cache.find (source->actor_id);
-        if (found == _route_cache.end ())
-            return;
-        const auto &cached = found->second.actor;
-        if (cached.framework_ref.object_generation () != source->object_generation
-            || cached.authority_owner_generation != source->authority_owner_generation
-            || cached.owner_lease_generation != source->owner_lease_generation
-            || cached.native_ref.node_rid ().empty ()
-            || cached.native_ref.node_rid ().value ()
-                 != zlink::routing_id_t::from (source->target_node_routing_id).to_string ())
-            return;
-        _route_cache.erase (found);
+        (void) _route_cache.erase_if_matches (source->actor_id, [&] (const auto &entry) {
+            const auto &cached = entry.value;
+            return cached.framework_ref.object_generation () == source->object_generation
+                   && cached.authority_owner_generation == source->authority_owner_generation
+                   && cached.owner_lease_generation == source->owner_lease_generation
+                   && !cached.native_ref.node_rid ().empty ()
+                   && cached.native_ref.node_rid ().value ()
+                        == zlink::routing_id_t::from (source->target_node_routing_id).to_string ();
+        });
     }
 
     std::shared_ptr<detail::mesh_node_runtime_t> first_mesh_node () const
@@ -918,7 +1041,9 @@ class actor_client_impl_t final : public actor_client_t,
         return result_t<TResult>::failure (framework_error_kind_t::internal_failure, message);
     }
 
+    std::shared_ptr<live_location_reader_t> _owned_store;
     live_location_reader_t *_store;
+    std::atomic<bool> _stopping{false};
     serializer_registry_t _serializers;
     std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> _mesh_nodes;
     std::shared_ptr<actor_location_observer_t> _actor_locations;
@@ -926,13 +1051,8 @@ class actor_client_impl_t final : public actor_client_t,
     std::vector<std::pair<std::shared_ptr<detail::mesh_node_runtime_t>,
                           detail::mesh_node_runtime_t::message_follow_subscription_id_t>>
       _message_follow_subscriptions;
-    struct cached_actor_t
-    {
-        resolved_actor_t actor;
-        route_cache_entry_meta_t meta;
-    };
     std::mutex _route_cache_gate;
-    std::map<std::string, cached_actor_t> _route_cache;
+    route_cache_table_t<resolved_actor_t> _route_cache;
     std::chrono::milliseconds _default_timeout{std::chrono::seconds (30)};
     std::function<void ()> _admit_call;
     dispatch_options_t _dispatch;
@@ -957,18 +1077,22 @@ void actor_client_test_access_t::cache (actor_client_t &base,
 {
     auto &client = dynamic_cast<actor_client_impl_t &> (base);
     auto actor = test_actor_route (fence);
+    const auto recovery_gen = client._store->store_recovery_generation ();
+    auto meta =
+      route_cache_policy_t::make_entry (std::chrono::steady_clock::now (), std::chrono::hours (1),
+                                        std::nullopt, "test-version", recovery_gen);
     std::lock_guard lock (client._route_cache_gate);
-    client._route_cache.insert_or_assign (
-      fence.actor_id, actor_client_impl_t::cached_actor_t{{actor,
-                                                           actor,
-                                                           fence.target_node_generation,
-                                                           "spot",
-                                                           "mesh",
-                                                           fence.authority_owner_generation,
-                                                           fence.owner_lease_generation,
-                                                           {}},
-                                                          std::chrono::steady_clock::now ()
-                                                            + std::chrono::hours (1)});
+    client._route_cache.insert_unchecked (
+      fence.actor_id,
+      actor_client_impl_t::resolved_actor_t{actor,
+                                            actor,
+                                            fence.target_node_generation,
+                                            "spot",
+                                            "mesh",
+                                            fence.authority_owner_generation,
+                                            fence.owner_lease_generation,
+                                            {}},
+      std::move (meta));
 }
 
 bool actor_client_test_access_t::cached (actor_client_t &base, const std::string &actor_id)
@@ -1002,13 +1126,28 @@ make_actor_client (live_location_reader_t &store,
                    std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_nodes,
                    std::shared_ptr<actor_location_observer_t> actor_locations,
                    location_options_t options,
-
                    std::function<void ()> admit_call,
                    dispatch_options_t dispatch)
 {
-    return std::make_shared<actor_client_impl_t> (store, serializers, std::move (mesh_nodes),
+    return std::make_shared<actor_client_impl_t> (std::shared_ptr<live_location_reader_t>{}, store,
+                                                  serializers, std::move (mesh_nodes),
                                                   std::move (actor_locations), std::move (options),
                                                   std::move (admit_call), std::move (dispatch));
+}
+
+std::shared_ptr<actor_client_t>
+make_actor_client (std::shared_ptr<live_location_reader_t> store,
+                   serializer_registry_t &serializers,
+                   std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_nodes,
+                   std::shared_ptr<actor_location_observer_t> actor_locations,
+                   location_options_t options,
+                   std::function<void ()> admit_call,
+                   dispatch_options_t dispatch)
+{
+    auto &ref = *store;
+    return std::make_shared<actor_client_impl_t> (
+      std::move (store), ref, serializers, std::move (mesh_nodes), std::move (actor_locations),
+      std::move (options), std::move (admit_call), std::move (dispatch));
 }
 
 task_t<void> send_to_actor_ref (actor_client_t &client,
