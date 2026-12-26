@@ -32,6 +32,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <set>
@@ -761,8 +762,19 @@ class location_repository_t
   private:
     // Independent lifetime slot so detached/replaced observers are never invoked after
     // configure_access returns and suspended lookups do not retain old access objects.
+    // Waiting tracks only the previous registration's other-thread observers, so
+    // re-entrant updates from an active observer do not deadlock and newer registrations
+    // do not prolong retirement of older ones.
     struct access_slot_t
     {
+        struct registration_t
+        {
+            std::shared_ptr<const access_t> access;
+            std::uint64_t generation = 0;
+            std::size_t active_observers = 0;
+            std::map<std::thread::id, std::size_t> active_threads;
+        };
+
         struct snapshot_t
         {
             std::shared_ptr<const access_t> access;
@@ -771,52 +783,75 @@ class location_repository_t
 
         mutable std::mutex mutex;
         std::condition_variable idle;
-        std::shared_ptr<const access_t> current;
-        std::uint64_t generation = 0;
-        std::size_t active_observers = 0;
+        std::shared_ptr<registration_t> current;
+        std::uint64_t next_generation = 0;
 
         std::shared_ptr<const access_t> load () const
         {
             const std::lock_guard lock (mutex);
-            return current;
+            return current ? current->access : nullptr;
         }
 
         snapshot_t snapshot_for_admission () const
         {
             const std::lock_guard lock (mutex);
-            return {current, generation};
+            if (!current)
+                return {nullptr, next_generation};
+            return {current->access, current->generation};
         }
 
         void configure (std::shared_ptr<const access_t> access)
         {
-            std::unique_lock lock (mutex);
-            ++generation;
-            current = std::move (access);
-            idle.wait (lock, [&] { return active_observers == 0; });
+            std::shared_ptr<registration_t> next;
+            if (access)
+                next = std::make_shared<registration_t> (registration_t{std::move (access), 0});
+            std::shared_ptr<registration_t> previous;
+            {
+                std::unique_lock lock (mutex);
+                ++next_generation;
+                if (next)
+                    next->generation = next_generation;
+                previous = std::exchange (current, std::move (next));
+                if (previous) {
+                    const auto self = std::this_thread::get_id ();
+                    idle.wait (lock, [&] {
+                        const auto it = previous->active_threads.find (self);
+                        const std::size_t self_depth =
+                          it == previous->active_threads.end () ? 0 : it->second;
+                        return previous->active_observers <= self_depth;
+                    });
+                }
+            }
         }
 
         template <typename Fn> void observe_if_active (std::uint64_t expected_generation, Fn &&fn)
         {
-            std::shared_ptr<const access_t> active;
+            std::shared_ptr<registration_t> reg;
+            const auto self = std::this_thread::get_id ();
             {
                 const std::lock_guard lock (mutex);
-                if (!current || generation != expected_generation)
+                if (!current || current->generation != expected_generation)
                     return;
-                active = current;
-                ++active_observers;
+                reg = current;
+                ++reg->active_threads[self];
+                ++reg->active_observers;
             }
             struct guard_t
             {
                 access_slot_t *slot;
+                registration_t *reg;
+                std::thread::id self;
                 ~guard_t ()
                 {
                     const std::lock_guard lock (slot->mutex);
-                    --slot->active_observers;
-                    if (slot->active_observers == 0)
-                        slot->idle.notify_all ();
+                    --reg->active_observers;
+                    const auto it = reg->active_threads.find (self);
+                    if (it != reg->active_threads.end () && --it->second == 0)
+                        reg->active_threads.erase (it);
+                    slot->idle.notify_all ();
                 }
-            } guard{this};
-            std::forward<Fn> (fn) (*active);
+            } guard{this, reg.get (), self};
+            std::forward<Fn> (fn) (*reg->access);
         }
     };
 
@@ -919,9 +954,13 @@ class location_repository_t
             if (access.observe_route)
                 access.observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
                                                     : std::nullopt);
-            if (access.observe && snapshot)
-                access.observe (std::move (key), *snapshot);
         });
+        if (snapshot) {
+            slot->observe_if_active (started_generation, [&] (const access_t &access) {
+                if (access.observe)
+                    access.observe (std::move (key), *snapshot);
+            });
+        }
         co_return result;
     }
     virtual task_t<authority_read_result_t>

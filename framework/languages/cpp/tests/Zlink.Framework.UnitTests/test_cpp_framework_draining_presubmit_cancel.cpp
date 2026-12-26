@@ -1325,6 +1325,339 @@ void verify_read_authority_skips_detached_and_replaced_observers (bool replace_a
     }
 }
 
+class immediate_authority_store_t final : public runtime::in_memory_location_repository_t
+{
+  public:
+    void set_immediate_authority (zlink::framework::authority_read_result_t result)
+    {
+        _immediate_authority = std::move (result);
+    }
+
+    zlink::framework::task_t<zlink::framework::authority_read_result_t>
+    read_authority_core (zlink::framework::authority_key_t key,
+                         zlink::framework::location_store_cancellation_t cancellation) override
+    {
+        if (_immediate_authority) {
+            return zlink::framework::task_t<zlink::framework::authority_read_result_t> (
+              zlink::framework::result_t<zlink::framework::authority_read_result_t>::success (
+                *_immediate_authority));
+        }
+        return runtime::in_memory_location_repository_t::read_authority_core (
+          std::move (key), std::move (cancellation));
+    }
+
+  private:
+    std::optional<zlink::framework::authority_read_result_t> _immediate_authority;
+};
+
+std::pair<zlink::framework::authority_key_t, zlink::framework::authority_read_result_t>
+seed_actor_authority (runtime::in_memory_location_repository_t &store, const std::string &actor_id)
+{
+    const auto owner = std::get<zlink::framework::owner_lease_claimed_t> (
+                         store.claim_owner_lease ("owner-" + actor_id, 30s).result ().value ())
+                         .token;
+    const zlink::framework::object_creation_key_t key{
+      zlink::framework::placement_object_kind_t::actor, actor_id};
+    const zlink::framework::object_creation_target_t placement{
+      "obs-mesh", zlink::framework::node_rid_t::from_string ("obs-node"), 1, owner};
+    const auto reserved = std::get<zlink::framework::object_reserved_t> (
+      store
+        .reserve ({.key = key,
+                   .intent = {.stable_type = "probe"},
+                   .target = placement,
+                   .capacity_bundle = {.actor_slots = 1}})
+        .result ()
+        .value ());
+    const auto payload =
+      runtime::encode_actor_authority_payload (runtime::actor_authority_payload_t{
+        .stable_type = "probe",
+        .actor_id = key.global_id,
+        .current_spot_id = "entry-obs",
+        .current_spot_generation = 1,
+        .current_spot_kind = runtime::actor_authority_spot_kind_t::entry,
+        .owner_id = owner.owner_id,
+        .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+        .mesh_name = placement.mesh_name,
+        .node_rid = placement.node_rid,
+        .node_generation = 1});
+    assert (std::holds_alternative<zlink::framework::object_committed_t> (
+      store.commit ({key, reserved.fence, payload}).result ().value ()));
+
+    const auto authority_key = runtime::actor_authority_key (key.global_id);
+    const auto saved_authority =
+      store.in_memory_location_repository_t::read_authority_core (authority_key, {})
+        .result ()
+        .value ();
+    assert (std::holds_alternative<zlink::framework::authority_snapshot_t> (saved_authority));
+    return {authority_key, saved_authority};
+}
+
+void verify_read_authority_notifies_active_observer ()
+{
+    immediate_authority_store_t store;
+    const auto [authority_key, saved_authority] = seed_actor_authority (store, "actor-obs-active");
+    store.set_immediate_authority (saved_authority);
+
+    std::atomic_int observe_route_calls{0};
+    std::atomic_int observe_calls{0};
+    auto access = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+    access->observe_route = [&] (zlink::framework::authority_key_t, std::optional<std::string>) {
+        observe_route_calls.fetch_add (1, std::memory_order_release);
+    };
+    access->observe = [&] (zlink::framework::authority_key_t,
+                           zlink::framework::authority_snapshot_t) {
+        observe_calls.fetch_add (1, std::memory_order_release);
+    };
+    store.configure_access (std::move (access));
+
+    const auto result = store.read_authority (authority_key).result_for (2s);
+    assert (result && *result);
+    assert (std::holds_alternative<zlink::framework::authority_snapshot_t> (result->value ()));
+    assert (observe_route_calls.load (std::memory_order_acquire) == 1);
+    assert (observe_calls.load (std::memory_order_acquire) == 1);
+    store.configure_access ({});
+}
+
+void verify_read_authority_reentrant_configure_access (bool replace_access)
+{
+    immediate_authority_store_t store;
+    const auto [authority_key, saved_authority] = seed_actor_authority (
+      store, replace_access ? "actor-obs-reenter-replace" : "actor-obs-reenter-detach");
+    store.set_immediate_authority (saved_authority);
+
+    std::atomic_int a_observe_route_calls{0};
+    std::atomic_int a_observe_calls{0};
+    std::atomic_int b_observe_route_calls{0};
+    std::atomic_int b_observe_calls{0};
+    std::atomic_bool configure_returned{false};
+    std::weak_ptr<const zlink::framework::location_repository_t::access_t> weak_a;
+
+    auto access_a = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+    weak_a = access_a;
+    access_a->observe_route = [&] (zlink::framework::authority_key_t, std::optional<std::string>) {
+        a_observe_route_calls.fetch_add (1, std::memory_order_release);
+        if (replace_access) {
+            auto access_b = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+            access_b->observe_route = [&] (zlink::framework::authority_key_t,
+                                           std::optional<std::string>) {
+                b_observe_route_calls.fetch_add (1, std::memory_order_release);
+            };
+            access_b->observe = [&] (zlink::framework::authority_key_t,
+                                     zlink::framework::authority_snapshot_t) {
+                b_observe_calls.fetch_add (1, std::memory_order_release);
+            };
+            store.configure_access (std::move (access_b));
+        } else {
+            store.configure_access ({});
+        }
+        assert (!weak_a.expired ());
+        configure_returned.store (true, std::memory_order_release);
+    };
+    access_a->observe = [&] (zlink::framework::authority_key_t,
+                             zlink::framework::authority_snapshot_t) {
+        a_observe_calls.fetch_add (1, std::memory_order_release);
+    };
+    store.configure_access (std::move (access_a));
+
+    std::mutex done_mutex;
+    std::condition_variable done_cv;
+    bool done = false;
+    std::thread worker ([&] {
+        const auto result = store.read_authority (authority_key).result_for (2s);
+        assert (result && *result);
+        assert (std::holds_alternative<zlink::framework::authority_snapshot_t> (result->value ()));
+        {
+            std::lock_guard lock (done_mutex);
+            done = true;
+        }
+        done_cv.notify_all ();
+    });
+    {
+        std::unique_lock lock (done_mutex);
+        assert (done_cv.wait_for (lock, 2s, [&] { return done; }));
+    }
+    worker.join ();
+
+    assert (configure_returned.load (std::memory_order_acquire));
+    assert (a_observe_route_calls.load (std::memory_order_acquire) == 1);
+    assert (a_observe_calls.load (std::memory_order_acquire) == 0);
+    assert (b_observe_route_calls.load (std::memory_order_acquire) == 0);
+    assert (b_observe_calls.load (std::memory_order_acquire) == 0);
+    assert (weak_a.expired ());
+    if (replace_access)
+        store.configure_access ({});
+}
+
+void verify_configure_access_waits_only_for_previous_registration ()
+{
+    immediate_authority_store_t store;
+    const auto [authority_key, saved_authority] =
+      seed_actor_authority (store, "actor-obs-generation-wait");
+    store.set_immediate_authority (saved_authority);
+
+    std::mutex a_mutex;
+    std::condition_variable a_cv;
+    bool a_entered = false;
+    bool a_release = false;
+
+    std::mutex b_mutex;
+    std::condition_variable b_cv;
+    bool b_entered = false;
+    bool b_release = false;
+    bool b_exited = false;
+
+    std::mutex cfg_mutex;
+    std::condition_variable cfg_cv;
+    bool cfg_started = false;
+    bool cfg_returned = false;
+
+    struct release_guard_t
+    {
+        std::mutex *a_mutex;
+        std::condition_variable *a_cv;
+        bool *a_release;
+        std::mutex *b_mutex;
+        std::condition_variable *b_cv;
+        bool *b_release;
+        ~release_guard_t ()
+        {
+            {
+                std::lock_guard lock (*a_mutex);
+                *a_release = true;
+            }
+            a_cv->notify_all ();
+            {
+                std::lock_guard lock (*b_mutex);
+                *b_release = true;
+            }
+            b_cv->notify_all ();
+        }
+    } release_guard{&a_mutex, &a_cv, &a_release, &b_mutex, &b_cv, &b_release};
+
+    std::atomic_int a_observe_calls{0};
+    std::atomic_int b_observe_route_calls{0};
+    std::atomic_int b_observe_calls{0};
+    std::atomic_bool b_published{false};
+
+    auto access_a = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+    const std::weak_ptr<const zlink::framework::location_repository_t::access_t> weak_a = access_a;
+    access_a->observe_route = [&] (zlink::framework::authority_key_t, std::optional<std::string>) {
+        std::unique_lock lock (a_mutex);
+        a_entered = true;
+        a_cv.notify_all ();
+        assert (a_cv.wait_for (lock, 5s, [&] { return a_release; }));
+    };
+    access_a->observe = [&] (zlink::framework::authority_key_t,
+                             zlink::framework::authority_snapshot_t) {
+        a_observe_calls.fetch_add (1, std::memory_order_release);
+    };
+    store.configure_access (std::move (access_a));
+
+    auto access_b = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+    access_b->admit = [&] {
+        b_published.store (true, std::memory_order_release);
+        return true;
+    };
+    access_b->observe_route = [&] (zlink::framework::authority_key_t, std::optional<std::string>) {
+        b_observe_route_calls.fetch_add (1, std::memory_order_release);
+        std::unique_lock lock (b_mutex);
+        b_entered = true;
+        b_cv.notify_all ();
+        assert (b_cv.wait_for (lock, 5s, [&] { return b_release; }));
+        b_exited = true;
+    };
+    access_b->observe = [&] (zlink::framework::authority_key_t,
+                             zlink::framework::authority_snapshot_t) {
+        b_observe_calls.fetch_add (1, std::memory_order_release);
+    };
+
+    std::thread thread_a ([&] {
+        const auto result = store.read_authority (authority_key).result_for (5s);
+        assert (result && *result);
+        assert (std::holds_alternative<zlink::framework::authority_snapshot_t> (result->value ()));
+    });
+    {
+        std::unique_lock lock (a_mutex);
+        assert (a_cv.wait_for (lock, 2s, [&] { return a_entered; }));
+    }
+
+    std::thread thread_cfg ([&] {
+        {
+            std::lock_guard lock (cfg_mutex);
+            cfg_started = true;
+        }
+        cfg_cv.notify_all ();
+        store.configure_access (access_b);
+        {
+            std::lock_guard lock (cfg_mutex);
+            cfg_returned = true;
+        }
+        cfg_cv.notify_all ();
+    });
+    {
+        std::unique_lock lock (cfg_mutex);
+        assert (cfg_cv.wait_for (lock, 2s, [&] { return cfg_started; }));
+    }
+
+    // Confirm registration B is already published while configure_access (B) waits on A.
+    wait_until (
+      [&] {
+          const auto page = store.list_mesh_nodes ("obs-mesh").result_for (1s);
+          assert (page && *page);
+          return b_published.load (std::memory_order_acquire);
+      },
+      [] {});
+    {
+        std::lock_guard lock (cfg_mutex);
+        assert (!cfg_returned);
+    }
+
+    std::thread thread_b ([&] {
+        const auto result = store.read_authority (authority_key).result_for (5s);
+        assert (result && *result);
+        assert (std::holds_alternative<zlink::framework::authority_snapshot_t> (result->value ()));
+    });
+    {
+        std::unique_lock lock (b_mutex);
+        assert (b_cv.wait_for (lock, 2s, [&] { return b_entered; }));
+    }
+    {
+        std::lock_guard lock (cfg_mutex);
+        assert (!cfg_returned);
+    }
+
+    // Releasing A must let configure_access (B) return without waiting for B.
+    {
+        std::lock_guard lock (a_mutex);
+        a_release = true;
+    }
+    a_cv.notify_all ();
+    {
+        std::unique_lock lock (cfg_mutex);
+        assert (cfg_cv.wait_for (lock, 2s, [&] { return cfg_returned; }));
+    }
+    {
+        std::lock_guard lock (b_mutex);
+        assert (!b_exited);
+    }
+
+    thread_a.join ();
+    thread_cfg.join ();
+    assert (a_observe_calls.load (std::memory_order_acquire) == 0);
+    assert (weak_a.expired ());
+
+    {
+        std::lock_guard lock (b_mutex);
+        b_release = true;
+    }
+    b_cv.notify_all ();
+    thread_b.join ();
+
+    assert (b_observe_route_calls.load (std::memory_order_acquire) == 1);
+    assert (b_observe_calls.load (std::memory_order_acquire) == 1);
+    store.configure_access ({});
+}
+
 void verify_live_location_reader_destroyed_before_late_provider_reply ()
 {
     zlink::framework::location_options_t options;
@@ -1564,8 +1897,12 @@ int main ()
     verify_actor_client_lookup_cancelled_on_drain (false);
     verify_actor_client_lookup_cancelled_on_drain (true);
     verify_actor_client_authority_completed_before_drain_destroys_reader ();
+    verify_read_authority_notifies_active_observer ();
     verify_read_authority_skips_detached_and_replaced_observers (false);
     verify_read_authority_skips_detached_and_replaced_observers (true);
+    verify_read_authority_reentrant_configure_access (false);
+    verify_read_authority_reentrant_configure_access (true);
+    verify_configure_access_waits_only_for_previous_registration ();
     verify_live_location_reader_destroyed_before_late_provider_reply ();
     verify_source_reserved_cancel_preserves_queued_messages ();
     return 0;
