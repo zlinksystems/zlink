@@ -1694,6 +1694,216 @@ test('stream session runtime closes without a first inbound frame at the heartbe
   await runtime.dispose();
 });
 
+async function expiryReader(t, idleTimeoutMs = 0, onDisconnected) {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const poller = idlePoller();
+  poller.wait = () => socket.received.length > 0;
+  const runtime = createStreamRuntime({
+    socket,
+    livenessClock: clock,
+    heartbeatIntervalMs: 1000,
+    heartbeatTimeoutMs: 5000,
+    idleTimeoutMs,
+    readablePoller: poller,
+    sessionFactory(context) { return { context, onDisconnected, async onDispatch() {} }; }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('target', 'tcp://local', 'tcp://target');
+  await clock.flush();
+  await clock.advance(1);
+  runtime.markConnected('busy', 'tcp://local', 'tcp://busy');
+  await clock.flush();
+  await clock.advance(4998);
+  const target = runtime.findSession('target');
+  const states = [];
+  let frames = 0;
+  const receive = socket.recvPacket.bind(socket);
+  socket.recvPacket = (packet) => {
+    states.push(target.isDisconnected);
+    const received = receive(packet);
+    if (received) frames++;
+    return received;
+  };
+  function pong(peer) {
+    socket.emitPacket(peer, fakeHeader({
+      kind: connector.ZlinkStreamMessageKind.Control,
+      codec: connector.ZlinkStreamCodec.Raw,
+      name: '$zlink.heartbeat.pong'
+    }), fakeMessage(''));
+  }
+  function busy(count) {
+    for (let i = 0; i < count; i++) pong('busy');
+  }
+  async function drain(advanceMs = 1) {
+    const count = socket.received.length;
+    const expected = frames + count;
+    if (advanceMs > 0) await clock.advance(advanceMs);
+    else poller.wake();
+    for (let turn = 0; turn < count && frames < expected; turn++) {
+      await clock.flush();
+    }
+    assert.equal(frames, expected);
+    assert.equal(socket.received.length, 0);
+    await clock.flush();
+  }
+  function reason() {
+    const closing = socket.sent.find((sent) => controlHeader(sent).name === 'session-closing');
+    return decodeSessionClosing(closing).payload[1];
+  }
+  return { runtime, socket, clock, poller, states, busy, pong, drain, reason };
+}
+
+test('STREAM reader sends scheduled heartbeat pings between batches', async (t) => {
+  const { socket, clock, states, busy, pong, drain } = await expiryReader(t);
+  socket.sent.length = 0;
+  const receive = socket.recvPacket;
+  const pings = () => socket.sent.filter((sent) =>
+    sent.routingId === 'target' && controlHeader(sent).name === '$zlink.heartbeat.ping'
+  );
+  let sentAtBoundary;
+  socket.recvPacket = (packet) => {
+    if (states.length === 64) sentAtBoundary = pings().length;
+    return receive(packet);
+  };
+  busy(65);
+  pong('target');
+  await drain();
+  assert.equal(sentAtBoundary, 1);
+  assert.deepEqual(socket.disconnects, []);
+  await clock.advance(1000);
+  assert.equal(pings().length, 2);
+});
+
+test('STREAM heartbeat at frame 66 renews the deadline across receive batches', async (t) => {
+  const { socket, busy, pong, drain } = await expiryReader(t);
+  busy(65);
+  pong('target');
+  await drain();
+  assert.deepEqual(socket.disconnects, []);
+});
+
+test('STREAM heartbeat expiry is confirmed on frame 128 with two connections', async (t) => {
+  const { socket, states, busy, drain, reason } = await expiryReader(t);
+  busy(129);
+  await drain();
+  assert.equal(states[127], false);
+  assert.equal(states[128], true);
+  assert.deepEqual(socket.disconnects, ['target']);
+  assert.equal(reason(), streamProtocol.ZLinkStreamCloseReasonCode.HeartbeatTimeout);
+});
+
+test('STREAM heartbeat expiry follows the reader clock across batches', async (t) => {
+  const { socket, clock, states, busy, drain, reason } = await expiryReader(t);
+  const receive = socket.recvPacket;
+  socket.recvPacket = (packet) => {
+    if (states.length === 1) clock.current = 5000;
+    return receive(packet);
+  };
+  busy(130);
+  await drain(0);
+  assert.equal(states[128], false);
+  assert.equal(states[129], true);
+  assert.deepEqual(socket.disconnects, ['target']);
+  assert.equal(reason(), streamProtocol.ZLinkStreamCloseReasonCode.HeartbeatTimeout);
+});
+
+test('STREAM heartbeat expiry uses the connection count at the deadline', async (t) => {
+  const { runtime, socket, clock, states, busy, drain, reason } = await expiryReader(t);
+  clock.current = 5000;
+  runtime.markConnected('third', 'tcp://local', 'tcp://third');
+  await clock.flush();
+  busy(129);
+  await drain(0);
+  assert.equal(states[127], false);
+  assert.equal(states[128], true);
+  assert.deepEqual(socket.disconnects, ['target']);
+  assert.equal(reason(), streamProtocol.ZLinkStreamCloseReasonCode.HeartbeatTimeout);
+});
+
+test('STREAM heartbeat expiry counts active connections during cleanup', async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const reader = await expiryReader(t, 0, () => held);
+  const { runtime, socket, clock, states, busy, drain, reason } = reader;
+  try {
+    runtime.markConnected('third', 'tcp://local', 'tcp://third');
+    await clock.flush();
+    runtime.markDisconnected('third');
+    await clock.flush();
+    assert.equal(runtime.findSession('third').isDisconnected, true);
+    busy(129);
+    await drain();
+    assert.equal(states[127], false);
+    assert.equal(states[128], true);
+    assert.deepEqual(socket.disconnects, ['target']);
+    assert.equal(reason(), streamProtocol.ZLinkStreamCloseReasonCode.HeartbeatTimeout);
+  } finally {
+    release();
+  }
+});
+
+test('STREAM empty receive confirms only deadlines reached before the attempt', async (t) => {
+  const { socket, clock, poller, states, busy, reason } = await expiryReader(t);
+  const receive = socket.recvPacket;
+  const wait = poller.wait;
+  poller.wait = () => true;
+  socket.recvPacket = (packet) => {
+    poller.wait = wait;
+    socket.recvPacket = receive;
+    clock.current = 5000;
+    return receive(packet);
+  };
+  poller.wake();
+  await clock.flush();
+  assert.deepEqual(states, [false]);
+  assert.deepEqual(socket.disconnects, []);
+  busy(1);
+  await clock.advance(0);
+  assert.deepEqual(states, [false, false, false]);
+  assert.deepEqual(socket.disconnects, ['target']);
+  assert.equal(reason(), streamProtocol.ZLinkStreamCloseReasonCode.HeartbeatTimeout);
+});
+
+test('STREAM empty receive defers newly expired sessions to the next receive', async (t) => {
+  const { runtime, socket, clock, poller, drain } = await expiryReader(t);
+  const receive = socket.recvPacket;
+  let firstEmpty = true;
+  poller.wait = () => true;
+  socket.recvPacket = (packet) => {
+    if (firstEmpty) {
+      firstEmpty = false;
+      const received = receive(packet);
+      clock.current = 5002;
+      socket.emitPacket('busy', fakeHeader({
+        kind: connector.ZlinkStreamMessageKind.Control,
+        codec: connector.ZlinkStreamCodec.Raw,
+        name: '$zlink.heartbeat.ping'
+      }), fakeMessage(''));
+      return received;
+    }
+    return receive(packet);
+  };
+  clock.current = 5000;
+  poller.wake();
+  await clock.flush();
+  assert.deepEqual(socket.disconnects, ['target']);
+  assert.equal(runtime.findSession('busy').isDisconnected, false);
+  await drain(0);
+  assert.equal(runtime.findSession('busy').isDisconnected, false);
+  assert.deepEqual(socket.disconnects, ['target']);
+});
+
+test('STREAM heartbeat preserves the pending application idle deadline', async (t) => {
+  const { socket, busy, pong, drain, reason } = await expiryReader(t, 5000);
+  busy(65);
+  pong('target');
+  await drain();
+  assert.deepEqual(socket.disconnects, ['target']);
+  assert.equal(reason(), streamProtocol.ZLinkStreamCloseReasonCode.IdleTimeout);
+});
+
 for (const complete of [true, false]) {
   test(`STREAM reader expiry with a ${complete ? 'complete' : 'partial'} ping`, async (t) => {
     const socket = new FakeStreamSocket();
@@ -1804,7 +2014,9 @@ test('stream session replies to ping while active heartbeat checks are stopped',
     name: '$zlink.heartbeat.ping'
   }), fakeMessage(''));
   await clock.flush();
-  assert.equal(controlHeader(socket.sent.at(-1)).name, '$zlink.heartbeat.pong');
+  assert.equal(clock.timers.size, 0);
+  await clock.advance(6000);
+  assert.deepEqual(socket.sent.map((sent) => controlHeader(sent).name), ['$zlink.heartbeat.pong']);
   assert.deepEqual(socket.disconnects, []);
   await runtime.dispose();
 });

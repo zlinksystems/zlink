@@ -48,7 +48,10 @@ import type {
   ZLinkBackendStreamSocket
 } from '../backend/contracts';
 import type { ZLinkMeshCompletionTable } from '../backend/mesh-completion-table';
-import { ZLinkReceiveBatchBudget } from '../backend/receive-batch-budget';
+import {
+  RECEIVE_BATCH_MESSAGE_LIMIT,
+  ZLinkReceiveBatchBudget
+} from '../backend/receive-batch-budget';
 import { ZLinkDispatchErrorReporter, ZLinkRouteDisconnectedError } from '../channels';
 import {
   type ZLinkRuntimeMetrics,
@@ -121,6 +124,7 @@ interface ZLinkStreamLivenessClock {
   now(): number;
   setTimer(callback: () => void, delayMs: number): unknown;
   clearTimer(timer: unknown): void;
+  hasTimer?(timer: unknown): boolean;
 }
 
 interface ZLinkRetainedStreamOwner {
@@ -195,8 +199,138 @@ export interface ZLinkStreamSessionNodeRuntimeOptions extends ZLinkStreamSession
   readonly enqueueAdmission?: (connection: AdmissionConnection) => Promise<AdmissionUpdate>;
 }
 
+interface ExpiryEntry {
+  readonly session: ZLinkStreamSessionRuntime;
+  readonly limit: number;
+  index: number;
+}
+
+class ExpiryHeap {
+  private readonly entries = new Map<ZLinkStreamSessionRuntime, ExpiryEntry>();
+  private readonly heap: ExpiryEntry[] = [];
+
+  get minimum(): number {
+    return this.heap[0]?.limit ?? Infinity;
+  }
+
+  get sessions(): IterableIterator<ZLinkStreamSessionRuntime> {
+    return this.entries.keys();
+  }
+
+  has(session: ZLinkStreamSessionRuntime): boolean {
+    return this.entries.has(session);
+  }
+
+  add(session: ZLinkStreamSessionRuntime, limit: number): void {
+    if (this.entries.has(session)) return;
+    const entry = { session, limit, index: this.heap.length };
+    this.entries.set(session, entry);
+    this.heap.push(entry);
+    this.place(entry, entry.index);
+  }
+
+  private place(entry: ExpiryEntry, index: number): void {
+    const heap = this.heap;
+    while (index > 0) {
+      const parent = heap[Math.floor((index - 1) / 2)]!;
+      if (parent.limit <= entry.limit) break;
+      heap[index] = parent;
+      parent.index = index;
+      index = Math.floor((index - 1) / 2);
+    }
+    for (let child = 2 * index + 1; child < heap.length; child = 2 * index + 1) {
+      if (child + 1 < heap.length && heap[child + 1]!.limit < heap[child]!.limit) {
+        child++;
+      }
+      const next = heap[child]!;
+      if (next.limit >= entry.limit) break;
+      heap[index] = next;
+      next.index = index;
+      index = child;
+    }
+    heap[index] = entry;
+    entry.index = index;
+  }
+
+  remove(session: ZLinkStreamSessionRuntime): void {
+    const entry = this.entries.get(session);
+    if (entry === undefined) return;
+    this.entries.delete(session);
+    const last = this.heap.pop()!;
+    if (last !== entry) this.place(last, entry.index);
+  }
+
+  pop(): ZLinkStreamSessionRuntime {
+    const session = this.heap[0]!.session;
+    this.remove(session);
+    return session;
+  }
+}
+
 class ZLinkStreamReaderLiveness {
   private permitResumedAt = -Infinity;
+  private totalFramesRead = 0;
+  private readonly deadlines = new ExpiryHeap();
+  private readonly pending = new ExpiryHeap();
+  readonly due = new Set<ZLinkStreamSessionRuntime>();
+  private readonly active = new Set<ZLinkStreamSessionRuntime>();
+
+  activate(session: ZLinkStreamSessionRuntime, now: number): void {
+    this.promote(now);
+    this.active.add(session);
+  }
+
+  deactivate(session: ZLinkStreamSessionRuntime, now: number): void {
+    this.promote(now);
+    this.active.delete(session);
+  }
+
+  needsProbe(): boolean {
+    return this.due.size > 0 || this.pending.minimum < Infinity;
+  }
+
+  schedule(session: ZLinkStreamSessionRuntime, deadlineMs: number): void {
+    if (deadlineMs < Infinity) this.deadlines.add(session, deadlineMs);
+  }
+
+  promote(now: number): void {
+    while (now >= this.deadlines.minimum) {
+      const session = this.deadlines.pop();
+      if (!session.hasLivenessCheck()) continue;
+      const deadline = session.inboundDeadline();
+      if (deadline > now) {
+        this.schedule(session, deadline);
+        continue;
+      }
+      const target = this.totalFramesRead + RECEIVE_BATCH_MESSAGE_LIMIT * this.active.size;
+      this.pending.add(session, target);
+    }
+  }
+
+  cancel(session: ZLinkStreamSessionRuntime): void {
+    this.deadlines.remove(session);
+    this.pending.remove(session);
+  }
+
+  isPending(session: ZLinkStreamSessionRuntime): boolean {
+    return this.pending.has(session);
+  }
+
+  recordFrame(confirm: (session: ZLinkStreamSessionRuntime) => void): void {
+    this.totalFramesRead++;
+    while (this.pending.minimum <= this.totalFramesRead) {
+      confirm(this.pending.pop());
+    }
+  }
+
+  confirmEmpty(confirm: (session: ZLinkStreamSessionRuntime) => void): void {
+    const pending = [...this.pending.sessions];
+    for (const session of pending) {
+      if (!this.pending.has(session)) continue;
+      this.pending.remove(session);
+      confirm(session);
+    }
+  }
 
   isWaitingForPermit(): boolean {
     return this.permitResumedAt === Infinity;
@@ -219,6 +353,7 @@ class ZLinkStreamReaderLiveness {
         const permit = queue.acquireOrResume(
           (granted) => {
             this.permitResumedAt = clock.now();
+            for (const session of this.pending.sessions) this.due.add(session);
             resolve(granted);
           },
           rejectAcquire,
@@ -501,8 +636,13 @@ export class ZLinkStreamSessionRuntime {
       .finally(() => this.enqueueDisconnected(undefined, 'transport_error'));
   }
 
-  recordInbound(): void {
+  recordInbound(application = false): void {
     this.lastInboundFrameAt = Math.max(this.lastInboundFrameAt, this.livenessClock.now());
+    if (application) this.lastApplicationActivityAt = this.lastInboundFrameAt;
+    if (this.readerLiveness.isPending(this) && this.inboundDeadline() > this.lastInboundFrameAt) {
+      this.stopLivenessChecks();
+      this.scheduleLivenessCheck();
+    }
   }
 
   enqueuePacket(
@@ -518,8 +658,7 @@ export class ZLinkStreamSessionRuntime {
     },
     unreliable?: ZLinkStreamUnreliableInfo
   ): void {
-    this.recordInbound();
-    this.lastApplicationActivityAt = this.lastInboundFrameAt;
+    this.recordInbound(true);
     const completeAdmission =
       releaseAuthentication === undefined
         ? undefined
@@ -723,7 +862,7 @@ export class ZLinkStreamSessionRuntime {
     await this.waitForShutdown(this.serial.dispose());
     this.stream.markTransportClosed(ZLinkSubmitStatus.Shutdown);
     if (!this.disconnected && !this.stream.isShutdownForced()) {
-      this.disconnected = true;
+      this.markDisconnected();
       await this.waitForShutdown(this.complete(undefined));
       if (!this.stream.isShutdownForced()) return;
     }
@@ -770,7 +909,7 @@ export class ZLinkStreamSessionRuntime {
             this.stopLivenessChecks();
             await this.stream.closeForDrain();
             if (!this.disconnected && !this.stream.isShutdownForced()) {
-              this.disconnected = true;
+              this.markDisconnected();
               await this.complete(undefined);
             }
           } catch (error) {
@@ -1076,6 +1215,31 @@ export class ZLinkStreamSessionRuntime {
     }
   }
 
+  inboundDeadline(): number {
+    return Math.min(
+      this.heartbeatDeadline(),
+      this.readerLiveness.inboundDeadline(
+        this.lastApplicationActivityAt,
+        this.liveness.idleTimeoutMs
+      )
+    );
+  }
+
+  private heartbeatDeadline(): number {
+    return this.readerLiveness.inboundDeadline(
+      this.lastInboundFrameAt,
+      this.liveness.heartbeatTimeoutMs
+    );
+  }
+
+  hasLivenessCheck(): boolean {
+    return (
+      this.readerLiveness.due.has(this) ||
+      (this.livenessTimer !== undefined &&
+        (this.livenessClock.hasTimer?.(this.livenessTimer) ?? true))
+    );
+  }
+
   private scheduleLivenessCheck(): void {
     if (
       this.wakeReader === undefined ||
@@ -1086,52 +1250,41 @@ export class ZLinkStreamSessionRuntime {
       return;
     }
     const now = this.livenessClock.now();
-    const due = Math.min(
-      this.nextHeartbeatPingAt,
-      this.readerLiveness.inboundDeadline(
-        this.lastInboundFrameAt,
-        this.liveness.heartbeatTimeoutMs
-      ),
-      this.readerLiveness.inboundDeadline(
-        this.lastApplicationActivityAt,
-        this.liveness.idleTimeoutMs
-      )
-    );
+    const deadline = this.readerLiveness.isPending(this) ? Infinity : this.inboundDeadline();
+    this.readerLiveness.schedule(this, deadline);
+    const due = Math.min(this.nextHeartbeatPingAt, deadline);
     this.livenessTimer = this.livenessClock.setTimer(
       () => {
         this.livenessTimer = undefined;
+        this.readerLiveness.due.add(this);
         this.wakeReader?.();
       },
       Math.max(0, due - now)
     );
   }
 
-  checkLivenessAfterReceive(now: number): Promise<void> | undefined {
-    if (this.livenessTimer !== undefined || this.disposed || this.disconnected || !this.connected) {
+  checkLivenessAfterReceive(now: number, confirmed = true): Promise<void> | undefined {
+    if (this.disposed || this.isDisconnected || !this.connected) {
       return;
     }
-    if (
-      now >=
-      this.readerLiveness.inboundDeadline(this.lastInboundFrameAt, this.liveness.heartbeatTimeoutMs)
-    ) {
-      return this.closeForLiveness(
-        ZLinkStreamCloseReasonCode.HeartbeatTimeout,
-        'heartbeat_timeout',
-        'Heartbeat timeout.'
-      );
+    const deadline = this.inboundDeadline();
+    if (this.readerLiveness.isPending(this) && deadline > now) {
+      this.stopLivenessChecks();
     }
-    if (
-      now >=
-      this.readerLiveness.inboundDeadline(
-        this.lastApplicationActivityAt,
-        this.liveness.idleTimeoutMs
-      )
-    ) {
-      return this.closeForLiveness(
-        ZLinkStreamCloseReasonCode.IdleTimeout,
-        'idle_timeout',
-        'Application idle timeout.'
-      );
+    if (confirmed && now >= deadline) {
+      if (now >= this.heartbeatDeadline()) {
+        return this.closeForLiveness(
+          ZLinkStreamCloseReasonCode.HeartbeatTimeout,
+          'heartbeat_timeout',
+          'Heartbeat timeout.'
+        );
+      } else {
+        return this.closeForLiveness(
+          ZLinkStreamCloseReasonCode.IdleTimeout,
+          'idle_timeout',
+          'Application idle timeout.'
+        );
+      }
     }
     let submission: Promise<void> | undefined;
     if (now >= this.nextHeartbeatPingAt) {
@@ -1171,7 +1324,7 @@ export class ZLinkStreamSessionRuntime {
       return;
     }
     this.stream.markTransportClosed();
-    this.disconnected = true;
+    this.markDisconnected();
     this.closeReason = closeReason;
     this.stopLivenessChecks();
     await this.stream.closeForReason(reason, diagnostic);
@@ -1183,7 +1336,14 @@ export class ZLinkStreamSessionRuntime {
     ]).catch((error) => this.options.onError?.(error));
   }
 
+  private markDisconnected(): void {
+    this.disconnected = true;
+    this.readerLiveness.deactivate(this, this.livenessClock.now());
+  }
+
   private stopLivenessChecks(): void {
+    this.readerLiveness.due.delete(this);
+    this.readerLiveness.cancel(this);
     if (this.livenessTimer !== undefined) {
       this.livenessClock.clearTimer(this.livenessTimer);
       this.livenessTimer = undefined;
@@ -1309,6 +1469,7 @@ export class ZLinkStreamSessionRuntime {
     if (this.disconnected) return this.disconnectCompletion ?? Promise.resolve();
     if (this.disconnectQueued) return this.disconnectCompletion ?? Promise.resolve();
     this.disconnectQueued = true;
+    this.readerLiveness.deactivate(this, this.livenessClock.now());
     this.stopLivenessChecks();
     this.stream.markTransportClosed();
     const bindingsCleanup = this.context.cleanupBindings();
@@ -1317,7 +1478,7 @@ export class ZLinkStreamSessionRuntime {
       this.serial.executeFinal(async () => {
         this.disconnectQueued = false;
         if (this.disconnected) return;
-        this.disconnected = true;
+        this.markDisconnected();
         await this.complete(error, bindingsCleanup, disconnectReason);
       })
     ])
@@ -1500,7 +1661,6 @@ export class ZLinkStreamSessionNodeRuntime {
   private readonly receiveAbortController = new AbortController();
   private receiveLoop: Promise<void> | undefined;
   private monitorLoop: Promise<void> | undefined;
-  private livenessWake = false;
   constructor(
     private readonly options: ZLinkStreamSessionNodeRuntimeOptions & ZLinkStreamLivenessOptions
   ) {}
@@ -1720,8 +1880,8 @@ export class ZLinkStreamSessionNodeRuntime {
       let bytes: number;
       try {
         // A timer may wake the reader before the binding's readable callback runs.
-        if (!this.options.readablePoller.wait(0, this.livenessWake)) {
-          this.finishReceiveRound();
+        const probe = this.readerLiveness.needsProbe();
+        if (!this.options.readablePoller.wait(0, probe) && !probe) {
           await this.waitReceiveLoopWake(signal);
           batch.reset();
           continue;
@@ -1736,7 +1896,7 @@ export class ZLinkStreamSessionNodeRuntime {
           void acquiring.then(wake, wake);
           while (this.readerLiveness.isWaitingForPermit() && !this.isReceiveStopped(signal)) {
             // Permit wait suspends both inbound deadlines. The reader can still send pings.
-            this.finishReceiveRound();
+            this.processLiveness();
             await this.options.readablePoller.waitForReadable(signal, true);
           }
           batch.reset();
@@ -1747,17 +1907,27 @@ export class ZLinkStreamSessionNodeRuntime {
           break;
         }
         packet = this.takePacket();
+        const clock = this.options.livenessClock ?? systemLivenessClock;
+        const attemptStartMs = clock.now();
         if (!this.options.socket.recvPacket(packet, ZLINK_RECV_DONT_WAIT)) {
+          this.processLiveness(attemptStartMs);
+          this.readerLiveness.confirmEmpty(this.confirmExpiry);
           this.options.readablePoller.markDrained();
           permit.releaseAfterInternalProcessing();
           this.recyclePacket(packet);
-          this.finishReceiveRound();
-          await this.waitReceiveLoopWake(signal);
+          if (!this.readerLiveness.needsProbe()) {
+            await this.waitReceiveLoopWake(signal);
+          }
           batch.reset();
           continue;
         }
         packetTransferred = true;
-        bytes = this.acceptPacket(packet, permit);
+        try {
+          this.readerLiveness.promote(clock.now());
+          bytes = this.acceptPacket(packet, permit);
+        } finally {
+          this.readerLiveness.recordFrame(this.confirmExpiry);
+        }
         packet = undefined;
         permit = undefined;
       } catch (error) {
@@ -1765,25 +1935,31 @@ export class ZLinkStreamSessionNodeRuntime {
         if (packet !== undefined && !packetTransferred) this.recyclePacket(packet);
         if (!this.isReceiveStopped(signal)) {
           if (!packetTransferred) this.options.onError?.(error);
-          this.finishReceiveRound();
           await batch.yieldAndReset();
         }
         continue;
       }
 
       if (batch.record(bytes) && !this.isReceiveStopped(signal)) {
-        this.finishReceiveRound();
         await batch.yieldAndReset();
+        if (!this.isReceiveStopped(signal)) this.processLiveness();
       }
     }
   }
 
-  private finishReceiveRound(): void {
-    if (!this.livenessWake) return;
-    this.livenessWake = false;
+  private readonly confirmExpiry = (session: ZLinkStreamSessionRuntime): void => {
     const now = (this.options.livenessClock ?? systemLivenessClock).now();
-    for (const session of this.liveSessions()) {
-      void session.checkLivenessAfterReceive(now)?.catch((error) => this.options.onError?.(error));
+    void session.checkLivenessAfterReceive(now)?.catch((error) => this.options.onError?.(error));
+  };
+
+  private processLiveness(now = (this.options.livenessClock ?? systemLivenessClock).now()): void {
+    const { due } = this.readerLiveness;
+    this.readerLiveness.promote(now);
+    for (const session of due) {
+      due.delete(session);
+      void session
+        .checkLivenessAfterReceive(now, false)
+        ?.catch((error) => this.options.onError?.(error));
     }
   }
 
@@ -2351,11 +2527,12 @@ export class ZLinkStreamSessionNodeRuntime {
       { triggeringHeader },
       this.readerLiveness,
       () => {
-        this.livenessWake = true;
         this.wakeReceiveLoop();
       }
     );
     this.sessions.set(sessionId, created);
+    const clock = this.options.livenessClock ?? systemLivenessClock;
+    this.readerLiveness.activate(created, clock.now());
     return created;
   }
 
