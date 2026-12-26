@@ -71,7 +71,7 @@ struct spot_node_runtime_test_access_t
         return node.create_spot_context (
           std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
           std::move (mesh_name), std::move (staged_restore), authority_owner_generation,
-          std::move (retained_queue), preparation_terminal, std::move (inherited),
+          std::move (retained_queue), preparation_terminal, std::move (inherited), {},
           admission_reserved);
     }
 };
