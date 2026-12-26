@@ -18,13 +18,15 @@
 #include <zlink/stream_connector.hpp>
 #include <zlink/stream_connector/codecs/auto_codec.hpp>
 
+#include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
-#include "runtime/locations/location_runtime.hpp"
 
 #include <nlohmann/json.hpp>
 #include <zlink/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1635,6 +1637,32 @@ bool wait_published_placement_weight (fw::service_provider_t &services,
     return false;
 }
 
+/* Actor placement reads the requester's live discovery observation, which can lag behind the
+ * Location Store publication. Wait until this host's own RID carries the requested weight there. */
+bool wait_observed_placement_weight (fw::service_provider_t &services,
+                                     const std::string &mesh_name,
+                                     int weight,
+                                     const std::atomic_bool *stopping = nullptr)
+{
+    auto &reader = services.get_required<runtime::live_location_reader_t> ();
+    const auto rid = zlink::routing_id_t::from (g_user_spot_node_rid).to_hex ();
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (30);
+    while (std::chrono::steady_clock::now () < deadline) {
+        if (stopping && stopping->load ())
+            return false;
+        const auto observation = reader.mesh_observation (mesh_name);
+        if (observation
+            && std::any_of (observation->sources.begin (), observation->sources.end (),
+                            [&] (const auto &row) {
+                                return row.available () && row.descriptor.rid.to_hex () == rid
+                                       && row.descriptor.placement_weight == weight;
+                            }))
+            return true;
+        std::this_thread::sleep_for (std::chrono::milliseconds (25));
+    }
+    return false;
+}
+
 /* Target role: create the fixed User Spot before this node is ready to host
  * anything else, drop the placement weight to zero so the source's Entry-Spot
  * Actor placement can never pick it, then run the reciprocal-discovery probe
@@ -2027,6 +2055,12 @@ class user_spot_source_service_t final : public fw::hosted_service_t
                                                   &_stopping)) {
                 sink.append ("user-spot-source-error|kind=unavailable|placement weight was not "
                              "published");
+                return;
+            }
+            if (!wait_observed_placement_weight (services, _mesh_name, _placement_weight,
+                                                 &_stopping)) {
+                sink.append ("user-spot-source-error|kind=unavailable|placement weight was not "
+                             "observed locally");
                 return;
             }
             sink.append ("user-spot-source-placement-weight|weight="

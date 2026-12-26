@@ -323,7 +323,14 @@ deadline and idle deadline aren't evaluated, because the wait is caused by the h
 granted, both deadlines are measured again from that moment. The server keeps sending heartbeat pings at the
 interval during the wait. (#5583)
 
-The reader that reads the session's frames confirms the expiry of the no-inbound deadline and the idle deadline. A timer only tells the reader that a deadline is due and doesn't close the session itself. Before confirming expiry, the reader first applies every complete frame it has already received and can process at that moment, so a session whose ping or packet was received but not yet read because of host delay isn't closed as silent. This applies up to the end of the current receive round, which is bounded by the item limit of [application job queue §4](../01-execution/04-application-job-queue-and-backpressure.en.md#4-reading-multiple-items-from-the-socket-implementation) (at most 64 per round). Continuous input on other sessions therefore can't delay one session's expiry by more than one round. A partially received frame doesn't renew a deadline. (#5637)
+The reader that reads the session's frames confirms the expiry of the no-inbound deadline and the idle deadline. A timer only tells the reader that a deadline is due and doesn't close the session itself. The reader first reads the complete frames that have already arrived and applies them to the deadlines, and closes only the sessions whose deadline is still past. A session whose ping or packet hasn't been read yet because of host delay isn't closed as expired before the limit below is reached. A partially received frame doesn't renew a deadline. (#5637)
+
+The expiry of a session whose deadline has passed is confirmed at the earlier of these two points.
+
+- **When the socket is found empty:** a receive attempt that started after the deadline passed answers that there is no more complete frame to read. A receive attempt that started before the deadline passed isn't evidence. Stopping because the receive round reached its limit doesn't mean that the socket is empty either. A reader that is told a deadline is due makes this receive attempt without waiting for new input.
+- **When the number of frames read reaches the limit:** without the socket becoming empty, the number of complete frames this Stream node has read since the deadline passed reaches 64 times the number of connections it had when the deadline became due. Frames of any session count. The limits of one receive round still follow [application job queue §4](../01-execution/04-application-job-queue-and-backpressure.en.md#4-reading-multiple-items-from-the-socket-implementation).
+
+This limit exists so that a silent session ends even when input on other sessions never stops. Expiry can therefore be confirmed later than the deadline while the socket stays busy. The limit isn't a duration, so that a session isn't closed only because the reader had no chance to run. Core takes turns among the connections that have something to read, so a frame that has already arrived is normally read long before the limit. Even when many sessions wait for confirmation, a receive round doesn't check all of them again.
 Each session's ping times are the time the connection was established plus multiples of the interval. The first ping is sent at connection time + interval. If execution is late and several ping times have passed, one ping is sent, and the next ping is sent at the next future time on the same multiples.
 
 Application idle closing runs only when the Stream node idle timeout is set to a positive value. The default is 0, and 0 means no idle closing. When enabled, a session whose last application packet arrived more than the idle timeout ago is closed with `idle_timeout`. Heartbeat control frames don't count as application activity. If the no-inbound deadline and the idle deadline have both passed, the session closes with `heartbeat_timeout`.
@@ -451,6 +458,15 @@ and the inter-node wire records. Each item leads to one contract test.
 - On a host whose other work has ended, call `Shutdown` with a deadline that is long enough and measure until
   it returns. Both without clients and with 100 connected clients that neither read nor close, it ends as
   `Stopped`/`None`, and the two times differ by no more than 2 seconds.
+- A test that controls the clock confirms the expiry rules of [§7](#7-error-boundary). It uses two connections, so the
+  limit is 128 frames. In the first two items the socket never becomes empty.
+  - After the deadline, the reader reads 65 frames of the other session and then, as the 66th, a heartbeat. The session
+    that sent the heartbeat isn't closed as silent.
+  - A session that sends nothing isn't closed while the reader has read up to 127 frames of the other session. It is
+    closed with `heartbeat_timeout` when the 128th is read.
+  - If a receive attempt that started after the deadline finds the socket empty, the session closes even before the
+    limit.
+  - Reading a heartbeat doesn't extend the idle deadline.
 
 **Registration**
 

@@ -2122,6 +2122,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
+        if (stage.AbortState != TargetStageAbortState.Staged)
+            return false;
         var participant = stage.Envelope.Participants.Single(item => item.AuthorityKey == key);
         var store =
             registration.Locations.ResolveStore()
@@ -2137,7 +2139,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 owner,
                 Convert.ToHexString(stage.Envelope.InventoryDigest.Span).ToLowerInvariant()
             )
-            && runtime.LocationLifecycle?.IsOwnerLeaseValid(owner) == true;
+            && runtime.LocationLifecycle?.IsOwnerLeaseValid(owner) == true
+            && stage.AbortState == TargetStageAbortState.Staged;
     }
 
     private static bool MatchesStageAuthority(

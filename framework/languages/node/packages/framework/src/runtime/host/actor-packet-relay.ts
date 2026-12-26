@@ -351,7 +351,7 @@ export class ZLinkActorPacketRelay {
               operationFailed: (_id, error) => reject(error)
             });
           });
-    return readActorCompletion(terminal);
+    return readActorCompletion(terminal, options.relay !== undefined);
   }
 
   async notifyRemoteActorDisconnected(
