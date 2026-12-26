@@ -292,7 +292,8 @@ for (const kind of ['actor', 'user_spot']) {
       baselineReads = requestedReads;
       function spotRequest(sender, id, to, marker, offset = 0n) {
         const parts = encodeChannelEnvelopeParts(1, mesh, 'Work', new Work(marker), timeout);
-        return new Promise((resolve) => {
+        const admitted = deferred();
+        const request = new Promise((resolve) => {
           sender.node.requestFromSpot(
             { ref: { spotId: String(sender.descriptor.rid) } },
             {
@@ -308,9 +309,10 @@ for (const kind of ['actor', 'user_spot']) {
             },
             parts,
             timeout,
+            () => admitted.resolve(),
             undefined,
-            undefined,
-            (result, materialize) =>
+            (result, materialize) => {
+              admitted.resolve();
               resolve(
                 offset === 0n
                   ? result.terminalResult
@@ -318,9 +320,11 @@ for (const kind of ['actor', 'user_spot']) {
                       terminal: result.terminalResult,
                       code: materialize().failureCode
                     }
-              )
+              );
+            }
           );
         });
+        return Object.assign(request, { admitted: admitted.promise });
       }
       const ask = (sender, marker) =>
         kind === 'actor'
@@ -337,7 +341,7 @@ for (const kind of ['actor', 'user_spot']) {
         const second = ask(target, 'second');
         const remoteFirst = ask(observer, 'remote-first');
         for (const result of [second, remoteFirst]) void result.catch(() => {});
-        if (kind === 'actor') await remoteFirst.admitted;
+        await remoteFirst.admitted;
         const remoteSecond = ask(observer, 'remote-second');
         void remoteSecond.catch(() => {});
         if (kind === 'actor') {
