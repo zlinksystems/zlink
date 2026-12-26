@@ -581,10 +581,12 @@ bool verify_relocation_out_close_returns_spot_moving ()
             auto [node, executor, state] = make_detached_spot (
               domain, std::string ("reloc-out-reserved-") + label, std::string ("type-") + label);
             auto step = std::make_shared<task_completion_source_t<commit_t>> ();
-            std::promise<void> step_started;
-            auto started = step_started.get_future ();
-            std::promise<result_t<bool>> reloc_done;
-            auto reloc_result = reloc_done.get_future ();
+            auto step_started = std::make_shared<std::promise<void>> ();
+            auto started = step_started->get_future ();
+            auto reloc_done = std::make_shared<std::promise<result_t<bool>>> ();
+            auto reloc_result = reloc_done->get_future ();
+            auto explicit_done = std::make_shared<std::promise<result_t<bool>>> ();
+            auto explicit_result = explicit_done->get_future ();
             scope_exit_t drain_on_exit ([&] {
                 (void) step->complete (result_t<commit_t>::success (
                   commit_t{result_t<bool>::success (true),
@@ -593,11 +595,11 @@ bool verify_relocation_out_close_returns_spot_moving ()
             });
 
             state->close_now (
-              [step, &step_started] {
-                  step_started.set_value ();
+              [step, step_started] {
+                  step_started->set_value ();
                   return step->task ();
               },
-              [&reloc_done] (result_t<bool> result) { reloc_done.set_value (std::move (result)); },
+              [reloc_done] (result_t<bool> result) { reloc_done->set_value (std::move (result)); },
               {}, spot_close_reason_t::relocation_out, {},
               std::chrono::system_clock::time_point::max (), {}, framework_error_kind_t::not_found);
             if (started.wait_for (5s) != std::future_status::ready) {
@@ -621,12 +623,10 @@ bool verify_relocation_out_close_returns_spot_moving ()
                 return false;
             }
 
-            std::promise<result_t<bool>> explicit_done;
-            auto explicit_result = explicit_done.get_future ();
             state->request_close (
               {},
-              [&explicit_done] (result_t<bool> result) {
-                  explicit_done.set_value (std::move (result));
+              [explicit_done] (result_t<bool> result) {
+                  explicit_done->set_value (std::move (result));
               },
               spot_close_reason_t::explicit_close);
             if (explicit_result.wait_for (0ms) != std::future_status::ready
