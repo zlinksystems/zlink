@@ -73,8 +73,8 @@ function weight(entry: Entry): number {
 }
 
 function refresh(entry: Entry): Entry {
-  if (entry.left) entry.left.parent = entry;
-  if (entry.right) entry.right.parent = entry;
+  if (entry.left !== undefined) entry.left.parent = entry;
+  if (entry.right !== undefined) entry.right.parent = entry;
   entry.parent = undefined;
   entry.size = 1 + (entry.left?.size ?? 0) + (entry.right?.size ?? 0);
   entry.count = weight(entry) + (entry.left?.count ?? 0) + (entry.right?.count ?? 0);
@@ -82,9 +82,9 @@ function refresh(entry: Entry): Entry {
 }
 
 function merge(left: Entry | undefined, right: Entry | undefined): Entry | undefined {
-  if (!left || !right) {
+  if (left === undefined || right === undefined) {
     const root = left ?? right;
-    if (root) root.parent = undefined;
+    if (root !== undefined) root.parent = undefined;
     return root;
   }
   if (left.priority > right.priority) {
@@ -97,7 +97,7 @@ function merge(left: Entry | undefined, right: Entry | undefined): Entry | undef
 
 type Root = Entry | undefined;
 function split(root: Root, offset: number): [Root, Root] {
-  if (!root) return [undefined, undefined];
+  if (root === undefined) return [undefined, undefined];
   const size = root.left?.size ?? 0;
   if (offset <= size) {
     const [head, tail] = split(root.left, offset);
@@ -111,7 +111,7 @@ function split(root: Root, offset: number): [Root, Root] {
 
 function rank(entry: Entry, field: 'size' | 'count'): number {
   let before = entry.left?.[field] ?? 0;
-  while (entry.parent) {
+  while (entry.parent !== undefined) {
     const parent = entry.parent;
     if (parent.right === entry)
       before += (parent.left?.[field] ?? 0) + (field === 'size' ? 1 : weight(parent));
@@ -121,7 +121,7 @@ function rank(entry: Entry, field: 'size' | 'count'): number {
 }
 
 function* ordered(root: Root): IterableIterator<Waiter> {
-  if (!root) return;
+  if (root === undefined) return;
   yield* ordered(root.left);
   yield root.waiter;
   yield* ordered(root.right);
@@ -159,7 +159,7 @@ class WaiterIndex {
   private due(utcNow: number, reservations = false): number {
     let count = 0;
     let current = this.deadlines;
-    while (current) {
+    while (current !== undefined) {
       if (ticketExpired(current.waiter, utcNow)) {
         count += reservations
           ? weight(current) + (current.left?.count ?? 0)
@@ -176,9 +176,9 @@ class WaiterIndex {
   }
 
   expire(utcNow: number) {
-    while (this.deadlines) {
+    while (this.deadlines !== undefined) {
       let first = this.deadlines;
-      while (first.left) first = first.left;
+      while (first.left !== undefined) first = first.left;
       if (!ticketExpired(first.waiter, utcNow)) break;
       this.delete(admissionConnectionKey(first.waiter.connection));
     }
@@ -192,7 +192,7 @@ class WaiterIndex {
 
   delete(key: string) {
     const entry = this.entries.get(key);
-    if (!entry) return;
+    if (entry === undefined) return;
     this.unindex(entry.waiter);
     this.root = this.remove(this.root, entry);
     this.entries.delete(key);
@@ -200,19 +200,19 @@ class WaiterIndex {
 
   private unindex(waiter: Waiter) {
     const deadline = this.expiry.get(waiter);
-    if (deadline) {
+    if (deadline !== undefined) {
       this.deadlines = this.remove(this.deadlines, deadline);
       this.expiry.delete(waiter);
     }
     const link = this.links.get(waiter);
-    if (!link) return;
+    if (link === undefined) return;
     const node = admissionNodeKey(waiter.connection);
     const queue = this.pending.get(node)!;
-    if (link.previous) link.previous.next = link.next;
+    if (link.previous !== undefined) link.previous.next = link.next;
     else queue.first = link.next;
-    if (link.next) link.next.previous = link.previous;
+    if (link.next !== undefined) link.next.previous = link.previous;
     else queue.last = link.previous;
-    if (!queue.first) this.pending.delete(node);
+    if (queue.first === undefined) this.pending.delete(node);
     this.links.delete(waiter);
   }
 
@@ -221,12 +221,12 @@ class WaiterIndex {
     const [head, tail] = split(this.root, offset);
     this.root = merge(merge(head, entry), tail);
     this.entries.set(key, entry);
-    if (waiter.ticket) this.trackTicket(waiter);
+    if (waiter.ticket !== undefined) this.trackTicket(waiter);
     else {
       const node = admissionNodeKey(waiter.connection);
       const queue: Pending = this.pending.get(node) ?? {};
       const link: PendingLink = { entry };
-      if (!queue.first) queue.first = queue.last = link;
+      if (queue.first === undefined) queue.first = queue.last = link;
       else if (offset < rank(queue.first.entry, 'size')) {
         link.next = queue.first;
         queue.first.previous = link;
@@ -245,7 +245,7 @@ class WaiterIndex {
     const first = this.pending.get(admissionNodeKey(connection))?.first;
     const offset = Math.min(
       rank(this.entries.get(key)!, 'size'),
-      first ? rank(first.entry, 'size') : Infinity
+      first !== undefined ? rank(first.entry, 'size') : Infinity
     );
     this.delete(key);
     this.set(key, { connection }, offset);
@@ -268,12 +268,12 @@ class WaiterIndex {
     };
     for (const node of nodes) {
       const first = this.pending.get(node)?.first;
-      if (first && available(node)) push(first);
+      if (first !== undefined && available(node)) push(first);
     }
-    while (heap.length) {
+    while (heap.length > 0) {
       const { link } = heap[0]!;
       const tail = heap.pop()!;
-      if (heap.length) {
+      if (heap.length > 0) {
         let index = 0;
         while (2 * index + 1 < heap.length) {
           let child = 2 * index + 1;
@@ -286,14 +286,15 @@ class WaiterIndex {
       }
       const { waiter } = link.entry;
       yield waiter;
-      if (link.next && available(admissionNodeKey(waiter.connection))) push(link.next);
+      if (link.next !== undefined && available(admissionNodeKey(waiter.connection)))
+        push(link.next);
     }
   }
 
   trackTicket(waiter: Waiter) {
     this.unindex(waiter);
     const entry = this.entries.get(admissionConnectionKey(waiter.connection))!;
-    for (let cursor: Root = entry; cursor;) {
+    for (let cursor: Root = entry; cursor !== undefined;) {
       const parent: Root = cursor.parent;
       refresh(cursor);
       cursor.parent = parent;
