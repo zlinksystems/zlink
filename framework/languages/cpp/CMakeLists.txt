@@ -4918,7 +4918,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_mesh_router_shutdown_linger
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_router_shutdown_linger.cpp
-    "framework-unit;framework-contract;framework-regression;mesh;shutdown" "unit")
+    "framework-unit;framework-contract;framework-regression;liveness;termination" "unit")
   target_use_zlink_gtest_main(test_cpp_framework_mesh_router_shutdown_linger)
   target_link_libraries(test_cpp_framework_mesh_router_shutdown_linger PRIVATE
     opentelemetry-cpp::metrics)

@@ -792,6 +792,16 @@ std::size_t public_host_runtime_t::pending_operation_count () const noexcept
              });
 }
 
+std::size_t public_host_runtime_t::pending_drain_operation_count () const noexcept
+{
+    return _transport->pending_drain_operation_count ()
+           + _relocation_session_terminal_lane.run_sync ([this] {
+                 return std::count_if (
+                   _relocation_target_attempts.begin (), _relocation_target_attempts.end (),
+                   [] (const auto &item) { return !relocation_target_terminal (item.second); });
+             });
+}
+
 void public_host_runtime_t::set_channel_weight (const std::string &channel_name,
                                                 std::uint32_t weight)
 {

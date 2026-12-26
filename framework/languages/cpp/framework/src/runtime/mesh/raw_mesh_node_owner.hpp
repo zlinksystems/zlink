@@ -307,6 +307,7 @@ class raw_mesh_node_owner_t
     void set_operation_owner_resolver (operation_owner_resolver_t resolver);
     bool operation_pending (const foundation::call_id_t &operation) const;
     std::size_t pending_operation_count () const;
+    std::size_t pending_drain_operation_count () const;
     task_t<bool> send_to_channel (const std::string &channel_name,
                                   protocol::application_payload_t application_payload);
     task_t<zlink::submit_result_t>
@@ -641,6 +642,7 @@ class raw_mesh_node_owner_t
         std::optional<result_t<zlink::submit_result_t>> immediate_result;
         std::shared_ptr<task_t<zlink::submit_result_t>> pending_completion;
     };
+    struct send_completion_state_t;
     send_start_result_t start_send (std::span<const std::uint8_t> target_routing_id,
                                     std::span<zlink::message_t> parts,
                                     bool needs_public_completion,

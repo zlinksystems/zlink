@@ -1101,6 +1101,12 @@ catch (...) {
     return task_t<bool> (detail::current_exception_result<bool> ());
 }
 
+struct raw_mesh_node_owner_t::send_completion_state_t
+{
+    std::shared_ptr<task_completion_source_t<zlink::submit_result_t>> source;
+    std::optional<zlink::submit_result_t> result;
+};
+
 raw_mesh_node_owner_t::send_start_result_t
 raw_mesh_node_owner_t::start_send (std::span<const std::uint8_t> target_routing_id,
                                    std::span<zlink::message_t> parts,
@@ -1121,6 +1127,12 @@ raw_mesh_node_owner_t::start_send_on_lane (std::span<const std::uint8_t> target_
                                            bool needs_public_completion,
                                            detail::backend::raw_send_stage_trace_t trace)
 {
+    struct send_start_t
+    {
+        foundation::call_id_t operation;
+        std::shared_ptr<task_t<zlink::submit_result_t>> public_completion;
+        bool registered = false;
+    };
     const auto &port = _port;
     if (!port) {
         if (trace)
@@ -1134,34 +1146,73 @@ raw_mesh_node_owner_t::start_send_on_lane (std::span<const std::uint8_t> target_
         return send_start_result_t{
           send_start_state_t::started, std::move (submission.immediate_result), {}};
     }
-    if (!submission.pending_completion)
-        return send_start_result_t{send_start_state_t::terminated, std::nullopt, {}};
-    // Core's completion queue owns pending backpressured one-way sends and
-    // terminates them with ESHUTDOWN/ETERM on socket close. Keeping them out
-    // of _operations prevents unbounded sends from stalling graceful drain
-    // (05-transport-liveness.ko.md §7, §10), matching .NET and Node.js.
+    foundation::call_id_t operation;
+    {
+        std::lock_guard lifecycle_lock (_lifecycle_mutex);
+        operation =
+          operation_id (_options.descriptor.lifecycle_generation, take_reply_route_id_locked ());
+    }
+    send_start_t value{.operation = operation};
+    auto completion = std::make_shared<send_completion_state_t> ();
     if (needs_public_completion) {
-        return send_start_result_t{send_start_state_t::started, std::nullopt,
-                                   std::move (submission.pending_completion)};
+        completion->source = std::make_shared<task_completion_source_t<zlink::submit_result_t>> ();
+        value.public_completion =
+          std::make_shared<task_t<zlink::submit_result_t>> (completion->source->task ());
     }
-    if (mesh_trace_enabled ()) {
-        auto running = std::move (submission.pending_completion);
-        detail::observe_task_terminal (
-          *running, [running] (const result_t<zlink::submit_result_t> &settled) {
-              if (!settled) {
-                  trace_mesh_enabled ("control-send terminal=transport-failed");
-                  return;
-              }
-              const auto result = settled.value ();
-              if (result != zlink::submit_result_t::ok) {
-                  trace_mesh_enabled (
-                    std::string ("control-send terminal=")
-                    + (result == zlink::submit_result_t::terminated ? "shutdown" : "completed")
-                    + " result=" + std::to_string (static_cast<int> (result)));
-              }
-          });
+    // Backpressured one-way sends stay tracked in _operations for observability
+    // and close termination, but do not block graceful drain before router close
+    // linger (05-transport-liveness.ko.md §7).
+    value.registered = _operations->register_operation (
+      operation, foundation::operation_registry_t::clock_t::time_point::max (),
+      [completion] (foundation::operation_terminal_t terminal, auto) {
+          const auto result =
+            completion->result.value_or (terminal == foundation::operation_terminal_t::shutdown
+                                           ? zlink::submit_result_t::terminated
+                                           : zlink::submit_result_t::internal_error);
+          if (completion->source) {
+              completion->source->complete (result_t<zlink::submit_result_t>::success (result));
+          } else if (result != zlink::submit_result_t::ok && mesh_trace_enabled ()) {
+              trace_mesh_enabled (
+                std::string ("control-send terminal=")
+                + (terminal == foundation::operation_terminal_t::shutdown ? "shutdown"
+                   : terminal == foundation::operation_terminal_t::transport_failed
+                     ? "transport-failed"
+                     : "completed")
+                + " result=" + std::to_string (static_cast<int> (result)));
+          }
+      },
+      {}, {}, {}, {}, nullptr, false);
+    if (value.registered) {
+        try {
+            auto running = std::move (submission.pending_completion);
+            if (!running) {
+                (void) _operations->unregister (operation);
+                return send_start_result_t{send_start_state_t::terminated, std::nullopt, {}};
+            }
+            const auto operations = _operations;
+            detail::observe_task_terminal (
+              *running, [operations, operation, completion,
+                         running] (const result_t<zlink::submit_result_t> &settled) {
+                  if (!settled) {
+                      (void) operations->fail (operation,
+                                               foundation::operation_terminal_t::transport_failed);
+                      return;
+                  }
+                  const auto result = settled.value ();
+                  (void) operations->complete (
+                    operation, {}, [completion, result] { completion->result = result; });
+              });
+        }
+        catch (...) {
+            (void) _operations->unregister (operation);
+            throw;
+        }
     }
-    return send_start_result_t{send_start_state_t::started, std::nullopt, {}};
+    if (!value.registered) {
+        return send_start_result_t{send_start_state_t::terminated, std::nullopt, {}};
+    }
+    return send_start_result_t{send_start_state_t::started, std::nullopt,
+                               std::move (value.public_completion)};
 }
 
 task_t<zlink::submit_result_t>
@@ -1776,6 +1827,11 @@ bool raw_mesh_node_owner_t::operation_pending (const foundation::call_id_t &oper
 std::size_t raw_mesh_node_owner_t::pending_operation_count () const
 {
     return _operations->size ();
+}
+
+std::size_t raw_mesh_node_owner_t::pending_drain_operation_count () const
+{
+    return _operations->drain_blocking_size ();
 }
 
 task_t<bool>

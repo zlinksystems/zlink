@@ -677,6 +677,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                           const std::string &endpoint) noexcept;
     node_status_t status () const;
     std::size_t pending_operation_count () const noexcept;
+    std::size_t pending_drain_operation_count () const noexcept;
     task_t<void> seal_relocation_targets ();
     task_t<bool> await_previous_relocation_target (protocol::relocation_id_t relocation,
                                                    std::uint64_t attempt_generation,
