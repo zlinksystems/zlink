@@ -21,6 +21,7 @@ import type { ZLinkRuntimeEventPublisher } from '../diagnostics';
 import type { ZLinkWorkerCall } from '../../contracts';
 import { ZLinkConfigurationException } from '../configuration';
 import { DefaultZLinkWorkerCall, ZLinkWorkerRuntime } from '../workers';
+import { createUnavailableRelocationReadyCall } from './spot-activation-state';
 import { createTimerDiagnostics, type ZLinkSpotTimerRegistry } from './spot-timer';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 
@@ -133,13 +134,10 @@ export function createSpotContext(options: ZLinkSpotContextOptions): ZLinkSpotCo
     relocationReady: () => {
       options.ensureOperationAllowed?.();
       return (
-        options.relocationReady?.() ?? {
-          defer() {
-            throw new ZLinkConfigurationException(
-              'Spot relocation readiness is not configured for application signaling.'
-            );
-          }
-        }
+        options.relocationReady?.() ??
+        createUnavailableRelocationReadyCall(
+          'Spot relocation readiness is not configured for application signaling.'
+        )
       );
     },
     leaveActor: (actor: ZLinkActor, signal?: AbortSignal) => {
