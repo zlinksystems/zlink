@@ -320,6 +320,7 @@
         <Compile Include="Runtime/InMemoryLocationCreationContentionTests.cs"/>
         <Compile Include="Runtime/LocationLifecycleTests.cs"/>
         <Compile Include="Runtime/LocationLifecycleTests.ActorIncarnation.cs"/>
+        <Compile Include="Runtime/LocationLifecycleTests.CommittedAdoption.cs"/>
         <Compile Include="Runtime/LayeringConvergenceTests.cs"/>
         <Compile Include="Runtime/LocationResolverTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
@@ -476,6 +477,7 @@
         <Compile Include="Runtime/ActorLeaveStoreFailureTests.cs"/>
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
         <Compile Include="Runtime/CommittedJoinCallbackTests.cs"/>
+        <Compile Include="Runtime/ActorCommittedJoinAdoptionTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationLifecycleConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationClosingRaceTests.cs"/>

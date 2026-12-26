@@ -836,7 +836,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorRelocationRecoveryRecord recovery,
         (string SpotId, ulong ObjectGeneration)? previousMembership,
         ulong committedAuthorityOwnerGeneration,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkAuthoritySnapshot committedAuthority
     )
     {
         var target = ResolveActorHandoffTarget(spotId);
@@ -848,6 +849,18 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
         var reply = ZLinkRemoteActorJoinPackets.CreateJoinReply(true, actorRef);
         var completion = CreateCanonicalRoutedActorCompletion(request, spotId, recovery);
+        try
+        {
+            await AdoptCommittedActorAuthorityForHandoffAsync(actorState, committedAuthority)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await _actorHandoffAdmissions
+                .RecordJoinOutcomeAsync(request, spotId, reply, Registration.DefaultRequestTimeout)
+                .ConfigureAwait(false);
+            throw;
+        }
         try
         {
             await CompleteTransferredActorTargetLifecycleAsync(
@@ -946,9 +959,9 @@ internal sealed partial class ZLinkFrameworkRuntime
     {
         var completion = CreateCanonicalRoutedActorCompletion(request, spotId, recovery);
         if (
-            !await _actorHandoffAdmissions
-                .TryBeginCompletionAsync(completion, spotId)
-                .ConfigureAwait(false)
+            await _actorHandoffAdmissions
+                .TryStartCompletionAsync(completion, spotId)
+                .ConfigureAwait(false) != ZLinkActorCompletionStart.Started
         )
             return;
 
@@ -2230,12 +2243,9 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    private async ValueTask CompleteTransferredActorTargetLifecycleAsync(
-        ActorHandoffTarget target,
+    private async ValueTask AdoptCommittedActorAuthorityForHandoffAsync(
         ZLinkActorRuntimeState actorState,
-        string handoffId,
-        ZLinkRemoteActorJoinReply reply,
-        CancellationToken cancellationToken
+        ZLinkAuthoritySnapshot committedAuthority
     )
     {
         var transferredActor =
@@ -2262,10 +2272,26 @@ internal sealed partial class ZLinkFrameworkRuntime
                 actorState.RuntimeActorId,
                 actorType,
                 actorRef.ToNative(transferredActor.Context.MeshName),
-                _ => DeactivateActorOnOwnershipLossAsync(actorState),
-                cancellationToken
+                committedAuthority,
+                _ => DeactivateActorOnOwnershipLossAsync(actorState)
             )
             .ConfigureAwait(false);
+    }
+
+    private async ValueTask CompleteTransferredActorTargetLifecycleAsync(
+        ActorHandoffTarget target,
+        ZLinkActorRuntimeState actorState,
+        string handoffId,
+        ZLinkRemoteActorJoinReply reply,
+        CancellationToken cancellationToken
+    )
+    {
+        var transferredActor =
+            actorState.Actor
+            ?? throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NotFound,
+                $"Actor '{actorState.ActorId}' has no transferred instance at commit."
+            );
 
         if (target.UserSpot is { } userSpot)
         {
