@@ -35,7 +35,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
   std::chrono::system_clock::time_point operation_deadline,
   unconfirmed_reservation_tracker_t::handle_t tracked)
 {
-    const auto owns_live = make_target_owns_live ();
+    const auto owns_live = make_target_owns_live (fence.target.owner);
     const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
                                            : cleanup_discarded_reservation_fn{};
     const auto lease_ended = make_target_on_owner_lease_ended ();

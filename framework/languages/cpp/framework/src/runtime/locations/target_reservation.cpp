@@ -440,6 +440,7 @@ task_t<void> unconfirmed_reservation_tracker_t::settle_on_renewal (
   cleanup_discarded_reservation_fn cleanup,
   std::function<std::optional<location_owner_token_t> ()> owner)
 {
+    const auto keepalive = shared_from_this ();
     if (!cleanup)
         co_return;
     co_await settle_on_renewal_checked (
@@ -454,6 +455,7 @@ task_t<void> unconfirmed_reservation_tracker_t::settle_on_renewal_checked (
   cleanup_discarded_reservation_bool_fn cleanup,
   std::function<std::optional<location_owner_token_t> ()> owner)
 {
+    const auto keepalive = shared_from_this ();
     if (!cleanup)
         co_return;
     std::vector<std::shared_ptr<entry_t>> snapshot;
@@ -799,8 +801,7 @@ task_t<target_settle_result_t> settle_target_creation (target_settle_context_t c
 {
     const auto delay = context.ops.delay ? context.ops.delay : default_delay;
     if (!is_live (context.ops))
-        co_return target_settle_result_t{settle_outcome_t::lease_ended, std::nullopt,
-                                         std::nullopt};
+        co_return target_settle_result_t{settle_outcome_t::lease_ended, std::nullopt, std::nullopt};
     auto lease_lost = make_lease_lost_signal (context.ops);
     struct lease_lost_guard_t
     {
@@ -812,8 +813,7 @@ task_t<target_settle_result_t> settle_target_creation (target_settle_context_t c
         }
     } lease_lost_guard{lease_lost};
     if (lease_lost->lost.load (std::memory_order_acquire))
-        co_return target_settle_result_t{settle_outcome_t::lease_ended, std::nullopt,
-                                         std::nullopt};
+        co_return target_settle_result_t{settle_outcome_t::lease_ended, std::nullopt, std::nullopt};
 
     auto current = context.initial_authority;
     auto retry_delay = kCreationRetryInitialDelay;

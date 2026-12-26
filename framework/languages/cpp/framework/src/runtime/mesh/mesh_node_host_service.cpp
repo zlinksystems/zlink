@@ -231,10 +231,18 @@ struct mesh_node_host_service_t::target_lease_lifetime_t
 {
     explicit target_lease_lifetime_t (location_runtime_t *runtime) : location_runtime (runtime) {}
 
-    bool owns_live () noexcept
+    bool owns_live (const std::optional<location_owner_token_t> &expected = std::nullopt) noexcept
     {
         std::lock_guard lock (mutex);
-        return alive && (!location_runtime || location_runtime->owner_lease_usable ());
+        if (!alive)
+            return false;
+        if (!location_runtime)
+            return true;
+        if (!expected)
+            return location_runtime->owner_lease_usable ();
+        const auto current = location_runtime->current_owner_observation ();
+        return current && current->owner_id == expected->owner_id
+               && current->lease_generation == expected->lease_generation;
     }
 
     std::optional<location_owner_token_t> current_owner () noexcept
@@ -270,11 +278,13 @@ void mesh_node_host_service_t::init_target_lease_lifetime ()
     _target_lease_lifetime = std::make_shared<target_lease_lifetime_t> (_location_runtime);
 }
 
-std::function<bool ()> mesh_node_host_service_t::make_target_owns_live () const
+std::function<bool ()> mesh_node_host_service_t::make_target_owns_live (
+  std::optional<location_owner_token_t> expected_owner) const
 {
-    return [weak = std::weak_ptr<target_lease_lifetime_t> (_target_lease_lifetime)] {
+    return [weak = std::weak_ptr<target_lease_lifetime_t> (_target_lease_lifetime),
+            expected_owner = std::move (expected_owner)] {
         const auto active = weak.lock ();
-        return active && active->owns_live ();
+        return active && active->owns_live (expected_owner);
     };
 }
 

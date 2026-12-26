@@ -863,7 +863,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
               [tracker = _unconfirmed_reservations, cleanup = std::move (renewal_cleanup),
                owner_getter = make_target_owner_getter ()] {
                   auto pending = tracker->settle_on_renewal (cleanup, owner_getter);
-                  detail::observe_task_terminal (pending, [] (const auto &) {});
+                  detail::observe_task_terminal (pending, [tracker] (const auto &) {});
               });
         }
         for (std::size_t index = 0; index < _nodes.size (); ++index) {

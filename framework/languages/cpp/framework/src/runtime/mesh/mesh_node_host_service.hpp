@@ -221,7 +221,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
       const std::shared_ptr<std::optional<application_job_queue_t::permit_t>> &receive_permit);
     std::optional<location_owner_token_t> current_location_owner () const;
     void init_target_lease_lifetime ();
-    std::function<bool ()> make_target_owns_live () const;
+    std::function<bool ()> make_target_owns_live (
+      std::optional<location_owner_token_t> expected_owner = std::nullopt) const;
     on_owner_lease_ended_fn make_target_on_owner_lease_ended () const;
     std::function<std::optional<location_owner_token_t> ()> make_target_owner_getter () const;
     bool write_mesh_descriptor_state (framework_runtime_state_t state) noexcept;

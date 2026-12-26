@@ -170,8 +170,18 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       .capacity_bundle = {.actor_slots = 1},
       .operation_deadline = deadline_sys};
 
+    const auto reserved_owner = *owner_observation;
+    const auto reserved_owns_live = [owns_live, current_owner, reserved_owner] () -> bool {
+        if (owns_live && !owns_live ())
+            return false;
+        if (!current_owner)
+            return true;
+        const auto current = current_owner ();
+        return current && current->owner_id == reserved_owner.owner_id
+               && current->lease_generation == reserved_owner.lease_generation;
+    };
     const auto ops = make_target_reservation_ops (
-      store, owns_live, std::move (on_owner_lease_ended), std::move (cleanup_reservation));
+      store, reserved_owns_live, std::move (on_owner_lease_ended), std::move (cleanup_reservation));
     const auto reserved_outcome = co_await await_result (reserve_target_creation (
       {ops, std::move (tracker), std::move (reserve_request), operation, deadline_steady, {}}));
     if (!reserved_outcome) {
