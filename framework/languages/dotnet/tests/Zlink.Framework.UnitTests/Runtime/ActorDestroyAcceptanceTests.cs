@@ -291,6 +291,85 @@ public sealed class ActorDestroyAcceptanceTests
         }
     }
 
+    [Fact]
+    public async Task Different_actor_type_returns_TypeMismatch_in_each_authority_state()
+    {
+        await using var host = await DestroyHost.StartAsync();
+        var actor = await host.CreateAsync(DestroyHost.Target);
+
+        await AssertTypeMismatchAsync(
+            host.Actors.Create(actor.ActorId, "other-type")
+                .InMesh(DestroyHost.Mesh)
+                .Async()
+                .AsTask()
+        );
+        await AssertTypeMismatchAsync(
+            host.Actors.GetOrCreate(actor.ActorId, "other-type")
+                .InMesh(DestroyHost.Mesh)
+                .Async()
+                .AsTask()
+        );
+
+        var delete = host.Store.Delete = new StoreStep();
+        try
+        {
+            await Bounded(host.DestroyAsync("manager", actor));
+            await Bounded(delete.Started.Task);
+            await AssertTypeMismatchAsync(
+                host.Actors.Create(actor.ActorId, "other-type")
+                    .InMesh(DestroyHost.Mesh)
+                    .Async()
+                    .AsTask()
+            );
+            await AssertTypeMismatchAsync(
+                host.Actors.GetOrCreate(actor.ActorId, "other-type")
+                    .InMesh(DestroyHost.Mesh)
+                    .Async()
+                    .AsTask()
+            );
+        }
+        finally
+        {
+            delete.Release.TrySetResult();
+            await host.WaitForDestroyEndAsync();
+        }
+
+        var createCallbackEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseCreateCallback = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        host.Probe.OnCreate = async () =>
+        {
+            createCallbackEntered.TrySetResult();
+            await releaseCreateCallback.Task;
+        };
+        var creating = host.CreateOnlyAsync("creating-actor");
+        try
+        {
+            await Bounded(createCallbackEntered.Task);
+            await AssertTypeMismatchAsync(
+                host.Actors.Create("creating-actor", "other-type")
+                    .InMesh(DestroyHost.Mesh)
+                    .Async()
+                    .AsTask()
+            );
+            await AssertTypeMismatchAsync(
+                host.Actors.GetOrCreate("creating-actor", "other-type")
+                    .InMesh(DestroyHost.Mesh)
+                    .Async()
+                    .AsTask()
+            );
+        }
+        finally
+        {
+            releaseCreateCallback.TrySetResult();
+        }
+
+        Assert.IsType<ZLinkActorCreateResult.Created>(await creating.WaitAsync(DestroyHost.Limit));
+    }
+
     [Theory]
     [InlineData("callback")]
     [InlineData("handler")]
@@ -705,6 +784,9 @@ public sealed class ActorDestroyAcceptanceTests
 
     private static async Task<ZLinkFrameworkException> Refused(Task call) =>
         await Assert.ThrowsAsync<ZLinkFrameworkException>(() => Bounded(call));
+
+    private static async Task AssertTypeMismatchAsync(Task<ZLinkActorCreateResult> call) =>
+        Assert.Equal(ZLinkFrameworkErrorKind.TypeMismatch, (await Refused(call)).Kind);
 
     private static Task Bounded(Task task) => task.WaitAsync(DestroyHost.Limit);
 
