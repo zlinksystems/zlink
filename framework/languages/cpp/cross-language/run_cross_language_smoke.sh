@@ -215,6 +215,8 @@ if [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "java-cross" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "login-admission" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "login-admission-queue" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != actor-join-sealed-remote-* ]] \
+  && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != outage-relocation-node-dotnet-* ]] \
+  && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != outage-relocation-dotnet-java-* ]] \
   && [[ ! -x "${CPP_HOST}" ]]; then
   echo "cross-language host is missing: ${CPP_HOST}" >&2
   echo "configure with: cmake --preset linux-ninja-cross-language-etcd -B ${BUILD_DIR} (or -DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON)" >&2
@@ -1509,7 +1511,7 @@ stage_outage_relocation() {
   local source="$1" target="$2" order="$3"
   local redis_port source_port target_port run_id start_file source_prefix target_prefix etcd_ns
   local source_events target_events source_rid target_rid source_sequence=0 target_sequence=0
-  local first second phase
+  local phase
   if [[ "${source}" != cpp && "${target}" != cpp ]]; then
     read -r source_port target_port <<<"$(free_port 2)"
   else
@@ -1549,21 +1551,21 @@ stage_outage_relocation() {
   assert_source_actor_create "${source_events}" "${source_rid}" "${target_rid}"
 
   outage_command "${target_prefix}" "${target_events}" "${run_id}" "$((++target_sequence))" steady
-  for phase in steady outage expired recover; do
+  local -a phases=(steady outage)
+  if [[ "${order}" == after-expiry ]]; then
+    phases+=(expired recover partial release-descriptor)
+  else
+    phases+=(renew)
+  fi
+  for phase in "${phases[@]}" resumed relocation; do
     outage_command "${source_prefix}" "${source_events}" "${run_id}" "$((++source_sequence))" "${phase}"
   done
-  first=release-descriptor; second=release-cas
-  if [[ "${order}" == cas-first ]]; then first=release-cas; second=release-descriptor; fi
-  for phase in "${first}" partial "${second}" resumed relocation; do
-    outage_command "${source_prefix}" "${source_events}" "${run_id}" "$((++source_sequence))" "${phase}"
-  done
-  for phase in staged commit completed; do
-    if [[ "${phase}" == completed ]]; then
-      wait_for_line "${target_events}" 'user-spot-joined|actor=cross-lang-user-spot-actor' 90
-    fi
+  for phase in staged commit; do
     outage_command "${target_prefix}" "${target_events}" "${run_id}" "$((++target_sequence))" "${phase}"
   done
+  wait_for_line "${target_events}" 'user-spot-joined|actor=cross-lang-user-spot-actor' 90
   outage_command "${source_prefix}" "${source_events}" "${run_id}" "$((++source_sequence))" completed
+  outage_command "${target_prefix}" "${target_events}" "${run_id}" "$((++target_sequence))" completed
   stop_all
   RESULTS+=("Outage recovery + public relocation: ${source} -> ${target}, ${order}")
 }
@@ -3027,10 +3029,10 @@ case "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" in
     stage_login_admission_queue
     exit 0
     ;;
-  outage-relocation-node-dotnet-descriptor-first|outage-relocation-node-dotnet-cas-first|\
-  outage-relocation-dotnet-java-descriptor-first|outage-relocation-dotnet-java-cas-first|\
-  outage-relocation-java-cpp-descriptor-first|outage-relocation-java-cpp-cas-first|\
-  outage-relocation-cpp-node-descriptor-first|outage-relocation-cpp-node-cas-first)
+  outage-relocation-node-dotnet-before-expiry|outage-relocation-node-dotnet-after-expiry|\
+  outage-relocation-dotnet-java-before-expiry|outage-relocation-dotnet-java-after-expiry|\
+  outage-relocation-java-cpp-before-expiry|outage-relocation-java-cpp-after-expiry|\
+  outage-relocation-cpp-node-before-expiry|outage-relocation-cpp-node-after-expiry)
     outage_stage="${ZLINK_CPP_CROSS_LANGUAGE_STAGE#outage-relocation-}"
     outage_source="${outage_stage%%-*}"
     outage_stage="${outage_stage#*-}"
@@ -3298,13 +3300,12 @@ stage_dotnet_source_cpp_target_user_spot_join
 stage_cpp_source_node_target_user_spot_join
 stage_java_source_cpp_target_user_spot_join
 stage_cpp_source_java_target_user_spot_join
-for outage_order in descriptor-first cas-first; do
+for outage_order in before-expiry after-expiry; do
   stage_outage_relocation node dotnet "${outage_order}"
   stage_outage_relocation dotnet java "${outage_order}"
   stage_outage_relocation java cpp "${outage_order}"
+  stage_outage_relocation cpp node "${outage_order}"
 done
-# cpp -> node cas-first still fails and runs only as its own stage (#789).
-stage_outage_relocation cpp node descriptor-first
 # All four remote Actor-create cells are now part of the default run. The
 # three C++ requester cells passed after #763 removed requester-side duplicate
 # completion; the .NET requester -> Java target control cell also passes.

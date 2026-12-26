@@ -2,6 +2,7 @@ package systems.zlink.crosslanguage.host;
 
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.*;
 import systems.zlink.framework.actors.ZLinkActorClient;
+import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorManager;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -30,6 +31,9 @@ final class OutageScenario {
     private CrossLanguageOutageStore.Authority original;
     private RelocationActor instance;
     private int creations;
+    private int expiredInstanceProbeExecutions;
+    private boolean expiredInstanceObserved;
+    private RelocationActor expiredInstance;
     private long newLease;
     private CompletionStage<UserSpotJoinRes> join;
 
@@ -70,14 +74,7 @@ final class OutageScenario {
             while ((cause instanceof ExecutionException
                             || cause instanceof java.util.concurrent.CompletionException)
                     && cause.getCause() != null) cause = cause.getCause();
-            String message = cause.getMessage();
-            String detail =
-                    message != null
-                                    && (message.startsWith("deadline-exceeded|")
-                                            || message.startsWith("discarded|"))
-                            ? message
-                            : cause.toString();
-            sink.append("outage-error|run=" + runId + "|seq=" + sequence + "|error=" + detail);
+            sink.append("outage-error|run=" + runId + "|seq=" + sequence + "|error=" + cause);
         } finally {
             if (restoreGate != null) restoreGate.release();
         }
@@ -85,7 +82,6 @@ final class OutageScenario {
 
     private String[] waitCommand(Path file, long previous) throws Exception {
         while (true) {
-            store.checkTiming();
             if (Files.exists(file)) {
                 String[] fields = Files.readString(file).strip().split("\t", -1);
                 if (fields.length == 3 && runId.equals(fields[0])) {
@@ -125,17 +121,24 @@ final class OutageScenario {
                 require(!target, "outage belongs to source");
                 store.outage();
                 await(store.failedOperation());
+            }
+            case "renew" -> {
+                newLease = original.ownerLeaseGeneration();
+                var previous = await(runtime.monitoringLocationRuntimeQuery().getStatus())
+                        .ownerLeaseRenewedAt();
+                store.recover(false);
                 waitUntil(
                         () -> {
                             try {
-                                return !await(runtime.monitoringLocationRuntimeQuery().getStatus())
-                                        .ownerLeaseHealthy();
+                                var status = await(runtime.monitoringLocationRuntimeQuery().getStatus());
+                                return status.ownerLeaseHealthy()
+                                        && status.ownerLeaseRenewedAt() != null
+                                        && !status.ownerLeaseRenewedAt().equals(previous);
                             } catch (Exception failure) {
                                 throw new IllegalStateException(failure);
                             }
                         },
-                        "public Location status did not report an unhealthy owner lease");
-                store.observeTiming(sink::append);
+                        "same-token renewal not observed");
             }
             case "expired" -> {
                 require(original != null, "steady observation missing");
@@ -148,10 +151,13 @@ final class OutageScenario {
                             }
                         },
                         "original owner lease did not expire in the Location Store");
+                expiredInstanceProbeExecutions = instance.probeExecutions();
+                expiredInstance = instance;
+                expiredInstanceObserved = true;
             }
             case "recover" -> {
                 require(!target, "recovery belongs to source");
-                store.recover();
+                store.recover(true);
                 waitUntil(
                         () -> {
                             try {
@@ -166,7 +172,6 @@ final class OutageScenario {
                             }
                         },
                         "new owner lease was not claimed");
-                store.newClaim();
                 sink.append(
                         "outage-recovered-lease|old="
                                 + original.ownerLeaseGeneration()
@@ -174,13 +179,12 @@ final class OutageScenario {
                                 + newLease);
             }
             case "release-descriptor" -> await(store.releaseDescriptor());
-            case "release-cas" -> await(store.releaseCas());
             case "partial" -> {
-                await(store.bothConfirmationsSeen());
+                await(store.descriptorPending());
                 int before = instance.probeExecutions();
                 try {
                     probe("partial");
-                    throw new IllegalStateException("operation ran before both confirmations");
+                    throw new IllegalStateException("operation ran before descriptor confirmation");
                 } catch (ExecutionException failure) {
                     Throwable cause = failure.getCause();
                     while (cause instanceof java.util.concurrent.CompletionException)
@@ -197,49 +201,57 @@ final class OutageScenario {
                 sink.append("outage-partial|kind=ShuttingDown|handlerExecutions=0");
             }
             case "resumed" -> {
-                store.assertConfirmed();
+                boolean expired = newLease != original.ownerLeaseGeneration();
                 waitUntil(
                         () -> {
-                            int before = instance.probeExecutions();
                             try {
-                                if (!await(runtime.monitoringLocationRuntimeQuery().getStatus())
-                                        .ownerLeaseHealthy()) return false;
-                                probe("resumed");
-                                return true;
-                            } catch (ExecutionException failure) {
-                                Throwable cause = failure.getCause();
-                                while (cause instanceof java.util.concurrent.CompletionException)
-                                    cause = cause.getCause();
-                                require(
-                                        cause instanceof ZLinkFrameworkException framework
-                                                && framework.kind()
-                                                        == ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                                        "public recovery observation failed: " + cause);
-                                require(
-                                        before == instance.probeExecutions(),
-                                        "recovery rejection executed a handler");
-                                return false;
+                                return await(runtime.monitoringLocationRuntimeQuery().getStatus())
+                                        .ownerLeaseHealthy();
                             } catch (Exception failure) {
                                 throw new IllegalStateException(failure);
                             }
                         },
-                        "public actor did not resume after both confirmations");
+                        "owner lease did not recover");
+                if (expired) {
+                    waitUntil(
+                            () -> {
+                                try {
+                                    return await(store.authorityMissing());
+                                } catch (Exception failure) {
+                                    throw new IllegalStateException(failure);
+                                }
+                            },
+                            "discarded authority remained");
+                    require(store.descriptorLease() == newLease, "descriptor lease mismatch");
+                    require(
+                            Program.createJoinActor(actors, args.require("mesh-name"), actorId)
+                                    instanceof ZLinkActorCreateResult.Created,
+                            "expected a new actor after expiry");
+                }
+                int oldCalls = instance.probeExecutions();
+                probe("resumed");
                 require(
-                        instance == RelocationActor.observed(actorId),
-                        "source actor instance changed");
+                        instance.probeExecutions() == oldCalls + (expired ? 0 : 1),
+                        "unexpected dispatch to the original actor");
                 require(
-                        creations == RelocationActor.creations(actorId),
-                        "source actor was recreated");
-                CrossLanguageOutageStore.Authority recovered = authority();
+                        (instance != RelocationActor.observed(actorId)) == expired,
+                        "unexpected actor instance after recovery");
                 require(
-                        original.sameIncarnation(recovered),
-                        "source authority incarnation changed");
+                        RelocationActor.creations(actorId) == creations + (expired ? 1 : 0),
+                        "unexpected actor creation count");
+                var recovered = authority();
                 require(
-                        recovered.ownerLeaseGeneration() == newLease,
-                        "Preserve did not use the recovered lease");
+                        expired
+                                ? original.objectGeneration() != recovered.objectGeneration()
+                                : original.sameIncarnation(recovered),
+                        "unexpected actor generation");
                 require(
-                        store.descriptorLease() == newLease && store.preserveLease() == newLease,
-                        "descriptor and Preserve confirmations used different leases");
+                        recovered.ownerId().equals(original.ownerId())
+                                && recovered.ownerLeaseGeneration() == newLease,
+                        "actor lease mismatch");
+                original = recovered;
+                instance = RelocationActor.observed(actorId);
+                creations = RelocationActor.creations(actorId);
                 sink.append(
                         "outage-resumed|instance="
                                 + instance.instanceId()
@@ -282,8 +294,28 @@ final class OutageScenario {
             }
             case "completed" -> {
                 if (join != null) require(await(join).accepted(), "public Join was rejected");
-                UserSpotProbeRes first = probe("committed");
-                UserSpotProbeRes next = probe("follow-up");
+                String firstMarker = target ? "target-committed" : "outage-source-response";
+                String nextMarker = target ? "target-follow-up" : "outage-source-followup";
+                RelocationActor targetInstance = RelocationActor.observed(actorId);
+                int firstBefore = targetInstance == null ? 0 : targetInstance.probeExecutions(firstMarker);
+                UserSpotProbeRes first = probe(firstMarker);
+                targetInstance = RelocationActor.observed(actorId);
+                if (target) require(targetInstance.probeExecutions(firstMarker) == firstBefore + 1,
+                        "committed probe did not execute exactly once");
+                int nextBefore = targetInstance == null ? 0 : targetInstance.probeExecutions(nextMarker);
+                UserSpotProbeRes next = probe(nextMarker);
+                targetInstance = RelocationActor.observed(actorId);
+                if (target) require(targetInstance.probeExecutions(nextMarker) == nextBefore + 1,
+                        "follow-up probe did not execute exactly once");
+                if (target) {
+                    RelocationActor observedTarget = targetInstance;
+                    waitUntil(() -> observedTarget.probeExecutions("outage-source-response") == 1
+                                    && observedTarget.probeExecutions("outage-source-followup") == 1,
+                            "source post-commit probes were not observed");
+                    require(targetInstance.probeExecutions(firstMarker) == 1
+                                    && targetInstance.probeExecutions(nextMarker) == 1,
+                            "target post-commit probe marker did not execute exactly once");
+                }
                 if (target) {
                     var found = await(actors.find(actorId)).orElseThrow();
                     require(
@@ -299,6 +331,10 @@ final class OutageScenario {
                                                 .toString()),
                         "post-commit reply came from source");
                 require(first.nodeRid().equals(next.nodeRid()), "follow-up reply changed owner");
+                if (!target && expiredInstanceObserved) {
+                    require(expiredInstance.probeExecutions() == expiredInstanceProbeExecutions,
+                            "discarded actor executed after lease expiry");
+                }
                 // Recovered source/coordinator fence is observed only on .NET; the other sources
                 // record Preparing/Captured in authority after
                 // https://github.com/zlink-systems/zlink/issues/4718.
@@ -323,7 +359,6 @@ final class OutageScenario {
         var future = stage.toCompletableFuture();
         long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
         while (true) {
-            store.checkTiming();
             try {
                 return future.get(10, TimeUnit.MILLISECONDS);
             } catch (java.util.concurrent.TimeoutException pending) {
@@ -335,7 +370,6 @@ final class OutageScenario {
     private void waitUntil(BooleanSupplier observed, String failure) throws Exception {
         long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
         while (!observed.getAsBoolean()) {
-            store.checkTiming();
             if (System.nanoTime() >= deadline) throw new IllegalStateException(failure);
             Thread.sleep(10);
         }

@@ -589,7 +589,7 @@ internal sealed class UserSpotProbeHandler(TestHostEventSink sink)
     {
         _ = context;
         cancellationToken.ThrowIfCancellationRequested();
-        OutageActorObservations.Enter(actor.ActorId, request.Marker);
+        OutageActorObservations.Enter(actor.ActorId, actor.InstanceId, request.Marker);
         var nodeRid = spot.Context.NodeRid.ToString();
         sink.Append($"user-spot-probe-served|nodeRid={nodeRid}|actor={actor.ActorId}");
         return ValueTask.FromResult(

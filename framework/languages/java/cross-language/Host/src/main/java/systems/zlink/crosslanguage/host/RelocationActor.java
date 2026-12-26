@@ -16,6 +16,7 @@ public final class RelocationActor implements ZLinkActor {
         new java.util.concurrent.ConcurrentHashMap<>();
     private final String instanceId = java.util.UUID.randomUUID().toString();
     private final java.util.concurrent.atomic.AtomicInteger probeExecutions = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger> probeExecutionsByMarker = new java.util.concurrent.ConcurrentHashMap<>();
     private final String actorId;
     private final ZLinkActorContext context;
     private final EventSink sink;
@@ -61,7 +62,14 @@ public final class RelocationActor implements ZLinkActor {
     static int creations(String actorId) { return CREATIONS.get(actorId).get(); }
     String instanceId() { return instanceId; }
     int probeExecutions() { return probeExecutions.get(); }
-    void recordProbe() { probeExecutions.incrementAndGet(); }
+    void recordProbe(String marker) {
+        probeExecutions.incrementAndGet();
+        probeExecutionsByMarker.computeIfAbsent(marker, ignored -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+    }
+    int probeExecutions(String marker) {
+        var count = probeExecutionsByMarker.get(marker);
+        return count == null ? 0 : count.get();
+    }
 
     @Override
     public ZLinkActorContext context() {
