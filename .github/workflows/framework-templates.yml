@@ -254,7 +254,7 @@ jobs:
             framework \
             framework-codec-protobuf \
             framework-codec-msgpack \
-            framework-locations-redis \
+            framework-locations-etcd \
             http-client \
             nestjs; do
             npm pack "./packages/${package_dir}" --pack-destination "${PACKAGES_DIR}/npm"

@@ -54,7 +54,7 @@
     {
       "id": "location",
       "role": "location-store",
-      "title": "Location Store",
+      "title": "Location server",
       "config": "docker-compose.yml"
     }
   ],

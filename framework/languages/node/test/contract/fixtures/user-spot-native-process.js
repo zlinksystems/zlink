@@ -2,13 +2,14 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('@zlink-systems/framework');
 const nestjs = require('@zlink-systems/nestjs');
-const { ZLinkRedisLocationStore } = require('@zlink-systems/framework-locations-redis');
+const { ZLinkEtcdLocationStore } = require('@zlink-systems/framework-locations-etcd');
 
 const role = requireText(process.env.ZLINK_TEST_ROLE, 'ZLINK_TEST_ROLE');
 const meshName = requireText(process.env.ZLINK_TEST_MESH, 'ZLINK_TEST_MESH');
 const endpoint = requireText(process.env.ZLINK_TEST_ENDPOINT, 'ZLINK_TEST_ENDPOINT');
-const { testRedisUrl: redisUrl } = require('../helpers/test-redis');
-const keyPrefix = requireText(process.env.ZLINK_TEST_REDIS_PREFIX, 'ZLINK_TEST_REDIS_PREFIX');
+const { testEtcdEndpoint } = require('../helpers/etcd-fixture');
+const etcdEndpoint = requireText(testEtcdEndpoint(), 'ZLINK_ETCD_TEST_ENDPOINT');
+const namespace = requireText(process.env.ZLINK_TEST_ETCD_NAMESPACE, 'ZLINK_TEST_ETCD_NAMESPACE');
 const routingId = requireText(process.env.ZLINK_TEST_ROUTING_ID, 'ZLINK_TEST_ROUTING_ID');
 const targetRoutingId = requireText(
   process.env.ZLINK_TEST_TARGET_ROUTING_ID,
@@ -54,9 +55,9 @@ void start().catch((error) => {
 });
 
 async function start() {
-  store = new ZLinkRedisLocationStore({
-    url: redisUrl,
-    keyPrefix
+  store = new ZLinkEtcdLocationStore({
+    endpoints: [etcdEndpoint],
+    namespace
   });
   const builder = nestjs.zlinkFramework().addLocationStore(store);
   builder

@@ -1,6 +1,6 @@
 # my-game — MMO worlds and channels
 
-Each world has a separate Session endpoint, mesh, Redis database and Player Actors.
+Each world has a separate Session endpoint, mesh, Location server (`locationA`/`locationB`), game data Redis database (`dbA`/`dbB`) and Player Actors.
 The accounts API node publishes the world list over HTTP. Players earn persistent gold and move
 between fixed Zone User Spots without replacing their connected Session.
 
@@ -20,6 +20,9 @@ flowchart LR
   players -->|STREAM| sessionB
   sessionA -->|relay| channelA1
   sessionB -->|relay| channelB
+  channelA1 -->|Location / lease| locationA["Location server A"]
+  channelA2 -->|Location / lease| locationA
+  channelB -->|Location / lease| locationB["Location server B"]
   channelA1 -->|relocation| channelA2
   channelA2 -->|game data| dbA
   channelB -->|game data| dbB
@@ -29,7 +32,7 @@ flowchart LR
 
 Use Docker Compose v2 and PowerShell 7 on Windows.
 Install the public ZLink Framework 0.34.0 packages specified in `package.json`.
-Redis ports and node listeners use OS-assigned ports in the e2e runner.
+Location server ports, Redis game-data ports and node listeners use OS-assigned ports in the e2e runner.
 
 ## Build
 
@@ -64,7 +67,7 @@ Install Node.js 22 or later, npm and Docker Compose v2 for local hosting. From t
 
 The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped execution policy. The equivalent PowerShell scripts are `run-server.ps1` and `run-e2e.ps1`.
 
-`run-server` runs `npm ci`, builds the project, starts Redis and the local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes and Redis. A second server start is rejected while the first server is starting or running.
+`run-server` runs `npm ci`, builds the project, starts the Location servers (`locationA`/`locationB`), game data Redis databases (`dbA`/`dbB`), and local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes, Location servers and Redis databases. A second server start is rejected while the first server is starting or running.
 
 `run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. Node replacement requires isolation, so attached runs skip `update`. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with Redis in Docker.
 
@@ -74,7 +77,7 @@ The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped e
 
 ### Endpoint and first packet
 
-First call `GET /worlds` on the accounts API node. `server/config/accounts.json` defaults to `http://127.0.0.1:0`; use the actual HTTP `endpoint` from the accounts API node `READY` JSON. The response lists `worldId`, `name`, and `sessionEndpoint`. Choose a world and connect to its advertised STREAM endpoint. `server/config/sessionA.json` and `sessionB.json` default to `ws://127.0.0.1:0`, with root path `/`; use each Session's actual `endpoint` from `READY`. Configure Accounts `worlds[].sessionEndpoint` with those running listener addresses, as `e2e/runner.ts` does. Port `0` is not a client destination. Channel mesh listeners and Redis are internal endpoints.
+First call `GET /worlds` on the accounts API node. `server/config/accounts.json` defaults to `http://127.0.0.1:0`; use the actual HTTP `endpoint` from the accounts API node `READY` JSON. The response lists `worldId`, `name`, and `sessionEndpoint`. Choose a world and connect to its advertised STREAM endpoint. `server/config/sessionA.json` and `sessionB.json` default to `ws://127.0.0.1:0`, with root path `/`; use each Session's actual `endpoint` from `READY`. Configure Accounts `worlds[].sessionEndpoint` with those running listener addresses, as `e2e/runner.ts` does. Port `0` is not a client destination. Channel mesh listeners, Location servers and game data Redis databases are internal endpoints.
 
 Send `EnterWorldRequest(playerId)` first. Session creates/binds the Actor and returns a `PlayerView` push with world/channel and persisted player data. World A and B have separate state; channel changes happen after entry with `ChangeChannelRequest`. `ActionRejected` reports rejected actions. Entry is send/push; `SessionInfoRequest` is request/reply after binding. The accounts API node lists worlds but does not authenticate a player; validate identity before binding when adding authentication.
 
@@ -200,11 +203,11 @@ Validated against the published Framework 0.34.0 packages.
 
 ## Deployment sequence
 
-Start the separate world databases, then channelA1, channelA2 and channelB using
+Start each world's Location server (`locationA`/`locationB`) and game data database (`dbA`/`dbB`), then channelA1, channelA2 and channelB using
 their dedicated channel entrypoint. Start sessionA and sessionB using the Session
 entrypoint. Configure Accounts with their published STREAM endpoints and start
 its HTTP entrypoint. Configuration files are in `server/config/`; replace the
-local Redis endpoints and key prefixes for deployment.
+local Location server endpoints, namespaces (`locationEndpoint`/`locationNamespace`) and game data Redis endpoints for deployment.
 
 The node entrypoints are `dist/server/channel/main.js`,
 `dist/server/session/main.js` and `dist/server/accounts/main.js`. Pass the

@@ -13,7 +13,7 @@ const {
 const { RoutingId } = require('@zlink-systems/zlink');
 const {
   aggregateKey
-} = require('../../packages/framework/dist/runtime/locations/legacy-aggregate-record');
+} = require('../../packages/framework/dist/runtime/locations/aggregate-record');
 const {
   aggregateDescriptor,
   aggregateRequest,

@@ -24,9 +24,9 @@ Details: [Stateful game nodes and the HTTP lobby](https://docs.zlink.systems/nod
 
 ## Project overview
 
-This Node.js 22 (TypeScript, NestJS) project is a board-table game server example in which players queue for a match or join a table by ID, play hands, and reconnect to the same seat. It runs a Session gateway, a Matchmaker node that hosts the Pool Instance Spot, Table nodes A and B that host Table Spots and Player Actors, and an API node that stores player records in the same Redis deployment used for location and relocation. `package.json` pins the ZLink Framework and connector packages to `0.34.0`.
+This Node.js 22 (TypeScript, NestJS) project is a board-table game server example in which players queue for a match or join a table by ID, play hands, and reconnect to the same seat. It runs a Session gateway, a Matchmaker node that hosts the Pool Instance Spot, Table nodes A and B that host Table Spots and Player Actors, a Location server for object locations, and an API node that stores player records in Redis. `package.json` pins the ZLink Framework and connector packages to `0.34.0`.
 
-The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, local execution, and deployment. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
+The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, local execution, and deployment. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and the Location server manage object placement at runtime.
 
 > **Documentation and package versions.** The [ZLink documentation](https://docs.zlink.systems/), [Node.js guide](https://docs.zlink.systems/node/guide/server/), [API reference](https://docs.zlink.systems/node/reference/), and [agent index](https://docs.zlink.systems/llms.txt) are the public documentation entry points. When a current guide describes a newer release, check its API against the package pinned in `package.json`.
 
@@ -108,7 +108,7 @@ With [STREAM](https://docs.zlink.systems/node/guide/server/23-stream/), which pr
 
 ### Location Store
 
-The Location Store records an object's current runtime location by ID; this project uses its Redis implementation. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/node/guide/server/25-location/) explains location resolution.
+The Location Store records an object's current runtime location by ID; this project uses the Location server (`@zlink-systems/framework-locations-etcd`). Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/node/guide/server/25-location/) explains location resolution.
 
 ### Actor membership
 

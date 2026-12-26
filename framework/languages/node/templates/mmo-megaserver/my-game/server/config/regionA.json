@@ -1,8 +1,8 @@
 {
   "regionLimit": 2,
-  "redisEndpoint": "127.0.0.1:6379",
+  "locationEndpoint": "http://127.0.0.1:2379",
   "meshEndpoint": "tcp://127.0.0.1:0",
-  "keyPrefix": "my-game:",
+  "locationNamespace": "zlink",
   "id": "regionA",
   "streamEndpoint": null,
   "capacity": 2

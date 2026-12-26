@@ -9,9 +9,8 @@ const { NestFactory } = require('@nestjs/core');
 const { metrics } = require('@opentelemetry/api');
 const { MeterProvider, MetricReader } = require('@opentelemetry/sdk-metrics');
 const n = require('../../packages/nestjs/dist');
-const locations = require('../../packages/framework-locations-redis/dist');
 const connector = require('../../packages/stream-connector/dist');
-const { connectTestRedis, testRedisUrl } = require('./helpers/test-redis');
+const { etcdFixture } = require('./helpers/etcd-fixture');
 
 async function until(read, message) {
   const deadline = Date.now() + 6000;
@@ -40,9 +39,8 @@ class PublicationReader extends MetricReader {
 }
 
 test('cross-node Actor Join publishes the carried Session binding and committed target', async (t) => {
-  const redis = await connectTestRedis(t);
-  if (redis === undefined) return;
-  t.after(() => redis.quit());
+  const fixture = await etcdFixture(t, { namespacePrefix: 'join-binding', tickClock: true });
+  if (fixture === undefined) return;
   const reader = new PublicationReader();
   const provider = new MeterProvider({ readers: [reader] });
   metrics.setGlobalMeterProvider(provider);
@@ -198,12 +196,7 @@ test('cross-node Actor Join publishes the carried Session binding and committed 
             .configureLocations()
             .ownerLeaseFencingMarginMs(1_100)
             .ownerLeaseRenewIntervalMs(100);
-          builder.addLocationStore(
-            new locations.ZLinkRedisLocationStore({
-              url: testRedisUrl,
-              keyPrefix: mesh + ':location'
-            })
-          );
+          builder.addLocationStore(fixture.createLocation());
           const route = builder
             .addRouteMesh(mesh)
             .listen('tcp://127.0.0.1:0')
@@ -397,8 +390,6 @@ test('cross-node Actor Join publishes the carried Session binding and committed 
           await client?.close();
           await sourceClient?.close();
           for (const app of apps.reverse()) await app.close();
-          const keys = await redis.keys(mesh + ':*');
-          if (keys.length > 0) await redis.del(keys);
         }
       }
     );

@@ -239,7 +239,7 @@ need them.
 
     | Optional package | When to add |
     |---|---|
-    | `@zlink-systems/framework-locations-redis` | Using a Redis location store |
+    | `@zlink-systems/framework-locations-etcd` | Using the etcd (Location server) location store |
     | `@zlink-systems/framework-codec-msgpack` | In place of the default JSON codec |
     | `@zlink-systems/stream-connector` | When the server is also a STREAM client |
 

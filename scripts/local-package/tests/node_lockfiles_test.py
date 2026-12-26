@@ -28,7 +28,7 @@ sys.modules[spec.name] = sync_version
 spec.loader.exec_module(sync_version)
 NPM = shutil.which('npm')
 FRAMEWORK = '@zlink-systems/framework'
-REDIS = '@zlink-systems/framework-locations-redis'
+ETCD = '@zlink-systems/framework-locations-etcd'
 BINDING = '@zlink-systems/zlink'
 DEPENDENCY = 'fixture-protobuf'
 LEAF = 'fixture-protobuf-leaf'
@@ -104,7 +104,7 @@ class NodeLockfileTests(unittest.TestCase):
         self.registry = Registry()
         self.addCleanup(self.registry.close)
         self.registry.package(FRAMEWORK, '9.9.1', {BINDING: '8.8.0', DEPENDENCY: '1.0.0'})
-        self.registry.package(REDIS, '9.9.1', {FRAMEWORK: '9.9.1', BINDING: '8.8.0'})
+        self.registry.package(ETCD, '9.9.1', {FRAMEWORK: '9.9.1', BINDING: '8.8.0'})
         self.registry.package(BINDING, '8.8.0')
         self.registry.package(DEPENDENCY, '1.0.0', {LEAF: '1.0.0'})
         self.registry.package(LEAF, '1.0.0')
@@ -132,13 +132,13 @@ class NodeLockfileTests(unittest.TestCase):
         patch.object(sync_version, 'TEMPLATE_DOCUMENTS', ()).start()
         patch.object(sync_version, 'TEMPLATE_DOCUMENT_MENTIONS', {TEMPLATE: ()}).start()
         manifest = {'name': 'fixture-consumer', 'version': '1.0.0', 'dependencies': {
-            FRAMEWORK: '9.9.0', REDIS: '9.9.0', BINDING: '8.8.0',
+            FRAMEWORK: '9.9.0', ETCD: '9.9.0', BINDING: '8.8.0',
         }}
         write_json(self.game / 'package.json', manifest)
         packages = {'': manifest}
         for name, dependencies in (
             (FRAMEWORK, {BINDING: '8.8.0'}),
-            (REDIS, {FRAMEWORK: '9.9.0', BINDING: '8.8.0'}),
+            (ETCD, {FRAMEWORK: '9.9.0', BINDING: '8.8.0'}),
             (BINDING, {}),
             ('fixture-old', {}),
         ):
@@ -181,13 +181,13 @@ class NodeLockfileTests(unittest.TestCase):
         # First synchronize only the old metadata, exactly as a stale committed lock can look.
         lock = json.loads(self.lock_path.read_text(encoding='utf-8'))
         lock['packages']['']['dependencies'][FRAMEWORK] = '9.9.1'
-        lock['packages']['']['dependencies'][REDIS] = '9.9.1'
+        lock['packages']['']['dependencies'][ETCD] = '9.9.1'
         lock['packages'][f'node_modules/{FRAMEWORK}']['version'] = '9.9.1'
-        lock['packages'][f'node_modules/{REDIS}']['version'] = '9.9.1'
-        lock['packages'][f'node_modules/{REDIS}']['dependencies'][FRAMEWORK] = '9.9.1'
+        lock['packages'][f'node_modules/{ETCD}']['version'] = '9.9.1'
+        lock['packages'][f'node_modules/{ETCD}']['dependencies'][FRAMEWORK] = '9.9.1'
         write_json(self.lock_path, lock)
         manifest = json.loads((self.game / 'package.json').read_text(encoding='utf-8'))
-        manifest['dependencies'][FRAMEWORK] = manifest['dependencies'][REDIS] = '9.9.1'
+        manifest['dependencies'][FRAMEWORK] = manifest['dependencies'][ETCD] = '9.9.1'
         write_json(self.game / 'package.json', manifest)
         write_json(self.game / f'node_modules/{FRAMEWORK}/package.json', {
             'name': FRAMEWORK, 'version': '9.9.1',

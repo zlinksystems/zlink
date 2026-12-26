@@ -46,12 +46,11 @@ env:
     framework
     framework-codec-protobuf
     framework-codec-msgpack
-    framework-locations-redis
     framework-locations-etcd
     http-client
     nestjs
   # Built and tested, but not published.
-  NODE_PACKAGES_UNPUBLISHED: framework-locations-postgresql
+  NODE_PACKAGES_UNPUBLISHED:
 
 jobs:
   resolve:

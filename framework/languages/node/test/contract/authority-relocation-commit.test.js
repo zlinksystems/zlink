@@ -618,55 +618,43 @@ for (const bound of ['keys', 'bytes']) {
   });
 }
 
-test('Redis exposes committed reply rows to a second repository and versions the terminal CAS', async (t) => {
-  const { randomUUID } = require('node:crypto');
-  const { connectTestRedis, testRedisUrl } = require('./helpers/test-redis');
-  const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
-  const client = await connectTestRedis(t);
-  if (client === undefined) return;
-  const keyPrefix = `relocation-reply-contract-${randomUUID()}`;
-  const firstProvider = new ZLinkRedisLocationStore({ url: testRedisUrl, keyPrefix });
-  const secondProvider = new ZLinkRedisLocationStore({ url: testRedisUrl, keyPrefix });
-  try {
-    const first = new ZLinkLocationStoreRepository(firstProvider);
-    const second = new ZLinkLocationStoreRepository(secondProvider);
-    const source = await first.claimOwnerLease('source-owner', 60_000);
-    const writer = (await first.claimOwnerLease('target-owner', 60_000)).token;
-    const prepared = await prepareRelocation(first, source.token, writer, 1);
-    const [identity] = prepared.fence.capturedRequests;
-    const row = async () => {
-      const values = [];
-      for await (const value of second.relocationReplies.scan(identity.relocationId)) {
-        values.push(value);
-      }
-      assert.ok(values.length <= 1);
-      return values[0];
-    };
-    assert.equal(await row(), undefined);
-    assert.equal(
-      (
-        await first.commitAggregate(
-          prepared.fence,
-          undefined,
-          3n,
-          prepared.representativeAuthorityKey
-        )
-      ).kind,
-      'committed'
-    );
-    assert.equal((await row()).state, 'accepted');
-    const result = await second.relocationReplies.complete(identity, writer, 'YW5zd2Vy', () =>
-      assert.fail()
-    );
-    assert.equal((await row()).reply, result.reply);
-    await first.relocationReplies.acknowledge(identity, writer, 'alreadyTerminal');
-    assert.deepEqual(await row(), { ...result, state: 'alreadyTerminal' });
-  } finally {
-    await firstProvider.dispose();
-    await secondProvider.dispose();
-    for await (const keys of client.scanIterator({ MATCH: `${keyPrefix}:*` })) {
-      if (keys.length > 0) await client.del(keys);
+test('etcd exposes committed reply rows to a second repository and versions the terminal CAS', async (t) => {
+  const { etcdFixture } = require('./helpers/etcd-fixture');
+  const fixture = await etcdFixture(t, { namespacePrefix: 'relocation-reply-contract' });
+  if (fixture === undefined) return;
+  const firstProvider = fixture.location;
+  const secondProvider = fixture.createLocation();
+  const first = new ZLinkLocationStoreRepository(firstProvider);
+  const second = new ZLinkLocationStoreRepository(secondProvider);
+  const source = await first.claimOwnerLease('source-owner', 60_000);
+  const writer = (await first.claimOwnerLease('target-owner', 60_000)).token;
+  const prepared = await prepareRelocation(first, source.token, writer, 1);
+  const [identity] = prepared.fence.capturedRequests;
+  const row = async () => {
+    const values = [];
+    for await (const value of second.relocationReplies.scan(identity.relocationId)) {
+      values.push(value);
     }
-    await client.quit();
-  }
+    assert.ok(values.length <= 1);
+    return values[0];
+  };
+  assert.equal(await row(), undefined);
+  assert.equal(
+    (
+      await first.commitAggregate(
+        prepared.fence,
+        undefined,
+        3n,
+        prepared.representativeAuthorityKey
+      )
+    ).kind,
+    'committed'
+  );
+  assert.equal((await row()).state, 'accepted');
+  const result = await second.relocationReplies.complete(identity, writer, 'YW5zd2Vy', () =>
+    assert.fail()
+  );
+  assert.equal((await row()).reply, result.reply);
+  await first.relocationReplies.acknowledge(identity, writer, 'alreadyTerminal');
+  assert.deepEqual(await row(), { ...result, state: 'alreadyTerminal' });
 });

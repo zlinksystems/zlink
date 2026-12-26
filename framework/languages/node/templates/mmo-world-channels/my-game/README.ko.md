@@ -8,7 +8,7 @@
 
 시나리오 하나만 실행하려면 `./run-e2e.sh --scenario worlds`를 사용합니다. 마지막 request의 응답을 받은 뒤 연결을 닫습니다. send 직후 연결을 닫으면 서버가 메시지를 처리하지 못할 수 있습니다.
 
-월드마다 별도 Session 주소, mesh, Redis와 Player Actor를 사용합니다. Accounts API node가 월드 목록을 공개합니다. 이용자는 영속 gold를 얻고 Session을 유지하면서 같은 월드의 고정 Zone 사이를 이동합니다.
+월드마다 별도 Session 주소, mesh, Location server(`locationA`/`locationB`), 게임 데이터 Redis(`dbA`/`dbB`)와 Player Actor를 사용합니다. Accounts API node가 월드 목록을 공개합니다. 이용자는 영속 gold를 얻고 Session을 유지하면서 같은 월드의 고정 Zone 사이를 이동합니다.
 
 ```mermaid
 flowchart LR
@@ -26,6 +26,9 @@ flowchart LR
   players -->|STREAM| sessionB
   sessionA -->|relay| channelA1
   sessionB -->|relay| channelB
+  channelA1 -->|Location / lease| locationA["Location server A"]
+  channelA2 -->|Location / lease| locationA
+  channelB -->|Location / lease| locationB["Location server B"]
   channelA1 -->|relocation| channelA2
   channelA2 -->|game data| dbA
   channelB -->|game data| dbB
@@ -63,7 +66,7 @@ Docker와 Compose v2를 준비합니다. 로컬 서버는 Node.js 22 이상과 n
 .\run-e2e.cmd
 ```
 
-PowerShell 7 스크립트는 `run-server.ps1`과 `run-e2e.ps1`입니다. 서버 실행은 `npm ci`와 빌드를 마친 뒤 Redis와 노드를 띄웁니다. `Server ready`에 WebSocket 주소를 표시하고 해당하는 경우 API 주소를 별도로 표시합니다. Ctrl+C를 누르면 노드와 Redis를 정리합니다. 시작 중이거나 실행 중인 서버가 있으면 두 번째 시작 요청을 거부합니다.
+PowerShell 7 스크립트는 `run-server.ps1`과 `run-e2e.ps1`입니다. 서버 실행은 `npm ci`와 빌드를 마친 뒤 Location server(`locationA`/`locationB`), 게임 데이터 Redis(`dbA`/`dbB`)와 노드를 띄웁니다. `Server ready`에 WebSocket 주소를 표시하고 해당하는 경우 API 주소를 별도로 표시합니다. Ctrl+C를 누르면 노드, Location server와 Redis를 정리합니다. 시작 중이거나 실행 중인 서버가 있으면 두 번째 시작 요청을 거부합니다.
 
 e2e는 `.logs/server.json`에서 준비된 로컬 서버를 확인하고 연결합니다. 연결 실행에서는 노드 교체가 필요한 `update`를 제외하고 이유를 출력합니다. 전체 시나리오를 Docker에서 격리 실행하려면 서버를 종료한 뒤 e2e를 실행합니다. `--local` 또는 `-Local`은 별도 로컬 테스트 실행을 선택합니다. 이때도 Redis는 Docker에서 실행합니다. 로컬 빌드를 재사용하려면 `--no-build` 또는 `-NoBuild`를 함께 지정합니다.
 
@@ -71,7 +74,7 @@ e2e는 `.logs/server.json`에서 준비된 로컬 서버를 확인하고 연결�
 
 ## 클라이언트 연결
 
-기본 월드 STREAM listener는 `server/config/sessionA.json`과 `sessionB.json`의 `ws://127.0.0.1:0`입니다. Accounts 주소는 `server/config/accounts.json`의 HTTP listener에서 확인합니다. 실제 주소는 `Server ready` 또는 node의 `READY` 출력에서 확인합니다. 포트 0은 OS에 포트 할당을 요청하며 WebSocket 경로는 `/`입니다. mesh와 Redis는 내부 endpoint입니다.
+기본 월드 STREAM listener는 `server/config/sessionA.json`과 `sessionB.json`의 `ws://127.0.0.1:0`입니다. Accounts 주소는 `server/config/accounts.json`의 HTTP listener에서 확인합니다. 실제 주소는 `Server ready` 또는 node의 `READY` 출력에서 확인합니다. 포트 0은 OS에 포트 할당을 요청하며 WebSocket 경로는 `/`입니다. mesh, Location server와 게임 데이터 Redis는 내부 endpoint입니다.
 
 Accounts API node에 `GET /worlds`를 요청합니다. `worldId`, `name`, `sessionEndpoint` 목록에서 월드를 선택해 STREAM에 연결합니다. 첫 `EnterWorldRequest(playerId)` 뒤 월드, 채널, 영속 데이터를 담은 `PlayerView` push를 받습니다. 입장 뒤 `ChangeChannelRequest`로 채널을 바꾸며 `SessionInfoRequest`는 request/reply를 사용합니다.
 
@@ -176,6 +179,6 @@ drain 확인에 약 30초가 걸리므로 대기하는 동안 진행 중인 판�
 
 ## 배포 순서
 
-월드별 Redis를 시작한 뒤 channelA1, channelA2, channelB, sessionA, sessionB를 시작합니다. Accounts의 `worlds[].sessionEndpoint`를 Session의 실제 주소로 설정하고 `dist/server/accounts/main.js`를 시작합니다. Accounts는 HTTP 서비스이며 stdin의 `shutdown`을 처리합니다. `ZoneRelocation`은 연결된 플레이어 ID 목록을 snapshot에 저장합니다.
+월드별 Location server(`locationA`/`locationB`)와 게임 데이터 Redis(`dbA`/`dbB`)를 시작한 뒤 channelA1, channelA2, channelB, sessionA, sessionB를 시작합니다. Accounts의 `worlds[].sessionEndpoint`를 Session의 실제 주소로 설정하고 `dist/server/accounts/main.js`를 시작합니다. Accounts는 HTTP 서비스이며 stdin의 `shutdown`을 처리합니다. `ZoneRelocation`은 연결된 플레이어 ID 목록을 snapshot에 저장합니다.
 
-운영 시 `drain`을 stdin으로 보냅니다. `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 순서대로 확인하고 `shutdown`을 보냅니다. 종료 코드와 `STOPPED` 결과를 확인한 뒤 원래 설정으로 교체 node를 시작합니다. Redis는 교체 중에도 유지합니다. Message Follow는 30초로 설정합니다. 안전 종료 관찰 시간에는 Message Follow와 기존 relocation 관찰 시간을 포함합니다.
+운영 시 `drain`을 stdin으로 보냅니다. `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 순서대로 확인하고 `shutdown`을 보냅니다. 종료 코드와 `STOPPED` 결과를 확인한 뒤 원래 설정으로 교체 node를 시작합니다. Location server와 게임 데이터 Redis는 교체 중에도 유지합니다. Message Follow는 30초로 설정합니다. 안전 종료 관찰 시간에는 Message Follow와 기존 relocation 관찰 시간을 포함합니다.

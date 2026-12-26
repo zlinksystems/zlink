@@ -355,8 +355,6 @@
         "framework-codec-msgpack",
         "framework-codec-protobuf",
         "framework-locations-etcd",
-        "framework-locations-postgresql",
-        "framework-locations-redis",
         "http-client",
         "nestjs",
         "stream-connector",
@@ -1178,8 +1176,6 @@
               "framework-codec-msgpack",
               "framework-codec-protobuf",
               "framework-locations-etcd",
-              "framework-locations-postgresql",
-              "framework-locations-redis",
               "stream-wire"
             ],
             "namePrefix": "ZLink",

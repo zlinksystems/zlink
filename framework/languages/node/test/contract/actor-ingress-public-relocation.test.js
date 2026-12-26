@@ -4,9 +4,8 @@ const test = require('node:test');
 const { randomUUID } = require('node:crypto');
 const { Module, Injectable } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
-const { createClient } = require('redis');
 const n = require('../../packages/nestjs/dist');
-const locations = require('../../packages/framework-locations-redis/dist');
+const { etcdFixture } = require('./helpers/etcd-fixture');
 const { destroyTerminal } = require('../helpers/actor-destroy-terminal');
 const connector = require('../../packages/stream-connector/dist');
 const telemetry = require('./helpers/telemetry-log-capture');
@@ -57,19 +56,15 @@ class Ask {
 class Unregistered {}
 class SpotAsk extends Ask {}
 
-const { testRedisUrl: redisUrl, connectTestRedis } = require('./helpers/test-redis');
-
 test(
   'public relocation transfers queued sends, requests and physical disconnect to the current Spot',
   { timeout: 30000 },
   async (t) => {
     const hostClock = fixedRidHostClock(t);
-    const probe = await connectTestRedis(t);
-    if (probe === undefined) return;
-    await probe.quit();
+    const fixture = await etcdFixture(t, { namespacePrefix: 'f2799', tickClock: true });
+    if (fixture === undefined) return;
     const suffix = randomUUID();
     const mesh = 'follow-' + suffix;
-    const prefix = 'f2799:' + suffix + ':';
     const sourceRid = 'source-' + suffix;
     const targetRid = 'target-' + suffix;
     const actorId = 'alice';
@@ -206,12 +201,7 @@ test(
       const builder = n.zlinkFramework();
       builder.configureDispatch().messageFlow('normal');
       builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
-      builder.addLocationStore(
-        new locations.ZLinkRedisLocationStore({
-          url: redisUrl,
-          keyPrefix: prefix + 'location'
-        })
-      );
+      builder.addLocationStore(fixture.createLocation());
       const route = builder
         .addRouteMesh(mesh)
         .listen('tcp://127.0.0.1:0')
@@ -524,15 +514,6 @@ test(
       finishAskDuringClose.resolve();
       if (client) await client.close();
       for (const app of apps.reverse()) await app.close();
-      const redis = createClient({
-        url: redisUrl,
-        socket: { reconnectStrategy: false }
-      });
-      redis.on('error', () => {});
-      await redis.connect();
-      const keys = await redis.keys(prefix + '*');
-      if (keys.length) await redis.del(keys);
-      await redis.quit();
     }
   }
 );

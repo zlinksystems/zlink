@@ -1,6 +1,6 @@
 # my-game — FPS matchmaking API node
 
-This Node.js FPS server template runs an API node, a Session node, play nodes A and B (match), and a Redis Location Store. The API node pairs `POST /match` requests by mode, generates a GUID Room ID, creates a dynamic Room User Spot, and waits for `RoomPrepared` before returning the Room ID and Session endpoint. `RoomRoster` owns the prepared member list and admission decision. Each Room owns movement, HP, action sequences, wall intersection, cooldowns, and match results.
+This Node.js FPS server template runs an API node, a Session node, play nodes A and B (match), and a Location server. The API node pairs `POST /match` requests by mode, generates a GUID Room ID, creates a dynamic Room User Spot, and waits for `RoomPrepared` before returning the Room ID and Session endpoint. `RoomRoster` owns the prepared member list and admission decision. Each Room owns movement, HP, action sequences, wall intersection, cooldowns, and match results.
 
 ```mermaid
 flowchart LR
@@ -12,7 +12,7 @@ flowchart LR
   session -->|relay| matchA
   matchA <-->|my-game-arena| matchB
   lobby -->|getOrCreate + PrepareRoom / RoomPrepared| matchA
-  matchA -->|Location / lease| location[(Redis)]
+  matchA -->|Location / lease| location[(Location server)]
   players -->|HTTP POST /match| lobby["API node (matchmaking)"]
 ```
 
@@ -52,9 +52,9 @@ Install Node.js 22 or later, npm and Docker Compose v2 for local hosting. From t
 
 The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped execution policy. The equivalent PowerShell scripts are `run-server.ps1` and `run-e2e.ps1`.
 
-`run-server` runs `npm ci`, builds the project, starts Redis and the local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes and Redis. A second server start is rejected while the first server is starting or running.
+`run-server` runs `npm ci`, builds the project, starts the Location server and the local nodes, and prints the WebSocket address next to `Server ready`. When present, HTTP API addresses are printed separately. Use Ctrl+C to stop the nodes and the Location server. A second server start is rejected while the first server is starting or running.
 
-`run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. Node replacement requires isolation, so attached runs skip `lobby` and `update`. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with Redis in Docker.
+`run-e2e` detects a ready server through `.logs/server.json` and runs the compatible scenarios against it. Node replacement requires isolation, so attached runs skip `lobby` and `update`. Stop the server before running the full Docker e2e. Use `--local` or `-Local` to request a separate local run with the Location server in Docker.
 
 `.logs/run-<id>/` contains generated node settings, separate `*.out.log`, `*.err.log` and `*.flow.log` files, and failure details. Attached runs keep their client results in a new run directory and print the path. The running server continues writing node logs to its own run directory. Docker build and cleanup logs are in `.logs/docker-<project>/`.
 
@@ -64,7 +64,7 @@ The Windows wrappers start PowerShell 7 with UTF-8 output and a process-scoped e
 
 Start with the API node's HTTP endpoint in `server/config/lobby.json`: `http://127.0.0.1:0`. Read its actual `endpoint` from the API node `READY` JSON. Send two concurrent `POST /match` JSON requests with distinct `playerId` values and the same `mode` (`duel` by default). Each HTTP response contains `roomId` and `sessionEndpoint`; the response waits for a pair and room preparation. See `e2e/client.mts` and `server/shared/lobby-messages.ts`.
 
-Connect to that `sessionEndpoint` using STREAM. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/session.json`; Session `READY` JSON publishes its actual `endpoint`. Configure the API node's advertised `sessionEndpoint` with that running listener, as the e2e runner does. Both port-zero defaults need runtime addresses. WebSocket uses root path `/`. Match mesh listeners and Redis are internal endpoints.
+Connect to that `sessionEndpoint` using STREAM. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/session.json`; Session `READY` JSON publishes its actual `endpoint`. Configure the API node's advertised `sessionEndpoint` with that running listener, as the e2e runner does. Both port-zero defaults need runtime addresses. WebSocket uses root path `/`. Match mesh and Location server listeners are internal endpoints.
 
 The first STREAM packet is `JoinRoomRequest(playerId, roomId)`, using the assigned player and room. Only assigned members can join; success produces `MatchFound` and `RoomView` pushes. After binding, use request/reply for `RoomViewRequest` and `SessionInfoRequest`. A `RoomView` push is an unsolicited update and does not complete a room query. Room admission is not product authentication; validate identity before binding when adding authentication.
 
@@ -92,7 +92,7 @@ Use the same connector release as `package.json` dependencies `@zlink-systems/fr
 
 ### HTTP assignment and STREAM join example
 
-Save as `e2e/connect-once.mts` in a copy, build with `npm run build`, then run `node dist/e2e/connect-once.mjs <actual-lobby-http-endpoint>` against a separately running API node, session node, play nodes (match), and Redis. Use fresh player IDs. The e2e command removes its deployment when finished. This example reads only the room ID; received contract int64 values remain decimal strings with the JSON codec.
+Save as `e2e/connect-once.mts` in a copy, build with `npm run build`, then run `node dist/e2e/connect-once.mjs <actual-lobby-http-endpoint>` against a separately running API node, session node, play nodes (match), and the Location server. Use fresh player IDs. The e2e command removes its deployment when finished. This example reads only the room ID; received contract int64 values remain decimal strings with the JSON codec.
 
 ```typescript
 import '../.zlink-framework-json-schemas.cjs';
@@ -154,7 +154,7 @@ These commands use Docker isolation when no local server is ready.
 
 Docker runs the e2e runner and each node in containers. All roles use one image; the runner image adds Docker CLI 28.5.1. `NODE_IMAGE` pins `node:22.20.0-trixie` with a slim runtime and the native binding's OpenSSL dependency. Nodes share the runner network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied with `docker cp`; stdin/stdout controls use `docker start -a -i`. Each invocation owns a unique Compose project, network, and image tags. Cleanup failures return exit code 1, and shared Docker build cache remains available.
 
-Build and outer cleanup logs are written to `.logs/docker-<project>/`. Node configuration, stdout, and stderr and message-flow records are kept in `.logs/run-<id>/`. For local process debugging, install Node.js 22 or later and npm, then run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Add `--no-build` or `-NoBuild` to reuse an existing local build. Redis remains in Docker.
+Build and outer cleanup logs are written to `.logs/docker-<project>/`. Node configuration, stdout, and stderr and message-flow records are kept in `.logs/run-<id>/`. For local process debugging, install Node.js 22 or later and npm, then run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Add `--no-build` or `-NoBuild` to reuse an existing local build. The Location server remains in Docker.
 
 ```sh
 ./run-e2e.sh
@@ -170,7 +170,7 @@ Build and outer cleanup logs are written to `.logs/docker-<project>/`. Node conf
 .\run-e2e.cmd -CheckDomain
 ```
 
-The default run executes `lobby`, `hit`, `wall`, `input`, `reconnect`, and `update` in that order. The runner checks the structure and 46 game plus 19 API node boundaries before starting nodes, assigns a unique Redis key prefix to each scenario, starts play nodes (match) before the session node and the API node, and waits for public runtime readiness. Listeners bind port zero and publish their actual endpoints. The runner removes only processes and the Compose project that it created; cleanup failures produce a nonzero exit code.
+The default run executes `lobby`, `hit`, `wall`, `input`, `reconnect`, and `update` in that order. The runner checks the structure and 46 game plus 19 API node boundaries before starting nodes, starts a dedicated Location server per run, starts play nodes (match) before the session node and the API node, and waits for public runtime readiness. Listeners bind port zero and publish their actual endpoints. The runner removes only processes and the Compose project that it created; cleanup failures produce a nonzero exit code.
 
 | Scenario    | Client observations                                                                                                                                                                                                                                                                                      |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -199,7 +199,7 @@ Hit detection uses the current server state. The template has no lag compensatio
 
 Message Follow is configured explicitly to 30 seconds. After `RELOCATED`, the safe shutdown observation budget is the follow duration plus the existing relocation observation budget; the relocation operation deadline is unchanged.
 
-`--check-domain` (`-CheckDomain` in PowerShell) runs 46 game domain checks and one separate wire golden check for four samples. The wire check runs in the Framework execution image; the runner does not load Framework. It briefly starts one local typed Session node and observes its public connector payloads; Redis and game scenario nodes are not started.
+`--check-domain` (`-CheckDomain` in PowerShell) runs 46 game domain checks and one separate wire golden check for four samples. The wire check runs in the Framework execution image; the runner does not load Framework. It briefly starts one local typed Session node and observes its public connector payloads; The Location server and game scenario nodes are not started.
 
 ## Framework behavior to know
 
@@ -219,6 +219,6 @@ Validated against the published Framework 0.34.0 packages. The typed push delive
 
 ## Deployment sequence
 
-Start Redis, then play nodes A and B (match), Session, and the API node. The API node requires the Session endpoint; each role reports `READY` with its actual listener endpoint. The API node creates dynamic Room Spots through the RouteMesh and waits for Room preparation before returning an HTTP response.
+Start the Location server, then play nodes A and B (match), Session, and the API node. The API node requires the Session endpoint; each role reports `READY` with its actual listener endpoint. The API node creates dynamic Room Spots through the RouteMesh and waits for Room preparation before returning an HTTP response.
 
-Configure Redis, unique key prefixes, and listener addresses in `server/config/`. Start `dist/server/match/main.js` with `server/config/match-a.json`, then the same entrypoint with `server/config/match-b.json`. Start `dist/server/session/main.js` with `server/config/session.json`, then `dist/server/lobby/main.js` with `server/config/lobby.json` containing the actual Session endpoint. All roles use the common hosting module. To update a play node (match), write `drain` to its standard input and wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Write `shutdown`, verify `STOPPED` with outcome `Stopped` and reason `None`, and wait for exit. Start a replacement with the same node configuration and wait for `READY`. Redis must remain available during relocation and the API node restart.
+Start the Location server and configure `locationEndpoint`, `locationNamespace` (default `zlink`), and listener addresses in `server/config/`. Start `dist/server/match/main.js` with `server/config/match-a.json`, then the same entrypoint with `server/config/match-b.json`. Start `dist/server/session/main.js` with `server/config/session.json`, then `dist/server/lobby/main.js` with `server/config/lobby.json` containing the actual Session endpoint. All roles use the common hosting module. To update a play node (match), write `drain` to its standard input and wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Write `shutdown`, verify `STOPPED` with outcome `Stopped` and reason `None`, and wait for exit. Start a replacement with the same node configuration and wait for `READY`. The Location server must remain available during relocation and the API node restart.

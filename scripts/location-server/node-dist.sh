@@ -4,9 +4,9 @@ set -euo pipefail
 
 cd framework/languages/node
 npm run generate:service-wire
-# The SPI fixture imports the Redis provider at module load. The live host also imports NestJS.
+# The live host imports NestJS in addition to the etcd Location Store provider.
 if [[ ${1:?language required} == node ]]; then
-  node node_modules/typescript/bin/tsc -b packages/framework-locations-redis packages/nestjs
+  node node_modules/typescript/bin/tsc -b packages/nestjs
 fi
 npm --prefix packages/framework-locations-etcd run build
 node scripts/generate-service-wire.mjs --dist

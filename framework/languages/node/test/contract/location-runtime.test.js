@@ -44,7 +44,6 @@ const {
   describeCreationRequest,
   readCreationRequest
 } = require('../../packages/framework/dist/runtime/locations/creation-request-record');
-const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
 const msgpack = require('@msgpack/msgpack');
 
 const encodeObjectEntry = (entry) => ({
@@ -159,16 +158,17 @@ test('creation request record uses the golden store key and is not persisted und
   assert.equal(bytes, undefined);
   assert.equal(content, undefined);
 
-  const provider = new ZLinkRedisLocationStore({
-    keyPrefix: fixture.prefixExample,
-    client: {
-      isOpen: true,
-      isReady: true,
-      async sendCommand() {
-        throw new Error('creation-request must not be read from Store');
-      }
+  const provider = {
+    async read() {
+      throw new Error('creation-request must not be read from Store');
+    },
+    async write() {
+      throw new Error('creation-request must not be written to Store');
+    },
+    async scan() {
+      throw new Error('creation-request must not be scanned in Store');
     }
-  });
+  };
   const repository = testLocationStoreRepository(provider);
   assert.equal(await readCreationRequest(repository, { reservationId }), undefined);
 });

@@ -50,13 +50,13 @@
     {
       "id": "instance",
       "role": "instance",
-      "title": "Play node ×N (dungeon)",
+      "title": "Play node \u00d7N (dungeon)",
       "config": "server/config/instance.json"
     },
     {
       "id": "location",
       "role": "location-store",
-      "title": "Location Store",
+      "title": "Location server",
       "config": "docker-compose.yml"
     }
   ],
