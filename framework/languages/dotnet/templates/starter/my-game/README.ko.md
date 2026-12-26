@@ -8,12 +8,12 @@
 
 시나리오 하나만 실행하려면 `./run-e2e.sh --scenario connect`를 사용합니다. 마지막 request의 응답을 받은 뒤 연결을 닫습니다. send 직후 연결을 닫으면 서버가 메시지를 처리하지 못할 수 있습니다.
 
-Session node가 WebSocket으로 STREAM 연결을 받습니다. Redis는 Location Store와 relocation 저장소에 사용합니다. 호스팅, 진단, 프로세스 제어, 연결 e2e를 제공합니다. 게임 패킷, 인증, 구독, 애플리케이션 Spot 및 Actor 등록은 게임 프로젝트에서 추가합니다.
+Session node가 WebSocket으로 STREAM 연결을 받습니다. Redis는 Location Store에 사용합니다. 호스팅, 진단, 프로세스 제어, 연결 e2e를 제공합니다. 게임 패킷, 인증, 구독, 애플리케이션 Spot 및 Actor 등록은 게임 프로젝트에서 추가합니다.
 
 ```mermaid
 flowchart LR
     Client["STREAM client"] -->|WebSocket| Session["Session node"]
-    Session -->|Location / relocation store| Redis
+    Session -->|Location Store| Redis
 ```
 
 이 템플릿은 참고용입니다. 새 게임을 개발할 때는 새 프로젝트를 만들고, 이 템플릿의 구조와 규칙을 참고해 해당 게임의 노드, Spot, Actor, 메시지를 설계합니다. 템플릿의 이름이나 내용을 바꿔 게임 프로젝트로 사용하지 않습니다.

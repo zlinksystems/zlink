@@ -6,7 +6,6 @@ public static class GameNames
     public const string PlayerType = "Player";
     public const string SessionStream = "players";
     public const string PlayerKeyPrefix = "player:";
-    public const string RelocationKeyPrefix = "relocation:";
     private const string ZonePrefix = "field@";
     public const int FirstChannel = 1;
     public const int UpdateChannel = 3;

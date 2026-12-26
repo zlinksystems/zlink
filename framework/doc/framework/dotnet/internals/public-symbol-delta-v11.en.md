@@ -51,13 +51,11 @@ Framework's internal responsibility.
 
 ## 4. The Store Boundary
 
-The Location Store atomically publishes the owner, generation, relocation phase, and payload
-reference. The Relocation Store stores application state, accepted journal, queue, and timer payload
-as immutable roots. No distributed transaction is required between the two Stores.
-
-The Framework writes the payload to the Relocation Store first and verifies it. It then publishes the
-reference with a single CAS on the Location Store. An unpublished payload is cleaned up by the
-retention policy.
+The source runtime captures application state, the accepted journal, queue, and timers into one
+payload, keeps it in memory, and sends it directly to the target. The target assembles and validates
+the payload and completes Restore before it executes the Location Store CAS after validating the
+pre-boundary relay batch and cutover. The target opens its queue and starts dispatch only after the
+CAS succeeds.
 
 ## 5. Regression Tests
 
@@ -67,7 +65,6 @@ retention policy.
 | `FrameworkRuntimeContracts.Relocation_and_shutdown_are_separate_host_operations` | Relocation and shutdown are separate public operations. |
 | `FrameworkRuntimeContracts.Retire_surface_is_not_public` | The old host maintenance method is not re-exposed in the public interface. |
 | `ProviderStoreContracts.Location_provider_exposes_only_opaque_store_operations` | The Location provider implements only opaque Store operations. |
-| `ProviderStoreContracts.Relocation_provider_exposes_only_immutable_blob_operations` | The Relocation provider implements only immutable payload Store operations. |
 | `ScaffoldSmokeTests.PublicSurface_DoesNotExpose_BackendConcreteTypes` | The raw backend service objects are not exposed in the application public API. |
 
 ---

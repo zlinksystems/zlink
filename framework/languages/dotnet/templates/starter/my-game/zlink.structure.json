@@ -53,7 +53,7 @@
     {
       "from": "session",
       "to": "redis",
-      "label": "Location / relocation store"
+      "label": "Location Store"
     }
   ]
 }
