@@ -2064,8 +2064,12 @@ public sealed class MaintenanceRuntimeTests
         }
     }
 
-    [Fact]
-    public async Task Late_serving_rollback_after_timeout_force_stops_without_reopening_admissions()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Late_serving_rollback_after_timeout_force_stops_without_reopening_admissions(
+        bool skipTimerCallbacks
+    )
     {
         var clock = new ControllableTimeProvider();
         var events = new List<string>();
@@ -2193,8 +2197,16 @@ public sealed class MaintenanceRuntimeTests
             )
             .AsTask();
         var restoreToken = await restoreEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        clock.AdvanceMonotonic(TimeSpan.FromSeconds(2));
-        Assert.True(restoreToken.IsCancellationRequested);
+        if (skipTimerCallbacks)
+        {
+            clock.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(2));
+            Assert.False(restoreToken.IsCancellationRequested);
+        }
+        else
+        {
+            clock.AdvanceMonotonic(TimeSpan.FromSeconds(2));
+            Assert.True(restoreToken.IsCancellationRequested);
+        }
         releaseRestore.TrySetResult(true);
 
         var relocateResult = await relocateTask;
