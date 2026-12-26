@@ -111,8 +111,8 @@ test('internal Actor delivery uses Msg wrappers before client Notify push', () =
     assert.match(bingoRoom, new RegExp(`new ${type}\\(`));
   }
   assert.match(bingoProto, /message LeaveFinishedBingoRoomMsg\b/);
-  assert.match(bingoProto, /message DestroyBingoActorMsg\b/);
-  assert.doesNotMatch(bingoProto, /message (?:LeaveFinishedBingoRoom|DestroyBingoActor)\s*\{/);
+  assert.doesNotMatch(bingoProto, /message LeaveFinishedBingoRoom\s*\{/);
+  assert.doesNotMatch(bingoProto, /message DestroyBingoActor/);
 
   const zoneActor = read(
     'samples/ZoneWorld/Server/ZoneNode/Infrastructure/ZLink/Actors/player-actor.ts'
