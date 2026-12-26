@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
@@ -26,6 +27,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawSpotNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
@@ -35,7 +37,10 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationResult;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -52,10 +57,13 @@ import systems.zlink.framework.spots.ZLinkSpotRelocationAdapter;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 import systems.zlink.framework.testsupport.ZLinkStatusAwait;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -67,6 +75,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 final class ZLinkLocalSpotMessageFollowTest {
@@ -268,36 +278,42 @@ final class ZLinkLocalSpotMessageFollowTest {
                             targetRecorder,
                             node -> node,
                             targetConstruction)) {
-                awaitPeers(source, 1);
-                var relocating =
-                        source.relocate(
-                                        new ZLinkFrameworkRelocationOptions(
-                                                ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
-                                                null,
-                                                Duration.ofSeconds(30)))
-                                .toCompletableFuture();
-                await(targetCommit.reached);
-                targetCommit.release.complete(null);
-                await(targetCommit.settled);
-                await(sourceStore.settlementReadHeld);
+                try {
+                    awaitPeers(source, 1);
+                    var relocating =
+                            source.relocate(
+                                            new ZLinkFrameworkRelocationOptions(
+                                                    ZLinkFrameworkRelocationMode
+                                                            .PLANNED_MAINTENANCE,
+                                                    null,
+                                                    Duration.ofSeconds(30)))
+                                    .toCompletableFuture();
+                    await(targetCommit.reached);
+                    targetCommit.release.complete(null);
+                    await(targetCommit.settled);
+                    await(sourceStore.settlementReadHeld);
 
-                var gapReq = ask(source, SPOT, false, new Write("gap-req"));
-                await(
-                        source.route()
-                                .sendToSpot(SPOT, new WriteOneWay("gap-one-way"))
-                                .inMesh(MESH)
-                                .submit());
-                assertEquals(new Held(TARGET, "gap-req"), gapReq);
-                assertEquals(
-                        new Held(TARGET, "gap-one-way"),
-                        await(targetRecorder.oneWay("gap-one-way")));
+                    var gapReq = ask(source, SPOT, false, new Write("gap-req"));
+                    await(
+                            source.route()
+                                    .sendToSpot(SPOT, new WriteOneWay("gap-one-way"))
+                                    .inMesh(MESH)
+                                    .submit());
+                    assertEquals(new Held(TARGET, "gap-req"), gapReq);
+                    assertEquals(
+                            new Held(TARGET, "gap-one-way"),
+                            await(targetRecorder.oneWay("gap-one-way")));
 
-                releaseSettlement.complete(null);
-                assertRelocated(relocating.get(40, TimeUnit.SECONDS));
-                assertEquals(1, targetRecorder.count("gap-req"));
-                assertEquals(1, targetRecorder.count("gap-one-way"));
-                assertEquals(0, sourceRecorder.count("gap-req"));
-                assertEquals(0, sourceRecorder.count("gap-one-way"));
+                    releaseSettlement.complete(null);
+                    assertRelocated(relocating.get(40, TimeUnit.SECONDS));
+                    assertEquals(1, targetRecorder.count("gap-req"));
+                    assertEquals(1, targetRecorder.count("gap-one-way"));
+                    assertEquals(0, sourceRecorder.count("gap-req"));
+                    assertEquals(0, sourceRecorder.count("gap-one-way"));
+                } finally {
+                    targetCommit.release.complete(null);
+                    releaseSettlement.complete(null);
+                }
             }
         }
     }
@@ -325,55 +341,89 @@ final class ZLinkLocalSpotMessageFollowTest {
                             targetRecorder,
                             node -> node,
                             targetConstruction)) {
-                awaitPeers(source, 1);
-                var relocating =
-                        source.relocate(
-                                        new ZLinkFrameworkRelocationOptions(
-                                                ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
-                                                null,
-                                                Duration.ofSeconds(30)))
-                                .toCompletableFuture();
-                await(targetCommit.reached);
-                // §4.4: pre-commit staging relay does not depend on MessageFollowDuration.
-                // A request sent before target commits enters target staging and runs once on
-                // target even when both hosts configure MessageFollowDuration=0.
-                var preCommitReq =
-                        source.route()
-                                .requestToSpot(SPOT, new Write("staging-zero"))
-                                .inMesh(MESH)
-                                .timeout(WAIT)
-                                .submit(Held.class)
-                                .toCompletableFuture();
-                await(
-                        source.route()
-                                .sendToSpot(SPOT, new WriteOneWay("staging-zero-send"))
-                                .inMesh(MESH)
-                                .submit());
-                targetCommit.release.complete(null);
-                await(targetCommit.settled);
-                await(sourceStore.settlementReadHeld);
-                assertEquals(new Held(TARGET, "staging-zero"), await(preCommitReq));
-                assertEquals(
-                        new Held(TARGET, "staging-zero-send"),
-                        await(targetRecorder.oneWay("staging-zero-send")));
-                assertEquals(1, targetRecorder.count("staging-zero"));
-                assertEquals(1, targetRecorder.count("staging-zero-send"));
-                assertEquals(0, sourceRecorder.count("staging-zero"));
-                assertEquals(0, sourceRecorder.count("staging-zero-send"));
+                var targetSpotNode =
+                        ZLinkFrameworkRuntimeTestAccess.meshNode(target, MESH).spotNode();
+                var originalIngress =
+                        ZLinkJavaRawSpotNodeTestAccess.relocationStagingIngressHandler(
+                                targetSpotNode);
+                var preCommitReqStaged = new CompletableFuture<Void>();
+                var preCommitSendStaged = new CompletableFuture<Void>();
+                targetSpotNode.setRelocationStagingIngressHandler(
+                        observeSpotStaging(
+                                originalIngress,
+                                SPOT,
+                                header -> {
+                                    if (header.request()) {
+                                        preCommitReqStaged.complete(null);
+                                    } else {
+                                        preCommitSendStaged.complete(null);
+                                    }
+                                }));
+                try {
+                    awaitPeers(source, 1);
+                    var relocating =
+                            source.relocate(
+                                            new ZLinkFrameworkRelocationOptions(
+                                                    ZLinkFrameworkRelocationMode
+                                                            .PLANNED_MAINTENANCE,
+                                                    null,
+                                                    Duration.ofSeconds(30)))
+                                    .toCompletableFuture();
+                    await(targetCommit.reached);
+                    // §4.4: pre-commit staging relay does not depend on MessageFollowDuration.
+                    // A request sent before target commits enters target staging and runs once on
+                    // target even when both hosts configure MessageFollowDuration=0.
+                    var preCommitReq =
+                            source.route()
+                                    .requestToSpot(SPOT, new Write("staging-zero"))
+                                    .inMesh(MESH)
+                                    .timeout(WAIT)
+                                    .submit(Held.class)
+                                    .toCompletableFuture();
+                    preCommitReq.whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null) {
+                                    preCommitReqStaged.completeExceptionally(failure);
+                                }
+                            });
+                    await(preCommitReqStaged);
+                    await(
+                            source.route()
+                                    .sendToSpot(SPOT, new WriteOneWay("staging-zero-send"))
+                                    .inMesh(MESH)
+                                    .submit());
+                    await(preCommitSendStaged);
+                    targetCommit.release.complete(null);
+                    await(targetCommit.settled);
+                    await(sourceStore.settlementReadHeld);
+                    assertEquals(new Held(TARGET, "staging-zero"), await(preCommitReq));
+                    assertEquals(
+                            new Held(TARGET, "staging-zero-send"),
+                            await(targetRecorder.oneWay("staging-zero-send")));
+                    assertEquals(1, targetRecorder.count("staging-zero"));
+                    assertEquals(1, targetRecorder.count("staging-zero-send"));
+                    assertEquals(0, sourceRecorder.count("staging-zero"));
+                    assertEquals(0, sourceRecorder.count("staging-zero-send"));
 
-                releaseSettlement.complete(null);
-                assertRelocated(relocating.get(40, TimeUnit.SECONDS));
-                assertEquals(
-                        new Held(TARGET, "staging-zero-send"),
-                        ask(source, SPOT, false, new Write("")));
-                await(
-                        source.route()
-                                .sendToSpot(SPOT, new WriteOneWay("after-zero"))
-                                .inMesh(MESH)
-                                .submit());
-                assertEquals(
-                        new Held(TARGET, "after-zero"), await(targetRecorder.oneWay("after-zero")));
-                assertEquals(1, targetRecorder.count("after-zero"));
+                    releaseSettlement.complete(null);
+                    assertRelocated(relocating.get(40, TimeUnit.SECONDS));
+                    assertEquals(
+                            new Held(TARGET, "staging-zero-send"),
+                            ask(source, SPOT, false, new Write("")));
+                    await(
+                            source.route()
+                                    .sendToSpot(SPOT, new WriteOneWay("after-zero"))
+                                    .inMesh(MESH)
+                                    .submit());
+                    assertEquals(
+                            new Held(TARGET, "after-zero"),
+                            await(targetRecorder.oneWay("after-zero")));
+                    assertEquals(1, targetRecorder.count("after-zero"));
+                } finally {
+                    targetSpotNode.setRelocationStagingIngressHandler(originalIngress);
+                    targetCommit.release.complete(null);
+                    releaseSettlement.complete(null);
+                }
             }
         }
     }
@@ -390,75 +440,83 @@ final class ZLinkLocalSpotMessageFollowTest {
             assertEquals(new Held(SOURCE, STATE), ask(source, SPOT, false, new Write(STATE)));
             try (var target =
                     host(options(TARGET, store, Duration.ofSeconds(30), source), targetRecorder)) {
-                awaitPeers(source, 1);
+                try {
+                    awaitPeers(source, 1);
 
-                await(
-                        source.route()
-                                .sendToSpot(SPOT, new WriteOneWay("pre-gate"))
-                                .inMesh(MESH)
-                                .submit());
-                await(sourceRecorder.preGateEntered);
-                await(
-                        source.route()
-                                .sendToSpot(SPOT, new WriteOneWay("pre-1"))
-                                .inMesh(MESH)
-                                .submit());
-                await(
-                        source.route()
-                                .sendToSpot(SPOT, new WriteOneWay("pre-2"))
-                                .inMesh(MESH)
-                                .submit());
-                var relocating =
-                        source.relocate(
-                                        new ZLinkFrameworkRelocationOptions(
-                                                ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
-                                                null,
-                                                Duration.ofSeconds(30)))
-                                .toCompletableFuture();
-                sourceRecorder.holdPreGate.complete(null);
-                await(sourceRecorder.captureEntered);
+                    await(
+                            source.route()
+                                    .sendToSpot(SPOT, new WriteOneWay("pre-gate"))
+                                    .inMesh(MESH)
+                                    .submit());
+                    await(sourceRecorder.preGateEntered);
+                    await(
+                            source.route()
+                                    .sendToSpot(SPOT, new WriteOneWay("pre-1"))
+                                    .inMesh(MESH)
+                                    .submit());
+                    await(
+                            source.route()
+                                    .sendToSpot(SPOT, new WriteOneWay("pre-2"))
+                                    .inMesh(MESH)
+                                    .submit());
+                    var relocating =
+                            source.relocate(
+                                            new ZLinkFrameworkRelocationOptions(
+                                                    ZLinkFrameworkRelocationMode
+                                                            .PLANNED_MAINTENANCE,
+                                                    null,
+                                                    Duration.ofSeconds(30)))
+                                    .toCompletableFuture();
+                    sourceRecorder.holdPreGate.complete(null);
+                    await(sourceRecorder.captureEntered);
 
-                await(
-                        source.route()
-                                .sendToSpot(SPOT, new WriteOneWay("during-1"))
-                                .inMesh(MESH)
-                                .submit());
-                await(
-                        source.route()
-                                .sendToSpot(SPOT, new WriteOneWay("during-2"))
-                                .inMesh(MESH)
-                                .submit());
-                sourceRecorder.holdCapture.complete(null);
+                    await(
+                            source.route()
+                                    .sendToSpot(SPOT, new WriteOneWay("during-1"))
+                                    .inMesh(MESH)
+                                    .submit());
+                    await(
+                            source.route()
+                                    .sendToSpot(SPOT, new WriteOneWay("during-2"))
+                                    .inMesh(MESH)
+                                    .submit());
+                    sourceRecorder.holdCapture.complete(null);
 
-                assertRelocated(relocating.get(40, TimeUnit.SECONDS));
-                await(
-                        source.route()
-                                .sendToSpot(SPOT, new WriteOneWay("post-1"))
-                                .inMesh(MESH)
-                                .submit());
-                await(
-                        source.route()
-                                .sendToSpot(SPOT, new WriteOneWay("post-2"))
-                                .inMesh(MESH)
-                                .submit());
-                await(targetRecorder.oneWay("post-2"));
-                // Spec 04-relocation-flow §5.1 does not order relayed arrivals against direct
-                // post-relocation arrivals sent over a different route; assert group order and
-                // single delivery for each message.
-                assertEquals(
-                        Set.of("during-1", "during-2", "post-1", "post-2"),
-                        Set.copyOf(targetRecorder.order));
-                assertEquals(4, targetRecorder.order.size());
-                assertTrue(
-                        targetRecorder.order.indexOf("during-1")
-                                < targetRecorder.order.indexOf("during-2"),
-                        "relayed messages must keep their accepted order: " + targetRecorder.order);
-                assertTrue(
-                        targetRecorder.order.indexOf("post-1")
-                                < targetRecorder.order.indexOf("post-2"),
-                        "post-relocation messages must keep their send order: "
-                                + targetRecorder.order);
-                assertEquals(List.of(STATE, "pre-gate", "pre-1", "pre-2"), sourceRecorder.order);
+                    assertRelocated(relocating.get(40, TimeUnit.SECONDS));
+                    await(
+                            source.route()
+                                    .sendToSpot(SPOT, new WriteOneWay("post-1"))
+                                    .inMesh(MESH)
+                                    .submit());
+                    await(
+                            source.route()
+                                    .sendToSpot(SPOT, new WriteOneWay("post-2"))
+                                    .inMesh(MESH)
+                                    .submit());
+                    await(targetRecorder.oneWay("post-2"));
+                    // Spec 04-relocation-flow §5.1 does not order relayed arrivals against direct
+                    // post-relocation arrivals sent over a different route; assert group order and
+                    // single delivery for each message.
+                    assertEquals(
+                            Set.of("during-1", "during-2", "post-1", "post-2"),
+                            Set.copyOf(targetRecorder.order));
+                    assertEquals(4, targetRecorder.order.size());
+                    assertTrue(
+                            targetRecorder.order.indexOf("during-1")
+                                    < targetRecorder.order.indexOf("during-2"),
+                            "relayed messages must keep their accepted order: "
+                                    + targetRecorder.order);
+                    assertTrue(
+                            targetRecorder.order.indexOf("post-1")
+                                    < targetRecorder.order.indexOf("post-2"),
+                            "post-relocation messages must keep their send order: "
+                                    + targetRecorder.order);
+                    assertEquals(
+                            List.of(STATE, "pre-gate", "pre-1", "pre-2"), sourceRecorder.order);
+                } finally {
+                    sourceRecorder.holdPreGate.complete(null);
+                    sourceRecorder.holdCapture.complete(null);
+                }
             }
         }
     }
@@ -667,43 +725,49 @@ final class ZLinkLocalSpotMessageFollowTest {
                             targetRecorder,
                             node -> node,
                             targetConstruction)) {
-                awaitPeers(source, 1);
-                var relocating =
-                        source.relocate(
-                                        new ZLinkFrameworkRelocationOptions(
-                                                ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
-                                                null,
-                                                Duration.ofSeconds(30)))
-                                .toCompletableFuture();
-                await(targetCommit.reached);
-                targetCommit.release.complete(null);
-                await(targetCommit.settled);
-                await(sourceStore.settlementReadHeld);
+                try {
+                    awaitPeers(source, 1);
+                    var relocating =
+                            source.relocate(
+                                            new ZLinkFrameworkRelocationOptions(
+                                                    ZLinkFrameworkRelocationMode
+                                                            .PLANNED_MAINTENANCE,
+                                                    null,
+                                                    Duration.ofSeconds(30)))
+                                    .toCompletableFuture();
+                    await(targetCommit.reached);
+                    targetCommit.release.complete(null);
+                    await(targetCommit.settled);
+                    await(sourceStore.settlementReadHeld);
 
-                var rejected = new AtomicBoolean();
-                try (var ignored =
-                        systems.zlink.framework.runtime.binding.ZLinkJavaRawSpotTestAccess
-                                .rejectNextRouteOnce(
-                                        sourceSpot,
-                                        new systems.zlink.framework.execution
-                                                .ZLinkSerialExecutionQueue
-                                                .RelocatedOwnerException(),
-                                        rejected)) {
-                    await(
-                            source.route()
-                                    .sendToSpot(SPOT, new WriteOneWay("queue-rejected"))
-                                    .inMesh(MESH)
-                                    .submit());
-                    assertTrue(rejected.get(), "source queue must reject the message");
-                    assertEquals(
-                            new Held(TARGET, "queue-rejected"),
-                            await(targetRecorder.oneWay("queue-rejected")));
+                    var rejected = new AtomicBoolean();
+                    try (var ignored =
+                            systems.zlink.framework.runtime.binding.ZLinkJavaRawSpotTestAccess
+                                    .rejectNextRouteOnce(
+                                            sourceSpot,
+                                            new systems.zlink.framework.execution
+                                                    .ZLinkSerialExecutionQueue
+                                                    .RelocatedOwnerException(),
+                                            rejected)) {
+                        await(
+                                source.route()
+                                        .sendToSpot(SPOT, new WriteOneWay("queue-rejected"))
+                                        .inMesh(MESH)
+                                        .submit());
+                        assertTrue(rejected.get(), "source queue must reject the message");
+                        assertEquals(
+                                new Held(TARGET, "queue-rejected"),
+                                await(targetRecorder.oneWay("queue-rejected")));
+                    }
+
+                    releaseSettlement.complete(null);
+                    assertRelocated(relocating.get(40, TimeUnit.SECONDS));
+                    assertEquals(1, targetRecorder.count("queue-rejected"));
+                    assertEquals(0, sourceRecorder.count("queue-rejected"));
+                } finally {
+                    targetCommit.release.complete(null);
+                    releaseSettlement.complete(null);
                 }
-
-                releaseSettlement.complete(null);
-                assertRelocated(relocating.get(40, TimeUnit.SECONDS));
-                assertEquals(1, targetRecorder.count("queue-rejected"));
-                assertEquals(0, sourceRecorder.count("queue-rejected"));
             }
         }
     }
@@ -743,6 +807,154 @@ final class ZLinkLocalSpotMessageFollowTest {
                                 + " relocation completes and invalidates the cache");
             }
         }
+    }
+
+    private static ZLinkInternalSpotNode.RelocationStagingIngressHandler observeSpotStaging(
+            ZLinkInternalSpotNode.RelocationStagingIngressHandler delegate,
+            String spotId,
+            Consumer<ZLinkServiceM6BWireCodec.SpotMessage> onAccepted) {
+        return new ZLinkInternalSpotNode.RelocationStagingIngressHandler() {
+            @Override
+            public long currentOwnerGeneration(
+                    ZLinkInternalMeshNode.PeerAuthorityFence source,
+                    boolean actor,
+                    String objectId,
+                    long objectGeneration,
+                    long ownerGeneration) {
+                return delegate.currentOwnerGeneration(
+                        source, actor, objectId, objectGeneration, ownerGeneration);
+            }
+
+            @Override
+            public void objectEnded(boolean actor, String objectId, long objectGeneration) {
+                delegate.objectEnded(actor, objectId, objectGeneration);
+            }
+
+            @Override
+            public boolean handleReadyInstanceSpot(
+                    ZLinkInternalMeshNode.PeerAuthorityFence source,
+                    ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                    Supplier<WireRecord> acceptedJournalRecord,
+                    Consumer<List<Message>> reply,
+                    Consumer<Throwable> failure,
+                    Runnable release,
+                    Runnable admitted) {
+                return delegate.handleReadyInstanceSpot(
+                        source, route, acceptedJournalRecord, reply, failure, release, admitted);
+            }
+
+            @Override
+            public boolean handleInstanceSpotFollow(
+                    Supplier<CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>>
+                            sourceAuthority,
+                    ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
+                    MetadataFrame metadata,
+                    ZLinkServiceM6AWireCodec.ApplicationPayload payload,
+                    Consumer<Throwable> failure) {
+                return delegate.handleInstanceSpotFollow(
+                        sourceAuthority, follow, metadata, payload, failure);
+            }
+
+            @Override
+            public boolean handlePublish(
+                    String targetSpotId,
+                    RoutingId publisher,
+                    Supplier<WireRecord> acceptedPublishRecord) {
+                return delegate.handlePublish(targetSpotId, publisher, acceptedPublishRecord);
+            }
+
+            @Override
+            public boolean handleSpot(
+                    ZLinkInternalMeshNode.PeerAuthorityFence source,
+                    ZLinkServiceM6BWireCodec.SpotMessage header,
+                    MetadataFrame metadata,
+                    Supplier<WireRecord> acceptedJournalRecord,
+                    int acceptedJournalRecordSizeHint,
+                    List<Message> parts,
+                    String contentType,
+                    Consumer<List<Message>> reply,
+                    Consumer<Throwable> failure) {
+                boolean accepted =
+                        delegate.handleSpot(
+                                source,
+                                header,
+                                metadata,
+                                acceptedJournalRecord,
+                                acceptedJournalRecordSizeHint,
+                                parts,
+                                contentType,
+                                reply,
+                                failure);
+                if (accepted && spotId.equals(header.target().spotId())) {
+                    onAccepted.accept(header);
+                }
+                return accepted;
+            }
+
+            @Override
+            public boolean handleSpot(
+                    ZLinkInternalMeshNode.PeerAuthorityFence source,
+                    ZLinkServiceM6BWireCodec.SpotMessage header,
+                    MetadataFrame metadata,
+                    Supplier<WireRecord> acceptedJournalRecord,
+                    int acceptedJournalRecordSizeHint,
+                    List<Message> parts,
+                    String contentType,
+                    Consumer<List<Message>> reply,
+                    Consumer<Throwable> failure,
+                    Runnable admitted) {
+                boolean accepted =
+                        delegate.handleSpot(
+                                source,
+                                header,
+                                metadata,
+                                acceptedJournalRecord,
+                                acceptedJournalRecordSizeHint,
+                                parts,
+                                contentType,
+                                reply,
+                                failure,
+                                admitted);
+                if (accepted && spotId.equals(header.target().spotId())) {
+                    onAccepted.accept(header);
+                }
+                return accepted;
+            }
+
+            @Override
+            public boolean handleActor(
+                    ZLinkInternalMeshNode.PeerAuthorityFence source,
+                    ZLinkServiceM6BWireCodec.ActorMessage header,
+                    Supplier<WireRecord> acceptedJournalRecord,
+                    List<Message> parts,
+                    String contentType,
+                    Consumer<List<Message>> reply,
+                    Consumer<Throwable> failure) {
+                return delegate.handleActor(
+                        source, header, acceptedJournalRecord, parts, contentType, reply, failure);
+            }
+
+            @Override
+            public boolean handleActor(
+                    ZLinkInternalMeshNode.PeerAuthorityFence source,
+                    ZLinkServiceM6BWireCodec.ActorMessage header,
+                    Supplier<WireRecord> acceptedJournalRecord,
+                    List<Message> parts,
+                    String contentType,
+                    Consumer<List<Message>> reply,
+                    Consumer<Throwable> failure,
+                    Runnable admitted) {
+                return delegate.handleActor(
+                        source,
+                        header,
+                        acceptedJournalRecord,
+                        parts,
+                        contentType,
+                        reply,
+                        failure,
+                        admitted);
+            }
+        };
     }
 
     private static ZLinkInternalMeshNode interceptInstanceRoutes(
