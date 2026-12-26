@@ -2854,22 +2854,129 @@ test('positive Message Follow request returns one correlated reply and preserves
   failed.forEach((part) => part.close());
 });
 
-test('Message Follow preserves an Unavailable reply from the remote Actor executor', async () => {
+const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const {
+  ServiceWireFrameworkErrorCode: code
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const { readActorCompletion } = require('../../packages/framework/dist/runtime/actors/actor-client');
+
+for (const [kind, terminalResult, failureCode, relayed] of [
+  ['Unavailable', RequestResult.InternalError, code.routeNotConnected, false],
+  ['ShuttingDown', RequestResult.Terminated, 0, true],
+  ['Unavailable', RequestResult.NotConnected, 0, true],
+  ['DeadlineExceeded', RequestResult.TimedOut, 0, true],
+  ['DeadlineExceeded', RequestResult.InternalError, code.workerTimedOut, true],
+  ['InvalidOperation', RequestResult.InvalidState, 0, true],
+  ['InternalFailure', RequestResult.InternalError, code.requestFailed, true],
+  ['NotFound', RequestResult.NotFound, code.actorRouteNotFound, true]
+]) {
+  test(`Message Follow preserves Actor ${kind} (${terminalResult}, ${failureCode})`, () =>
+    checkActorFailure(kind, terminalResult, failureCode, relayed)
+  );
+}
+
+test('Message Follow sends an ordinary relay error as one InternalFailure pair', () =>
+  checkActorFailure(
+    'InternalFailure',
+    RequestResult.InternalError,
+    code.requestFailed,
+    true,
+    new Error('ordinary relay failure')
+  )
+);
+
+test('Message Follow sends InternalFailure when response encoding throws', () =>
+  checkActorFailure(
+    'InternalFailure',
+    RequestResult.InternalError,
+    code.requestFailed,
+    false,
+    undefined,
+    false,
+    {
+      toJSON() {
+        throw new Error('encode failed');
+      }
+    }
+  )
+);
+
+test('Message Follow does not retry a reply that throws', () =>
+  checkActorFailure(
+    'InternalFailure',
+    RequestResult.InternalError,
+    code.requestFailed,
+    false,
+    undefined,
+    true
+  )
+);
+
+async function checkActorFailure(
+  kind,
+  terminalResult,
+  failureCode,
+  relayed,
+  thrownError,
+  replyThrows = false,
+  returnedResponse = undefined
+) {
   const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
   const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
   const { ReceiveKind } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
   let dispatched = 0;
+  const replies = [];
   const spot = new DefaultZLinkSpotManager({
     spotFactories: [],
     detachedTaskRunner: {},
     dispatchEntryActorDelivery() {
       dispatched++;
+      if (returnedResponse !== undefined) return returnedResponse;
+      if (replyThrows) return { ok: true };
+      if (thrownError !== undefined) throw thrownError;
+      if (relayed) return readActorCompletion({ terminalResult, failureCode, parts: [] });
       throw new framework.ZLinkFrameworkException(
         framework.ZLinkFrameworkErrorKind.Unavailable,
         'Actor Join completion did not release application dispatch.'
       );
     }
   });
+  if (replyThrows) {
+    const header = streamProtocol.encodeStreamHeader({
+      kind: streamProtocol.ZLinkStreamMessageKind.Request,
+      codec: streamProtocol.ZLinkStreamCodec.Json,
+      flags: streamProtocol.ZLinkStreamHeaderFlags.None,
+      requestSeq: 1n,
+      name: 'Probe',
+      metadata: new Map()
+    });
+    const parts = [zlink.Message.from(Buffer.from(header)), zlink.Message.from('{}')];
+    let replyAttempts = 0;
+    let failureAttempts = 0;
+    try {
+      await assert.rejects(
+        spot.dispatchMeshActor('remote', 'mesh', { spotId: null, actor: target() }, {
+          kind: ReceiveKind.ActorRequest,
+          sourceBindingGeneration: 0n,
+          parts,
+          reply() {
+            replyAttempts++;
+            throw new Error('reply failed');
+          },
+          replyFailure() {
+            failureAttempts++;
+            return 0;
+          }
+        }),
+        (error) => error.message === 'reply failed'
+      );
+      assert.equal(replyAttempts, 1);
+      assert.equal(failureAttempts, 0);
+      return;
+    } finally {
+      parts.forEach((part) => part.close());
+    }
+  }
   const targetRelay = new ZLinkActorPacketRelay({
     meshRouters: {},
     spotNodeRuntime: () => ({
@@ -2887,10 +2994,18 @@ test('Message Follow preserves an Unavailable reply from the remote Actor execut
             kind: ReceiveKind.ActorRequest,
             sourceBindingGeneration: 0n,
             parts: input,
-            reply(parts) {
-              complete({ operationId, terminalResult: 0 }, () => ({
-                terminalResult: 0, failureCode: 0,
-                parts: parts.map((part) => zlink.Message.from(part))
+            reply(replyParts) {
+              replies.push([RequestResult.Ok, 0]);
+              complete({ operationId, terminalResult: RequestResult.Ok }, () => ({
+                terminalResult: RequestResult.Ok, failureCode: 0,
+                parts: replyParts.map((part) => zlink.Message.from(part))
+              }));
+              return 0;
+            },
+            replyFailure(result, failure) {
+              replies.push([result, failure]);
+              complete({ operationId, terminalResult: result }, () => ({
+                terminalResult: result, failureCode: failure, parts: []
               }));
               return 0;
             }
@@ -2916,13 +3031,14 @@ test('Message Follow preserves an Unavailable reply from the remote Actor execut
     const ref = contextRef(parts, { request: true });
     await assert.rejects(
       coordinator.capture('remote', 'actor-1', parts, true, undefined, ref),
-      (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
+      (error) => error.kind === framework.ZLinkFrameworkErrorKind[kind]
     );
     assert.equal(dispatched, 1);
+    assert.deepEqual(replies, [[terminalResult, failureCode]]);
   } finally {
     parts.forEach((part) => part.close());
   }
-});
+}
 
 test('operationless relocated reply route expires after the reply retention period', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

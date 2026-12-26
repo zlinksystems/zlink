@@ -55,6 +55,8 @@ import {
   createInternalFrameworkException,
   internalFrameworkErrorKind,
   internalFrameworkErrorKindFromWireFailureCode,
+  internalFrameworkWireReply,
+  isCanonicalWireReplyTerminal,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
 import type {
@@ -882,16 +884,32 @@ function actorTerminalKind(result: number): ZLinkFrameworkInternalErrorKind {
   }
 }
 
+// Several wire terminals share one public kind. A relay must keep the target's pair.
+const actorFailures = new WeakMap<
+  ZLinkFrameworkException,
+  { readonly terminalResult: number; readonly failureCode: number }
+>();
+
+export function actorFailureReply(
+  error: ZLinkFrameworkException
+): ReturnType<typeof internalFrameworkWireReply> {
+  return actorFailures.get(error) ?? internalFrameworkWireReply(error);
+}
+
 // The shared table preserves Actor fine kinds; without a recognized fine code,
 // the remote owner/queue terminal supplies the classification.
 function mapRequestResult(result: number, failureCode: number, operationName: string): Error {
   const kind =
     internalFrameworkErrorKindFromWireFailureCode(failureCode) ?? actorTerminalKind(result);
-  return createInternalFrameworkException(
+  const error = createInternalFrameworkException(
     kind,
     `${operationName} failed with request result ${result}` +
       (failureCode !== 0 ? ` (failure code ${failureCode}).` : '.')
   );
+  if (isCanonicalWireReplyTerminal(result, failureCode)) {
+    actorFailures.set(error, { terminalResult: result, failureCode });
+  }
+  return error;
 }
 
 function routeNotConnected(message: string, cause?: unknown): ZLinkFrameworkException {
