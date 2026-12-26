@@ -421,7 +421,8 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
     target.configure_spot_route_fence_resolver (resolve_spot_route, 0ms);
     source.configure_user_spot_operations (
       locations,
-      [] (const stateful::object_ref_t &, const std::string &, const std::vector<std::byte> &)
+      [] (const stateful::object_ref_t &, const std::string &, const std::vector<std::byte> &,
+          const std::string &)
         -> zlink::framework::task_t<
           zlink::framework::runtime::host::user_spot_materialize_result_t> {
           co_return runtime::host::user_spot_materialize_result_t{true, std::nullopt};

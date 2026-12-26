@@ -512,7 +512,8 @@ task_t<zlink::submit_result_t>
 actor_handle_t::join_entry_spot (const zlink::routing_id_t &target_node_rid,
                                  const std::vector<zlink::message_t> &parts,
                                  pending_operation_t &operation,
-                                 std::chrono::milliseconds timeout)
+                                 std::chrono::milliseconds timeout,
+                                 std::string content_type)
 {
     if (!_host) {
         co_return zlink::submit_result_t::invalid_handle;
@@ -520,7 +521,7 @@ actor_handle_t::join_entry_spot (const zlink::routing_id_t &target_node_rid,
     const auto entry = co_await _host->get_or_create_spot_async (_host->_entry_spot_id);
     co_return co_await join_spot (target_node_rid, entry.spot_id (),
                                   entry.status ().lifecycle_generation (), parts, operation,
-                                  timeout);
+                                  timeout, std::move (content_type));
 }
 
 task_t<zlink::submit_result_t>
@@ -529,7 +530,8 @@ actor_handle_t::join_spot (const zlink::routing_id_t &target_node_rid,
                            std::uint64_t target_spot_generation,
                            const std::vector<zlink::message_t> &parts,
                            pending_operation_t &operation,
-                           std::chrono::milliseconds timeout)
+                           std::chrono::milliseconds timeout,
+                           std::string content_type)
 {
     if (!_host) {
         co_return zlink::submit_result_t::invalid_handle;
@@ -537,8 +539,9 @@ actor_handle_t::join_spot (const zlink::routing_id_t &target_node_rid,
     if (target_node_rid.to_bytes () != _host->status ().routing_id ().to_bytes ()) {
         co_return zlink::submit_result_t::not_connected;
     }
-    co_return co_await _host->begin_local_actor_join (
-      _actor, target_spot_id, target_spot_generation, parts, operation, timeout);
+    co_return co_await _host->begin_local_actor_join (_actor, target_spot_id,
+                                                      target_spot_generation, parts, operation,
+                                                      timeout, std::move (content_type));
 }
 
 task_t<zlink::submit_result_t> actor_handle_t::send_to (const actor_ref_t &target,
@@ -1072,7 +1075,8 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
                                                std::uint64_t target_spot_generation,
                                                const std::vector<zlink::message_t> &parts,
                                                pending_operation_t &operation,
-                                               std::chrono::milliseconds timeout)
+                                               std::chrono::milliseconds timeout,
+                                               std::string content_type)
 {
     const auto current = co_await resolve_actor_async (actor);
     auto target = co_await _objects.resolve_spot_async (target_spot_id);
@@ -1165,7 +1169,8 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
             record.operation_kind = operation_kind_t::actor_join;
             record.operation_deadline = operation_deadline;
             record.source_node_rid = status ().routing_id ();
-            record.actor_control = actor_control_t{lifecycle_kind_t::joined, actor};
+            record.actor_control =
+              actor_control_t{lifecycle_kind_t::joined, actor, std::move (content_type)};
             record.reply_token.local_actor_join =
               [weak, operation, actor_type,
                membership] (const result_t<actor_join_operation_result_t> &result,

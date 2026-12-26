@@ -427,8 +427,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
         s->target.spot_id, s->target.object_generation, s->target.node_rid.to_bytes (),
         observed.target_node_generation, observed.authority_owner_generation,
         observed.owner_lease_generation}};
-    const auto payload = canonical_actor_join_application_payload (
-      s->application_packet_name, s->application_content_type, s->request);
+    const auto payload =
+      canonical_actor_join_application_payload (s->application_content_type, s->request);
     auto outcome = co_await _node->transport ().request_actor_join (
       s->target.node_rid.to_bytes (), wire_request, payload, remaining);
     if (!outcome.reply) {

@@ -103,7 +103,9 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
         if (cts is not null && sealedForShutdown)
             await CancelWorkersAsync().ConfigureAwait(false);
         await JoinAsync(watch).ConfigureAwait(false);
-        await CaptureAsync(() => _reconciler.ShutdownAsync(cancellationToken))
+        await CaptureAsync(() =>
+                _reconciler.ShutdownAsync(cancellationToken, disconnectPeers: !sealedForShutdown)
+            )
             .ConfigureAwait(false);
         cts?.Dispose();
         if (failures.Count == 1)

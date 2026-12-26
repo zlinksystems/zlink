@@ -76,6 +76,8 @@
         <Compile Include="Runtime/SessionActorCoordinatorTests.BoundSessionSend.cs"/>
         <Compile Include="Runtime/BoundSessionCloseOrderTests.cs"/>
         <Compile Include="Runtime/BoundSessionShutdownTests.cs"/>
+        <Compile Include="Runtime/BoundSessionShutdownNotificationTests.cs"/>
+        <Compile Include="Runtime/MeshRouterShutdownLingerTests.cs"/>
         <Compile Include="Runtime/BoundSessionReplacementCloseTests.cs"/>
         <Compile Include="Runtime/SameNodeDuplicateBindTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionBound.cs"/>

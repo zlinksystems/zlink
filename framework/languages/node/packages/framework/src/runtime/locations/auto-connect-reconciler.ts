@@ -303,6 +303,16 @@ export class ZLinkAutoConnectReconciler {
     await this.unpublishLocal(signal);
   }
 
+  clearPeers(): void {
+    this.executor.expectPeers?.(
+      [],
+      [...ZLinkAutoConnectPlanner.computeCandidates(this.local, this.lastPeers).values()]
+    );
+    this.lastPeers = [];
+    this.active.clear();
+    this.pendingDisconnects.clear();
+  }
+
   disconnectPeers(): void {
     this.executor.expectPeers?.(
       [],

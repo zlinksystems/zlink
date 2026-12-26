@@ -425,7 +425,7 @@ struct stateful_spot_fixture_t
         runtime->configure_spot_route_fence_resolver ({});
         runtime->configure_user_spot_operations (
           store,
-          [] (const auto &, const auto &, const auto &)
+          [] (const auto &, const auto &, const auto &, const auto &)
             -> zlink::framework::task_t<
               zlink::framework::runtime::host::user_spot_materialize_result_t> {
               co_return host::user_spot_materialize_result_t{};

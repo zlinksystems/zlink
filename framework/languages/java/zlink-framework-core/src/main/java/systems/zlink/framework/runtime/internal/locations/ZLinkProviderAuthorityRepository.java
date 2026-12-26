@@ -1991,11 +1991,27 @@ final class ZLinkProviderAuthorityRepository {
                     deltas.appendTo(mutations);
                     var request = new ZLinkStoreWriteRequest(conditions, mutations);
                     return write(request, cancellation)
-                            .thenApply(
+                            .thenCompose(
                                     result -> {
-                                        if (!(result instanceof ZLinkStoreWriteApplied))
-                                            return StaleAuthorityReclaim.CONFLICT;
-                                        return StaleAuthorityReclaim.RECLAIMED;
+                                        if (!(result instanceof ZLinkStoreWriteApplied)) {
+                                            CompletionStage<Void> visible =
+                                                    isolation.requireVisible(
+                                                            decodeAuthorityKey(authorityKey),
+                                                            cancellation);
+                                            for (var member : members) {
+                                                ZLinkStoreKey memberKey = member.key();
+                                                visible =
+                                                        visible.thenCompose(
+                                                                ignored ->
+                                                                        isolation.requireVisible(
+                                                                                decodeAuthorityKey(
+                                                                                        memberKey),
+                                                                                cancellation));
+                                            }
+                                            return visible.thenApply(
+                                                    ignored -> StaleAuthorityReclaim.CONFLICT);
+                                        }
+                                        return completed(StaleAuthorityReclaim.RECLAIMED);
                                     });
                 });
     }
@@ -4120,18 +4136,25 @@ final class ZLinkProviderAuthorityRepository {
                                                 if (result instanceof ZLinkStoreWriteApplied) {
                                                     return completed(null);
                                                 }
-                                                if (retry >= 8) {
-                                                    return failed(
-                                                            new IllegalStateException(
-                                                                    "aggregate participant normalization repeatedly conflicted"));
-                                                }
-                                                return normalizeAggregateParticipant(
-                                                        fence,
-                                                        request,
-                                                        index,
-                                                        committedPayload,
-                                                        cancellation,
-                                                        retry + 1);
+                                                return isolation
+                                                        .requireVisible(
+                                                                participant.authorityKey(),
+                                                                cancellation)
+                                                        .thenCompose(
+                                                                ignored -> {
+                                                                    if (retry >= 8) {
+                                                                        return failed(
+                                                                                new IllegalStateException(
+                                                                                        "aggregate participant normalization repeatedly conflicted"));
+                                                                    }
+                                                                    return normalizeAggregateParticipant(
+                                                                            fence,
+                                                                            request,
+                                                                            index,
+                                                                            committedPayload,
+                                                                            cancellation,
+                                                                            retry + 1);
+                                                                });
                                             });
                         });
     }
@@ -4787,7 +4810,9 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkLocationOwnerToken owner,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         if (cancellation.isCancellationRequested()) return completed(false);
-        return readAuthority(key, cancellation, initialVersion)
+        return isolation
+                .requireVisible(decodeAuthorityKey(key), cancellation)
+                .thenCompose(ignored -> readAuthority(key, cancellation, initialVersion))
                 .thenCompose(
                         read ->
                                 canRebuild(read, initialVersion, reservationId)
