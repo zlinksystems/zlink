@@ -512,8 +512,11 @@ void verify_batched_accepted_record_sources ()
     const auto mesh_reads_before_expiry = store.mesh_node_reads.load ();
     const auto lease_reads_before_expiry = store.owner_lease_reads.load ();
     assert (!read ());
+    // Location §4.1: poll_mesh_sources reads mesh nodes + owner lease once, evicting the
+    // expired remembered value while keeping the descriptor; request_source then performs one
+    // on-demand lease verification against that cached descriptor without re-reading mesh nodes.
     assert (store.mesh_node_reads == mesh_reads_before_expiry + 1);
-    assert (store.owner_lease_reads == lease_reads_before_expiry + 1);
+    assert (store.owner_lease_reads == lease_reads_before_expiry + 2);
     auto impostor = owner;
     impostor.owner_id = "another-owner";
     store.owner_lease_override = owner_lease_found_t{impostor, now + 15s, now};
