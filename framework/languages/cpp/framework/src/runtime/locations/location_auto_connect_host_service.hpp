@@ -518,14 +518,15 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                                          const target_t &target)
     {
         const bool automatic = automatic_route_target (manual, target);
+        const bool skip_disconnect = service->is_graceful_host_shutdown ();
         for (const auto &node : service->_mesh_nodes) {
             if (!node || node->mesh_name () != route.router_channel_id ())
                 continue;
             node->forget_peer (target.node_rid, target.endpoint);
-            if (automatic)
+            if (automatic && !skip_disconnect)
                 node->disconnect_peer (target.node_rid, target.endpoint, true);
         }
-        if (automatic)
+        if (automatic && !skip_disconnect)
             (void) route.disconnect (target.node_rid, target.endpoint);
     }
 
@@ -563,7 +564,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                 continue;
             if (remove) {
                 co_await node->forget_peer_async (target.node_rid, target.endpoint);
-                if (automatic)
+                if (automatic && !service->is_graceful_host_shutdown ())
                     co_await node->disconnect_peer_async (target.node_rid, target.endpoint, true);
             } else {
                 // Manual routes still refresh admission, but retain their pipe.
@@ -577,10 +578,12 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             }
         }
         if (automatic) {
-            if (remove)
-                (void) co_await route->disconnect_async (target.node_rid, target.endpoint);
-            else
+            if (remove) {
+                if (!service->is_graceful_host_shutdown ())
+                    (void) co_await route->disconnect_async (target.node_rid, target.endpoint);
+            } else {
                 (void) co_await route->connect_async (target.node_rid, target.endpoint);
+            }
         }
     }
 
@@ -946,9 +949,9 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         return task_t<void> (result_t<void>::success ());
     }
 
-    static task_t<void> disconnect (loop_t *loop, target_t target)
+    task_t<void> disconnect (loop_t *loop, target_t target) const
     {
-        if (loop->disconnect_target)
+        if (loop->disconnect_target && !is_graceful_host_shutdown ())
             return loop->disconnect_target (std::move (target));
         return task_t<void> (result_t<void>::success ());
     }
