@@ -10,7 +10,7 @@ flowchart LR
     end
     players[Players] -->|STREAM| session["Session node"]
     session -->|relay| matchA
-    matchA -->|Location / lease| location[(Redis)]
+    matchA -->|Location / lease| location[(Location server)]
     matchB --> location
     matchA <-->|host relocation| matchB
 ```
@@ -43,7 +43,7 @@ Scripts remove unique image tags after each invocation. Docker retains build lay
 
 ## Local server
 
-Run from the template directory with the .NET 8 SDK and Docker Compose v2 available. The command builds the server and starts Redis in Docker and the game nodes as local processes.
+Run from the template directory with the .NET 8 SDK and Docker Compose v2 available. The command builds the server and starts Location server in Docker and the game nodes as local processes.
 
 ```bash
 ./run-server.sh
@@ -53,13 +53,13 @@ Run from the template directory with the .NET 8 SDK and Docker Compose v2 availa
 .\run-server.cmd
 ```
 
-Connect clients to the WebSocket address in the `Server ready` line. When the topology has an HTTP API, the runner also prints its address. Ctrl+C stops the nodes and Redis. A second start is rejected while the server is running.
+Connect clients to the WebSocket address in the `Server ready` line. When the topology has an HTTP API, the runner also prints its address. Ctrl+C stops the nodes and Location server. A second start is rejected while the server is running.
 
 ## Client connection
 
 ### Endpoint and first packet
 
-The Session `players` STREAM listener uses `StreamEndpoint` in `server/config/session.json`, defaulting to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Use `streamEndpoint` from Session `READY` JSON, as `e2e/MyGame.E2E/MatchRun.cs` does. Match mesh listeners and Redis are internal endpoints.
+The Session `players` STREAM listener uses `StreamEndpoint` in `server/config/session.json`, defaulting to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Use `streamEndpoint` from Session `READY` JSON, as `e2e/MyGame.E2E/MatchRun.cs` does. Match mesh listeners and Location server are internal endpoints.
 
 Send `QueueRequest(PlayerId, Mode)` first; `duel` is the default mode. Session creates/binds each Actor and matchmaking pairs two players in the same mode. Successful admission produces `MatchFound(RoomId)` and `RoomView` pushes; one player alone does not complete a match. Gameplay follows admission; `SessionInfoRequest` is request/reply after binding. The first operation is send/push. There is no product authentication; validate identity before binding when adding it.
 
@@ -85,7 +85,7 @@ Use the release pinned in `Directory.Packages.props`, at `PackageVersion Include
 
 ### First match example
 
-Create a .NET 8 console project in a copy of the template, reference `server/MyGame.Shared/MyGame.Shared.csproj`, and add `Zlink.Stream.Connector` using the pinned version described above. Save as `Program.cs` and run `dotnet run --project <client-project> -- <actual-session-endpoint>` against separately running Session, play nodes (match), and Redis. The e2e command removes its deployment. Use fresh player IDs; `e2e/MyGame.E2E/GameClient.cs` shows the complete flow.
+Create a .NET 8 console project in a copy of the template, reference `server/MyGame.Shared/MyGame.Shared.csproj`, and add `Zlink.Stream.Connector` using the pinned version described above. Save as `Program.cs` and run `dotnet run --project <client-project> -- <actual-session-endpoint>` against separately running Session, play nodes (match), and Location server. The e2e command removes its deployment. Use fresh player IDs; `e2e/MyGame.E2E/GameClient.cs` shows the complete flow.
 
 ```csharp
 using MyGame.Shared;
@@ -136,15 +136,15 @@ Run `run-e2e` from another terminal to detect the running server through `.logs/
 
 The runner prints each scenario result and the pass total. Find per-node stdout, stderr, and Framework message flow in `.logs/run-<id>/` as `<node>.out.log`, `<node>.err.log`, and `<node>.flow.log`. An isolated scenario with its own deployment keeps these files in a scenario subdirectory. Failures reference a `*-failure.log` file. Docker build and cleanup logs remain in `.logs/docker-<project>/`.
 
-In isolated Docker mode, both scripts build images and call the same C# runner inside a container. A unique Compose project/network contains Redis and the runner. The runner checks structure before starting nodes. Nodes share its network namespace, preserving loopback listeners and OS-assigned ports without host port mappings. Redis publishes an ephemeral loopback port for local debugging.
+In isolated Docker mode, both scripts build images and call the same C# runner inside a container. A unique Compose project/network contains Location server and the runner. The runner checks structure before starting nodes. Nodes share its network namespace, preserving loopback listeners and OS-assigned ports without host port mappings. Location server publishes an ephemeral loopback port for local debugging.
 
 The runner creates each node with interactive stdin, copies its configuration with `docker cp`, and attaches through `docker start -a -i`. `ManagedProcess` retains readiness, drain, shutdown, and replacement controls. Only the runner mounts the Docker socket; use a trusted local daemon. Scripts remove their labeled containers, Compose project, and image tags. Cleanup failure returns exit code 1.
 
 Node stderr logs (`<node>.err.log`) include Framework message flow records because dispatch diagnostics use `Normal`. Inspect these logs from the first failing run.
 
-On Unix sockets, the script runs the runner with the caller's UID/GID and the socket's group so retained logs remain writable by the caller. Windows uses Docker Desktop's filesystem mapping. Build, Redis, and outer cleanup logs are in `.logs/docker-<project>/`; node settings and control logs are in `.logs/run-<id>/`.
+On Unix sockets, the script runs the runner with the caller's UID/GID and the socket's group so retained logs remain writable by the caller. Windows uses Docker Desktop's filesystem mapping. Build, Location server, and outer cleanup logs are in `.logs/docker-<project>/`; node settings and control logs are in `.logs/run-<id>/`.
 
-For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`. Redis remains in Docker. After a local build, `--no-build` or `-NoBuild` skips compilation:
+For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`. Location server remains in Docker. After a local build, `--no-build` or `-NoBuild` skips compilation:
 
 ```sh
 ./run-e2e.sh --local
@@ -171,7 +171,7 @@ For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`
 .\run-e2e.cmd -CheckDomain
 ```
 
-The runner checks the structure, starts its own Redis Compose project and node processes, and records stdout, stderr and message-flow diagnostics in `.logs/run-<id>/`. Redis and node listeners use OS-assigned ports; Redis keys use a unique run prefix. Cleanup failures return exit code 1. Each scenario uses fresh node containers and an independent Redis key prefix; the invocation shares one Redis service. The fixture sets RoomCapacity to one, so after migration fills the surviving process, the replacement is the eligible provider for a new Room. Production defaults to unrestricted Room capacity.
+The runner checks the structure, starts its own Location server Compose project and node processes, and records stdout, stderr and message-flow diagnostics in `.logs/run-<id>/`. Location server and node listeners use OS-assigned ports; Location server keys use a unique run prefix. Cleanup failures return exit code 1. Each scenario uses fresh node containers and an independent Location server key prefix; the invocation shares one Location server service. The fixture sets RoomCapacity to one, so after migration fills the surviving process, the replacement is the eligible provider for a new Room. Production defaults to unrestricted Room capacity.
 
 | Scenario | Checks |
 | --- | --- |
@@ -207,6 +207,6 @@ Validated against the published Framework 0.35.0 packages.
 
 Wait for the bootstrap owner to report `READY` before starting another play node (match). Its public GetOrCreate completes while it is the only placement candidate, so the fixed Matchmaking Spot starts on its declared owner.
 
-Start Redis, then match A (which bootstraps `matchmaking`), match B, and Session, using each project's `--config server/config/<node>.json` argument. Configure production Redis endpoints, unique key prefixes and listener addresses. Both play nodes register relocation adapters and the same stable types.
+Start Location server, then match A (which bootstraps `matchmaking`), match B, and Session, using each project's `--config server/config/<node>.json` argument. Configure production Location server endpoints, unique key prefixes and listener addresses. Both play nodes register relocation adapters and the same stable types.
 
 Send `drain` on the selected play node (match)'s standard input. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, then `SAFE_TO_SHUTDOWN`. Send `shutdown`, require successful process termination, and start the same role with the same configuration. Read actual bound endpoints from `READY` JSON. The isolated runner performs this sequence without client reconnection.

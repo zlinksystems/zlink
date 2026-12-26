@@ -5,6 +5,7 @@ namespace MyGame.E2E;
 internal sealed record ServerEndpoints(
     string[] Streams,
     string? Api,
+    string Location,
     string Redis,
     string PlayerRecordsKeyPrefix
 );

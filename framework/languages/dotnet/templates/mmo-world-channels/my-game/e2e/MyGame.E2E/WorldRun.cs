@@ -14,6 +14,7 @@ internal sealed class WorldRun(
     private readonly List<ManagedProcess> nodes = [];
     private readonly string project = "my-game-e2e-" + Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, string> redis = [];
+    private readonly Dictionary<string, string> location = [];
     private readonly Dictionary<string, string> configurations = [];
     private readonly string? dockerProject = Environment.GetEnvironmentVariable(
         "MY_GAME_DOCKER_PROJECT"
@@ -55,7 +56,7 @@ internal sealed class WorldRun(
         Directory.CreateDirectory(runDirectory);
         if (dockerProject is null)
         {
-            Console.WriteLine("[redis] Starting");
+            Console.WriteLine("[location] Starting");
             composeStarted = true;
             await Commands.RunAsync(
                 "docker",
@@ -64,6 +65,17 @@ internal sealed class WorldRun(
                 ct
             );
             foreach (var world in new[] { "A", "B" })
+            {
+                location.Add(
+                    world,
+                    "http://"
+                        + await Commands.RunAsync(
+                            "docker",
+                            Compose("port", "location" + world, "2379"),
+                            Path.Combine(runDirectory, "location" + world + "-port.log"),
+                            ct
+                        )
+                );
                 redis.Add(
                     world,
                     await Commands.RunAsync(
@@ -73,12 +85,15 @@ internal sealed class WorldRun(
                         ct
                     )
                 );
-            Console.WriteLine("[redis] Ready");
+            }
+            Console.WriteLine("[location] Ready");
         }
         else
         {
             redis.Add("A", "dbA:6379");
             redis.Add("B", "dbB:6379");
+            location.Add("A", "http://locationA:2379");
+            location.Add("B", "http://locationB:2379");
         }
         foreach (var id in new[] { "channelA1", "channelA2", "channelB" })
             Channels.Add(id, (await StartNodeAsync(id, "MyGame.Channel", false, ct)).Process);
@@ -114,6 +129,8 @@ internal sealed class WorldRun(
             settings = settings with
             {
                 RedisEndpoint = redis[settings.WorldId],
+                EtcdEndpoint = location[settings.WorldId],
+                LocationNamespace = (dockerProject ?? project) + ":world:" + settings.WorldId,
                 KeyPrefix = (dockerProject ?? project) + ":world:" + settings.WorldId + ":",
                 MeshEndpoint = "tcp://127.0.0.1:0",
                 StreamEndpoint = settings.StreamEndpoint is null ? null : "ws://127.0.0.1:0",
@@ -254,7 +271,7 @@ internal sealed class WorldRun(
         }
         if (composeStarted)
         {
-            Console.WriteLine("[redis] Stopping");
+            Console.WriteLine("[location] Stopping");
             try
             {
                 await Commands.RunAsync(

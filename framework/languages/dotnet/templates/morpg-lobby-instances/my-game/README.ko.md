@@ -21,7 +21,7 @@ flowchart LR
     session -->|relay| lobby
     lobby -->|GetOrCreate| instanceA
     instanceA --- instanceB
-    lobby -->|Location / lease| location[Redis]
+    lobby -->|Location / lease| location[Location server]
 ```
 
 이 템플릿은 참고용입니다. 새 게임을 개발할 때는 새 프로젝트를 만들고, 이 템플릿의 구조와 규칙을 참고해 해당 게임의 노드, Spot, Actor, 메시지를 설계합니다. 템플릿의 이름이나 내용을 바꿔 게임 프로젝트로 사용하지 않습니다.
@@ -50,7 +50,7 @@ Docker 빌드는 `server/MyGame.sln`의 프로젝트를 빌드합니다. 확인 
 .\run-server.cmd
 ```
 
-서버를 빌드한 뒤 Redis는 Docker에서, 게임 노드는 로컬 프로세스로 시작합니다. `Server ready`에 표시되는 WebSocket 주소를 클라이언트에서 사용합니다. HTTP API가 있는 구성은 API 주소도 표시합니다. Ctrl+C로 노드와 Redis를 종료합니다. 서버가 실행 중이면 두 번째 시작을 거부합니다.
+서버를 빌드한 뒤 Location server는 Docker에서, 게임 노드는 로컬 프로세스로 시작합니다. `Server ready`에 표시되는 WebSocket 주소를 클라이언트에서 사용합니다. HTTP API가 있는 구성은 API 주소도 표시합니다. Ctrl+C로 노드와 Location server를 종료합니다. 서버가 실행 중이면 두 번째 시작을 거부합니다.
 
 Dungeon을 떠나려면 `LeaveDungeonRequest`를 보내고 `DungeonLeft` 응답을 기다립니다. Dungeon은 퇴장 후 남은 플레이어 수를 `remainingPlayers`에 담습니다. 이 값이 0이면 Session이 같은 세대의 Dungeon Spot을 닫아 응답 전에 슬롯을 반환합니다. 연결이 끊기면 재접속에 사용할 멤버십을 유지합니다.
 
@@ -140,7 +140,7 @@ Console.WriteLine(await received.Task.WaitAsync(ct));
 | `update` | relocation에서 Session, 명단, RunId, Phase, Stage를 유지합니다. 교체 노드가 다른 파티와 Dungeon을 수락합니다. |
 | `dungeon-leave` | 한 명이 떠난 뒤 남은 플레이어가 같은 Dungeon에서 다음 단계로 진행하고, 마지막 퇴장으로 슬롯이 반환되는지 확인합니다. |
 
-격리 실행은 독립 Compose 프로젝트를 만들고 READY를 확인한 뒤 시나리오를 실행합니다. docker cp로 설정을 전달하고 docker start -a -i로 노드 표준 입출력을 연결합니다. 각 실행은 자신이 시작한 프로세스와 컨테이너를 정리합니다. 호스트 노드를 디버깅하려면 `--local` 또는 -Local을 사용합니다. Redis는 Docker에서 실행합니다. Debug 빌드가 있으면 `--no-build` 또는 -NoBuild로 빌드를 생략할 수 있습니다.
+격리 실행은 독립 Compose 프로젝트를 만들고 READY를 확인한 뒤 시나리오를 실행합니다. docker cp로 설정을 전달하고 docker start -a -i로 노드 표준 입출력을 연결합니다. 각 실행은 자신이 시작한 프로세스와 컨테이너를 정리합니다. 호스트 노드를 디버깅하려면 `--local` 또는 -Local을 사용합니다. Location server는 Docker에서 실행합니다. Debug 빌드가 있으면 `--no-build` 또는 -NoBuild로 빌드를 생략할 수 있습니다.
 
 도메인 검사는 `./run-e2e.sh --check-domain` 또는 .\run-e2e.cmd -CheckDomain으로 실행합니다. 일반 e2e에서도 해당 검사를 실행합니다.
 
@@ -162,9 +162,9 @@ Console.WriteLine(await received.Task.WaitAsync(ct));
 
 ## 배포 순서
 
-Redis, 파티 로비와 Dungeon play node, Session 순으로 시작합니다. 교체 시 relocation을 받을 수 있는 용량이 남은 Instance가 필요합니다. Party Spot은 Entry에 저장하지 않으며 adapter는 게임 상태를 보관합니다.
+Location server, 파티 로비와 Dungeon play node, Session 순으로 시작합니다. 교체 시 relocation을 받을 수 있는 용량이 남은 Instance가 필요합니다. Party Spot은 Entry에 저장하지 않으며 adapter는 게임 상태를 보관합니다.
 
-server/config/*.json에 접근 가능한 Redis, mesh, STREAM 주소와 배포별 KeyPrefix를 설정합니다. 노드 실행 파일에 --config <경로>를 전달하고 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
+server/config/*.json에 접근 가능한 Location server, mesh, STREAM 주소와 배포별 LocationNamespace를 설정합니다. 노드 실행 파일에 --config <경로>를 전달하고 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
 
 ## 알려진 문제
 

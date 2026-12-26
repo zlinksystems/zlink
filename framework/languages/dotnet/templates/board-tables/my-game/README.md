@@ -1,19 +1,19 @@
 # MyGame board table server
 
-The Session node accepts STREAM connections, binds them to Player Actors, and relays messages. Play nodes A and B (table) host dynamically created Table User Spots and Player Actors. The Table Spot owns seats, chips, private cards, turns, and settlement. The matchmaker runs the Pool that pairs players. The API node loads and persists player balances in Redis.
+The Session node accepts STREAM connections, binds them to Player Actors, and relays messages. Play nodes A and B (table) host dynamically created Table User Spots and Player Actors. The Table Spot owns seats, chips, private cards, turns, and settlement. The matchmaker runs the Pool that pairs players. The API node loads and persists player balances in Redis. Framework uses the etcd Location server for placement and routing state.
 
 ```mermaid
 flowchart LR
     players[Players] -->|STREAM| session["Session node"]
     session -->|relay| tables["Play node ×N (table)"]
-    tables -->|Location / lease| location[(Redis)]
+    tables -->|Location / lease| location[(Location server / etcd)]
     tables -->|Match request| pool["Matchmaker node (Pool)"]
     pool -->|PrepareRoom| tables
     tables -->|LoadPlayer / CommitRound| api["API node (Actor DB)"]
-    api -->|Player balances and round markers| location
+    api -->|Player balances and round markers| redis[(Redis)]
 ```
 
-`zlink.structure.json` describes the initial composition. Play nodes A and B (table) run the same server project with different configurations. The Framework and Redis manage the actual Spot ownership and relocation. Extension points and public API boundaries are in [AGENTS.md](AGENTS.md).
+`zlink.structure.json` describes the initial composition. Play nodes A and B (table) run the same server project with different configurations. The Framework and Location server manage the actual Spot ownership and relocation. Extension points and public API boundaries are in [AGENTS.md](AGENTS.md).
 
 ## Prerequisites
 
@@ -52,7 +52,7 @@ Run `./run-server.sh` on Linux or WSL, or `.\run-server.cmd` on Windows. When it
 
 ### Endpoint and first packet
 
-The Session `players` STREAM listener uses `StreamEndpoint` in `server/config/session.json`, defaulting to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Read `StreamEndpoint` from the Session's `READY` JSON, as `e2e/MyGame.E2E/TableRun.cs` does. Table mesh listeners and Redis are internal endpoints.
+The Session `players` STREAM listener uses `StreamEndpoint` in `server/config/session.json`, defaulting to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Read `StreamEndpoint` from the Session's `READY` JSON, as `e2e/MyGame.E2E/TableRun.cs` does. Table mesh listeners, the Location server, and the player-records Redis are internal endpoints.
 
 Send `JoinTableRequest(PlayerId, TableId)` first. The Session creates/binds the Actor; successful seating produces a `TableView` push, including the assigned seat and table state. `ActionRejected` reports rejected actions. Entry is send/push; `SessionInfoRequest` is request/reply after binding. This template does not authenticate the supplied player ID; validate identity before binding when adding authentication.
 
@@ -125,7 +125,7 @@ Console.WriteLine(await received.Task.WaitAsync(ct));
 
 ## Local e2e
 
-Both scripts build images and call the same C# orchestrator inside a runner container. A unique Compose project/network contains Redis and the runner. The runner checks structure before starting nodes. Nodes share its network namespace, preserving loopback listeners and OS-assigned ports without host port mappings. Redis publishes an ephemeral loopback port for local debugging.
+Both scripts build images and call the same C# orchestrator inside a runner container. A unique Compose project/network contains the Location server, player-records Redis, and the runner. The runner checks structure before starting nodes. Nodes share its network namespace, preserving loopback listeners and OS-assigned ports without host port mappings. The Location server and player-records Redis publish ephemeral loopback ports for local debugging.
 
 The runner creates each node with interactive stdin, copies its configuration with `docker cp`, and attaches through `docker start -a -i`. `ManagedProcess` retains readiness, drain, shutdown, and replacement controls. Only the runner mounts the Docker socket; use a trusted local daemon. Scripts remove their labeled containers, Compose project, and image tags. Cleanup failure returns exit code 1.
 
@@ -133,7 +133,7 @@ Node stderr logs (`<node>.err.log`) include Framework message flow records becau
 
 On Unix sockets, Bash runs the runner with the caller's UID/GID and the socket's group so retained logs remain writable by the caller. Windows uses Docker Desktop's filesystem mapping. Build, Redis, and outer cleanup logs are in `.logs/docker-<project>/`; node settings and control logs are in `.logs/run-<id>/`.
 
-For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`. By default, Redis runs in Docker. Set `ZLINK_REDIS_TEST_ENDPOINT=host:port` to use an existing Redis instance in local or foreground mode. Each run uses a unique key prefix. After a local build, `--no-build` or `-NoBuild` skips compilation:
+For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`. The Location server and player-records Redis run in Docker. Set `ZLINK_REDIS_TEST_ENDPOINT=host:port` to use an existing player-records Redis in local or foreground mode. Each run uses a unique LocationNamespace and key prefix. After a local build, `--no-build` or `-NoBuild` skips compilation:
 
 ```sh
 ./run-e2e.sh --local
@@ -161,7 +161,7 @@ pwsh -NoProfile -File ./run-e2e.ps1 -Scenario table,reconnect,match,match-cancel
 pwsh -NoProfile -File ./run-e2e.ps1 -CheckStructure
 ```
 
-The runner checks the structure, then starts Redis, API, Matchmaker, play nodes A and B, and Session in order under a uniquely named Compose project. It uses OS-assigned loopback ports and a per-run Redis key prefix. It runs the scenarios after each process reports `READY` and cleans up the processes and containers it created. Configuration and logs are retained under `.logs/run-<id>/`.
+The runner checks the structure, then starts the Location server and player-records Redis, followed by API, Matchmaker, play nodes A and B, and Session. It uses OS-assigned loopback ports, a per-run LocationNamespace, and a Redis key prefix. It runs the scenarios after each process reports `READY` and cleans up the processes and containers it created. Configuration and logs are retained under `.logs/run-<id>/`.
 
 | Scenario | Verified behavior |
 | --- | --- |
@@ -217,9 +217,9 @@ find "$repo/framework/languages/dotnet/templates/board-tables/my-game" \
 
 ## Deployment sequence
 
-Set the Redis address and the shared key prefix in `server/config/` for each environment. Set mesh addresses reachable between nodes and STREAM addresses reachable by clients. Set `ApiEndpoint` on the API node to a reachable channel endpoint. Play nodes discover it through the shared Location Store. The API node uses `KeyPrefix` for player records unless `PlayerRecordsKeyPrefix` is supplied.
+Set `EtcdEndpoint` and `LocationNamespace` for the Location server, plus `RedisEndpoint` and `KeyPrefix` for player records, in `server/config/` for each environment. Set mesh addresses reachable between nodes and STREAM addresses reachable by clients. Set `ApiEndpoint` on the API node to a reachable channel endpoint. Play nodes discover it through the shared Location Store. The API node uses `KeyPrefix` for player records unless `PlayerRecordsKeyPrefix` is supplied.
 
-1. Start Redis. For a manual local Compose run, use `docker compose -p my-game-local up -d --wait` and read the assigned port with `docker compose -p my-game-local port location 6379`.
+1. Start the Location server and Redis. For a manual local Compose run, use `docker compose -p my-game-local up -d --wait location redis` and read ports with `docker compose -p my-game-local port location 2379` and `docker compose -p my-game-local port redis 6379`.
 2. Start `MyGame.Api` with `server/config/api.json`, then `MyGame.Matchmaker` with `server/config/matchmaker.json`. Wait for `READY` from each.
 3. Start play nodes A and B with their own configurations and wait for `READY`.
 4. Start Session and connect clients to the STREAM endpoint it prints.
@@ -232,7 +232,7 @@ dotnet server/MyGame.Table/bin/Debug/net8.0/MyGame.Table.dll --config server/con
 
 To replace a play node (table), send `drain` to its standard input. After `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN` appear, send `shutdown` and confirm a normal exit. Start a replacement process with the same configuration and wait for `READY`. Existing Tables stay on the node they were relocated to; the new process does not redistribute them automatically.
 
-This procedure is a `PlannedMaintenance` example at the same application version. A production deployment orchestrator owns process lifetime and compatible version placement. Clean up a manually started Redis with `docker compose -p my-game-local down --volumes`.
+This procedure is a `PlannedMaintenance` example at the same application version. A production deployment orchestrator owns process lifetime and compatible version placement. Clean up manually started services with `docker compose -p my-game-local down --volumes`.
 
 ## Windows notes and diagnostics
 

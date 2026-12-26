@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 
 namespace MyGame.Shared;
 
@@ -24,10 +24,10 @@ public static class GameHosting
         {
             options.ConfigureLocations().MessageFollowDuration = NodeProtocol.MessageFollow;
             options.AddLocationStore(
-                new ZLinkRedisLocationStore(redis =>
+                new ZLinkEtcdLocationStore(etcd =>
                 {
-                    redis.ConnectionString = settings.RedisEndpoint;
-                    redis.KeyPrefix = settings.KeyPrefix;
+                    etcd.Endpoints.Add(settings.EtcdEndpoint);
+                    etcd.Namespace = settings.LocationNamespace;
                 })
             );
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);

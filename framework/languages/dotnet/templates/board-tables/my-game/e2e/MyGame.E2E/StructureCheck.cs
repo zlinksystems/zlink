@@ -19,7 +19,7 @@ internal static class StructureCheck
         ("matchmaker", "tableA", "room preparation", null),
         ("tableA", "api", "loadPlayer / commitRound", null),
         ("tableB", "api", "loadPlayer / commitRound", null),
-        ("api", "location", "Player records / round results", null),
+        ("api", "redis", "Player records / round results", null),
     ];
 
     private static readonly string[] CommandShells = ["sh", "powershell"];

@@ -1,7 +1,7 @@
 {
   "Id": "matchA",
-  "RedisEndpoint": "127.0.0.1:6379",
-  "KeyPrefix": "my-game-arena:",
+  "EtcdEndpoint": "http://127.0.0.1:2379",
+  "LocationNamespace": "my-game",
   "MeshEndpoint": "tcp://127.0.0.1:0",
   "StreamEndpoint": null
 }

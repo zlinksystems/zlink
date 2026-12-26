@@ -60,7 +60,7 @@ cleanup() {
     # IDs are Docker-generated hexadecimal tokens, one per line.
     docker rm -f $containers >>"$logs/cleanup.log" 2>&1 || result=1
   fi
-  "${compose[@]}" logs --no-color location >"$logs/redis.log" 2>&1 || result=1
+  "${compose[@]}" logs --no-color location >"$logs/Location server.log" 2>&1 || result=1
   "${compose[@]}" down --volumes >>"$logs/cleanup.log" 2>&1 || result=1
   for image in "$project-node" "$project-runner"; do
     if docker image inspect "$image" >/dev/null 2>&1; then
@@ -87,5 +87,5 @@ for argument in "${arguments[@]}"; do
     exit 0
   fi
 done
-"${compose[@]}" up -d --wait --wait-timeout 30 location >"$logs/redis-start.log" 2>&1
+"${compose[@]}" up -d --wait --wait-timeout 30 location >"$logs/Location server-start.log" 2>&1
 "${compose[@]}" run --rm --no-deps -T --name "$project-control" runner "${arguments[@]}"

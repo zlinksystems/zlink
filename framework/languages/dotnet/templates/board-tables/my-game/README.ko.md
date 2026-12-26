@@ -20,7 +20,7 @@
 
 Matchmaker node의 Pool은 Instance Spot입니다. 두 플레이어를 선택하면 play node의 `RoomProvisioner`에 `PrepareRoom`을 보냅니다. `RoomProvisioner`가 Table을 만들고 `RoomPrepared`를 응답합니다. 두 Actor의 입장이 완료되면 Table은 `MatchFound`와 `TableView`로 좌석을 알립니다.
 
-Actor는 첫 입장이나 매치 신청 시 `LoadPlayer`로 API node에서 잔액을 한 번 읽습니다. 판이 끝나면 Table이 모든 좌석의 잔액을 담아 `CommitRound`를 한 번 보냅니다. API node는 Redis에 판의 기록과 잔액을 함께 저장합니다. Table은 `RoundCommitted`를 받은 뒤 잔액을 반영하고 `HandResult`를 보냅니다. 새 게임에는 고유한 테이블 ID를 사용합니다.
+Actor는 첫 입장이나 매치 신청 시 `LoadPlayer`로 API node에서 잔액을 한 번 읽습니다. 판이 끝나면 Table이 모든 좌석의 잔액을 담아 `CommitRound`를 한 번 보냅니다. API node는 게임 데이터용 Redis에 판의 기록과 잔액을 함께 저장합니다. Framework는 etcd Location server에 배치와 라우팅 상태를 저장합니다. Table은 `RoundCommitted`를 받은 뒤 잔액을 반영하고 `HandResult`를 보냅니다. 새 게임에는 고유한 테이블 ID를 사용합니다.
 
 ## 시나리오
 
@@ -34,6 +34,6 @@ drain 확인에 약 30초가 걸리므로 대기하는 동안 진행 중인 판�
 
 ## 포그라운드 서버
 
-Linux 또는 WSL에서는 `./run-server.sh`, Windows에서는 `.\run-server.cmd`로 서버를 시작합니다. `Server ready`가 출력되면 다른 터미널에서 `./run-e2e.sh` 또는 `.\run-e2e.cmd`를 실행합니다. e2e는 `.logs/server.json`의 주소를 읽어 실행 중인 서버에 접속하고 `table`, `reconnect`, `match`, `match-cancel`, `persist`를 검증합니다. `reconnect`의 전체 재시작 검사와 `update`의 노드 교체는 격리 실행에서 수행합니다. 서버 터미널에서 Ctrl+C를 누르면 노드와 실행기가 시작한 Redis를 종료하고 `.logs/server.json`을 삭제합니다.
+Linux 또는 WSL에서는 `./run-server.sh`, Windows에서는 `.\run-server.cmd`로 서버를 시작합니다. `Server ready`가 출력되면 다른 터미널에서 `./run-e2e.sh` 또는 `.\run-e2e.cmd`를 실행합니다. e2e는 `.logs/server.json`의 주소를 읽어 실행 중인 서버에 접속하고 `table`, `reconnect`, `match`, `match-cancel`, `persist`를 검증합니다. `reconnect`의 전체 재시작 검사와 `update`의 노드 교체는 격리 실행에서 수행합니다. 서버 터미널에서 Ctrl+C를 누르면 노드와 실행기가 시작한 Location server와 Redis를 종료하고 `.logs/server.json`을 삭제합니다.
 
-기본값으로 Redis는 Docker에서 실행합니다. 로컬 격리 실행(`--local` 또는 `-Local`)이나 포그라운드 실행에서 `ZLINK_REDIS_TEST_ENDPOINT=host:port`를 설정하면 기존 Redis 인스턴스를 사용합니다. 각 실행은 고유한 key prefix를 사용합니다.
+Location server와 플레이어 레코드용 Redis는 기본값으로 Docker에서 실행합니다. 로컬 격리 실행(`--local` 또는 `-Local`)이나 포그라운드 실행에서 `ZLINK_REDIS_TEST_ENDPOINT=host:port`를 설정하면 기존 Redis 인스턴스를 사용합니다. 각 실행은 고유한 LocationNamespace와 Redis key prefix를 사용합니다.

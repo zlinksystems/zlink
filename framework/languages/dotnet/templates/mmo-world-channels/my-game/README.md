@@ -1,6 +1,6 @@
 # MyGame world channels
 
-This template runs independent MMORPG worlds. Each world has its own Session node, channel servers, Redis data and route mesh. A Player Actor owns gold. Fixed Zone User Spots host channels, and changing channels uses public Actor relocation while preserving the client connection.
+This template runs independent MMORPG worlds. Each world has its own Session node, channel servers, Redis game data, etcd Location server namespace and route mesh. A Player Actor owns gold. Fixed Zone User Spots host channels, and changing channels uses public Actor relocation while preserving the client connection.
 
 ```mermaid
 flowchart LR
@@ -20,7 +20,9 @@ flowchart LR
   sessionB -->|relay| channelB
   channelA1 -->|relocation| channelA2
   channelA2 -->|game data| dbA[(Redis A)]
+  channelA2 -->|Location / lease| locationA[(Location server A / etcd)]
   channelB -->|game data| dbB[(Redis B)]
+  channelB -->|Location / lease| locationB[(Location server B / etcd)]
 ```
 
 This template is a reference. To build a new game, create a new project and design its nodes, Spots, Actors and messages for that game, using this template's structure and rules as reference; do not rename or edit this template in place into the game.
@@ -61,13 +63,13 @@ Run from the template directory with the .NET 8 SDK and Docker Compose v2 availa
 .\run-server.cmd
 ```
 
-Connect clients to the WebSocket address in the `Server ready` line. When the topology has an HTTP API, the runner also prints its address. Ctrl+C stops the nodes and Redis. A second start is rejected while the server is running.
+Connect clients to the WebSocket address in the `Server ready` line. When the topology has an HTTP API, the runner also prints its address. Ctrl+C stops the nodes, Location servers, and Redis. A second start is rejected while the server is running.
 
 ## Client connection
 
 ### Endpoint and first packet
 
-First call `GET /worlds` on the accounts API node. `server/config/accounts.json` defaults `HttpEndpoint` to `http://127.0.0.1:0`; use `httpEndpoint` from the accounts API node `READY` JSON. The response lists `WorldId`, `Name`, and `SessionEndpoint`. Select a world and connect to its advertised STREAM endpoint. `server/config/sessionA.json` and `sessionB.json` default `StreamEndpoint` to `ws://127.0.0.1:0`, root path `/`. Use each Session's `streamEndpoint` from `READY`. Configure Accounts `Worlds[].SessionEndpoint` with those actual addresses, as `e2e/MyGame.E2E/WorldRun.cs` does. Port `0` is not a client destination. Channel mesh listeners and Redis are internal endpoints.
+First call `GET /worlds` on the accounts API node. `server/config/accounts.json` defaults `HttpEndpoint` to `http://127.0.0.1:0`; use `httpEndpoint` from the accounts API node `READY` JSON. The response lists `WorldId`, `Name`, and `SessionEndpoint`. Select a world and connect to its advertised STREAM endpoint. `server/config/sessionA.json` and `sessionB.json` default `StreamEndpoint` to `ws://127.0.0.1:0`, root path `/`. Use each Session's `streamEndpoint` from `READY`. Configure Accounts `Worlds[].SessionEndpoint` with those actual addresses, as `e2e/MyGame.E2E/WorldRun.cs` does. Port `0` is not a client destination. Channel mesh listeners, Location servers, and Redis are internal endpoints.
 
 Send `EnterWorldRequest(PlayerId)` first. Successful Actor binding and entry produce a `PlayerView` push with world/channel and persisted player data. World A and B keep separate state; channel changes use `ChangeChannelRequest` after entry. `ActionRejected` reports rejected actions. Entry is send/push; `SessionInfoRequest` is request/reply after binding. The accounts API node lists worlds but does not authenticate players; validate identity before binding when adding authentication.
 
@@ -145,15 +147,15 @@ Run `run-e2e` from another terminal to detect the running server through `.logs/
 
 The runner prints each scenario result and the pass total. Find per-node stdout, stderr, and Framework message flow in `.logs/run-<id>/` as `<node>.out.log`, `<node>.err.log`, and `<node>.flow.log`. An isolated scenario with its own deployment keeps these files in a scenario subdirectory. Failures reference a `*-failure.log` file. Docker build and cleanup logs remain in `.logs/docker-<project>/`.
 
-In isolated Docker mode, both scripts build images and call the same C# runner inside a container. A unique Compose project/network contains Redis and the runner. The runner checks structure before starting nodes. Nodes share its network namespace, preserving loopback listeners and OS-assigned ports without host port mappings. Redis publishes an ephemeral loopback port for local debugging.
+In isolated Docker mode, both scripts build images and call the same C# runner inside a container. A unique Compose project/network contains both Location servers, both Redis game-data services, and the runner. The runner checks structure before starting nodes. Nodes share its network namespace, preserving loopback listeners and OS-assigned ports without host port mappings. Location servers and Redis publish ephemeral loopback ports for local debugging.
 
 The runner creates each node with interactive stdin, copies its configuration with `docker cp`, and attaches through `docker start -a -i`. `ManagedProcess` retains readiness, drain, shutdown, and replacement controls. Only the runner mounts the Docker socket; use a trusted local daemon. Scripts remove their labeled containers, Compose project, and image tags. Cleanup failure returns exit code 1.
 
 Node stderr logs (`<node>.err.log`) include Framework message flow records because dispatch diagnostics use `Normal`. Inspect these logs from the first failing run.
 
-On Unix sockets, the script runs the runner with the caller's UID/GID and the socket's group so retained logs remain writable by the caller. Windows uses Docker Desktop's filesystem mapping. Build, Redis, and outer cleanup logs are in `.logs/docker-<project>/`; node settings and control logs are in `.logs/run-<id>/`.
+On Unix sockets, the script runs the runner with the caller's UID/GID and the socket's group so retained logs remain writable by the caller. Windows uses Docker Desktop's filesystem mapping. Build, Location server, Redis, and outer cleanup logs are in `.logs/docker-<project>/`; node settings and control logs are in `.logs/run-<id>/`.
 
-For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`. Redis remains in Docker. After a local build, `--no-build` or `-NoBuild` skips compilation:
+For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`. Location servers and Redis remain in Docker. After a local build, `--no-build` or `-NoBuild` skips compilation:
 
 ```sh
 ./run-e2e.sh --local
@@ -181,7 +183,7 @@ Windows:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner validates `zlink.structure.json`, starts an isolated Compose project with two Redis services on OS-assigned loopback ports, and launches channel, Session and accounts processes. Each run uses independent Redis key prefixes. Node configuration and stdout/stderr, including Framework message flow, are retained in `.logs/run-<id>/`. Cleanup removes only this run's processes and Compose project; cleanup failures fail the run.
+The runner validates `zlink.structure.json`, starts an isolated Compose project with two etcd Location servers and two Redis services on OS-assigned loopback ports, and launches channel, Session and accounts processes. Each run uses per-world LocationNamespace values and independent Redis key prefixes. Node configuration and stdout/stderr, including Framework message flow, are retained in `.logs/run-<id>/`. Cleanup removes only this run's processes and Compose project; cleanup failures fail the run.
 
 | Scenario | Verification |
 | --- | --- |
@@ -210,7 +212,7 @@ Validated against the published Framework 0.35.0 packages.
 
 ## Deployment sequence
 
-1. Provision separate Redis instances for A and B. Configure distinct key prefixes and world IDs; Framework keys and `player:<id>` application keys share only their world's namespace.
+1. Provision separate etcd Location server and Redis instances for worlds A and B. Configure distinct LocationNamespace values, Redis key prefixes and world IDs; Framework keys and `player:<id>` application keys share only their world's namespace.
 2. Start channelA1 (`field@1`), channelA2 (`field@2`) and channelB (`field@1`). ChannelA1 has capacity one and channelA2 has capacity two so channelA2 can receive channelA1 during maintenance.
 3. Start sessionA and sessionB. Listener ports may be zero; use the actual endpoints from their `READY` JSON.
 4. Configure the accounts `Worlds` list with those Session endpoints, then start accounts. Its HTTP listener publishes the actual endpoint in `READY`.

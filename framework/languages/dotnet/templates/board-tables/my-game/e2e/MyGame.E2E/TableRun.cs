@@ -21,13 +21,14 @@ internal sealed class TableRun(
     private readonly List<string> containers = [];
     private bool composeStarted;
     private string redisEndpoint = "";
+    private string etcdEndpoint = "";
     private readonly Dictionary<string, (string Config, ManagedProcess Process)> tables = [];
     public string Endpoint { get; private set; } = "";
     private string? apiEndpoint;
     private string WorldPrefix => project + ":";
     private string PlayerRecordsPrefix => persistenceSource?.PlayerRecordsKeyPrefix ?? WorldPrefix;
     public ServerEndpoints Endpoints =>
-        new([Endpoint], apiEndpoint, redisEndpoint, PlayerRecordsPrefix);
+        new([Endpoint], apiEndpoint, etcdEndpoint, redisEndpoint, PlayerRecordsPrefix);
 
     private string[] Compose(params string[] arguments) =>
         ["compose", "-f", Path.Combine(root, "docker-compose.yml"), "-p", project, .. arguments];
@@ -38,33 +39,53 @@ internal sealed class TableRun(
         if (persistenceSource is not null)
         {
             redisEndpoint = persistenceSource.Redis;
-        }
-        else if (
-            dockerProject is null
-            && Environment.GetEnvironmentVariable("ZLINK_REDIS_TEST_ENDPOINT")
-                is { Length: > 0 } endpoint
-        )
-        {
-            redisEndpoint = endpoint;
+            etcdEndpoint = persistenceSource.Location;
         }
         else if (dockerProject is null)
         {
-            composeStarted = true;
-            await Commands.RunAsync(
-                "docker",
-                Compose("up", "-d", "--wait", "--wait-timeout", "30", "location"),
-                Path.Combine(runDirectory, "redis-start.log"),
-                ct
+            var configuredRedis = Environment.GetEnvironmentVariable("ZLINK_REDIS_TEST_ENDPOINT");
+            var configuredLocation = Environment.GetEnvironmentVariable(
+                "ZLINK_LOCATION_TEST_ENDPOINT"
             );
-            redisEndpoint = await Commands.RunAsync(
-                "docker",
-                Compose("port", "location", "6379"),
-                Path.Combine(runDirectory, "redis-port.log"),
-                ct
-            );
+            redisEndpoint = configuredRedis is { Length: > 0 } ? configuredRedis : "";
+            etcdEndpoint = configuredLocation is { Length: > 0 } ? configuredLocation : "";
+            if (etcdEndpoint.Length == 0 || redisEndpoint.Length == 0)
+            {
+                composeStarted = true;
+                var services = new List<string>();
+                if (etcdEndpoint.Length == 0)
+                    services.Add("location");
+                if (redisEndpoint.Length == 0)
+                    services.Add("redis");
+                await Commands.RunAsync(
+                    "docker",
+                    Compose(["up", "-d", "--wait", "--wait-timeout", "30", .. services]),
+                    Path.Combine(runDirectory, "location-start.log"),
+                    ct
+                );
+            }
+            if (etcdEndpoint.Length == 0)
+                etcdEndpoint =
+                    "http://"
+                    + await Commands.RunAsync(
+                        "docker",
+                        Compose("port", "location", "2379"),
+                        Path.Combine(runDirectory, "location-port.log"),
+                        ct
+                    );
+            if (redisEndpoint.Length == 0)
+                redisEndpoint = await Commands.RunAsync(
+                    "docker",
+                    Compose("port", "redis", "6379"),
+                    Path.Combine(runDirectory, "redis-port.log"),
+                    ct
+                );
         }
         else
-            redisEndpoint = "location:6379";
+        {
+            redisEndpoint = "redis:6379";
+            etcdEndpoint = "http://location:2379";
+        }
         var api = await StartNodeAsync("api", "MyGame.Api", false, ct);
         apiEndpoint =
             api.Ready.ApiEndpoint
@@ -95,6 +116,8 @@ internal sealed class TableRun(
         settings = settings with
         {
             TableCapacity = tableCapacity,
+            EtcdEndpoint = etcdEndpoint,
+            LocationNamespace = WorldPrefix,
             RedisEndpoint = redisEndpoint,
             KeyPrefix = WorldPrefix,
             PlayerRecordsKeyPrefix = configName == "api" ? PlayerRecordsPrefix : null,
