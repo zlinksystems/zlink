@@ -18,7 +18,7 @@ public final class SourceUserSpotProbeHandler implements ZLinkEntrySpotActorRequ
         RelocationActor actor,
         ZLinkMessageContext context,
         UserSpotProbeReq request) {
-        actor.recordProbe();
+        actor.recordProbe(request.marker());
         return CompletableFuture.completedFuture(new UserSpotProbeRes(
             actor.actorId(),
             "",

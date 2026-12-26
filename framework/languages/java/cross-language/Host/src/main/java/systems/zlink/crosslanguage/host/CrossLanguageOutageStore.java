@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.*;
-import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 
 import java.nio.ByteBuffer;
@@ -14,73 +13,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.function.Consumer;
 import java.util.zip.CRC32C;
 
 /** Test-only fault injection at the opaque Store boundary; the Location Store owns all data. */
 public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoCloseable {
-    private Consumer<String> events = ignored -> {};
-    private volatile long cutoffNanos;
-    private volatile String timingFailure;
-    private volatile long casSubmittedNanos, descriptorConfirmedNanos, casConfirmedNanos;
-
-    public void timing(Consumer<String> events, long t0, long cutoff) {
-        this.events = events;
-        cutoffNanos = cutoff;
-        event("t0", t0);
-        event("cutoff", cutoff);
-    }
-
-    private void event(String stage, long nanos) {
-        events.accept("outage-timing|event=" + stage + "|monotonicMs=" + (nanos / 1_000_000.0));
-    }
-
-    public void newClaim() {
-        event("new-claim", System.nanoTime());
-    }
-
-    public void checkTiming() {
-        if (timingFailure != null) throw new IllegalStateException(timingFailure);
-        if (recovering
-                && (descriptorConfirmedNanos == 0 || casConfirmedNanos == 0)
-                && System.nanoTime() >= cutoffNanos)
-            throw new IllegalStateException("deadline-exceeded|confirmation wait reached cutoff");
-    }
-
-    private void confirm(boolean descriptor) {
-        if (descriptor ? descriptorConfirmedNanos != 0 : casConfirmedNanos != 0) return;
-        long now = System.nanoTime();
-        event(descriptor ? "descriptor-confirmed" : "cas-confirmed", now);
-        if (now >= cutoffNanos) {
-            timingFailure =
-                    "deadline-exceeded|"
-                            + (descriptor ? "descriptor" : "cas")
-                            + " confirmation reached cutoff";
-            throw new IllegalStateException(timingFailure);
-        }
-        if (descriptor) descriptorConfirmedNanos = now;
-        else casConfirmedNanos = now;
-    }
-
-    public void assertConfirmed() {
-        if (timingFailure != null) throw new IllegalStateException(timingFailure);
-        if (casSubmittedNanos == 0 || descriptorConfirmedNanos == 0 || casConfirmedNanos == 0)
-            throw new IllegalStateException("Preserve confirmations missing");
-    }
 
     private final ZLinkEtcdLocationStore store;
     private final ZLinkStoreKey descriptorKey;
     private final ZLinkStoreKey actorKey;
-    private volatile long lastLeaseWriteStartedNanos;
     private volatile boolean unavailable;
     private volatile boolean recovering;
     private volatile long descriptorLease;
-    private volatile long preserveLease;
     private final CompletableFuture<Void> failedOperation = new CompletableFuture<>();
     private final CompletableFuture<Void> descriptorSeen = new CompletableFuture<>();
-    private final CompletableFuture<Void> casSeen = new CompletableFuture<>();
     private final CompletableFuture<Void> descriptorRelease = new CompletableFuture<>();
-    private final CompletableFuture<Void> casRelease = new CompletableFuture<>();
 
     public CrossLanguageOutageStore(
             ZLinkEtcdLocationStore store, String meshName, String nodeRid, String actorId) {
@@ -92,6 +38,11 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
     @Override
     public void close() {
         store.close();
+    }
+
+    public CompletionStage<Boolean> authorityMissing() {
+        return store.read(actorKey, () -> false)
+                .thenApply(result -> result instanceof ZLinkStoreReadMissing);
     }
 
     public CompletionStage<Authority> readAuthority() {
@@ -113,25 +64,12 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
                                         : null);
     }
 
-    public void observeTiming(Consumer<String> events) {
-        if (lastLeaseWriteStartedNanos == 0)
-            throw new IllegalStateException("last successful owner lease Store write missing");
-        // The public status omits the runtime request start. Bound it by the successful
-        // Store request start minus the maximum duration of its enclosing renewal.
-        long lowerBound =
-                lastLeaseWriteStartedNanos
-                        - OutageLeaseProfile.duration("renewTimeoutMs").toNanos();
-        timing(events, lowerBound, lowerBound + OutageLeaseProfile.lifetimeNanos());
-        events.accept(
-                "outage-observation|runtimeCutoff=unavailable|cutoffSource=store-request-conservative-bound");
-    }
-
     public void outage() {
         unavailable = true;
     }
 
-    public void recover() {
-        recovering = true;
+    public void recover(boolean expired) {
+        recovering = expired;
         unavailable = false;
     }
 
@@ -143,20 +81,12 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
         return descriptorLease;
     }
 
-    public long preserveLease() {
-        return preserveLease;
-    }
-
-    public CompletionStage<Void> bothConfirmationsSeen() {
-        return CompletableFuture.allOf(descriptorSeen, casSeen);
+    public CompletionStage<Void> descriptorPending() {
+        return descriptorSeen;
     }
 
     public CompletionStage<Void> releaseDescriptor() {
         return descriptorSeen.thenRun(() -> descriptorRelease.complete(null));
-    }
-
-    public CompletionStage<Void> releaseCas() {
-        return casSeen.thenRun(() -> casRelease.complete(null));
     }
 
     private <T> CompletionStage<T> failure() {
@@ -181,45 +111,16 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
     @Override
     public CompletionStage<ZLinkStoreWriteResult> write(
             ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
-        long receivedNanos = System.nanoTime();
         if (unavailable) return failure();
-        if (recovering
-                && (descriptorConfirmedNanos == 0 || casConfirmedNanos == 0)
-                && request.mutations().stream()
-                        .anyMatch(
-                                mutation ->
-                                        mutation instanceof ZLinkStoreDelete delete
-                                                && actorKey.equals(delete.key()))) {
-            timingFailure = "discarded|actor authority Delete during recovery";
-            return CompletableFuture.failedFuture(new IllegalStateException(timingFailure));
-        }
         boolean descriptor =
                 recovering
-                        && descriptorConfirmedNanos == 0
+                        && !descriptorSeen.isDone()
                         && request.mutations().stream()
                                 .anyMatch(
                                         mutation ->
                                                 mutation instanceof ZLinkStorePut put
                                                         && descriptorKey.equals(put.key()));
-        boolean cas =
-                recovering
-                        && casConfirmedNanos == 0
-                        && request.mutations().stream()
-                                .anyMatch(
-                                        mutation ->
-                                                mutation instanceof ZLinkStorePut put
-                                                        && actorKey.equals(put.key()));
-        if (cas) {
-            casSubmittedNanos = receivedNanos;
-            event("cas-submit", casSubmittedNanos);
-            if (casSubmittedNanos + OutageLeaseProfile.duration("renewTimeoutMs").toNanos()
-                    > cutoffNanos) {
-                timingFailure =
-                        "deadline-exceeded|CAS submission plus renew timeout exceeds cutoff";
-                return CompletableFuture.failedFuture(new IllegalStateException(timingFailure));
-            }
-        }
-        return writeStore(request, cancellation)
+        return store.write(request, cancellation)
                 .thenCompose(
                         result -> {
                             if (!(result instanceof ZLinkStoreWriteApplied))
@@ -245,57 +146,9 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoC
                                                 .findFirst()
                                                 .orElseThrow();
                                 descriptorSeen.complete(null);
-                                return descriptorRelease.thenApply(
-                                        ignored -> {
-                                            confirm(true);
-                                            return result;
-                                        });
-                            }
-                            if (cas) {
-                                preserveLease =
-                                        request.mutations().stream()
-                                                .filter(
-                                                        mutation ->
-                                                                mutation
-                                                                                instanceof
-                                                                                ZLinkStorePut put
-                                                                        && actorKey.equals(
-                                                                                put.key()))
-                                                .map(
-                                                        mutation ->
-                                                                authority(
-                                                                        ((ZLinkStorePut) mutation)
-                                                                                .bytes()))
-                                                .findFirst()
-                                                .orElseThrow()
-                                                .ownerLeaseGeneration();
-                                casSeen.complete(null);
-                                return casRelease.thenApply(
-                                        ignored -> {
-                                            confirm(false);
-                                            return result;
-                                        });
+                                return descriptorRelease.thenApply(ignored -> result);
                             }
                             return CompletableFuture.completedFuture(result);
-                        });
-    }
-
-    private CompletionStage<ZLinkStoreWriteResult> writeStore(
-            ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
-        long started = System.nanoTime();
-        boolean leaseWrite =
-                request.mutations().stream()
-                        .anyMatch(
-                                mutation ->
-                                        mutation instanceof ZLinkStorePut put
-                                                && put.key().value().startsWith("owner-lease\0"));
-        return store.write(request, cancellation)
-                .thenApply(
-                        result -> {
-                            if (leaseWrite && result instanceof ZLinkStoreWriteApplied)
-                                lastLeaseWriteStartedNanos =
-                                        Math.max(lastLeaseWriteStartedNanos, started);
-                            return result;
                         });
     }
 

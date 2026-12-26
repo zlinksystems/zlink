@@ -388,6 +388,9 @@ test('Nest Actor decorators dispatch selected methods through public Actor clien
     });
     await client.requestToActor('nest-audit-player', new RoomRequest(true)).submit();
     await rejoined;
+    // Membership §4 opens Actor dispatch after the Join completion callback returns.
+    const entryReply = await client.requestToActor('nest-audit-player', new Request()).submit();
+    assert.equal(entryReply.marker, 'injected');
     const actors = app.get(nestjs.ZLINK_ACTOR_MANAGER);
     assert.equal(await actors.destroy(created.actor), true);
     await destroyTerminal(actors, created.actor.actorId);

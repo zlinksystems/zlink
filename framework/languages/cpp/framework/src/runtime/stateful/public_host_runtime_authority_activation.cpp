@@ -522,6 +522,47 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             reject_activation ();
         co_return;
     }
+    // Location runtime §5: messages for an already ready local Instance Spot do not read the Store.
+    if (request.target.authority_owner_generation != 0 && request.target.object_generation != 0
+        && request.message_follow_hop_count == 0 && slot && _stateful_dispatch && _relocation_gate
+        && _relocation_resume && instance_materializer->matches_local
+        && request.target.owner_id == instance_owner->owner_id
+        && request.target.owner_lease_generation
+             == static_cast<std::uint64_t> (instance_owner->lease_generation)) {
+        const auto local = status ();
+        if (request.target.target_node_generation == local.lifecycle_generation ()
+            && request.target.target_node_routing_id == local.routing_id ().to_bytes ()) {
+            const auto object = co_await _objects.find_async (
+              stateful::object_kind_t::instance_spot, request.target.spot_id,
+              stateful::object_state_t::ready);
+            if (object && object->object_generation == request.target.object_generation
+                && object->authority_owner_generation == request.target.authority_owner_generation
+                && object->mesh_name == request.target.mesh_name
+                && object->node_id == local.routing_id ().to_string ()) {
+                authority_snapshot_t local_snapshot;
+                local_snapshot.object_generation = object->object_generation;
+                local_snapshot.authority_owner_generation = object->authority_owner_generation;
+                local_snapshot.owner = *instance_owner;
+                local_snapshot.allocation.state = placement_allocation_state_t::active;
+                local_snapshot.allocation.object_kind = placement_object_kind_t::instance_spot;
+                local_snapshot.allocation.stable_type = request.target.stable_type;
+                local_snapshot.allocation.target = {object->mesh_name,
+                                                    node_rid_t::from_string (object->node_id),
+                                                    local.lifecycle_generation (), *instance_owner};
+                if (instance_materializer->matches_local (request, local_snapshot)) {
+                    const auto admitted = co_await dispatch_ready_instance_spot (
+                      *owned_command, *slot, std::move (mailbox_record));
+                    if (admitted == stateful::stateful_error_t::none) {
+                        accept_activation (local_snapshot) ();
+                    } else {
+                        const auto [terminal, failure] = stateful_failure_pair (admitted);
+                        reply_terminal ({terminal, failure, std::nullopt});
+                    }
+                    co_return;
+                }
+            }
+        }
+    }
     current = co_await run_blocking_step<authority_read_result_t> (
       [store, authority_key] { return store->read_authority (authority_key); });
     auto current_ready = decode_current_authority (current);

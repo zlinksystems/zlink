@@ -453,69 +453,6 @@ class late_actor_fixture_t : public testing::Test
     }
 };
 
-class held_authority_store_t final : public rt::in_memory_location_repository_t
-{
-  public:
-    fw::task_completion_source_t<fw::authority_read_result_t> authority;
-    int reads = 0;
-
-    fw::task_t<fw::authority_read_result_t>
-    read_authority_core (fw::authority_key_t,
-                         zlink::framework::location_store_cancellation_t) override
-    {
-        ++reads;
-        return authority.task ();
-    }
-};
-
-TEST (ActorSendFence, MissingAuthorityInvalidatesOnlyTheUsedFence)
-{
-    // Hold the send's authority read after it selected its cached route, then
-    // replace each fence component before allowing that send to fail.
-    for (int changed = -1; changed != 5; ++changed) {
-        SCOPED_TRACE (changed);
-
-        held_authority_store_t store;
-        rt::live_location_reader_t locations{store};
-        fw::serializer_registry_t serializers;
-        auto runtime = std::make_shared<fw::detail::mesh_node_runtime_t> (
-          std::make_shared<fw::detail::mesh_node_builder_state_t> ("mesh"));
-        fw::location_options_t options;
-        options.route_cache_max_age = 1h;
-        auto client = rt::make_actor_client (locations, serializers, {runtime}, {}, options);
-        wire::actor_route_fence_t used{"actor", 3, {'n', 'o', 'd', 'e'}, 5, 7, 11};
-        access::cache (*client, used);
-        auto pending = client->send (fw::actor_id_t ("actor"), std::string ("command")).async ();
-        ASSERT_EQ (store.reads, 1);
-        ASSERT_FALSE (pending.await_ready ());
-        auto current = used;
-        switch (changed) {
-            case 0:
-                ++current.object_generation;
-                break;
-            case 1:
-                current.target_node_routing_id.push_back ('2');
-                break;
-            case 2:
-                ++current.target_node_generation;
-                break;
-            case 3:
-                ++current.authority_owner_generation;
-                break;
-            case 4:
-                ++current.owner_lease_generation;
-                break;
-        }
-        access::cache (*client, current);
-        store.authority.complete (
-          fw::result_t<fw::authority_read_result_t>::success (fw::authority_missing_t{}));
-        const auto result = pending.result ();
-        ASSERT_FALSE (result);
-        EXPECT_EQ (result.error_kind (), fw::framework_error_kind_t::not_found);
-        EXPECT_EQ (access::cached (*client, used.actor_id), changed != -1);
-    }
-}
-
 class counting_actor_authority_store_t final : public rt::in_memory_location_repository_t
 {
   public:
@@ -585,6 +522,54 @@ class local_actor_receiver_t : public testing::Test
         request.reset ();
         client.reset ();
         runtime->stop ();
+    }
+
+    void check_submit_fence (const std::function<void ()> &submit)
+    {
+        auto &transport = runtime->native_node ().transport ();
+        auto peer = transport.topology ().local_descriptor ();
+        peer.node_routing_id = {'p', 'e', 'e', 'r'};
+        peer.advertised_endpoint = "tcp://127.0.0.1:1";
+        ASSERT_EQ (transport.topology ().admit (peer, {'c'}),
+                   rt::mesh::peer_admission_result_t::admitted);
+        for (int changed = -1; changed != 5; ++changed) {
+            SCOPED_TRACE (changed);
+            auto used = fence;
+            used.target_node_routing_id = peer.node_routing_id;
+            // An authority fence without its lease is rejected before binding submit.
+            used.owner_lease_generation = 0;
+            access::cache (*client, used);
+            auto newer = used;
+            switch (changed) {
+                case 0:
+                    ++newer.object_generation;
+                    break;
+                case 1:
+                    newer.target_node_routing_id.push_back ('2');
+                    break;
+                case 2:
+                    ++newer.target_node_generation;
+                    break;
+                case 3:
+                    ++newer.authority_owner_generation;
+                    break;
+                case 4:
+                    ++newer.owner_lease_generation;
+                    break;
+            }
+            before_submit = [&, newer] { access::cache (*client, newer); };
+            store.reads = 0;
+            submit ();
+            EXPECT_EQ (store.reads, 0);
+            before_submit = {};
+            EXPECT_EQ (access::cached (*client, "actor"), changed != -1);
+            if (changed == -1) {
+                // Only the next operation resolves the invalidated route again.
+                submit ();
+                EXPECT_EQ (store.reads, 1);
+                EXPECT_FALSE (access::cached (*client, "actor"));
+            }
+        }
     }
 
     void dispatch_request ()
@@ -738,41 +723,21 @@ TEST_F (local_actor_receiver_t, MissingDescriptorTimeoutPreservesEveryCachedFenc
     }
 }
 
+using ActorSendFence = local_actor_receiver_t;
+
+TEST_F (ActorSendFence, MissingAuthorityInvalidatesOnlyTheUsedFence)
+{
+    check_submit_fence ([this] {
+        const auto result =
+          client->send (fw::actor_id_t ("actor"), std::string ("command")).async ().result ();
+        ASSERT_FALSE (result);
+        EXPECT_EQ (result.error_kind (), fw::framework_error_kind_t::not_found);
+    });
+}
+
 TEST_F (local_actor_receiver_t, SubmitFenceMismatchInvalidatesOnlyTheUsedFenceForTheNextRequest)
 {
-    auto &transport = runtime->native_node ().transport ();
-    auto peer = transport.topology ().local_descriptor ();
-    peer.node_routing_id = {'p', 'e', 'e', 'r'};
-    peer.advertised_endpoint = "tcp://127.0.0.1:1";
-    ASSERT_EQ (transport.topology ().admit (peer, {'c'}),
-               rt::mesh::peer_admission_result_t::admitted);
-    for (int changed = -1; changed != 5; ++changed) {
-        SCOPED_TRACE (changed);
-        auto used = fence;
-        used.target_node_routing_id = peer.node_routing_id;
-        // An authority fence without its lease is rejected before binding submit.
-        used.owner_lease_generation = 0;
-        access::cache (*client, used);
-        auto newer = used;
-        switch (changed) {
-            case 0:
-                ++newer.object_generation;
-                break;
-            case 1:
-                newer.target_node_routing_id.push_back ('2');
-                break;
-            case 2:
-                ++newer.target_node_generation;
-                break;
-            case 3:
-                ++newer.authority_owner_generation;
-                break;
-            case 4:
-                ++newer.owner_lease_generation;
-                break;
-        }
-        before_submit = [&, newer] { access::cache (*client, newer); };
-        store.reads = 0;
+    check_submit_fence ([this] {
         auto pending = client->request (fw::actor_id_t ("actor"), std::string ("request"))
                          .timeout (1h)
                          .async<std::string> ();
@@ -782,24 +747,7 @@ TEST_F (local_actor_receiver_t, SubmitFenceMismatchInvalidatesOnlyTheUsedFenceFo
         // Cache invalidation belongs to the physical result, which can follow C1 publication.
         auto physical = fw::detail::request_task_access_t::physical_reply (pending);
         EXPECT_FALSE (physical.result ());
-        EXPECT_EQ (store.reads, 0);
-        if (changed == -1) {
-            // Actor model §9 resolves Ready authority once per logical request.
-            // Only a new operation resolves the invalidated route again.
-            before_submit = {};
-            auto next = client->request (fw::actor_id_t ("actor"), std::string ("request"))
-                          .timeout (1h)
-                          .async<std::string> ();
-            const auto next_result = next.result ();
-            ASSERT_FALSE (next_result);
-            EXPECT_EQ (next_result.error_kind (), fw::framework_error_kind_t::not_found);
-            auto next_physical = fw::detail::request_task_access_t::physical_reply (next);
-            EXPECT_FALSE (next_physical.result ());
-        }
-        EXPECT_EQ (store.reads, changed == -1 ? 1 : 0);
-        EXPECT_EQ (access::cached (*client, "actor"), changed != -1);
-        before_submit = {};
-    }
+    });
 }
 
 TEST_F (local_actor_receiver_t, LocalStaleReplyInvalidatesOnlyTheUsedFence)

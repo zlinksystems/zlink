@@ -199,6 +199,14 @@ template <typename T, typename TDecode>
 task_t<location_page_t<T>> provider_location_repository_t::list_descriptors (
   std::string row_prefix, location_page_request_t page, TDecode decode)
 {
+    const bool watch_mesh_nodes = std::is_same_v<T, mesh_node_descriptor_t>
+                                  && row_prefix.starts_with (store_observation_t::mesh_node_prefix);
+    const auto observer = watch_mesh_nodes ? _observation.peer_owner_observer ()
+                                           : std::shared_ptr<peer_owner_observer_t>{};
+    const std::string scan_prefix = row_prefix;
+    const auto read_identity =
+      observer ? _observation.capture_scan_identity (scan_prefix, page.continuation_token, observer)
+               : std::optional<owner_lease_read_order_t::read_identity_t>{};
     store_scan_request_t request{
       std::move (row_prefix),
       page.continuation_token
@@ -212,11 +220,42 @@ task_t<location_page_t<T>> provider_location_repository_t::list_descriptors (
                                      "Location Store scan cursor expired");
     location_page_t<T> output;
     output.items.reserve (found->items.size ());
-    for (const auto &item : found->items)
-        output.items.push_back (
-          decode (parse_canonical_record (item.value.bytes, location_record_fields::descriptor)));
-    if (found->next_cursor)
+    std::exception_ptr unreadable;
+    for (const auto &item : found->items) {
+        try {
+            output.items.push_back (decode (
+              parse_canonical_record (item.value.bytes, location_record_fields::descriptor)));
+        }
+        catch (...) {
+            if (!watch_mesh_nodes)
+                throw;
+            if (!unreadable)
+                unreadable = std::current_exception ();
+        }
+    }
+    if constexpr (std::is_same_v<T, mesh_node_descriptor_t>) {
+        if (observer && read_identity && !output.items.empty ()
+            && read_identity->store_epoch == observer->store_epoch ()) {
+            try {
+                observer->on_mesh_nodes_read (*read_identity, output.items);
+            }
+            catch (...) {
+                // Observation must not delay or fail callers.
+            }
+        }
+    }
+    if (found->next_cursor) {
+        if (watch_mesh_nodes && observer) {
+            if (read_identity)
+                _observation.remember_scan_cursor (scan_prefix, found->next_cursor->value,
+                                                   *read_identity);
+            else
+                _observation.forget_scan_cursor (scan_prefix, found->next_cursor->value);
+        }
         output.continuation_token = found->next_cursor->value;
+    }
+    if (unreadable)
+        std::rethrow_exception (unreadable);
     co_return std::move (output);
 }
 
@@ -359,10 +398,10 @@ task_t<store_scan_result_t> provider_location_repository_t::provider_boundary_t:
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_scan_result_t> ();
     try {
+        const auto asked = _repository._observation.scan_started (request);
         auto start = [request = std::move (request)] (location_store_t &provider) {
             return provider.scan (request);
         };
-        const auto asked = _repository._observation.started ();
         auto pending = _provider.invoke<store_scan_result_t> (std::move (start));
         auto answer = co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
@@ -440,6 +479,29 @@ provider_location_repository_t::classify_counter (const store_key_t &key)
         || key.value.starts_with (authority_owner_counter_prefix))
         return store_observation_t::counter_t::id;
     return store_observation_t::counter_t::none;
+}
+
+std::optional<owner_lease_found_t>
+provider_location_repository_t::try_decode_owner_lease (const store_found_t &found)
+{
+    try {
+        return decode_owner_lease (found);
+    }
+    catch (...) {
+        return std::nullopt;
+    }
+}
+
+std::optional<mesh_node_descriptor_t>
+provider_location_repository_t::try_decode_mesh_node (const std::vector<std::byte> &bytes)
+{
+    try {
+        return mesh_descriptor_of (
+          parse_canonical_record (bytes, location_record_fields::descriptor));
+    }
+    catch (...) {
+        return std::nullopt;
+    }
 }
 
 namespace

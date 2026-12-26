@@ -194,12 +194,12 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     }
 
     template <typename Close>
-    void evaluate_liveness (stream_t &stream,
-                            const std::shared_ptr<session_liveness_t> &liveness,
-                            const session_liveness_t::reader_t &reader,
-                            const Close &close)
+    void apply_liveness (stream_t &stream,
+                         const std::shared_ptr<session_liveness_t> &liveness,
+                         session_liveness_t::decision_t decision,
+                         const Close &close)
     {
-        switch (liveness->evaluate (session_liveness_t::clock_t::now (), reader)) {
+        switch (decision) {
             case session_liveness_t::decision_t::none:
                 break;
             case session_liveness_t::decision_t::send_heartbeat:
@@ -318,7 +318,9 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     void schedule_core_liveness (const std::shared_ptr<core_session_t> &session,
                                  const session_liveness_t::reader_t &reader);
 
-    void run_core_liveness (const std::weak_ptr<core_session_t> &session);
+    void run_core_liveness (
+      const std::weak_ptr<core_session_t> &session,
+      std::optional<session_liveness_t::clock_t::time_point> released = {}) noexcept;
 
     task_t<void>
     send_core_frame (zlink::routing_id_t rid,
@@ -496,6 +498,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     // Core exposes the peer identity after recv_packet. The permit gates this
     // listener's reader, so its receive clock is shared by all Core sessions.
     session_liveness_t::reader_t _core_reader_liveness;
+    session_expiry_queue_t<core_session_t> _core_expiry;
     std::mutex _core_pending_work_mutex;
     std::vector<core_work_t> _core_pending_work;
     std::mutex _core_sessions_mutex;

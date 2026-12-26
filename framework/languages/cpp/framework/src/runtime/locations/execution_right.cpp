@@ -131,11 +131,12 @@ execution_right_t::lease_attempt_t execution_right_t::start_lease_attempt ()
     return attempt;
 }
 
-void execution_right_t::lease_claimed (const lease_attempt_t &attempt,
+bool execution_right_t::lease_claimed (const lease_attempt_t &attempt,
                                        const location_owner_token_t &token,
                                        std::chrono::system_clock::time_point expires_at,
                                        std::chrono::system_clock::time_point store_now)
 {
+    bool accepted = false;
     apply ([&] (clock_t::time_point) {
         end_attempt (attempt);
         if (attempt.number <= _settled_attempt)
@@ -145,19 +146,25 @@ void execution_right_t::lease_claimed (const lease_attempt_t &attempt,
             _lease.emplace ().token = token;
         }
         renew (attempt, expires_at, store_now);
+        accepted = true;
     });
+    return accepted;
 }
 
-void execution_right_t::lease_renewed (const lease_attempt_t &attempt,
+bool execution_right_t::lease_renewed (const lease_attempt_t &attempt,
                                        const location_owner_token_t &token,
                                        std::chrono::system_clock::time_point expires_at,
                                        std::chrono::system_clock::time_point store_now)
 {
+    bool accepted = false;
     apply ([&] (clock_t::time_point) {
         end_attempt (attempt);
-        if (attempt.number > _settled_attempt && holds (token))
+        if (attempt.number > _settled_attempt && holds (token)) {
             renew (attempt, expires_at, store_now);
+            accepted = true;
+        }
     });
+    return accepted;
 }
 
 void execution_right_t::lease_attempt_unresolved (const lease_attempt_t &attempt)
@@ -404,7 +411,12 @@ void execution_right_t::lose_lease () noexcept
 
 void execution_right_t::forget_store () noexcept
 {
-    ++_term;
+    const bool had_store_state =
+      _store_id || _lease || _direct_store_time
+      || _confirmed_store_time.load (std::memory_order_acquire) != unknown_store_time
+      || _settled_attempt != _attempts;
+    if (had_store_state)
+        ++_term;
     _lease.reset ();
     _store_id.reset ();
     _direct_store_time.reset ();

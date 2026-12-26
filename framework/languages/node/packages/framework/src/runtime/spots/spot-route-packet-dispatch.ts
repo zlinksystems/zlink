@@ -45,6 +45,7 @@ import type { ZLinkSpotHandlerRegistration } from './spot-handler-registry';
 import { resolveMessageTypeForDecode } from '../../contracts/Common/HandlerMessageType';
 import { REMOTE_ACTOR_JOIN_PACKET } from './spot-remote-codec';
 import { appendRouteReplyParts, hasReplyToken, submitRouteReply } from './spot-route-replies';
+import { runSpotHandlerWithDeferredJoins } from '../actors/actor-join-deferred-scope';
 import { reportSpotPacketFailure } from './spot-packet-terminal';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 
@@ -151,8 +152,8 @@ export class ZLinkSpotRoutePacketDispatch {
       correlationId: envelope.header.correlationId ?? undefined,
       receivedAt
     };
+    let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
     try {
-      let response: unknown;
       const applicationClaim = this.options.claimApplicationWork?.();
       try {
         await runWithFlow(inboundFlow, () =>
@@ -166,7 +167,7 @@ export class ZLinkSpotRoutePacketDispatch {
               this.channelCodecs(),
               resolveMessageTypeForDecode(registrations[0]?.messageType)
             );
-            for (const registration of registrations) {
+            for (const [index, registration] of registrations.entries()) {
               const handler = await resolveLifecycleHandler(
                 spot,
                 registration.handlerType as Type<
@@ -176,20 +177,29 @@ export class ZLinkSpotRoutePacketDispatch {
                 this.options.providerResolver
               );
               releaseApplicationJobPermitBeforeHandler();
-              response = await handler.handle(spot, payload, context);
+              await runSpotHandlerWithDeferredJoins(
+                spot,
+                () => handler.handle(spot, payload, context),
+                (response) => {
+                  if (replyable && index === registrations.length - 1) {
+                    reply = encodeChannelReplyParts(
+                      envelope.header,
+                      response,
+                      this.channelCodecs()
+                    );
+                  }
+                },
+                () => {
+                  if (reply !== undefined) {
+                    submitRouteReply(appendRouteReplyParts(received.reply(), reply));
+                  }
+                }
+              );
             }
           })
         );
       } finally {
         applicationClaim?.close();
-      }
-      if (replyable) {
-        submitRouteReply(
-          appendRouteReplyParts(
-            received.reply(),
-            encodeChannelReplyParts(envelope.header, response, this.channelCodecs())
-          )
-        );
       }
       return true;
     } catch (error) {
@@ -209,6 +219,7 @@ export class ZLinkSpotRoutePacketDispatch {
         },
         error
       );
+      if (reply !== undefined) throw error;
       if (replyable) {
         // D5: only a decode failure created by the framework's own payload
         // decoding carries the framework-origin marker; application handler
@@ -272,12 +283,12 @@ export class ZLinkSpotRoutePacketDispatch {
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
       undefined
     );
+    let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
     try {
-      let response: unknown;
       await runWithFlow(inboundFlow, () =>
         this.options.serial.execute(async () => {
           const spot = this.options.getTarget();
-          for (const registration of registrations) {
+          for (const [index, registration] of registrations.entries()) {
             validateJsonDecodeType(resolveMessageTypeForDecode(registration.messageType));
             const handler = await resolveLifecycleHandler(
               spot,
@@ -295,18 +306,23 @@ export class ZLinkSpotRoutePacketDispatch {
               receivedAt
             };
             releaseApplicationJobPermitBeforeHandler();
-            response = await handler.handle(spot, envelope.payload, handlerContext);
+            await runSpotHandlerWithDeferredJoins(
+              spot,
+              () => handler.handle(spot, envelope.payload, handlerContext),
+              (response) => {
+                if (replyable && index === registrations.length - 1) {
+                  reply = encodeChannelReplyParts(envelope, response, this.channelCodecs());
+                }
+              },
+              () => {
+                if (reply !== undefined) {
+                  submitRouteReply(appendRouteReplyParts(received.reply(), reply));
+                }
+              }
+            );
           }
         })
       );
-      if (replyable) {
-        submitRouteReply(
-          appendRouteReplyParts(
-            received.reply(),
-            encodeChannelReplyParts(envelope, response, this.channelCodecs())
-          )
-        );
-      }
     } catch (error) {
       reportSpotPacketFailure(
         this.options.dispatchErrors,
@@ -324,6 +340,7 @@ export class ZLinkSpotRoutePacketDispatch {
         },
         error
       );
+      if (reply !== undefined) throw error;
       if (replyable) {
         submitRouteReply(
           appendRouteReplyParts(received.reply(), encodeChannelErrorReplyParts(envelope, error))
