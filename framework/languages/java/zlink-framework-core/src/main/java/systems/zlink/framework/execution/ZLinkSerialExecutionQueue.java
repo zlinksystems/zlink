@@ -2270,8 +2270,12 @@ public final class ZLinkSerialExecutionQueue {
         // The first message admitted by ActivationPreparation completes the preparation that a
         // queued relocation boundary waits for.
         boolean activationFirstReady = !applicationBlocked && activePreparation(owner) != null;
-        if (!lifecyclePending.isEmpty()
-                && lifecyclePending.peekFirst().relocationBoundary != null
+        Entry lifecycleHead = lifecyclePending.peekFirst();
+        // A close or deferred relocation boundary must wait until yielded turns finish their
+        // continuations (06-spot-address-messaging §7).
+        if (lifecycleHead != null
+                && (lifecycleHead.relocationBoundary != null
+                        || lifecycleHead.operation instanceof LifecycleTransition)
                 && suspendedContinuations() != 0
                 && continuationPending.isEmpty()
                 && !activationFirstReady) return null;
