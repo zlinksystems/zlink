@@ -178,7 +178,7 @@ binding from the registry (nuget.org, npm, Maven Central).
 ## 5. Registry propagation and retries
 
 Right after a publish, registries show metadata before serving the file (npm tarball about 3 minutes,
-nuget flat container after validation). Before publishing, binding waits differ by language: npm (`framework-release.yml`) and NuGet (`release-dotnet.yml`) poll every 60 seconds for up to 45 attempts, while Java (`scripts/ci/java-published-binding.sh`) uses a shared counter across POM, module, and JAR files for up to 10 attempts with 60 seconds between failures (at most 9 waits). After publishing, the tutorial wait
+nuget flat container after validation). Before publishing, binding waits differ by language: npm (`framework-release.yml`) and NuGet (`release-dotnet.yml`) poll every 60 seconds for up to 45 attempts, while Java (`scripts/ci/java-published-binding.sh`) makes an initial request for each file (POM, module, JAR) and shares up to 9 retries spaced 60 seconds apart across all files. After publishing, the tutorial wait
 jobs poll every 30 seconds: `wait-tutorial-node` waits up to 45 minutes for npm tarballs and then up to
 30 minutes for engine-server NuGet packages; `wait-tutorial-java`, `wait-tutorial-dotnet`, and
 `wait-tutorial-cpp` wait up to 30 minutes. nuget.org and the

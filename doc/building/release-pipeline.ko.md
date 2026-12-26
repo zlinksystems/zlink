@@ -183,7 +183,7 @@ binding을 직접 빌드해 사용한다. 레지스트리(nuget.org, npm, Maven 
 ## 5. 레지스트리 전파와 재시도
 
 게시 직후 레지스트리는 metadata를 먼저 보이고 실제 파일은 몇 분 뒤에 제공한다(npm tarball 약 3분,
-nuget flatcontainer는 validation 뒤). 게시 전 binding 대기 단계는 언어별로 다르다: npm(`framework-release.yml`)과 NuGet(`release-dotnet.yml`)은 pin된 binding tarball/nupkg가 제공될 때까지 60초 간격으로 최대 45회 기다리고, Java(`scripts/ci/java-published-binding.sh`)는 POM·module·JAR 전체에 걸쳐 공유 카운터로 실패 사이 60초 간격 최대 10회 시도(대기 최대 9회)한다. 게시 후 tutorial 대기 단계는
+nuget flatcontainer는 validation 뒤). 게시 전 binding 대기 단계는 언어별로 다르다: npm(`framework-release.yml`)과 NuGet(`release-dotnet.yml`)은 pin된 binding tarball/nupkg가 제공될 때까지 60초 간격으로 최대 45회 기다리고, Java(`scripts/ci/java-published-binding.sh`)는 POM·module·JAR 파일마다 최초 요청을 보낸 뒤 전체 파일이 60초 간격의 재시도 기회 9회를 공유한다. 게시 후 tutorial 대기 단계는
 모두 30초 간격으로 확인한다: `wait-tutorial-node`는 npm tarball 최대 45분 뒤 engine-server NuGet 최대 30분,
 `wait-tutorial-java`·`wait-tutorial-dotnet`·`wait-tutorial-cpp`는 최대 30분 기다린다. nuget.org와
 Framework의 npm 게시는 이미 있는 버전을 건너뛰므로, 일부 패키지만 실패했을 때 같은 버전으로
@@ -249,35 +249,35 @@ TicTacToe·ZoneWorld)은 평소의 CI에서 실행하지 않는다. 언어에 �
 
 | 워크플로우 | 대상 | 매트릭스 |
 | --- | --- | --- |
-| `framework-cpp.yml` | C++ framework unit·contract 테스트 | Linux x64, Windows x64. `queue_checks_only`는 Linux만, `windows_only`는 Windows만 돈다. 둘을 함께 켜면 `queue_checks_only`를 따른다 |
-| `framework-cpp-main-verify.yml` | 요청하면 `framework-cpp.yml`의 Linux job을 돌린다. main ref에서 성공하면 main vcpkg cache도 저장한다. 컴파일 결과는 러너의 디스크에 남는다 | Linux x64 |
+| `framework-cpp.yml` | C++ framework unit·contract 테스트 | Linux x64, Windows x64. `queue_checks_only`는 Linux만, `windows_only`는 Windows만 실행된다. 둘을 함께 켜면 `queue_checks_only`를 따른다 |
+| `framework-cpp-main-verify.yml` | 요청하면 `framework-cpp.yml`의 Linux job을 실행한다. main ref에서 성공하면 main vcpkg cache도 저장한다. 컴파일 결과는 러너의 디스크에 남는다 | Linux x64 |
 | `framework-dotnet.yml` | .NET framework unit·contract·stream connector 테스트 | 4 RID(win-x64·linux-x64·linux-arm64·osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 플랫폼(win-x64·linux-x64·linux-arm64·darwin-arm64) × Node 20/22 |
-| `pr-verify.yml` | Core ctest, Core 정적 라이브러리의 공개 표면, C++·Python binding smoke, Java framework unit·contract 테스트, Node framework 빌드·형 검사, .NET framework 빌드, Windows x64 정적 계약, Framework 소스 형식. 바뀐 파일을 쓰는 job만 돈다(아래) | ubuntu-24.04, Windows 정적 계약만 windows-2022 |
+| `pr-verify.yml` | Core ctest, Core 정적 라이브러리의 공개 표면, C++·Python binding smoke, Java framework unit·contract 테스트, Node framework 빌드·형 검사, .NET framework 빌드, Windows x64 정적 계약, Framework 소스 형식. 바뀐 파일을 쓰는 job만 실행된다(아래) | ubuntu-24.04, Windows 정적 계약만 windows-2022 |
 | `build.yml` | Core 빌드·검증(릴리스 겸용) | 4 플랫폼 |
-| `framework-tutorial.yml` | tutorial·quickstart를 **publish된 패키지로, publish 뒤에** 검증한다. `framework-release.yml`·`release-dotnet.yml`이 registry index(npm tarball은 30초 간격 최대 45분 + engine-server NuGet 30초 간격 최대 30분, Maven Central pom·nuget flatcontainer·GitHub Release asset은 30초 간격 최대 30분)를 확인한 뒤 `workflow_call(language)`로 호출한다. C++는 태그 push에서만 호출한다. PR·main push로는 돌지 않는다 — 게시 전 API를 쓰는 변경은 릴리스 전까지 실패할 수밖에 없다(#997). 그 밖에는 수동 실행 | ubuntu-24.04 4언어 |
+| `framework-tutorial.yml` | tutorial·quickstart를 **publish된 패키지로, publish 뒤에** 검증한다. `framework-release.yml`·`release-dotnet.yml`이 registry index(npm tarball은 30초 간격 최대 45분 + engine-server NuGet 30초 간격 최대 30분, Maven Central pom·nuget flatcontainer·GitHub Release asset은 30초 간격 최대 30분)를 확인한 뒤 `workflow_call(language)`로 호출한다. C++는 태그 push에서만 호출한다. PR·main push로는 실행되지 않는다 — 게시 전 API를 쓰는 변경은 릴리스 전까지 실패할 수밖에 없다(#997). 그 밖에는 수동 실행 | ubuntu-24.04 4언어 |
 | `framework-templates.yml` | 장르 템플릿 빌드와 Docker e2e. 요청할 때 `source=public`(게시 뒤 확인, §6)이나 `source=local`(이 커밋의 package)을 고른다 | ubuntu-24.04 5언어 |
 | `examples-smoke.yml` | 내보낸 examples tree를 checkout 없는 job에서 README 명령만으로 빌드·실행(quickstart, tutorial 기동·검증, 샘플. C++는 샘플 7개 모두). 게시 전에 `framework-release.yml`(`examples-node`, `examples-java`, `examples-cpp`)과 `release-dotnet.yml`(`examples-dotnet`)이 네 언어 모두 호출하고, `examples-mirror.yml`이 push 전에 게시된 패키지로 호출한다. 요청하면 고른 태그로도 실행된다 | ubuntu-24.04 5언어, windows-2025는 dotnet·node·java·kotlin·cpp, windows-2022는 엔진 서버 빌드 전용 |
 | `docs.yml` | 문서 사이트 빌드·배포 | ubuntu |
 
-`framework-java.yml`은 시험을 플랫폼마다 여러 job(묶음)에 나눠 돌린다. 플랫폼마다 어떤 묶음이 있고 무엇을 도는지는 `scripts/ci/framework-java-test.sh`의 `layout`이 정하고, `Compare Linux and Windows Java results` job이 묶음의 결과를 합쳐, 결과가 없는 시험 작업이나 두 묶음에서 돈 시험 클래스가 있으면 실패한다. 묶음마다 올리는 `framework-java-results-<platform>-<group>` artifact는 각 Java 모듈의 `build/test-events/<task>.log`(시험별 STARTED·ENDED와 결과)와 `build/jvm-crashes/<task>/hs_err_pid*.log`(JVM crash 보고서)를 시험 실패 시에도 수집한다.
+`framework-java.yml`은 시험을 플랫폼마다 여러 job(묶음)에 나눠 실행한다. 플랫폼마다 어떤 묶음이 있고 무엇을 실행하는지는 `scripts/ci/framework-java-test.sh`의 `layout`이 정하고, `Compare Linux and Windows Java results` job이 묶음의 결과를 합쳐, 결과가 없는 시험 작업이나 두 묶음에서 실행된 시험 클래스가 있으면 실패한다. 묶음마다 올리는 `framework-java-results-<platform>-<group>` artifact는 각 Java 모듈의 `build/test-events/<task>.log`(시험별 STARTED·ENDED와 결과)와 `build/jvm-crashes/<task>/hs_err_pid*.log`(JVM crash 보고서)를 시험 실패 시에도 수집한다.
 
-`pr-verify.yml`은 PR의 base(PR이 없으면 main)와 견줘 바뀐 파일을 쓰는 job만 돌린다. CI와 릴리스 script의 시험은
-늘 돈다. job마다 쓰는 파일은 `scripts/ci/pr_verify_select.py`가 정하고, 고른 것과 건너뛴 것을 까닭과 함께 실행의 요약에 적는다. main에서 띄우거나, `full`을 켜거나, 바뀐 파일을 알 수
+`pr-verify.yml`은 PR의 base(PR이 없으면 main)와 견줘 바뀐 파일을 쓰는 job만 실행한다. CI와 릴리스 script의 시험은
+늘 실행된다. job마다 쓰는 파일은 `scripts/ci/pr_verify_select.py`가 정하고, 고른 것과 건너뛴 것을 까닭과 함께 실행의 요약에 적는다. main에서 띄우거나, `full`을 켜거나, 바뀐 파일을 알 수
 없으면 모든 job이 실행된다. `pr-verify.yml` 자체가 바뀌어도 모두 실행된다. 수동 실행(`workflow_dispatch`)과 일일 예약(`schedule`)으로만 실행되며, 브랜치와 PR은
 요청할 때만 실행된다. Core의 컴파일 결과는 main에서 실행된 것만 cache에 저장한다.
-Node와 .NET의 job은 checkout한 binding 소스로 빌드하고 Core library를 쓰지 않는다. 시험은 `framework-node.yml`과 `framework-dotnet.yml`이 돌린다.
+Node와 .NET의 job은 checkout한 binding 소스로 빌드하고 Core library를 쓰지 않는다. 시험은 `framework-node.yml`과 `framework-dotnet.yml`이 실행한다.
 
 네 언어의 워크플로(`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`, `framework-node.yml`)는
 Windows에서도 빌드하고 테스트한다. `pr-verify.yml`의 Java framework 테스트는 ubuntu job에서만
-돈다. `pr-verify.yml`의 windows-2022 job은 `bindings/tools/verify-windows-x64-contract.ps1`의
+실행된다. `pr-verify.yml`의 windows-2022 job은 `bindings/tools/verify-windows-x64-contract.ps1`의
 정적 계약 검사(PowerShell AST 파싱, 버전 pin, x64 payload 경로, 샘플 runner 인벤토리)만 하고
 빌드·테스트는 하지 않는다. 이 공백은 [#367](https://github.com/zlink-systems/zlink/issues/367)이
 다룬다.
 
 CI 워크플로우는 ref별 `concurrency`로 같은 브랜치의 새 실행이 진행 중인 run을 취소한다(matrix job
-누적과 릴리스 runner 기아 방지). 릴리스 워크플로우는 취소하지 않는다. main의 `pr-verify.yml`도 취소하지 않는다. 도는
-것을 끝내고, 그동안 기다린 것 가운데 가장 새 것 하나만 돌린다.
+누적과 릴리스 runner 기아 방지). 릴리스 워크플로우는 취소하지 않는다. main의 `pr-verify.yml`도 취소하지 않는다. 실행 중인
+것을 끝내고, 그동안 기다린 것 가운데 가장 새 것 하나만 실행한다.
 Windows job의 MSVC 환경은 `.github/actions/msvc-env`(composite, Node 런타임 없음)로 잡는다.
 .NET 테스트는 `scripts/ci/dotnet-test.sh`가 한 번 실행하며, 실패한 테스트를 재실행하지 않는다.
 Framework 단위 테스트의 대부분은 여러 프로세스가 나눠 돌린다. 나누는 규칙은 `scripts/ci/dotnet-test-parts.py`가 정하며,
