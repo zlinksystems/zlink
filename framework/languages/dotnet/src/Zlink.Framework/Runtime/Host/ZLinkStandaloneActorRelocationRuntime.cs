@@ -2845,6 +2845,28 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             )
         )
         {
+            if (
+                stage.RemoteJoinRequest is { } steadyRequest
+                && stage.RemoteJoinRecovery is { } steadyRecovery
+                && !stage.ActorState.Handoff.IsTargetDispatchOpen(steadyRequest.HandoffId)
+            )
+            {
+                await CompleteDirectRemoteJoinTargetWithLifecycleAsync(
+                        key,
+                        slot,
+                        stage,
+                        steadyRequest,
+                        steadyRecovery,
+                        stage.AuthorityPublication
+                            ?? throw DataLost(
+                                "Standalone Actor target reconciliation has no committed authority."
+                            ),
+                        cancellationToken,
+                        static () => { }
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
             await FinishSteadyTargetAsync(key, slot, stage, found.Snapshot, cancellationToken)
                 .ConfigureAwait(false);
             return;
@@ -3692,6 +3714,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal bool CreatedTransferredActor { get; } = createdTransferredActor;
         internal ZLinkActorAuthorityPayload TargetAuthority { get; } = targetAuthority;
         private ZLinkAuthoritySnapshot? _authorityPublication;
+        internal ZLinkAuthoritySnapshot? AuthorityPublication => _authorityPublication;
         internal ulong TargetAuthorityOwnerGeneration =>
             _authorityPublication?.AuthorityOwnerGeneration ?? targetAuthorityOwnerGeneration;
 

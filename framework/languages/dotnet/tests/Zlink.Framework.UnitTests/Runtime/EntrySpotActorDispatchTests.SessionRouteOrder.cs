@@ -166,11 +166,7 @@ public sealed partial class EntrySpotActorDispatchTests
         var actorStates = new List<ZLinkActorRuntimeState>();
         var actorGenerations = new Dictionary<ZLinkActorId, ulong>();
         var actorSnapshots =
-            new List<(
-                ZLinkAuthorityKey Key,
-                ZLinkAuthoritySnapshot Snapshot,
-                ulong TargetAuth
-            )>();
+            new List<(ZLinkAuthorityKey Key, ZLinkAuthoritySnapshot Snapshot, ulong TargetAuth)>();
         var participants = new List<ZLinkRelocationParticipantEnvelope>();
 
         foreach (var actorId in new[] { "actor-fail", "actor-ok" })
@@ -531,6 +527,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 bool PrefixMerged,
                 bool DispatchOpen,
                 bool HandlersIdleAtSend,
+                int AdmittedSpotJobCount,
                 int AdmissionOpened,
                 int ReadyDelivered,
                 int Published,
@@ -550,6 +547,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     !callbackEvents.Any(static e =>
                         e.StartsWith("work:", StringComparison.Ordinal)
                     ),
+                    Volatile.Read(ref stage.AdmittedSpotJobCount),
                     Volatile.Read(ref stage.AdmissionOpened),
                     Volatile.Read(ref stage.RelocationReadyDelivered),
                     Volatile.Read(ref stage.Published),
@@ -572,7 +570,11 @@ public sealed partial class EntrySpotActorDispatchTests
             observedAtRouteSend,
             observation =>
             {
-                if (!isInstance)
+                if (isInstance)
+                {
+                    Assert.Equal(2, observation.AdmittedSpotJobCount);
+                }
+                else
                 {
                     Assert.True(observation.DrainPresent);
                     Assert.True(observation.PrefixMerged);
@@ -2174,7 +2176,8 @@ public sealed partial class EntrySpotActorDispatchTests
         public IZLinkInstanceSpotContext Context { get; } = context;
         internal ConcurrentQueue<string>? Events { get; set; }
 
-        public void Configure() => Context.Handlers.AddPacket<RouteOrderProbeInstancePacketHandler>();
+        public void Configure() =>
+            Context.Handlers.AddPacket<RouteOrderProbeInstancePacketHandler>();
 
         public ValueTask OnRelocationReadyCompletedAsync(
             ZLinkSpotRelocationReadyCompletion completion,
