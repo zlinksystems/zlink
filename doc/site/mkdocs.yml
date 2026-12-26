@@ -195,7 +195,7 @@ nav:
           - Overview: cpp/guide/server/01-overview.md
           - Interactive tour: cpp/guide/server/02-tour.md
           - Core concepts: cpp/guide/server/03-concepts.md
-          - What it does and doesn't do: cpp/guide/server/04-capabilities.md
+          - Limits and guarantees by feature: cpp/guide/server/04-capabilities.md
           - Quickstart: cpp/quickstart.md
       - ZLink host:
           - DI container: cpp/guide/server/40-di-container.md
@@ -279,7 +279,7 @@ nav:
           - Overview: dotnet/guide/server/01-overview.md
           - Interactive tour: dotnet/guide/server/02-tour.md
           - Core concepts: dotnet/guide/server/03-concepts.md
-          - What it does and doesn't do: dotnet/guide/server/04-capabilities.md
+          - Limits and guarantees by feature: dotnet/guide/server/04-capabilities.md
           - Quickstart: dotnet/quickstart.md
       - Feature guide:
           - Channel messaging: dotnet/guide/server/20-channel-messaging.md
@@ -355,7 +355,7 @@ nav:
           - Overview: java/guide/server/01-overview.md
           - Interactive tour: java/guide/server/02-tour.md
           - Core concepts: java/guide/server/03-concepts.md
-          - What it does and doesn't do: java/guide/server/04-capabilities.md
+          - Limits and guarantees by feature: java/guide/server/04-capabilities.md
           - Quickstart: java/quickstart.md
       - Feature guide:
           - Channel messaging: java/guide/server/20-channel-messaging.md
@@ -429,7 +429,7 @@ nav:
           - Overview: kotlin/guide/server/01-overview.md
           - Interactive tour: kotlin/guide/server/02-tour.md
           - Core concepts: kotlin/guide/server/03-concepts.md
-          - What it does and doesn't do: kotlin/guide/server/04-capabilities.md
+          - Limits and guarantees by feature: kotlin/guide/server/04-capabilities.md
           - Quickstart: kotlin/quickstart.md
       - Feature guide:
           - Channel messaging: kotlin/guide/server/20-channel-messaging.md
@@ -504,7 +504,7 @@ nav:
           - Overview: node/guide/server/01-overview.md
           - Interactive tour: node/guide/server/02-tour.md
           - Core concepts: node/guide/server/03-concepts.md
-          - What it does and doesn't do: node/guide/server/04-capabilities.md
+          - Limits and guarantees by feature: node/guide/server/04-capabilities.md
           - Quickstart: node/quickstart.md
       - Feature guide:
           - Channel messaging: node/guide/server/20-channel-messaging.md

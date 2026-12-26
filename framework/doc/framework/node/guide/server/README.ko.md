@@ -132,7 +132,7 @@ endpoint와 실시간 연결이 함께 동작한다.
 | 2 | [둘러보기](02-tour.ko.md) | MORPG 하나로 기능별 동작을 직접 눌러 보며 확인하기 |
 | 3 | [퀵스타트](../../quickstart.ko.md) | 설치, 두 process가 서로 호출하는 최소 project, 첫 실행 점검 |
 | 4 | [핵심 개념](03-concepts.ko.md) | channel·Spot·Actor·session이 각각 무엇인가 |
-| 5 | [되는 것과 안 되는 것](04-capabilities.ko.md) | 하려는 일별 시작점, 크기 상한, 필요한 저장소, 보장하는 것 |
+| 5 | [기능별 상한과 보장 범위](04-capabilities.ko.md) | 하려는 일별 시작점, 크기 상한, 필요한 저장소, 보장하는 것 |
 | 6 | [Channel 메시징](20-channel-messaging.ko.md) | 이름으로 부르는 경로 — 등록과 호출 |
 | 7 | [Spot](21-spot.ko.md) | 여럿이 함께 사용하는 자리를 id로 만들고 부르기 |
 | 8 | [Actor](22-actor.ko.md) | 개체 하나를 id로 만들고 부르기 |

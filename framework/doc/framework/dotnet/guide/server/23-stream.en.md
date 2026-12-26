@@ -125,8 +125,10 @@ options
     .AddSession<GameSession>();
 ```
 
-`0` removes the limit. On a port open to the internet, set **the largest size you actually send** instead of `0`, because this
-value decides how much server memory one client can use. Messages the server sends to a client have no such limit.
+This value limits the combined header and payload size of one message from a client. `0` removes this limit. On a port open to
+the internet, set **the largest size you actually receive** instead of `0`, so that one message from a client cannot take up server
+memory without bound. The value does not apply to messages the server sends to a client. Unreliable messages and UDP connections
+have separate limits ([size limits](04-capabilities.en.md#size-limits)).
 
 ## 4. The Attaching Side — a Client Outside the Mesh
 

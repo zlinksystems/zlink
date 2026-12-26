@@ -1,4 +1,4 @@
-# What It Does and Doesn't Do
+# Limits and Guarantees by Feature
 
 !!! info "What you get from this chapter"
 
@@ -18,13 +18,14 @@
 When one account connects from several devices, use **one Actor per device**. One session can bind several Actors, but one Actor
 binds to only one session ([how many can be bound](39-session-binding.en.md)).
 
-## 2. Size Limits
+## 2. Size Limits {#size-limits}
 
 | Data | Limit | How to change it |
 | --- | --- | --- |
 | STREAM, client → server | 64 KiB by default. Above it the connection closes | `MaxMessageSize` on the stream node ([STREAM §3.4](23-stream.en.md#max-message-size)) |
-| STREAM, server → client | None | — |
-| STREAM over UDP | 64 KiB for a reliable message, 890 bytes for an unreliable one | Fixed. Send large data over TCP, TLS or WebSocket |
+| STREAM, server → client | `MaxMessageSize` does not apply | — |
+| Unreliable STREAM message | 890 bytes for header and payload together, on every connection | Fixed, even when `MaxMessageSize` is `0`. Send large data as a reliable message |
+| Reliable message on a UDP connection | 64 KiB | Fixed. Send large data over TCP, TLS or WebSocket |
 | ClientServer channel | 16 MiB by default | Split larger data |
 | Spot, Actor and RouteMesh messages | No Framework limit | — |
 | The stored result of creating a Spot or an Actor | 1 MiB. Above it the creation fails | Fixed. Create first, then request large data separately |

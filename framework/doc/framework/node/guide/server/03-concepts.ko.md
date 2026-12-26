@@ -10,7 +10,7 @@ title: "3. 핵심 개념 · Node/TypeScript"
 # 3. 핵심 개념
 
 <!-- framework-adapter-nav:start -->
-[가이드 홈](README.ko.md) | [이전: Node.js Quickstart — 설치부터 첫 요청까지](../../quickstart.ko.md) | [다음: 되는 것과 안 되는 것](04-capabilities.ko.md)
+[가이드 홈](README.ko.md) | [이전: Node.js Quickstart — 설치부터 첫 요청까지](../../quickstart.ko.md) | [다음: 기능별 상한과 보장 범위](04-capabilities.ko.md)
 <!-- framework-adapter-nav:end -->
 
 <!-- language-switch:start -->

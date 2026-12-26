@@ -16,8 +16,8 @@ title: "가이드 홈 · C#/.NET"
 설치형 단일 노드도 Spot·Actor를 사용하면 Location Store를 등록해야 한다.
 기본 제공 in-memory Location Store는 내부 시험 전용이며 앱에서는 등록할 수 없다.
 개발 환경과 설치형 단일 노드에는 Location 서버 `zlink-location` 하나를 함께 실행한다.
-Location Store의 자동 장애 전환이 필요하면 Location 서버를 세 대로 구성한다.
-무엇이 되고 무엇이 안 되는지는 [되는 것과 안 되는 것](04-capabilities.ko.md)에 모아 두었다.
+자동 장애 전환이 필요하면 서로 다른 컴퓨터에 띄운 Location 서버 세 대를 cluster 하나로 묶고, 앱에 세 주소를 모두 등록한다.
+크기 상한, 필요한 저장소와 앱이 직접 하는 일은 [기능별 상한과 보장 범위](04-capabilities.ko.md)에 모아 두었다.
 [Store 설정](25-location.ko.md#store-setup)과 [단일 프로세스 채팅 서버](#single-process-chat)에 등록 예가 있다.
 
 ```csharp
@@ -294,7 +294,7 @@ Actor 하나는 동시에 session 하나에만 bind되므로, 새 binding이 확
 | 2 | [둘러보기](02-tour.ko.md) | MORPG 하나로 기능별 동작을 직접 눌러 보며 확인하기 |
 | 3 | [퀵스타트](../../quickstart.ko.md) | 설치, 두 process가 서로 호출하는 최소 project, 첫 실행 점검 |
 | 4 | [핵심 개념](03-concepts.ko.md) | channel·Spot·Actor·session이 각각 무엇인가 |
-| 5 | [되는 것과 안 되는 것](04-capabilities.ko.md) | 하려는 일별 시작점, 크기 상한, 필요한 저장소, 보장하는 것 |
+| 5 | [기능별 상한과 보장 범위](04-capabilities.ko.md) | 하려는 일별 시작점, 크기 상한, 필요한 저장소, 보장하는 것 |
 | 6 | [Channel 메시징](20-channel-messaging.ko.md) | 이름으로 부르는 경로 — 등록과 호출 |
 | 7 | [Spot](21-spot.ko.md) | 여럿이 함께 사용하는 자리를 id로 만들고 부르기 |
 | 8 | [Actor](22-actor.ko.md) | 개체 하나를 id로 만들고 부르기 |

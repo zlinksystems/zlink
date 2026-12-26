@@ -106,8 +106,10 @@ stream.configureSocket().maxMessageSize = 4L * 1024 * 1024
 stream.bind("tcp://127.0.0.1:7621").registerSession<GameSession>()
 ```
 
-`0`은 상한을 두지 않는다. 인터넷에 열린 포트에서는 `0`보다 **실제로 보낼 가장 큰 크기**를 정한다. client 하나가 server의
-메모리를 얼마나 쓸 수 있는지를 이 값이 정하기 때문이다. server가 client에 보내는 message에는 이 상한이 없다.
+이 값은 client가 보내는 message 하나의 header와 payload를 합친 크기를 제한한다. `0`은 이 상한을 두지 않는다는 뜻이다. 인터넷에
+열린 포트에서는 `0`보다 **실제로 받을 가장 큰 크기**를 정한다. 그래야 client가 보낸 message 하나가 server의 메모리를 끝없이
+차지하지 못한다. server가 client에 보내는 message에는 이 값을 적용하지 않는다. 비신뢰 message와 UDP 연결의 상한은 이 값과
+따로 있다([크기 상한](04-capabilities.ko.md#size-limits)).
 
 ## 4. 접속하는 쪽 — mesh 밖의 client
 

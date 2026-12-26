@@ -1,5 +1,5 @@
 ---
-title: "되는 것과 안 되는 것 · C++"
+title: "기능별 상한과 보장 범위 · C++"
 ---
 
 <!-- generated:start -->
@@ -7,7 +7,7 @@ title: "되는 것과 안 되는 것 · C++"
      고칠 곳은 공통 소스이고, `python3 doc/site/scripts/generate_language_guides.py`로 다시 만든다. -->
 <!-- generated:end -->
 
-# 되는 것과 안 되는 것
+# 기능별 상한과 보장 범위
 
 <!-- framework-adapter-nav:start -->
 [가이드 홈](README.ko.md) | [이전: 3. 핵심 개념](03-concepts.ko.md) | [다음: Channel 메시징](20-channel-messaging.ko.md)
@@ -36,13 +36,14 @@ title: "되는 것과 안 되는 것 · C++"
 한 계정이 여러 기기로 접속하면 **기기마다 Actor를 하나씩** 둔다. session 하나는 Actor 여럿을 묶을 수 있지만 Actor 하나는
 session 하나에만 묶인다([묶을 수 있는 개수](39-session-binding.ko.md)).
 
-## 2. 크기 상한
+## 2. 크기 상한 {#size-limits}
 
 | 보내는 자료 | 상한 | 바꾸는 방법 |
 | --- | --- | --- |
 | STREAM, client → server | 기본 64 KiB. 넘으면 연결이 끊긴다 | stream node의 `max_message_size`([STREAM §3.4](23-stream.ko.md#max-message-size)) |
-| STREAM, server → client | 없다 | — |
-| STREAM을 UDP로 쓸 때 | 신뢰 message 64 KiB, 비신뢰 message 890 bytes | 바꿀 수 없다. 큰 자료는 TCP·TLS·WebSocket으로 보낸다 |
+| STREAM, server → client | `max_message_size`를 적용하지 않는다 | — |
+| STREAM의 비신뢰 message | 모든 연결에서 header와 payload를 합쳐 890 bytes | 바꿀 수 없다. `max_message_size`를 `0`으로 두어도 남는다. 큰 자료는 신뢰 message로 보낸다 |
+| UDP 연결의 신뢰 message | 64 KiB | 바꿀 수 없다. 큰 자료는 TCP·TLS·WebSocket으로 보낸다 |
 | ClientServer channel | 기본 16 MiB | 넘는 자료는 나눠 보낸다 |
 | Spot·Actor·RouteMesh message | Framework가 정한 상한은 없다 | — |
 | Spot·Actor를 만들 때 저장하는 생성 결과 | 1 MiB. 넘으면 생성이 실패한다 | 바꿀 수 없다. 큰 자료는 만든 뒤에 따로 요청한다 |

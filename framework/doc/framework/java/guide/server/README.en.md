@@ -138,7 +138,7 @@ endpoints and real-time connections run in the same process.
 | 2 | [Interactive Tour](02-tour.en.md) | Step through how each feature behaves, using a single MORPG |
 | 3 | [Quickstart](../../quickstart.en.md) | Install, a minimal project where two processes call each other, first-run checks |
 | 4 | [Core Concepts](03-concepts.en.md) | What a channel, a Spot, an Actor and a session each are |
-| 5 | [What It Does and Doesn't Do](04-capabilities.en.md) | Where to start, size limits, required stores, guarantees |
+| 5 | [Limits and Guarantees by Feature](04-capabilities.en.md) | Where to start, size limits, required stores, guarantees |
 | 6 | [Channel Messaging](20-channel-messaging.en.md) | The path that calls by name — registering and calling |
 | 7 | [Spot](21-spot.en.md) | Creating and calling a shared place by id |
 | 8 | [Actor](22-actor.en.md) | Creating and calling one entity by id |

@@ -119,8 +119,8 @@ handler는 대상 Spot을 첫 인자로 받는다. channel handler와 달리 **�
 된다. 두 handler는 같은 Spot에서 **한 번에 하나씩** 실행된다.
 
 handler가 DB나 다른 node의 답을 기다리는 동안 같은 Spot의 다음 message도 기다린다. 기다리는 동안 다른 message를 먼저
-처리하게 하려면 `Yield`를 쓴다. `Yield`는 **handler 실행 한 번에 한 번만** 쓸 수 있고, 두 번째는 오류로 끝난다
-([실행 모델 §5.1](32-execution-model.ko.md#io-worker-wait)).
+처리하게 하려면 `Yield`를 쓴다. 같은 turn에서 `Yield`를 두 번 쓰면 두 번째 호출은 `InvalidOperation`으로 끝난다. `Yield`의
+결과를 기다린 뒤의 코드는 새 turn에서 실행되므로 거기서는 다시 쓸 수 있다([실행 모델 §5.1](32-execution-model.ko.md#io-worker-wait)).
 
 ### 3.3 등록
 

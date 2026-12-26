@@ -459,13 +459,20 @@ shutdown call alone does not guarantee that an immediate restart can claim the s
 ### 8.3 Waking After Sleep or a Long Pause {#resume-after-pause}
 
 This covers a whole process that stops and wakes up: a sleeping laptop, a paused virtual machine, a debugger breakpoint.
-With the defaults, a host that uses a Location Store does not simply carry on after a pause longer than **8 seconds**. Another
-node may have re-created its Spots and Actors in the meantime.
+A host that uses a Location Store renews its registration periodically. With the defaults, when more than **8 seconds** pass
+after the start of the previous renewal without the next one starting, the host does not simply carry on when it wakes up. Another
+node may have re-created its Spots and Actors in the meantime. The time counts from the previous renewal, so a pause shorter than
+8 seconds can also qualify.
 
-1. It holds back new handler runs and checks with the Location Store and the other nodes. The check ends within 15 seconds.
-2. If its registration is still valid, it keeps its Spots and Actors and carries on.
-3. If the registration expired, it **discards all of its Spots and Actors** and joins again. State held only in memory is lost.
-   A registration stays valid for `ownerLeaseTtl`, 30 seconds by default.
+1. It holds back new handler runs, renews its registration and waits for the connected nodes to confirm. This check takes at most
+   15 seconds.
+2. When its registration is valid and nothing else holds it back, it keeps its Spots and Actors and carries on.
+3. If the registration expired or was replaced by another one, it **discards all of its Spots and Actors** and joins again. State
+   held only in memory is lost. A registration stays valid for `ownerLeaseTtl`, 30 seconds by default.
+4. If the registration is valid and only one Spot or Actor moved to another node, it discards only that one.
+
+When other nodes could take over its Spots and Actors, and the host keeps failing to renew and has no connection to those nodes,
+it discards everything even before the registration expires.
 
 STREAM connections may drop as well. The client reconnects and logs in again. An app installed on a PC that sleeps should record
 the state it cannot lose in its own storage, and read it back when it creates a Spot or an Actor. The exact rules are in

@@ -16,8 +16,8 @@ messaging matters** out of several cooperating processes. It goes straight into
 A single on-premises node that uses Spots and Actors still requires a Location Store.
 The Framework reserves its built-in in-memory Location Store for internal tests.
 For development and single-node on-premises deployments, run one Location server, `zlink-location`, alongside the app.
-For automatic Location Store failover, run three Location servers.
-[What It Does and Doesn't Do](04-capabilities.en.md) lists the limits in one place.
+For automatic failover, join three Location servers on different machines into one cluster, and register all three addresses in the app.
+[Limits and Guarantees by Feature](04-capabilities.en.md) lists the size limits, the required stores and what the app does itself.
 See the registration examples in [Store setup](25-location.en.md#store-setup) and [Single-process chat server](#single-process-chat).
 
 ```csharp
@@ -300,7 +300,7 @@ The application implements the history query. The [SupportChat sample](52-suppor
 | 2 | [Interactive Tour](02-tour.en.md) | Step through how each feature behaves, using a single MORPG |
 | 3 | [Quickstart](../../quickstart.en.md) | Install, a minimal project where two processes call each other, first-run checks |
 | 4 | [Core Concepts](03-concepts.en.md) | What a channel, a Spot, an Actor and a session each are |
-| 5 | [What It Does and Doesn't Do](04-capabilities.en.md) | Where to start, size limits, required stores, guarantees |
+| 5 | [Limits and Guarantees by Feature](04-capabilities.en.md) | Where to start, size limits, required stores, guarantees |
 | 6 | [Channel Messaging](20-channel-messaging.en.md) | The path that calls by name — registering and calling |
 | 7 | [Spot](21-spot.en.md) | Creating and calling a shared place by id |
 | 8 | [Actor](22-actor.en.md) | Creating and calling one entity by id |
