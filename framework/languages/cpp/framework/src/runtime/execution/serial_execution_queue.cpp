@@ -3092,13 +3092,14 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
         if (owns_shared_gate ()) {
             // Both lanes cross to the gate owner only as publication nodes.
             assert (!shared_spot_gate () || producer.owns_lock ());
+            // Allocate before detaching record callbacks so bad_alloc leaves record intact.
+            auto node = std::make_unique<publication_node_t> ();
             // A shared Actor accepts an application record here, against the tail it
             // published last; the gate owner never revisits that decision.
             if (record)
                 released = accept_application_locked (item, application_tail_blocks ());
             const bool blocks =
               record && (record->admission.durable () || !record->admission.ready ());
-            auto node = std::make_unique<publication_node_t> ();
             node->item.emplace (std::move (item));
             ++lane.messages;
             lane.bytes += bytes;
