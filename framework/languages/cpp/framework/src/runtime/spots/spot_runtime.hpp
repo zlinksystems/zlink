@@ -891,11 +891,13 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
 
     /* Moving a Spot out preserves its incarnation on the target owner, so a
      * non-shutdown Close conflict is Unavailable(SPOT_MOVING) rather than
-     * false (Spot address messaging §7.1, §9). Runs on the owner lane. */
+     * false or joining (Spot address messaging §7.1, §9). Runs on the owner lane. */
     bool is_relocation_out_close_conflict_core (spot_close_reason_t reason) const noexcept
     {
         return reason != spot_close_reason_t::host_shutdown
-               && closed == spot_close_reason_t::relocation_out;
+               && (closed == spot_close_reason_t::relocation_out
+                   || (close_reservation != 0
+                       && close_reservation_kind == close_reservation_kind_t::relocation_out));
     }
 
     framework_exception_t make_relocation_out_close_failure () const;
@@ -1028,13 +1030,15 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     // (accepts_membership_core); message admission is not (admit).
     std::uint64_t close_reservation = 0;
     std::uint64_t next_close_reservation = 1;
-    // What holds close_reservation: idle cleanup, a Spot Close (§7), or
-    // operational teardown that detaches the application instance.
+    // What holds close_reservation: idle cleanup, a Spot Close (§7), a
+    // relocation_out Close, or operational teardown that detaches the
+    // application instance.
     enum class close_reservation_kind_t
     {
         none,
         idle,
         explicit_close,
+        relocation_out,
         teardown
     };
     close_reservation_kind_t close_reservation_kind = close_reservation_kind_t::none;
@@ -1864,7 +1868,8 @@ class spot_node_runtime_t
       std::shared_ptr<runtime::serial_application_record_t> application_record = {},
       spot_handler_registry_t::actor_queue_dispatch_t actor_queue_dispatch =
         spot_handler_registry_t::actor_queue_dispatch_t::acquire,
-      std::optional<handoff_identity_t> accepted_handoff = std::nullopt);
+      std::optional<handoff_identity_t> accepted_handoff = std::nullopt,
+      bool allow_implicit_entry_creation = true);
     task_t<zlink::message_t> notify_actor_disconnected_erased (void *instance,
                                                                std::type_index actor_type,
                                                                actor_gateway_runtime_t gateway,
