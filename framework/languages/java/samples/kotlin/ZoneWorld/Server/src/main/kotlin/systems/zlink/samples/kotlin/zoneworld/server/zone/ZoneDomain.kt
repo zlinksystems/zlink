@@ -410,6 +410,8 @@ class ZoneSpot(
     private val kotlinActors = actors.kotlin()
 
     internal val residents = mutableMapOf<String, PlayerActor>()
+    // Projection copy for rendering and border sync. PlayerActor owns the authoritative position.
+    private val positions = mutableMapOf<String, Messages.PlayerView>()
     private val pending = mutableMapOf<String, Messages.EnterZoneReq>()
     private val borders = mutableMapOf<String, BorderSnapshot>()
     private var tickValue = 0L
@@ -466,6 +468,8 @@ class ZoneSpot(
         val join = pending.remove(actor.actorId) ?: return
         actor.applyAtZone(join.x, join.y, context.spotId(), join.isBot)
         residents[actor.actorId] = actor
+        positions[actor.actorId] =
+            Messages.PlayerView(actor.actorId, join.x, join.y, context.spotId(), join.isBot)
         census.record(context.spotId(), residents.size)
         println(
             "zone actor joined zone=${context.spotId()} actor=${actor.actorId} generation=${actor.context().objectGeneration()} " +
@@ -498,13 +502,17 @@ class ZoneSpot(
 
     private fun removeLeavingActor(actor: PlayerActor) {
         if (testD1LeavingPlayer === actor) testD1LeavingPlayer = null
-        residents.remove(actor.actorId, actor)
+        if (residents.remove(actor.actorId, actor)) {
+            positions.remove(actor.actorId)
+        }
         census.record(context.spotId(), residents.size)
         println("zone actor left zone=${context.spotId()} actor=${actor.actorId}")
     }
 
     override suspend fun onDisconnectActorSuspending(actor: PlayerActor) {
-        residents.remove(actor.actorId, actor)
+        if (residents.remove(actor.actorId, actor)) {
+            positions.remove(actor.actorId)
+        }
         census.record(context.spotId(), residents.size)
         println("zone actor disconnected zone=${context.spotId()} actor=${actor.actorId}")
     }
@@ -660,7 +668,16 @@ class ZoneSpot(
     }
 
     fun applyPosition(update: Messages.UpdatePositionMsg) {
-        residents[update.playerId]?.updatePosition(update.x, update.y)
+        if (positions.containsKey(update.playerId)) {
+            positions[update.playerId] =
+                Messages.PlayerView(
+                    update.playerId,
+                    update.x,
+                    update.y,
+                    context.spotId(),
+                    update.isBot,
+                )
+        }
     }
 
     // --8<-- [start:doc-zw-state-push]
@@ -695,13 +712,7 @@ class ZoneSpot(
     }
 
     fun statePlayers(): List<Messages.PlayerView> {
-        val values =
-            residents.values
-                .associate {
-                    it.actorId to
-                        Messages.PlayerView(it.actorId, it.x, it.y, context.spotId(), it.isBot)
-                }
-                .toMutableMap()
+        val values = positions.toMutableMap()
         borders.values.flatMap { it.players }.forEach { values.putIfAbsent(it.playerId, it) }
         return values.values.sortedWith(compareBy(ZoneWorldSpec.utf8Order) { it.playerId })
     }
@@ -710,9 +721,8 @@ class ZoneSpot(
     private suspend fun publishBorders() {
         ZoneWorldSpec.adjacentZones(context.spotId()).forEach { target ->
             val players =
-                residents.values
+                positions.values
                     .filter { ZoneWorldSpec.inBorderBand(it.x, it.y, context.spotId(), target) }
-                    .map { Messages.PlayerView(it.actorId, it.x, it.y, context.spotId(), it.isBot) }
                     .sortedWith(compareBy(ZoneWorldSpec.utf8Order) { it.playerId })
             context
                 .outbound()

@@ -33,6 +33,7 @@ private fun createClient(endpoint: String): ZLinkKotlinStreamConnector {
                 URI.create(endpoint),
                 ZLinkStreamDispatchMode.IMMEDIATE,
                 SampleTimings.RequestTimeout,
+                SampleTimings.RequestTimeout,
                 2,
                 SampleTimings.ConnectTimeout,
                 false,
@@ -42,6 +43,10 @@ private fun createClient(endpoint: String): ZLinkKotlinStreamConnector {
                 Duration.ofMillis(250),
                 Duration.ofSeconds(5),
                 2.0,
+                false,
+                null,
+                null,
+                null,
                 ZLinkProtobufCodec.defaultCodec(),
             )
         )
