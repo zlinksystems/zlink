@@ -5,10 +5,10 @@ namespace Zlink.Framework.Runtime.Locations;
 
 /// <summary>
 /// Chooses the descriptor that supplies the source request owner values when an owner first
-/// accepts a request (Location runtime §9.3, Session·Actor binding §4): the admitted sender's
+/// accepts a request (Location runtime §4.1, §9.3; Session·Actor binding §4): the admitted sender's
 /// descriptor with the exact RID and node lifecycle generation whose owner lease passes the
-/// Location runtime §4.1 check. A polled descriptor is checked against the cached owner lease; a
-/// sender missing from the polled descriptors is read from the Store once.
+/// Location runtime §4.1 check. Verified values are remembered in <see cref="ZLinkPeerOwnerValues"/>
+/// so messages do not read the Store or wait on in-flight refreshes while retained.
 /// </summary>
 internal sealed class ZLinkRequestSourceFenceResolver(
     IZLinkMeshNodeLocationResolver peers,
@@ -17,6 +17,13 @@ internal sealed class ZLinkRequestSourceFenceResolver(
     ZLinkMessageFlowTracer? flow = null
 ) : IZLinkBackendRequestSourceAcceptance
 {
+    public bool UsesRememberedPeerOwners => true;
+
+    public ZLinkServiceWireCodec.RequestSourceFence? TryGetRemembered(
+        RoutingId sourceNodeRid,
+        ulong sourceNodeGeneration
+    ) => leases.PeerOwners.TryGetRemembered(meshName, sourceNodeRid, sourceNodeGeneration);
+
     public async ValueTask<ZLinkServiceWireCodec.RequestSourceFence?> AcceptAsync(
         ZLinkServiceWireCodec.RequestSourceFence? polled,
         RoutingId sourceNodeRid,
@@ -24,43 +31,25 @@ internal sealed class ZLinkRequestSourceFenceResolver(
         CancellationToken cancellationToken
     )
     {
+        _ = polled;
         if (sourceNodeRid.IsEmpty || sourceNodeGeneration == 0)
             return null;
         try
         {
-            if (polled is { } known)
-                return
-                    known.LeaseGeneration <= long.MaxValue
-                    && await leases
-                        .IsOwnerTokenLiveAsync(
-                            new ZLinkLocationOwnerToken(known.OwnerId, (long)known.LeaseGeneration),
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false)
-                    ? known
-                    : null;
-
-            var descriptors = await peers
-                .ListLiveMeshNodesAsync(meshName, cancellationToken)
-                .ConfigureAwait(false);
-            foreach (var descriptor in descriptors)
-                if (
-                    descriptor.Rid == sourceNodeRid
-                    && descriptor.LifecycleGeneration == sourceNodeGeneration
-                    && !string.IsNullOrWhiteSpace(descriptor.OwnerId)
-                    && descriptor.LeaseGeneration > 0
+            return await leases
+                .PeerOwners.ResolveAsync(
+                    meshName,
+                    sourceNodeRid,
+                    sourceNodeGeneration,
+                    ReadDescriptorsAsync,
+                    leases.ReadOwnerLeaseRawAsync,
+                    cancellationToken
                 )
-                    return new ZLinkServiceWireCodec.RequestSourceFence(
-                        descriptor.OwnerId,
-                        (ulong)descriptor.LeaseGeneration,
-                        sourceNodeRid,
-                        sourceNodeGeneration
-                    );
-            return null;
+                .ConfigureAwait(false);
         }
-        catch (ZLinkFrameworkException error)
-            when (error.Kind == ZLinkFrameworkErrorKind.Unavailable
-                && !cancellationToken.IsCancellationRequested
+        catch (Exception error)
+            when (!cancellationToken.IsCancellationRequested
+                && ZLinkStoreLocationResolvers.IsStoreCommunicationFailure(error)
             )
         {
             if (flow?.DispatchErrorsEnabled == true)
@@ -79,6 +68,14 @@ internal sealed class ZLinkRequestSourceFenceResolver(
             return null;
         }
     }
+
+    private ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ReadDescriptorsAsync(
+        string targetMeshName,
+        CancellationToken cancellationToken
+    ) =>
+        peers is ZLinkStoreLocationResolvers storeResolvers
+            ? storeResolvers.ReadAllMeshNodesRawAsync(targetMeshName, cancellationToken)
+            : peers.ListLiveMeshNodesAsync(targetMeshName, cancellationToken);
 
     /// <summary>Accepts a request on <paramref name="node"/> or ends it Unavailable.</summary>
     internal static async ValueTask<ZLinkServiceWireCodec.RequestSourceFence> AcceptOrUnavailableAsync(

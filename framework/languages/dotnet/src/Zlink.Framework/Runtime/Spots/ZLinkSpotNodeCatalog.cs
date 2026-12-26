@@ -1310,6 +1310,14 @@ internal sealed class ZLinkSpotNodeCatalog(
                             AddActivationLocked(activation);
                         else
                         {
+                            if (
+                                activation is ZLinkInstanceSpotActivation instance
+                                && committed is not null
+                            )
+                                instance.RecordReadyAuthorityFence(
+                                    committed.AuthorityOwnerGeneration,
+                                    checked((ulong)committed.OwnerLeaseGeneration)
+                                );
                             RegisterSpotLocked(activation.RuntimeSpotId, activation);
                             _instanceSpotTypes.Add(activation.SpotId, instanceType);
                         }
@@ -1410,6 +1418,11 @@ internal sealed class ZLinkSpotNodeCatalog(
                 $"SPOT '{activation.SpotId}' relocation authority is not published for this target.",
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
+        if (activation is ZLinkInstanceSpotActivation instance)
+            instance.RecordReadyAuthorityFence(
+                authorityOwnerGeneration,
+                checked((ulong)lifecycle.OwnerToken.LeaseGeneration)
+            );
     }
 
     internal async ValueTask PublishRelocatedReservedAsync(PreparedReservedSpot prepared)
@@ -1460,6 +1473,29 @@ internal sealed class ZLinkSpotNodeCatalog(
     //  itself stays lane-backed.
     internal void PublishRelocatedReserved(PreparedReservedSpot prepared) =>
         AwaitStateLane(PublishRelocatedReservedAsync(prepared));
+
+    internal ValueTask<ZLinkInstanceSpotActivation?> TryGetReadyInstanceActivationAsync(
+        string spotId,
+        string stableType
+    ) =>
+        _lane.RunAsync(() =>
+        {
+            if (
+                !IsClosingLocked(spotId)
+                && _spots.TryGetValue(spotId, out var existing)
+                && existing is ZLinkInstanceSpotActivation instance
+                && runtime.CheckLocationExecutionTerm(existing.ExecutionTerm)
+                    == ZLinkObjectExecutionStatus.Allowed
+                && _instanceSpotTypes.TryGetValue(spotId, out var existingStableType)
+                && string.Equals(existingStableType, stableType, StringComparison.Ordinal)
+                && registration.InstanceSpotFactories.TryGetValue(stableType, out var factory)
+                && factory.SpotType.IsInstanceOfType(existing.Spot)
+            )
+            {
+                return instance;
+            }
+            return null;
+        });
 
     internal ValueTask<ZLinkSpotActivation?> TryGetInstanceActivationAsync(
         string spotId,

@@ -29,6 +29,8 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
     );
     private long _nextPlacementSelection;
     private long _lastMeshRead;
+    private long _lastAuthorityReadSequence;
+    private (long Sequence, long Timestamp)? _lastAuthorityFailure;
 
     // Read is the start order of the Store read that produced the observation.
     private sealed record MeshObservation(long Read, IReadOnlyList<ZLinkMeshNodeDescriptor> Nodes)
@@ -90,15 +92,16 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             _actorRoutes.Clear();
             _spotRouteReads.Clear();
             _meshObservations.Clear();
+            _lastAuthorityFailure = null;
         });
     }
 
-    public async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
+    internal async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ReadAllMeshNodesRawAsync(
         string meshName,
         CancellationToken cancellationToken = default
     )
     {
-        var read = Interlocked.Increment(ref _lastMeshRead);
+        var descReadIdentity = _leaseTracker.PeerOwners.BeginRead();
         var scannedStoreEpoch = _runtime?.ExecutionRight.CurrentStoreEpoch ?? 0;
         var scannedStoreId = _runtime?.ExecutionRight.CurrentStoreId;
         var rows = await ZLinkLocationStoreRead
@@ -109,12 +112,30 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                 storeToken => _store.ListAllMeshNodesAsync(meshName, storeToken)
             )
             .ConfigureAwait(false);
-        ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"autoconnect_store_snapshot mesh={meshName} raw_rows={rows.Count} raw_rids={string.Join(',', rows.Select(static row => row.Rid.ToString()))}"
+        _leaseTracker.PeerOwners.ObserveDescriptors(
+            meshName,
+            descReadIdentity,
+            rows,
+            trackNew: true
         );
         // Location runtime §5.1 rule 3: judge other object hosts from the unfiltered descriptor list.
         if (_runtime is not null)
             _runtime.ReportMeshNodesListed(meshName, rows, scannedStoreEpoch, scannedStoreId);
+        return rows;
+    }
+
+    public async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
+        string meshName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var read = Interlocked.Increment(ref _lastMeshRead);
+        var scannedStoreEpoch = _runtime?.ExecutionRight.CurrentStoreEpoch ?? 0;
+        var rows = await ReadAllMeshNodesRawAsync(meshName, cancellationToken)
+            .ConfigureAwait(false);
+        ZLinkFrameworkDebugLog.SpotDiscovery(
+            $"autoconnect_store_snapshot mesh={meshName} raw_rows={rows.Count} raw_rids={string.Join(',', rows.Select(static row => row.Rid.ToString()))}"
+        );
 
         var live = await _liveRows
             .FilterAsync(
@@ -295,14 +316,31 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
     {
         _runtime?.EnsureAuthorityAvailable(ZLinkAuthorityKeyKind.Spot, key.SpotId);
         var cached = await TryGetCachedAsync(_spotRoutes, key).ConfigureAwait(false);
-        if (cached.Row is not { } row)
+        if (cached.Found)
+        {
+            if (ZLinkFrameworkDebugLog.SpotDiscoveryEnabled)
+                ZLinkFrameworkDebugLog.SpotDiscovery(
+                    $"resolve_spot_row spot={key.SpotId} source=cache hit=true"
+                );
+            return onCacheHit(cached.Row!, state);
+        }
+
+        if (cached.AgedFallback is null)
             return await onCacheMiss(key, state).ConfigureAwait(false);
 
-        if (ZLinkFrameworkDebugLog.SpotDiscoveryEnabled)
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"resolve_spot_row spot={key.SpotId} source=cache hit=true"
-            );
-        return onCacheHit(row, state);
+        try
+        {
+            return await onCacheMiss(key, state).ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (!IsCallerCanceled(error) && IsStoreCommunicationFailure(error))
+        {
+            var fallback = await TryUseAgedFallbackAsync(_spotRoutes, key, cached.AgedFallback)
+                .ConfigureAwait(false);
+            if (fallback is not null)
+                return onCacheHit(fallback, state);
+            throw;
+        }
     }
 
     internal async ValueTask<ZLinkResolvedActorLocation?> ResolveActorRowAsync(
@@ -351,6 +389,8 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
     {
         var read = new SpotRouteRead(key);
         await _lane.RunAsync(() => _spotRouteReads[key] = read).ConfigureAwait(false);
+        var readSequence = Interlocked.Increment(ref _lastAuthorityReadSequence);
+        var readEpoch = _runtime?.ExecutionRight.CurrentStoreEpoch ?? 0;
         try
         {
             _runtime?.EnsureOwnerAdmissionOpen();
@@ -370,6 +410,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                         )
                 )
                 .ConfigureAwait(false);
+            await ClearAuthorityFailureIfNotOlderAsync(readSequence).ConfigureAwait(false);
             var snapshot = (authority as ZLinkAuthorityReadResult.Found)?.Snapshot;
             var raw = ProjectSpot(authority);
             var (row, lease) = await _liveRows
@@ -408,6 +449,12 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             await CacheReadyRouteAsync(_spotRoutes, key, row, admitted, read).ConfigureAwait(false);
             return (row, ZLinkLocationResolutionKind.Ready, null);
         }
+        catch (Exception error)
+            when (!cancellationToken.IsCancellationRequested && IsStoreCommunicationFailure(error))
+        {
+            await RecordAuthorityFailureAsync(readSequence, readEpoch).ConfigureAwait(false);
+            throw;
+        }
         finally
         {
             await _lane
@@ -434,7 +481,26 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         if (cached.Found)
             return (cached.Row, true, ZLinkLocationResolutionKind.Ready);
 
-        var authority = await ReadActorAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
+        var readSequence = Interlocked.Increment(ref _lastAuthorityReadSequence);
+        var readEpoch = _runtime?.ExecutionRight.CurrentStoreEpoch ?? 0;
+        ZLinkAuthorityReadResult authority;
+        try
+        {
+            authority = await ReadActorAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
+            await ClearAuthorityFailureIfNotOlderAsync(readSequence).ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (!cancellationToken.IsCancellationRequested && IsStoreCommunicationFailure(error))
+        {
+            await RecordAuthorityFailureAsync(readSequence, readEpoch).ConfigureAwait(false);
+            var fallback = cached.AgedFallback is null
+                ? null
+                : await TryUseAgedFallbackAsync(_actorRoutes, key, cached.AgedFallback)
+                    .ConfigureAwait(false);
+            if (fallback is not null)
+                return (fallback, true, ZLinkLocationResolutionKind.Ready);
+            throw;
+        }
         var (row, present, kind, admission) = await ResolveActorAuthorityAsync(
                 key,
                 authority,
@@ -714,17 +780,17 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         return AwaitStateLane(_lane.RunAsync(() => _actorRoutes.ContainsKey(key)));
     }
 
-    private ValueTask<(bool Found, TRow? Row)> TryGetCachedAsync<TKey, TRow>(
-        Dictionary<TKey, CachedRoute<TRow>> routes,
-        TKey key
-    )
+    private ValueTask<(bool Found, TRow? Row, CachedRoute<TRow>? AgedFallback)> TryGetCachedAsync<
+        TKey,
+        TRow
+    >(Dictionary<TKey, CachedRoute<TRow>> routes, TKey key)
         where TKey : notnull
         where TRow : class
     {
         return _lane.RunAsync(() =>
         {
             if (!routes.TryGetValue(key, out var route))
-                return (false, (TRow?)null);
+                return (false, (TRow?)null, (CachedRoute<TRow>?)null);
 
             // Location runtime §7.3: drop on confirmed Store expiry or recovery generation change.
             // An aged entry stays usable while the Store is unreachable and refreshes once it returns.
@@ -737,20 +803,88 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             )
             {
                 routes.Remove(key);
-                return (false, (TRow?)null);
+                return (false, (TRow?)null, (CachedRoute<TRow>?)null);
             }
 
             var cacheAge = _time.GetElapsedTime(route.StoredAt);
             if (cacheAge >= route.MaxAge)
             {
-                if (_runtime is not null && !_runtime.IsStoreReachable)
-                    return (true, route.Row);
-                routes.Remove(key);
-                return (false, (TRow?)null);
+                if (
+                    _lastAuthorityFailure is { } failure
+                    && _time.GetElapsedTime(failure.Timestamp) < _options.OwnerLeaseRenewInterval
+                )
+                    return (true, route.Row, (CachedRoute<TRow>?)null);
+                if (
+                    _lastAuthorityFailure is null
+                    && _runtime is not null
+                    && !_runtime.IsStoreReachable
+                )
+                    return (true, route.Row, (CachedRoute<TRow>?)null);
+                // Location runtime §7.3: keep the aged entry until the Store read confirms a
+                // replacement or fails with a non-communication error.
+                return (false, route.Row, route);
             }
 
-            return (true, route.Row);
+            return (true, route.Row, (CachedRoute<TRow>?)null);
         });
+    }
+
+    private ValueTask<TRow?> TryUseAgedFallbackAsync<TKey, TRow>(
+        Dictionary<TKey, CachedRoute<TRow>> routes,
+        TKey key,
+        CachedRoute<TRow> candidate
+    )
+        where TKey : notnull
+        where TRow : class =>
+        _lane.RunAsync(() =>
+        {
+            if (
+                !routes.TryGetValue(key, out var current)
+                || !ReferenceEquals(current, candidate)
+                || _leaseTracker.HasStoreTimeReached(current.OwnerLeaseExpiresAt)
+            )
+            {
+                if (
+                    current is not null
+                    && _leaseTracker.HasStoreTimeReached(current.OwnerLeaseExpiresAt)
+                )
+                    routes.Remove(key);
+                return (TRow?)null;
+            }
+            return current.Row;
+        });
+
+    private ValueTask RecordAuthorityFailureAsync(long readSequence, long readEpoch) =>
+        _lane.RunAsync(() =>
+        {
+            if (_runtime is not null && _runtime.ExecutionRight.CurrentStoreEpoch != readEpoch)
+                return;
+            if (_lastAuthorityFailure is not { } current || readSequence >= current.Sequence)
+                _lastAuthorityFailure = (readSequence, _time.GetTimestamp());
+        });
+
+    private ValueTask ClearAuthorityFailureIfNotOlderAsync(long readSequence) =>
+        _lane.RunAsync(() =>
+        {
+            if (_lastAuthorityFailure is { } current && readSequence >= current.Sequence)
+                _lastAuthorityFailure = null;
+        });
+
+    private static bool IsCallerCanceled(Exception error) => error is OperationCanceledException;
+
+    internal static bool IsStoreCommunicationFailure(Exception error)
+    {
+        for (Exception? current = error; current is not null; current = current.InnerException)
+        {
+            if (
+                current
+                is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.Unavailable }
+                    or TimeoutException
+                    or IOException
+            )
+                return true;
+        }
+        return false;
     }
 
     private (

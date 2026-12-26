@@ -20,6 +20,8 @@ internal sealed class ZLinkOwnerLeaseTracker
 
     internal TimeProvider TimeProvider => _time;
 
+    internal ZLinkPeerOwnerValues PeerOwners { get; } = new();
+
     internal ZLinkOwnerLeaseTracker(
         IZLinkLocationRepository store,
         ZLinkLocationOptions options,
@@ -33,8 +35,11 @@ internal sealed class ZLinkOwnerLeaseTracker
         _health = health;
     }
 
-    internal void BindStoreTimeObserver(Func<DateTimeOffset, bool> hasStoreTimeReached) =>
+    internal void BindStoreTimeObserver(Func<DateTimeOffset, bool> hasStoreTimeReached)
+    {
         _hasStoreTimeReached = hasStoreTimeReached;
+        PeerOwners.BindStoreTimeObserver(hasStoreTimeReached);
+    }
 
     internal bool HasStoreTimeReached(DateTimeOffset storeTime) =>
         _hasStoreTimeReached?.Invoke(storeTime) == true;
@@ -43,6 +48,7 @@ internal sealed class ZLinkOwnerLeaseTracker
     {
         _cache.Clear();
         _tokenExpiries.Clear();
+        PeerOwners.ForgetStore();
     }
 
     internal async ValueTask<bool> IsOwnerLiveAsync(
@@ -107,11 +113,22 @@ internal sealed class ZLinkOwnerLeaseTracker
         );
     }
 
+    internal async ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseRawAsync(
+        string ownerId,
+        CancellationToken cancellationToken
+    ) => (await ReadAndApplyLeaseAsync(ownerId, cancellationToken).ConfigureAwait(false)).Read;
+
     private async ValueTask<Snapshot> RefreshSnapshotAsync(
         string ownerId,
         CancellationToken cancellationToken
-    )
+    ) => (await ReadAndApplyLeaseAsync(ownerId, cancellationToken).ConfigureAwait(false)).Snapshot;
+
+    private async ValueTask<(
+        Snapshot Snapshot,
+        ZLinkOwnerLeaseReadResult Read
+    )> ReadAndApplyLeaseAsync(string ownerId, CancellationToken cancellationToken)
     {
+        var readIdentity = PeerOwners.BeginRead();
         var fetchedAt = _time.GetTimestamp();
         var read = await ZLinkLocationStoreRead
             .ExecuteAsync(
@@ -121,25 +138,65 @@ internal sealed class ZLinkOwnerLeaseTracker
                 storeToken => _store.ReadOwnerLeaseAsync(ownerId, storeToken)
             )
             .ConfigureAwait(false);
+        return (ApplyLeaseRead(ownerId, readIdentity, read, fetchedAt), read);
+    }
+
+    private Snapshot ApplyLeaseRead(
+        string ownerId,
+        ZLinkPeerOwnerValues.ReadIdentity readIdentity,
+        ZLinkOwnerLeaseReadResult read,
+        long fetchedAt
+    )
+    {
         var refreshed = read switch
         {
             ZLinkOwnerLeaseReadResult.Found found => new Snapshot(
                 found.Token,
                 found.LeaseExpiresAt,
                 found.StoreNow,
-                fetchedAt
+                fetchedAt,
+                readIdentity.Sequence
             ),
             ZLinkOwnerLeaseReadResult.Missing => new Snapshot(
                 null,
                 DateTimeOffset.MinValue,
                 DateTimeOffset.MinValue,
-                fetchedAt
+                fetchedAt,
+                readIdentity.Sequence
             ),
             _ => throw new ArgumentOutOfRangeException(nameof(read)),
         };
-        _cache[ownerId] = refreshed;
-        if (refreshed.Token is { } token && refreshed.LeaseExpiresAt > refreshed.StoreNow)
-            RecordTokenExpiry(token, refreshed.LeaseExpiresAt);
+        Snapshot? previous = null;
+        var applied = false;
+        _cache.AddOrUpdate(
+            ownerId,
+            _ =>
+            {
+                applied = true;
+                return refreshed;
+            },
+            (_, current) =>
+            {
+                previous = current;
+                if (refreshed.ReadSequence < current.ReadSequence)
+                    return current;
+                applied = true;
+                return refreshed;
+            }
+        );
+        if (applied)
+        {
+            if (previous?.Token is { } prevToken && prevToken != refreshed.Token)
+                _tokenExpiries.TryRemove(prevToken, out _);
+            if (refreshed.Token is { } token)
+            {
+                if (refreshed.LeaseExpiresAt > refreshed.StoreNow)
+                    RecordTokenExpiry(token, refreshed.LeaseExpiresAt);
+                else
+                    _tokenExpiries.TryRemove(token, out _);
+            }
+        }
+        PeerOwners.ObserveOwnerLease(ownerId, readIdentity, read);
         return refreshed;
     }
 
@@ -162,6 +219,7 @@ internal sealed class ZLinkOwnerLeaseTracker
         ZLinkLocationOwnerToken? Token,
         DateTimeOffset LeaseExpiresAt,
         DateTimeOffset StoreNow,
-        long FetchedAt
+        long FetchedAt,
+        long ReadSequence = 0
     );
 }

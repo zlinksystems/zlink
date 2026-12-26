@@ -114,7 +114,7 @@ public sealed class MeshApplicationWorkerTests
             // Check progress before the Store's existing five-second read deadline.
             Assert.Equal(RequestResult.Ok, await completed.Task.WaitAsync(TimeSpan.FromSeconds(1)));
             Assert.False(waiting.Release.Task.IsCompleted);
-            Assert.Equal(workerCount, Volatile.Read(ref waiting.Reads));
+            Assert.Equal(1, Volatile.Read(ref waiting.Reads));
             waiting.Release.TrySetResult();
             await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(new byte[] { 0, 1 }, order);
@@ -135,7 +135,7 @@ public sealed class MeshApplicationWorkerTests
         {
             if (targetMethod?.Name != nameof(IZLinkLocationRepository.ListMeshNodesAsync))
                 throw new NotSupportedException(targetMethod?.Name);
-            if (Interlocked.Increment(ref Reads) == ZLinkMeshDispatchPump.ApplicationWorkerCount)
+            if (Interlocked.Increment(ref Reads) == 1)
                 AllWorkersReading.TrySetResult();
             return ReadAsync((CancellationToken)args![^1]!);
         }

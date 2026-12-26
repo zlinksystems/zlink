@@ -151,6 +151,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 (leaseTracker ?? services.GetService<ZLinkOwnerLeaseTracker>()) is { } leases
                 && services.GetService<IZLinkMeshNodeLocationResolver>() is { } peers
             )
+            {
+                leases.PeerOwners.BindLocalOwner(() => LocalSessionOwner);
                 sources.SetRequestSourceAcceptance(
                     new ZLinkRequestSourceFenceResolver(
                         peers,
@@ -159,6 +161,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                         runtime.Flow
                     )
                 );
+            }
         }
         _leaseTracker = leaseTracker;
         StartupState = startupState;

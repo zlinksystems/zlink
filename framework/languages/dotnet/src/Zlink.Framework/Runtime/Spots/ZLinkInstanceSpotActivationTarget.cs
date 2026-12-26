@@ -518,7 +518,13 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         arrival.StartDeadline();
         var requestSource = await arrival.SourceAsync().ConfigureAwait(false);
         await arrival.TakeAsync().ConfigureAwait(false);
-        await AdmitAsync(arrival, activation.Spot, requestSource, activation.Ready)
+        await AdmitAsync(
+                arrival,
+                activation.Spot,
+                requestSource,
+                activation.Ready.AuthorityOwnerGeneration,
+                checked((ulong)activation.Ready.OwnerLeaseGeneration)
+            )
             .ConfigureAwait(false);
     }
 
@@ -526,9 +532,50 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     {
         var operation = arrival.Operation;
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.Target.TargetSpotId);
-        var read = await authorityStore
-            .ReadAuthorityAsync(key, arrival.Ended)
-            .ConfigureAwait(false);
+        ZLinkAuthorityReadResult read;
+        try
+        {
+            read = await authorityStore
+                .ReadAuthorityAsync(key, arrival.Ended)
+                .ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (!arrival.Ended.IsCancellationRequested
+                && ZLinkStoreLocationResolvers.IsStoreCommunicationFailure(error)
+                && registration.InstanceSpotFactories.ContainsKey(operation.Target.StableType)
+            )
+        {
+            // Location runtime §5: while the Location Store is unreachable, a Ready local
+            // Instance Spot keeps serving admitted peers using its verified authority fence.
+            var readyLocal = await catalog
+                .TryGetReadyInstanceActivationAsync(
+                    operation.Target.TargetSpotId,
+                    operation.Target.StableType
+                )
+                .ConfigureAwait(false);
+            if (
+                readyLocal is null
+                || readyLocal.NodeRid != node.RoutingId
+                || node.MeshStatus().LifecycleGeneration != operation.Target.TargetNodeGeneration
+                || !readyLocal.TryGetReadyAuthorityFence(
+                    out var readyAuthorityOwnerGeneration,
+                    out var readyOwnerLeaseGeneration
+                )
+            )
+                throw;
+            ValidateTarget(operation);
+            var localSource = await arrival.SourceAsync().ConfigureAwait(false);
+            await arrival.TakeAsync().ConfigureAwait(false);
+            await AdmitAsync(
+                    arrival,
+                    readyLocal,
+                    localSource,
+                    readyAuthorityOwnerGeneration,
+                    readyOwnerLeaseGeneration
+                )
+                .ConfigureAwait(false);
+            return null;
+        }
         ValidateTarget(operation);
         if (!registration.InstanceSpotFactories.ContainsKey(operation.Target.StableType))
             throw new ZLinkFrameworkException(
@@ -549,7 +596,14 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         )
         {
             await arrival.TakeAsync().ConfigureAwait(false);
-            await AdmitAsync(arrival, spot, requestSource, snapshot!).ConfigureAwait(false);
+            await AdmitAsync(
+                    arrival,
+                    spot,
+                    requestSource,
+                    snapshot!.AuthorityOwnerGeneration,
+                    checked((ulong)snapshot.OwnerLeaseGeneration)
+                )
+                .ConfigureAwait(false);
             return null;
         }
 
@@ -785,7 +839,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         first,
                         prepared.Activation,
                         requestSource,
-                        committed
+                        committed.AuthorityOwnerGeneration,
+                        checked((ulong)committed.OwnerLeaseGeneration)
                     )
                     .ConfigureAwait(false);
             }
@@ -801,7 +856,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         Arrival arrival,
         ZLinkSpotActivation spot,
         ZLinkServiceWireCodec.RequestSourceFence requestSource,
-        ZLinkAuthoritySnapshot authority
+        ulong authorityOwnerGeneration,
+        ulong ownerLeaseGeneration
     )
     {
         var operation = arrival.Operation;
@@ -811,8 +867,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 operation.SourceSpotId,
                 requestSource,
                 operation.Target.TargetNodeGeneration,
-                authority.AuthorityOwnerGeneration,
-                checked((ulong)authority.OwnerLeaseGeneration),
+                authorityOwnerGeneration,
+                ownerLeaseGeneration,
                 arrival.Payload,
                 arrival.Metadata,
                 operation.IsRequest,
