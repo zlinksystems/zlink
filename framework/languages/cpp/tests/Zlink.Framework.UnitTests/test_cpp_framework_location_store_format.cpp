@@ -950,7 +950,7 @@ TEST (LocationStoreFormat, SingleStoreWithoutGenerationFloorStartsAtOne)
     store.seed (format_key.value, store_format ("value"));
 
     provider_location_repository_t repository (store);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     location_runtime_t runtime (repository, {}, "no-floor-owner");
     ASSERT_NO_THROW (runtime.start (zlink::routing_id_t::from ("startup")));
     EXPECT_TRUE (runtime.owner_lease_healthy ());
