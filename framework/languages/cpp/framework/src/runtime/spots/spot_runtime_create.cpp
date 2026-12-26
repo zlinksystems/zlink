@@ -126,16 +126,15 @@ void configure_spot_execution (
                          : state->execution_mode == user_spot_execution_mode_t::spot_wide
                            ? runtime::serial_lane_policy_t::spot_wide ()
                            : runtime::serial_lane_policy_t::per_actor_spot ());
+    auto [admission, new_actor_admission] =
+      detail::spot_execution_admission (state->node.get (), state->is_entry_spot ());
     state->spot_serial_executor = std::make_shared<detail::spot_serial_executor_t> (
       worker_executor, state->node->lane,
       state->is_entry_spot () ? runtime::serial_lane_policy_t::entry_spot ()
       : state->execution_mode == user_spot_execution_mode_t::spot_wide
         ? runtime::serial_lane_policy_t::spot_wide ()
         : runtime::serial_lane_policy_t::per_actor_spot (),
-      state->serial_queue,
-      state->node->location_lifecycle
-        ? state->node->location_lifecycle->execution_runtime ().execution_policy ()
-        : runtime::serial_execution_queue_t::execution_admission_t{});
+      state->serial_queue, std::move (admission), std::move (new_actor_admission));
     state->worker_scheduler = std::make_shared<spot_worker_scheduler_t> (worker_executor, state);
 }
 
@@ -170,7 +169,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
   std::shared_ptr<runtime::serial_execution_queue_t> retained_queue,
   std::function<task_t<void> (bool)> *preparation_terminal,
   std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation,
-  std::string content_type)
+  std::string content_type,
+  bool admission_reserved)
 {
     auto context_state = std::make_shared<spot_context_state_t> ();
     const auto id_value = std::string (spot_id);
@@ -185,11 +185,15 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         bool entry_spot = false;
     };
     auto plan = co_await _state->lane.run_task ([&] {
-        /* graceful-drain-handoff §4-2: a draining node blocks new spot creation.
-         * Existing spots (and in-progress transfer commits) keep running. */
-        if (_state->host_draining () || _state->stopping.load (std::memory_order_acquire)) {
-            throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                         "spot node is draining and rejects new spot creation");
+        /* Host relocation §15: reject new Spot creation while Relocating,
+         * Relocated, or Draining. Already-reserved creations continue. */
+        if (!admission_reserved) {
+            if (const auto rejected = _state->host_relocation_admission_rejection ()) {
+                throw framework_exception_t (
+                  *rejected, *rejected == framework_error_kind_t::shutting_down
+                               ? "spot node is draining and rejects new spot creation"
+                               : "spot node is relocating and rejects new spot creation");
+            }
         }
         const auto found = _state->spot_factories.find (spot_name);
         if (found == _state->spot_factories.end ()) {
@@ -404,9 +408,20 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
             const auto native = staged_native ? staged_native : context_state->native_spot.lock ();
             const auto published = co_await _state->lane.run_task ([&] {
                 const auto previous = _state->spot_contexts_by_id.find (id_value);
-                if ((previous != _state->spot_contexts_by_id.end ()
+                const bool replacing_closed_instance =
+                  previous != _state->spot_contexts_by_id.end () && previous->second._state
+                  && previous->second._state->is_instance_spot () && previous->second._state->closed
+                  && object_generation != 0
+                  && previous->second._state->object_generation != object_generation
+                  && (previous->second._state->closed == spot_close_reason_t::host_shutdown
+                      || (previous->second._state->serial_queue
+                          && (previous->second._state->serial_queue->closed ()
+                              || previous->second._state->serial_queue->execution_status ()
+                                   == runtime::serial_execution_queue_t::execution_status_t::
+                                     ownership_lost)));
+                if ((previous != _state->spot_contexts_by_id.end () && !replacing_closed_instance
                      && (!retained_queue || !previous->second._state->closed))
-                    || (_state->native_spots_by_id.contains (id_value)
+                    || (!replacing_closed_instance && _state->native_spots_by_id.contains (id_value)
                         && _state->native_spots_by_id.at (id_value) != native)) {
                     return false;
                 }
@@ -527,6 +542,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         std::shared_ptr<local_spot_create_result_t> existing;
         std::shared_ptr<task_completion_source_t<void>> pending;
         std::shared_ptr<task_completion_source_t<void>> completion;
+        std::shared_ptr<service::spot_t> stale_native;
         std::uint64_t reservation = 0;
     };
     const auto qualify_generation = [&] (std::uint64_t generation) {
@@ -551,17 +567,31 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         creation_admission_t result;
         if (const auto existing = state->spot_contexts_by_id.find (id_value);
             existing != state->spot_contexts_by_id.end ()) {
-            qualify_generation (existing->second._state->object_generation);
-            const auto existing_name = state->spot_names_by_id.find (id_value);
-            if (existing_name != state->spot_names_by_id.end ()
-                && !same_spot_type (existing_name->second)) {
-                throw framework_exception_t (framework_error_kind_t::type_mismatch,
-                                             "spot id is already bound to a different spot type");
+            const auto &existing_state = existing->second._state;
+            const bool stale_closed_instance =
+              existing_state && existing_state->is_instance_spot () && existing_state->closed
+              && object_generation != 0 && existing_state->object_generation != object_generation
+              && (existing_state->closed == spot_close_reason_t::host_shutdown
+                  || (existing_state->serial_queue
+                      && (existing_state->serial_queue->closed ()
+                          || existing_state->serial_queue->execution_status ()
+                               == runtime::serial_execution_queue_t::execution_status_t::
+                                 ownership_lost)));
+            if (!stale_closed_instance) {
+                qualify_generation (existing_state->object_generation);
+                const auto existing_name = state->spot_names_by_id.find (id_value);
+                if (existing_name != state->spot_names_by_id.end ()
+                    && !same_spot_type (existing_name->second)) {
+                    throw framework_exception_t (
+                      framework_error_kind_t::type_mismatch,
+                      "spot id is already bound to a different spot type");
+                }
+                result.existing = std::make_shared<local_spot_create_result_t> (
+                  local_spot_create_result_t{spot_id, spot_create_state_t::existing, std::nullopt,
+                                             spot_context_t (existing_state)});
+                return result;
             }
-            result.existing = std::make_shared<local_spot_create_result_t> (
-              local_spot_create_result_t{spot_id, spot_create_state_t::existing, std::nullopt,
-                                         spot_context_t (existing->second._state)});
-            return result;
+            result.stale_native = existing_state->native_spot.lock ();
         }
         if (const auto pending = state->pending_spot_creations_by_id.find (id_value);
             pending != state->pending_spot_creations_by_id.end ()) {
@@ -572,6 +602,14 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
             }
             result.pending = pending->second.completion;
             return result;
+        }
+        /* Host relocation §7.1 / §15: reject new Spot creation before reserving
+         * a pending creation slot once admission closes or host drains. */
+        if (const auto rejected = state->host_relocation_admission_rejection ()) {
+            throw framework_exception_t (
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects new spot creation"
+                           : "spot node is relocating and rejects new spot creation");
         }
         result.completion = std::make_shared<task_completion_source_t<void>> ();
         if (state->next_pending_spot_creation_reservation == 0) {
@@ -607,13 +645,16 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         });
     }
 
+    if (admission.stale_native)
+        (void) admission.stale_native->close ();
+
     std::exception_ptr failure;
     std::shared_ptr<local_spot_create_result_t> creation;
     try {
         creation = co_await owner.create_spot_context (
           std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
           std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal, {},
-          std::move (content_type));
+          std::move (content_type), true);
     }
     catch (...) {
         failure = std::current_exception ();
@@ -624,6 +665,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
             || found->second.reservation != admission.reservation)
             return false;
         state->pending_spot_creations_by_id.erase (found);
+        state->notify_creation_drain_waiters_on_lane ();
         return true;
     });
     if (failure) {

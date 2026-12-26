@@ -25,16 +25,18 @@ test('connections made when the addresses open get their sessions', async (t) =>
   const clients = [startClients(ports[0], 1), startClients(ports[1], 1)];
   await Promise.all(clients.map((client) => client.started));
   const connectedBeforeMonitor = [];
+  const monitorHwmBytes = [];
   const create = ZLinkNodeBackendAdapterFactory.prototype.createMonitoringAdapter;
   t.mock.method(ZLinkNodeBackendAdapterFactory.prototype, 'createMonitoringAdapter', function () {
     const adapter = create.call(this);
     return {
-      openSocketMonitor(socket) {
+      openSocketMonitor(socket, hwmBytes) {
         // Nodes start in registration order. One that opened its address first lets its client in here.
         const { connected } = clients[connectedBeforeMonitor.length];
         Atomics.wait(connected, 0, 0, 1000);
         connectedBeforeMonitor.push(Atomics.load(connected, 0));
-        return adapter.openSocketMonitor(socket);
+        monitorHwmBytes.push(hwmBytes);
+        return adapter.openSocketMonitor(socket, hwmBytes);
       }
     };
   });
@@ -42,6 +44,7 @@ test('connections made when the addresses open get their sessions', async (t) =>
   try {
     assert.deepEqual(await Promise.all(clients.map((client) => client.outcomes)), [['ok'], ['ok']]);
     assert.deepEqual(connectedBeforeMonitor, [0, 0]);
+    assert.deepEqual(monitorHwmBytes, [128n * 1024n * 1024n, 128n * 1024n * 1024n]);
   } finally {
     await app.close();
   }

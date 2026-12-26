@@ -175,6 +175,8 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
 
 internal sealed class ZLinkDotNetMonitoringBackendAdapter : IZLinkMonitoringBackendAdapter
 {
+    private const ulong StreamListenerMonitorQueueBudgetBytes = 128UL * 1024UL * 1024UL;
+
     public IZLinkBackendSocketMonitor OpenSocketMonitor(IAsyncDisposable socket)
     {
         var nativeMonitor = socket switch
@@ -183,7 +185,10 @@ internal sealed class ZLinkDotNetMonitoringBackendAdapter : IZLinkMonitoringBack
             IRouterSocket router => router.MonitorOpen(),
             IPubSocket publisher => publisher.MonitorOpen(),
             ISubSocket subscriber => subscriber.MonitorOpen(),
-            ZLinkBackendStreamSocketWrapper stream => stream.NativeSocket.MonitorOpen(),
+            ZLinkBackendStreamSocketWrapper stream => stream.NativeSocket.MonitorOpen(
+                SocketEvent.All,
+                StreamListenerMonitorQueueBudgetBytes
+            ),
             _ => throw new InvalidOperationException("Expected a supported .NET binding socket."),
         };
         return new ZLinkBackendSocketMonitorWrapper(nativeMonitor);

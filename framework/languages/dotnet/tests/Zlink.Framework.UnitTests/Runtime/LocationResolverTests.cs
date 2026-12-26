@@ -229,11 +229,21 @@ public sealed class LocationResolverTests
     public async Task Missing_Actor_Is_Distinguished_From_An_Expired_Owner()
     {
         var fixture = await FixtureAsync();
+        fixture.Store.AuthorityObservedAsync = fixture.Resolvers.ObserveAuthorityAsync;
 
         var resolution = await fixture.Resolvers.ResolveActorRowWithStatusAsync(ActorKey);
 
         Assert.Null(resolution.Row);
         Assert.Equal(ZLinkLocationResolutionKind.Missing, resolution.Kind);
+
+        await using var host = await Zlink.Framework.UnitTests.Runtime.SpotCloseHost.StartAsync();
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            new ZLinkActorClient(host.Runtime)
+                .SendToActor(ActorKey.ActorId, "missing-probe")
+                .Async()
+                .AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.NotFound, error.Kind);
     }
 
     [Fact]

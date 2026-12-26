@@ -352,7 +352,7 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
                                              closing_deadline, cleanup_cancellation.get_token ()));
     return static_cast<std::size_t> (std::ranges::count_if (running_closes, wait_for_close))
              == running_closes.size ()
-           && active_user_spot_count () == 0;
+           && active_user_spot_count () == 0 && !cleanup_cancellation.stop_requested ();
 }
 
 node_rid_t spot_node_runtime_t::node_rid () const

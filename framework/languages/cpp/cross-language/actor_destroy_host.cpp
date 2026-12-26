@@ -7,9 +7,11 @@
 
 #include <zlink/framework.hpp>
 #include <zlink/json.hpp>
+#ifdef ZLINK_CROSS_LANG_WITH_ETCD
+#include <zlink/locations/etcd.hpp>
+#endif
 #include <zlink/locations/redis.hpp>
 
-#include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
@@ -82,6 +84,18 @@ std::string sanitize (std::string_view value)
         }
     }
     return escaped;
+}
+
+void append_key_name (std::string &names, std::string_view key)
+{
+    if (!names.empty ())
+        names += ',';
+    for (const auto ch : key) {
+        if (ch == '\0')
+            names += "\\0";
+        else
+            names += ch;
+    }
 }
 
 using time_point_t = std::chrono::system_clock::time_point;
@@ -237,16 +251,18 @@ struct release_evidence_t
     bool invalid_lease = false;
     bool descriptor_condition = false;
     std::string capacity_key;
+    bool single_capacity_mutation = false;
     bool membership_removed = false;
     std::int64_t capacity_delta = 0;
-    bool relocation_policy_condition = false;
+    bool isolation_condition = false;
+    std::string other_conditions;
 
     void emit (events_t &events, const fw::store_write_applied_t &applied) const
     {
         const bool capacity_condition =
-          capacity_delta < 0 && std::ranges::any_of (applied.put_versions, [&] (const auto &put) {
-              return put.key.value == capacity_key;
-          });
+          single_capacity_mutation && capacity_delta < 0
+          && std::ranges::any_of (applied.put_versions,
+                                  [&] (const auto &put) { return put.key.value == capacity_key; });
         const auto boolean = [] (bool value) { return value ? "true" : "false"; };
         events.emit ("releaseCommitted",
                      {{"version", version},
@@ -255,7 +271,8 @@ struct release_evidence_t
                       {"capacityCondition", boolean (capacity_condition)},
                       {"membershipRemoved", boolean (membership_removed)},
                       {"capacityDelta", std::to_string (capacity_delta)},
-                      {"relocationPolicyCondition", boolean (relocation_policy_condition)}},
+                      {"isolationCondition", boolean (isolation_condition)},
+                      {"otherConditions", other_conditions}},
                      std::chrono::system_clock::now ());
     }
 };
@@ -310,22 +327,18 @@ class store_t final : public fw::location_store_t
 
     bool is_owner () const { return owner; }
 
-    fw::task_t<fw::actor_create_result_t> get_or_create (fw::actor_create_call_t call)
-    {
-        auto observation = std::make_shared<create_observation_t> ();
-        creation.store (observation);
-        const auto flow = runtime::flow_context_t::enter (
-          observation->flow_id, fw::flow_origin_t::application, fw::message_flow_log_mode_t::normal,
-          fw::flow_origin_t::application, std::nullopt);
-        return call.async ();
-    }
+    // Called before the Destroy whose release start scenario f observes.
+    void expect_release () { release_watch.store (release_watch_t::armed); }
 
-    void finish_create () { creation.store (nullptr); }
+    // Stage commands submit no other observed read of the original authority while this is set.
+    void start_create () { creating.store (true); }
+
+    void finish_create () { creating.store (false); }
 
     void factory_started (const fw::actor_ref_t &actor)
     {
         const auto previous = original.load ();
-        if (!owner && creation.load () && previous
+        if (!owner && creating.load () && previous
             && actor.object_generation () > previous->object_generation)
             events.emit ("newFactoryStarted");
     }
@@ -384,12 +397,13 @@ class store_t final : public fw::location_store_t
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t requested) override
     {
         const bool actor_read = !owner && requested.value == key.value;
-        const auto create = actor_read ? creation.load () : nullptr;
-        const auto &flow = runtime::flow_context_t::current ();
-        const bool create_read = create && flow && flow->flow_id == create->flow_id;
-        const bool observe =
-          actor_read && (create_read || (scenario == "f" && !valid_closing.load ()));
-        const auto previous = observe ? original.load () : nullptr;
+        if (actor_read)
+            observe_release_start ();
+        const bool release_read = actor_read && release_watch.load () == release_watch_t::armed;
+        const bool create_read = actor_read && creating.load () && !create_observed_closing.load ();
+        const bool destroy_read = actor_read && scenario == "f" && !valid_closing.load ();
+        const auto previous =
+          create_read || destroy_read || release_read ? original.load () : nullptr;
         auto result = co_await backend->read (std::move (requested));
         if (previous && std::holds_alternative<fw::store_found_t> (result)) {
             cross_language::location_store_observation_t exact (key, result);
@@ -399,9 +413,11 @@ class store_t final : public fw::location_store_t
             const auto payload =
               row ? runtime::decode_direct_actor_authority_payload (row->payload) : std::nullopt;
             if (is_original_closing (row, payload, previous.get ())) {
-                if (create_read && !create->observed_closing.exchange (true))
+                if (release_read)
+                    release_watch.store (release_watch_t::closing_read);
+                if (create_read && !create_observed_closing.exchange (true))
                     events.emit ("createObservedClosing");
-                if (scenario == "f" && !valid_closing.load ()) {
+                if (destroy_read) {
                     const auto lease =
                       co_await repository.read_owner_lease (previous->owner.owner_id);
                     if (lease_kind (lease, previous->owner) == lease_kind_t::valid
@@ -463,6 +479,8 @@ class store_t final : public fw::location_store_t
                 co_await *pending;
         }
 
+        if (authority_delete && !owner)
+            observe_release_start ();
         std::optional<release_evidence_t> release;
         if (authority_delete && previous && !owner)
             release = co_await inspect_release (request, *previous);
@@ -474,7 +492,9 @@ class store_t final : public fw::location_store_t
                                 : co_await backend->write (std::move (request));
         if (const auto *applied = std::get_if<fw::store_write_applied_t> (&result)) {
             if (lease_delete)
-                events.emit ("ownerLeaseEnded", {}, applied->store_now);
+                // etcd clock.mjs ticks every 50 ms so storeNow can lag behind wall clock;
+                // match destroyReturned, callerObservedClosingForRelease, and releaseCommitted.
+                events.emit ("ownerLeaseEnded");
             if (authority_put || authority_delete)
                 events.emit ("authorityWritten", {}, applied->store_now);
             if (owner_delete)
@@ -529,11 +549,35 @@ class store_t final : public fw::location_store_t
     }
 
   private:
-    struct create_observation_t
+    enum class release_watch_t
     {
-        std::string flow_id = runtime::flow_id_t::create ();
-        std::atomic_bool observed_closing{false};
+        idle,
+        armed,
+        closing_read
     };
+
+    // A release first reads the authority again or submits the batch that deletes it. After
+    // Destroy has read the original Closing, its next request for that key starts the release.
+    void observe_release_start ()
+    {
+        auto expected = release_watch_t::closing_read;
+        if (release_watch.compare_exchange_strong (expected, release_watch_t::idle))
+            events.emit ("releaseStarted");
+    }
+
+    // The condition that holds exactly while the key keeps the state in read.
+    static bool requires_state (const fw::store_condition_t &condition,
+                                const fw::store_key_t &expected_key,
+                                const fw::store_read_result_t &read)
+    {
+        if (const auto *found = std::get_if<fw::store_found_t> (&read)) {
+            const auto *exact = std::get_if<fw::store_version_condition_t> (&condition);
+            return exact && exact->key.value == expected_key.value
+                   && exact->expected.value == found->value.version.value;
+        }
+        const auto *missing = std::get_if<fw::store_missing_condition_t> (&condition);
+        return missing && missing->key.value == expected_key.value;
+    }
 
     bool deletes_original_closing (const fw::store_write_request_t &request) const
     {
@@ -599,41 +643,59 @@ class store_t final : public fw::location_store_t
         const auto &target = previous.allocation.target;
         const auto rid_hex =
           zlink::routing_id_t::from (std::string (target.node_rid.value ())).to_hex ();
-        const auto descriptor_key =
-          runtime::provider_location_repository_t::key_mesh (
-            target.mesh_name, zlink::routing_id_t::from (std::string (target.node_rid.value ())))
-            .value;
+        const auto descriptor_key = runtime::provider_location_repository_t::key_mesh (
+          target.mesh_name, zlink::routing_id_t::from (std::string (target.node_rid.value ())));
         const auto capacity_key = runtime::provider_location_repository_t::capacity_counter_key (
           runtime::provider_location_repository_t::capacity_prefix (target.mesh_name, rid_hex),
           "actors", "active");
+        const auto isolation_key =
+          runtime::provider_location_repository_test_access_t::isolation_key (key);
 
-        std::string version;
-        bool lease_condition = false;
-        bool descriptor_condition = false;
-        bool relocation_policy_condition = false;
-        for (const auto &condition : request.conditions) {
-            if (const auto *exact = std::get_if<fw::store_version_condition_t> (&condition);
-                exact && exact->key.value == key.value)
-                version = exact->expected.value;
-            runtime::for_each_condition_key (condition, [&] (const fw::store_key_t &item) {
-                lease_condition |= item.value == lease_key.value;
-                descriptor_condition |= item.value == descriptor_key;
-                relocation_policy_condition |=
-                  item.value != key.value && item.value != descriptor_key
-                  && item.value != capacity_key && item.value != lease_key.value;
-            });
-        }
-        const auto observed = co_await repository.read_authority_core (actor_key);
+        const auto current = co_await backend->read (key);
+        cross_language::location_store_observation_t exact_authority (key, current);
+        runtime::provider_location_repository_t authority_codec (exact_authority);
+        const auto observed = co_await authority_codec.read_authority_core (actor_key);
         const auto *row = std::get_if<fw::authority_snapshot_t> (&observed);
         if (!row)
             co_return std::nullopt;
         const auto payload = runtime::decode_direct_actor_authority_payload (row->payload);
         if (!is_original_closing (row, payload, &previous))
             co_return std::nullopt;
-        const auto lease = co_await repository.read_owner_lease (previous.owner.owner_id);
+        const auto lease_read = co_await backend->read (lease_key);
+        cross_language::location_store_observation_t exact_lease (lease_key, lease_read);
+        runtime::provider_location_repository_t lease_codec (exact_lease);
+        const auto lease = co_await lease_codec.read_owner_lease (previous.owner.owner_id);
+        const auto descriptor = co_await backend->read (descriptor_key);
+        const fw::store_read_result_t no_marker = fw::store_missing_t{};
 
+        // A StoreVersion is never reused, so an applied batch required the state read here.
+        std::string version;
+        bool lease_condition = false;
+        bool descriptor_condition = false;
+        bool isolation_condition = false;
+        std::string other_conditions;
+        for (const auto &condition : request.conditions) {
+            if (requires_state (condition, key, current))
+                version = row->store_version;
+            else if (requires_state (condition, lease_key, lease_read))
+                lease_condition = true;
+            else if (requires_state (condition, descriptor_key, descriptor))
+                descriptor_condition = true;
+            else if (requires_state (condition, isolation_key, no_marker))
+                isolation_condition = true;
+            else
+                runtime::for_each_condition_key (condition, [&] (const fw::store_key_t &item) {
+                    append_key_name (other_conditions, item.value);
+                });
+        }
+
+        // Location Store §4.1: Add itself checks the counter, and no condition gates it.
         std::int64_t delta = 0;
+        std::size_t capacity_mutations = 0;
         for (const auto &mutation : request.mutations) {
+            if (std::visit ([&] (const auto &item) { return item.key.value == capacity_key; },
+                            mutation))
+                ++capacity_mutations;
             const auto *add = std::get_if<fw::store_add_t> (&mutation);
             if (add && add->key.value == capacity_key)
                 delta += add->delta;
@@ -648,9 +710,11 @@ class store_t final : public fw::location_store_t
                                        && lease_kind (lease, previous.owner) != lease_kind_t::valid,
                                      .descriptor_condition = descriptor_condition,
                                      .capacity_key = std::move (capacity_key),
+                                     .single_capacity_mutation = capacity_mutations == 1,
                                      .membership_removed = membership_removed,
                                      .capacity_delta = delta,
-                                     .relocation_policy_condition = relocation_policy_condition};
+                                     .isolation_condition = isolation_condition,
+                                     .other_conditions = std::move (other_conditions)};
     }
 
     bool owner;
@@ -658,9 +722,10 @@ class store_t final : public fw::location_store_t
     events_t &events;
     fw::store_key_t key;
     std::atomic_bool valid_closing{false}, invalid_closing{false};
+    std::atomic<release_watch_t> release_watch{release_watch_t::idle};
     fw::test::locked_value_t<std::shared_ptr<const fw::authority_snapshot_t>> original;
     fw::test::locked_value_t<std::shared_ptr<const fw::store_version_t>> closing_version;
-    fw::test::locked_value_t<std::shared_ptr<create_observation_t>> creation;
+    std::atomic_bool creating{false}, create_observed_closing{false};
     submission_hold_t cas_hold, delete_hold;
     std::mutex lease_mutex;
     std::condition_variable lease_drained;
@@ -879,24 +944,24 @@ class worker_t final : public fw::hosted_service_t
                     throw std::logic_error ("unknown destroy label " + arg);
                 if (_destroy.contains (arg))
                     throw std::logic_error ("Destroy label already started: " + arg);
+                if (arg == "retry" && _args.at ("actor-destroy-scenario") == "f")
+                    _store->expect_release ();
                 const auto started = std::chrono::system_clock::now ();
-                _destroy.emplace (arg, manager.destroy (_old.value ()));
+                auto &task = _destroy.emplace (arg, manager.destroy (_old.value ())).first->second;
+                // Recorded where the task completes, so this host's events keep their real order.
+                fw::detail::observe_task_terminal (
+                  task, [events = _events, label = arg] (const fw::result_t<bool> &result) {
+                      record_destroy (*events, label, result);
+                  });
                 if (arg == "admission")
                     _events->emit ("destroyDeadline", {}, started + request_timeout);
-            } else if (verb == "pending-destroy") {
-                const auto pending = _destroy.find (arg);
-                _events->emit (arg == "duplicate" ? "ownerDuplicatePending" : "destroyPending",
-                               {{"label", arg},
-                                {"value", pending != _destroy.end () && pending->second
-                                              && !pending->second->await_ready ()
-                                            ? "true"
-                                            : "false"}});
             } else if (verb == "get-or-create") {
                 if (_create)
                     throw std::logic_error ("GetOrCreate already in progress");
                 auto call = manager.get_or_create (actor, actor_type);
                 call.in_mesh (mesh);
-                _create = _store->get_or_create (std::move (call));
+                _store->start_create ();
+                _create = call.async ();
             } else if (verb == "pending-create") {
                 _events->emit ("createPending",
                                {{"value", _create && !_create->await_ready () ? "true" : "false"}});
@@ -922,7 +987,7 @@ class worker_t final : public fw::hosted_service_t
                     throw std::runtime_error ("could not write Actor destroy admission file");
             } else if (verb == "finish") {
                 if (_create || std::ranges::any_of (_destroy, [] (const auto &item) {
-                        return item.second.has_value ();
+                        return !item.second.await_ready ();
                     }))
                     throw std::runtime_error ("Actor destroy API still pending at finish");
             } else {
@@ -1051,33 +1116,31 @@ class worker_t final : public fw::hosted_service_t
         return kind;
     }
 
+    static void
+    record_destroy (events_t &events, const std::string &label, const fw::result_t<bool> &result)
+    {
+        try {
+            events.emit (destroy_event (label),
+                         {{"label", label}, {"kind", result.value () ? "true" : "false"}});
+        }
+        catch (const injected_closing_cas_failure_t &error) {
+            events.emit (destroy_event (label), {{"label", label},
+                                                 {"kind", "error"},
+                                                 {"reason", "injectedClosingCasFailure"},
+                                                 {"message", error.what ()}});
+        }
+        catch (const fw::framework_exception_t &error) {
+            events.emit (
+              destroy_event (label),
+              {{"label", label}, {"kind", name_of (error.kind ())}, {"message", error.what ()}});
+        }
+        catch (const std::exception &error) {
+            events.emit ("error", {{"message", error.what ()}});
+        }
+    }
+
     void collect_results ()
     {
-        for (auto &[label, task] : _destroy) {
-            if (!task || !task->await_ready ())
-                continue;
-            const auto result = task->result ();
-            if (result) {
-                _events->emit (destroy_event (label),
-                               {{"label", label}, {"kind", result.value () ? "true" : "false"}});
-            } else {
-                try {
-                    (void) result.value ();
-                }
-                catch (const injected_closing_cas_failure_t &error) {
-                    _events->emit (destroy_event (label), {{"label", label},
-                                                           {"kind", "error"},
-                                                           {"reason", "injectedClosingCasFailure"},
-                                                           {"message", error.what ()}});
-                }
-                catch (const fw::framework_exception_t &error) {
-                    _events->emit (destroy_event (label), {{"label", label},
-                                                           {"kind", name_of (error.kind ())},
-                                                           {"message", error.what ()}});
-                }
-            }
-            task.reset ();
-        }
         if (_create && _create->await_ready ()) {
             _store->finish_create ();
             const auto result = _create->result ().value ();
@@ -1096,22 +1159,67 @@ class worker_t final : public fw::hosted_service_t
     std::shared_ptr<events_t> _events;
     std::optional<fw::actor_ref_t> _old;
     std::optional<time_point_t> _original_expiry;
-    std::map<std::string, std::optional<fw::task_t<bool>>> _destroy;
+    std::map<std::string, fw::task_t<bool>> _destroy;
     std::optional<fw::task_t<fw::actor_create_result_t>> _create;
     std::jthread _worker;
 };
 } // namespace
 
+std::vector<std::string> parse_etcd_endpoints (std::string_view raw)
+{
+    std::vector<std::string> endpoints;
+    std::size_t start = 0;
+    while (start <= raw.size ()) {
+        const auto comma = raw.find (',', start);
+        auto part =
+          raw.substr (start, comma == std::string_view::npos ? raw.size () - start : comma - start);
+        while (!part.empty () && (part.front () == ' ' || part.front () == '\t'))
+            part.remove_prefix (1);
+        while (!part.empty () && (part.back () == ' ' || part.back () == '\t'))
+            part.remove_suffix (1);
+        if (!part.empty ())
+            endpoints.emplace_back (part);
+        if (comma == std::string_view::npos)
+            break;
+        start = comma + 1;
+    }
+    if (endpoints.empty ())
+        throw std::invalid_argument ("--etcd-endpoints must contain at least one endpoint");
+    return endpoints;
+}
+
 int run_host (int argc, char **argv, bool owner, const std::map<std::string, std::string> &args)
 {
-    const auto &prefix = args.at ("redis-key-prefix");
-    const auto &endpoint = args.at ("redis-endpoint");
     const auto events =
       std::make_shared<events_t> (args.at ("actor-destroy-run-id"), args.at ("event-file"));
-    const auto redis =
-      std::make_shared<fw::redis::redis_location_store_t> (fw::redis::redis_location_options_t{
-        .connection_string = endpoint, .key_prefix = prefix + ":location"});
-    const auto store = std::make_shared<store_t> (redis, args.at ("actor-id"), owner,
+    const auto etcd_it = args.find ("etcd-endpoints");
+    const bool use_etcd = etcd_it != args.end ();
+    std::shared_ptr<fw::location_store_t> backend;
+    std::string redis_endpoint;
+    std::string redis_prefix;
+    if (use_etcd) {
+#ifdef ZLINK_CROSS_LANG_WITH_ETCD
+        auto endpoints = parse_etcd_endpoints (etcd_it->second);
+        const auto ns_it = args.find ("etcd-namespace");
+        if (ns_it == args.end () || ns_it->second.empty ())
+            throw std::invalid_argument (
+              "--etcd-namespace is required when --etcd-endpoints is set");
+        backend =
+          std::make_shared<fw::etcd::etcd_location_store_t> (fw::etcd::etcd_location_options_t{
+            .endpoints = std::move (endpoints), .key_namespace = ns_it->second});
+#else
+        throw std::runtime_error (
+          "--etcd-endpoints requires building zlink_cpp_cross_language_host with "
+          "-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON");
+#endif
+    } else {
+        redis_prefix = args.at ("redis-key-prefix");
+        redis_endpoint = args.at ("redis-endpoint");
+        backend =
+          std::make_shared<fw::redis::redis_location_store_t> (fw::redis::redis_location_options_t{
+            .connection_string = redis_endpoint, .key_prefix = redis_prefix + ":location"});
+    }
+    const auto store = std::make_shared<store_t> (backend, args.at ("actor-id"), owner,
                                                   args.at ("actor-destroy-scenario"), *events);
 
     auto app = fw::app_t::create ();
@@ -1119,9 +1227,11 @@ int run_host (int argc, char **argv, bool owner, const std::map<std::string, std
     app.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         options.add_location_store (store);
-        options.add_relocation_store (std::make_shared<fw::redis::redis_relocation_store_t> (
-          fw::redis::redis_relocation_options_t{.connection_string = endpoint,
-                                                .key_prefix = prefix + ":relocation"}));
+        if (!use_etcd) {
+            options.add_relocation_store (std::make_shared<fw::redis::redis_relocation_store_t> (
+              fw::redis::redis_relocation_options_t{.connection_string = redis_endpoint,
+                                                    .key_prefix = redis_prefix + ":relocation"}));
+        }
         auto mesh = options.add_route_mesh (args.at ("mesh-name"));
         mesh.listen (args.at ("bind-endpoint"))
           .set_advertise_host (args.at ("advertise-host"))

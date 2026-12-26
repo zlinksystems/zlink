@@ -3,11 +3,13 @@
 
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/locations/location_repository.hpp"
+#include "runtime/locations/location_store_id.hpp"
 
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <optional>
@@ -32,11 +34,15 @@ class in_memory_location_repository_t : public location_repository_t
 {
     friend struct in_memory_store_continuation_test_access_t;
     friend struct in_memory_location_repository_test_access_t;
+    friend struct framework::location_reclaim_test_access_t;
 
   public:
     in_memory_location_repository_t () = default;
 
     explicit in_memory_location_repository_t (std::uint64_t initial_store_revision);
+
+    // The rows live and die with this object, so its Store never changes underneath a host.
+    std::optional<store_id_t> remembered_store_id () const override { return _store_id; }
 
     task_t<location_write_result_t> update_mesh_node (mesh_node_descriptor_t descriptor,
                                                       location_write_intent_t intent) override;
@@ -46,6 +52,9 @@ class in_memory_location_repository_t : public location_repository_t
 
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes_core (std::string mesh_name, location_page_request_t page = {}) override;
+
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    list_all_mesh_nodes_core (location_page_request_t page = {}) override;
 
     task_t<location_write_result_t>
     update_client_server (client_server_server_descriptor_t descriptor,
@@ -157,6 +166,10 @@ class in_memory_location_repository_t : public location_repository_t
   private:
     using clock_t = std::chrono::system_clock;
 
+    // Every MeshName if none is given.
+    task_t<location_page_t<mesh_node_descriptor_t>>
+    list_mesh_nodes_of (std::optional<std::string> mesh_name, location_page_request_t page);
+
     enum class reservation_status_t
     {
         prepared,
@@ -221,6 +234,8 @@ class in_memory_location_repository_t : public location_repository_t
                                                          clock_t::time_point now);
 
     bool owner_token_is_live (const location_owner_token_t &token, clock_t::time_point now) const;
+
+    bool writing_owner_is_live (clock_t::time_point now) const;
 
     const mesh_node_descriptor_t *live_target_descriptor (const object_creation_target_t &target,
                                                           placement_object_kind_t kind,
@@ -344,6 +359,8 @@ class in_memory_location_repository_t : public location_repository_t
 
     static std::size_t parse_offset (const std::string &value);
 
+    const store_id_t _store_id = new_store_id ();
+    std::function<clock_t::time_point ()> _store_now{clock_t::now};
     runtime::state_lane_t _lane;
     std::map<std::string, mesh_node_descriptor_t> _mesh_nodes;
     std::map<std::string, client_server_server_descriptor_t> _client_servers;

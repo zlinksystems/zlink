@@ -3,6 +3,7 @@
 #include "service_wire_validator.generated.hpp"
 
 #include "actor_transfer_coordinator.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
@@ -131,24 +132,53 @@ task_t<void> actor_transfer_coordinator_t::wait_for_source_completion (
         co_await completion->task ();
 }
 
-task_t<void> actor_transfer_coordinator_t::wait_for_source_completions ()
+std::shared_ptr<lane_completion_waiter_t>
+actor_transfer_coordinator_t::close_admission_completion_on_lane (admission_entry_t &entry)
 {
-    // Host maintenance waits for every move this node started. That includes
-    // a local Join until its completion ordering ends (Spot-Actor membership
-    // §4); wait_for_source_completion leaves local moves out because the Join
-    // that owns one calls it.
+    if (!entry.close_completion)
+        entry.close_completion = std::make_shared<lane_completion_waiter_t> ();
+    return entry.close_completion;
+}
+
+void actor_transfer_coordinator_t::complete_admission_on_lane (admission_entry_t &entry)
+{
+    if (entry.close_completion)
+        entry.close_completion->complete ();
+}
+
+task_t<void> actor_transfer_coordinator_t::wait_for_source_completions (
+  std::chrono::steady_clock::time_point deadline_at)
+{
+    // Host maintenance waits for every move this node started (including a
+    // local Join until its completion ordering ends, Spot-Actor membership §4)
+    // and every already-admitted incoming target Join before snapshotting
+    // inventory (host relocation §7.1).
     const auto completions = co_await _lane.run_task ([this] {
         std::vector<std::shared_ptr<lane_completion_waiter_t>> result;
         for (auto &[key, move] : _moves) {
             if (move.phase == actor_move_phase_t::local
                 || move.phase == actor_move_phase_t::local_completion_failed
-                || is_source_move (move))
+                || move.phase == actor_move_phase_t::target_committing
+                || move.phase == actor_move_phase_t::target_committed || is_source_move (move))
                 result.push_back (close_completion_on_lane (move));
         }
+        for (auto &[transfer_id, entry] : _admissions)
+            result.push_back (close_admission_completion_on_lane (entry));
         return result;
     });
-    for (const auto &completion : completions)
-        co_await completion->task ();
+    if (deadline_at == std::chrono::steady_clock::time_point::max ()) {
+        for (const auto &completion : completions)
+            co_await completion->task ();
+        co_return;
+    }
+    for (const auto &completion : completions) {
+        const auto waited = co_await runtime::observe_until (completion->task (), deadline_at);
+        if (!waited)
+            waited.value ();
+    }
+    if (std::chrono::steady_clock::now () >= deadline_at)
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "Actor maintenance inventory drain timed out");
 }
 
 std::shared_ptr<lane_completion_waiter_t>
@@ -178,7 +208,8 @@ void actor_transfer_coordinator_t::erase_move_on_lane (
     move.mapped ().close_completion->complete ();
 }
 
-task_t<bool> actor_transfer_coordinator_t::try_seal_maintenance_inventory ()
+task_t<bool> actor_transfer_coordinator_t::try_seal_maintenance_inventory (
+  std::chrono::steady_clock::time_point deadline_at)
 {
     const auto sealed = co_await _lane.run_task ([this] {
         if (_source_claims_sealed)
@@ -190,7 +221,7 @@ task_t<bool> actor_transfer_coordinator_t::try_seal_maintenance_inventory ()
         co_return false;
     std::exception_ptr failure;
     try {
-        co_await wait_for_source_completions ();
+        co_await wait_for_source_completions (deadline_at);
         co_return true;
     }
     catch (...) {
@@ -221,12 +252,21 @@ result_t<void> actor_transfer_coordinator_t::try_claim_source_on_lane (const std
     return result_t<void>::success ();
 }
 
-result_t<void> actor_transfer_coordinator_t::try_reserve_source (const std::string &actor_key,
-                                                                 std::string transfer_id,
-                                                                 bool pending_relocation_request)
+result_t<void> actor_transfer_coordinator_t::try_reserve_source (
+  const std::string &actor_key,
+  std::string transfer_id,
+  bool pending_relocation_request,
+  std::function<std::optional<framework_error_kind_t> ()> relocation_rejection)
 {
     return _lane
       .run ([&, this] {
+          if (relocation_rejection) {
+              if (const auto rejected = relocation_rejection ())
+                  return result_t<void>::failure (
+                    *rejected, *rejected == framework_error_kind_t::shutting_down
+                                 ? "spot node is draining and rejects new actor joins"
+                                 : "spot node is relocating and rejects new actor joins");
+          }
           return try_claim_source_on_lane (
             actor_key, {.phase = actor_move_phase_t::source_reserved,
                         .transfer_id = std::move (transfer_id),
@@ -275,6 +315,7 @@ actor_transfer_coordinator_t::seal_failed_join_completion (std::string actor_key
             return {};
         auto terminal_backlog = std::make_shared<std::vector<handoff_packet_t>> ();
         _completed_admissions.emplace (handoff_id, admission->second.admission);
+        complete_admission_on_lane (admission->second);
         _admissions.erase (admission);
         if (auto queued = _backlogs.extract (actor_key))
             *terminal_backlog = std::move (queued.mapped ());
@@ -1107,6 +1148,20 @@ actor_transfer_coordinator_t::transfer_id (const std::string &actor_key) const
       .get ();
 }
 
+std::optional<std::string>
+actor_transfer_coordinator_t::reserved_source_transfer_id (const std::string &actor_key) const
+{
+    return _lane
+      .run ([&, this] () -> std::optional<std::string> {
+          const auto found = _moves.find (actor_key);
+          if (found == _moves.end () || found->second.phase != actor_move_phase_t::source_reserved
+              || found->second.transfer_id.empty ())
+              return std::nullopt;
+          return found->second.transfer_id;
+      })
+      .get ();
+}
+
 bool actor_transfer_coordinator_t::reserved_with_pending_relocation_request (
   const std::string &actor_key) const
 {
@@ -1166,7 +1221,8 @@ actor_transfer_coordinator_t::try_add_admission (std::string transfer_id,
                                                  pending_actor_admission_t admission,
                                                  std::string *displaced_transfer,
                                                  std::vector<handoff_packet_t> *discarded_backlog,
-                                                 const std::atomic_bool *admission_seal)
+                                                 const std::atomic_bool *admission_seal,
+                                                 admission_rejection_t relocation_rejection)
 {
     return _lane
       .run ([&, this] () -> result_t<void> {
@@ -1174,6 +1230,17 @@ actor_transfer_coordinator_t::try_add_admission (std::string transfer_id,
               return result_t<void>::failure (
                 framework_error_kind_t::shutting_down,
                 "spot node is draining and rejects new actor admission");
+          if (relocation_rejection) {
+              if (const auto rejected = relocation_rejection ())
+                  return result_t<void>::failure (
+                    *rejected, *rejected == framework_error_kind_t::shutting_down
+                                 ? "spot node is draining and rejects new actor admission"
+                                 : "spot node is relocating and rejects new actor admission");
+          }
+          if (_source_claims_sealed)
+              return result_t<void>::failure (
+                framework_error_kind_t::unavailable,
+                "spot node is relocating and rejects new actor admission");
           if (!try_add_admission_on_lane (std::move (transfer_id), std::move (admission),
                                           displaced_transfer, discarded_backlog))
               return result_t<void>::failure (
@@ -1189,22 +1256,35 @@ task_t<result_t<void>> actor_transfer_coordinator_t::try_add_admission_async (
   pending_actor_admission_t admission,
   std::string &displaced_transfer,
   std::vector<handoff_packet_t> &discarded_backlog,
-  const std::atomic_bool *admission_seal)
+  const std::atomic_bool *admission_seal,
+  admission_rejection_t relocation_rejection)
 {
-    return _lane.run_task ([this, transfer_id = std::move (transfer_id),
-                            admission = std::move (admission), &displaced_transfer,
-                            &discarded_backlog, admission_seal] () mutable -> result_t<void> {
-        if (admission_seal && admission_seal->load (std::memory_order_acquire))
-            return result_t<void>::failure (
-              framework_error_kind_t::shutting_down,
-              "spot node is draining and rejects new actor admission");
-        if (!try_add_admission_on_lane (std::move (transfer_id), std::move (admission),
-                                        &displaced_transfer, &discarded_backlog))
-            return result_t<void>::failure (
-              framework_error_kind_t::unavailable,
-              "remote actor admission conflicts with the current membership");
-        return result_t<void>::success ();
-    });
+    return _lane.run_task (
+      [this, transfer_id = std::move (transfer_id), admission = std::move (admission),
+       &displaced_transfer, &discarded_backlog, admission_seal,
+       relocation_rejection = std::move (relocation_rejection)] () mutable -> result_t<void> {
+          if (admission_seal && admission_seal->load (std::memory_order_acquire))
+              return result_t<void>::failure (
+                framework_error_kind_t::shutting_down,
+                "spot node is draining and rejects new actor admission");
+          if (relocation_rejection) {
+              if (const auto rejected = relocation_rejection ())
+                  return result_t<void>::failure (
+                    *rejected, *rejected == framework_error_kind_t::shutting_down
+                                 ? "spot node is draining and rejects new actor admission"
+                                 : "spot node is relocating and rejects new actor admission");
+          }
+          if (_source_claims_sealed)
+              return result_t<void>::failure (
+                framework_error_kind_t::unavailable,
+                "spot node is relocating and rejects new actor admission");
+          if (!try_add_admission_on_lane (std::move (transfer_id), std::move (admission),
+                                          &displaced_transfer, &discarded_backlog))
+              return result_t<void>::failure (
+                framework_error_kind_t::unavailable,
+                "remote actor admission conflicts with the current membership");
+          return result_t<void>::success ();
+      });
 }
 
 bool actor_transfer_coordinator_t::try_add_admission_on_lane (
@@ -1232,7 +1312,7 @@ bool actor_transfer_coordinator_t::try_add_admission_on_lane (
         if (discarded_backlog && discarded)
             *discarded_backlog = std::move (*discarded);
     }
-    _admissions.emplace (std::move (transfer_id), admission_entry_t{std::move (admission), {}});
+    _admissions.emplace (std::move (transfer_id), admission_entry_t{std::move (admission), {}, {}});
     wake_management_on_lane ();
     return true;
 }
@@ -1461,6 +1541,7 @@ actor_transfer_coordinator_t::complete_commit_and_take_backlog_on_lane (
     erase_move_on_lane (moving->first);
     _completed_admissions.insert_or_assign (transfer_id, found->second.admission);
     wake_management_on_lane ();
+    complete_admission_on_lane (found->second);
     _admissions.erase (found);
     return backlog;
 }
@@ -1586,6 +1667,7 @@ actor_transfer_coordinator_t::fail_commit_on_lane (const std::string &transfer_i
         if (auto queued = _backlogs.extract (actor_key))
             discarded = std::move (queued.mapped ());
     }
+    complete_admission_on_lane (found->second);
     _admissions.erase (found);
     wake_management_on_lane ();
     return discarded.empty ()
@@ -1608,6 +1690,7 @@ void actor_transfer_coordinator_t::complete_commit (const std::string &transfer_
           erase_move_on_lane (moving->first);
           _completed_admissions.insert_or_assign (transfer_id, found->second.admission);
           wake_management_on_lane ();
+          complete_admission_on_lane (found->second);
           _admissions.erase (found);
       })
       .get ();
@@ -1654,6 +1737,7 @@ actor_transfer_coordinator_t::take_unclaimed_admissions_on_lane (
             continue;
         }
         auto extracted = _admissions.extract (found++);
+        complete_admission_on_lane (extracted.mapped ());
         discarded.push_back ({std::move (extracted.key ()),
                               std::move (extracted.mapped ().admission),
                               std::move (extracted.mapped ().backlog)});
@@ -1681,6 +1765,22 @@ actor_transfer_cleanup_snapshot_t actor_transfer_coordinator_t::cleanup_expired_
     std::ranges::sort (snapshot.blocked_dispatch_keys);
     (void) next_due_on_lane ();
     return snapshot;
+}
+
+task_t<bool> actor_transfer_coordinator_t::has_active_work_async () const
+{
+    return _lane.run_task ([this] {
+        if (!_admissions.empty ())
+            return true;
+        for (const auto &[key, move] : _moves) {
+            if (move.phase == actor_move_phase_t::local
+                || move.phase == actor_move_phase_t::local_completion_failed
+                || move.phase == actor_move_phase_t::target_committing
+                || move.phase == actor_move_phase_t::target_committed || is_source_move (move))
+                return true;
+        }
+        return false;
+    });
 }
 
 std::size_t actor_transfer_coordinator_t::pending_count () const

@@ -158,11 +158,7 @@ std::string spot_node_runtime_t::next_actor_transfer_id ()
 std::optional<std::string>
 spot_node_runtime_t::reserved_actor_transfer_id (const actor_ref_t &actor_ref) const
 {
-    const auto key = actor_key (actor_ref);
-    if (_state->actor_transfer_coordinator->phase (key) != actor_move_phase_t::source_reserved) {
-        return std::nullopt;
-    }
-    return _state->actor_transfer_coordinator->transfer_id (key);
+    return _state->actor_transfer_coordinator->reserved_source_transfer_id (actor_key (actor_ref));
 }
 
 std::pair<std::uint64_t, std::uint64_t>
@@ -204,35 +200,54 @@ spot_node_runtime_t::reserve_actor_join_barrier (const actor_ref_t &actor_ref,
 
     const auto key = actor_key (actor_ref);
     const auto reservation_id = next_actor_transfer_id ();
-    const auto claimed = _state->actor_transfer_coordinator->try_reserve_source (
-      key, reservation_id, pending_relocation_request);
-    if (!claimed)
-        return detail::propagate_failure<std::shared_ptr<deferred_barrier_t>> (
-          claimed, "Actor join reservation failed");
-
-    auto coordinator =
-      _state->lane
-        .run ([&] {
-            const auto location = _state->actor_spot_ids.find (key);
-            if (location == _state->actor_spot_ids.end ())
-                return std::shared_ptr<detail::spot_serial_executor_t>{};
-            const auto context = _state->spot_contexts_by_id.find (std::string (location->second));
-            return context == _state->spot_contexts_by_id.end () || !context->second._state
-                     ? std::shared_ptr<detail::spot_serial_executor_t>{}
-                     : context->second._state->ensure_spot_serial_executor ();
-        })
-        .get ();
-    if (!coordinator) {
-        fail_handoff_backlog (_state, _state->actor_transfer_coordinator->cancel_move (key));
-        return result_t<std::shared_ptr<deferred_barrier_t>>::failure (
-          framework_error_kind_t::not_found, "Actor join barrier target is unavailable");
-    }
     // Host drain tracks the barrier until its release has returned to the Actor
     // queue. Reuse its join-delivery work item so the drain owns the wait once.
     const auto operation = actor_join_operation_id (reservation_id);
     auto work = std::make_shared<spot_node_builder_state_t::join_delivery_work_t> (operation);
+    work->actor_key = key;
     work->waiting.store ("actor_join_barrier", std::memory_order_relaxed);
-    _state->lane.run ([&] { _state->pending_join_delivery_work.insert (work); }).get ();
+    struct preflight_t
+    {
+        std::optional<framework_error_kind_t> rejected;
+        std::shared_ptr<detail::spot_serial_executor_t> coordinator;
+        spot_serial_executor_t::actor_executor_ptr_t executor;
+    };
+    const auto preflight =
+      _state->lane
+        .run ([&] () -> preflight_t {
+            if (const auto rejected = _state->host_relocation_admission_rejection ())
+                return {rejected, {}, {}};
+            const auto location = _state->actor_spot_ids.find (key);
+            if (location == _state->actor_spot_ids.end ())
+                return {};
+            const auto context = _state->spot_contexts_by_id.find (std::string (location->second));
+            if (context == _state->spot_contexts_by_id.end () || !context->second._state)
+                return {};
+            auto coordinator = context->second._state->ensure_spot_serial_executor ();
+            if (!coordinator)
+                return {};
+            auto executor = coordinator->actor_executor (key);
+            if (!executor)
+                return {std::nullopt, std::move (coordinator), {}};
+            _state->pending_join_delivery_work.insert (work);
+            return {std::nullopt, std::move (coordinator), std::move (executor)};
+        })
+        .get ();
+    if (preflight.rejected) {
+        return result_t<std::shared_ptr<deferred_barrier_t>>::failure (
+          *preflight.rejected, *preflight.rejected == framework_error_kind_t::shutting_down
+                                 ? "spot node is draining and rejects new actor joins"
+                                 : "spot node is relocating and rejects new actor joins");
+    }
+    if (!preflight.coordinator) {
+        return result_t<std::shared_ptr<deferred_barrier_t>>::failure (
+          framework_error_kind_t::not_found, "Actor join barrier target is unavailable");
+    }
+    if (!preflight.executor) {
+        return result_t<std::shared_ptr<deferred_barrier_t>>::failure (
+          framework_error_kind_t::shutting_down, "Deferred Actor join mailbox is unavailable");
+    }
+
     auto retire_work = [state = _state, work,
                         retired_once = std::make_shared<std::atomic_bool> (false)] {
         if (retired_once->exchange (true, std::memory_order_acq_rel))
@@ -242,6 +257,15 @@ spot_node_runtime_t::reserve_actor_join_barrier (const actor_ref_t &actor_ref,
         detail::observe_task_terminal (
           retired, [work] (const result_t<void> &terminal) { work->terminal.complete (terminal); });
     };
+    const auto claimed = _state->actor_transfer_coordinator->try_reserve_source (
+      key, reservation_id, pending_relocation_request,
+      [state = _state] { return state->host_relocation_admission_rejection (); });
+    if (!claimed) {
+        retire_work ();
+        return detail::propagate_failure<std::shared_ptr<deferred_barrier_t>> (
+          claimed, "Actor join reservation failed");
+    }
+
     auto cancel_reservation = [state = _state, key, reservation_id, retire_work] {
         fail_handoff_backlog (state,
                               state->actor_transfer_coordinator->cancel_move (key, reservation_id));
@@ -259,16 +283,13 @@ spot_node_runtime_t::reserve_actor_join_barrier (const actor_ref_t &actor_ref,
               retire_work ();
           });
     };
-    const auto executor = coordinator->actor_executor (key);
-    if (!executor) {
-        cancel_reservation ();
-        return result_t<std::shared_ptr<deferred_barrier_t>>::failure (
-          framework_error_kind_t::shutting_down, "Deferred Actor join mailbox is unavailable");
-    }
-    auto reserved = executor->queue ()->reserve_deferred_barrier_next (
+    auto reserved = preflight.executor->queue ()->reserve_deferred_barrier_next (
       "actor-join", std::move (cancel_reservation), std::move (settle_reservation));
-    if (!reserved)
+    if (!reserved) {
+        fail_handoff_backlog (
+          _state, _state->actor_transfer_coordinator->cancel_move (key, reservation_id));
         retire_work ();
+    }
     return reserved;
 }
 
@@ -503,6 +524,23 @@ spot_node_runtime_t::open_local_actor_handoff (actor_ref_t actor_ref,
     co_return accepted ? result_t<void>::success ()
                        : fail_before_prefix (framework_error_kind_t::shutting_down,
                                              "local Actor handoff prefix was refused");
+}
+
+bool spot_node_runtime_t::actor_uses_spot_execution_gate (const actor_ref_t &actor_ref) const
+{
+    const auto key = actor_key (actor_ref);
+    return _state->lane
+      .run ([&] {
+          const auto membership = _state->actor_spot_ids.find (key);
+          if (membership == _state->actor_spot_ids.end ())
+              return false;
+          const auto context = _state->spot_contexts_by_id.find (std::string (membership->second));
+          if (context == _state->spot_contexts_by_id.end () || !context->second._state)
+              return false;
+          const auto executor = context->second._state->ensure_spot_serial_executor ();
+          return executor && executor->uses_spot_execution_gate ();
+      })
+      .get ();
 }
 
 task_t<result_t<void>>

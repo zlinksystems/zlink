@@ -2,6 +2,7 @@
 
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/actors/actor_client.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -35,7 +36,7 @@
  * A payload announces the codec that encoded it, whichever call carries it. The receiver selects
  * its codec by that content type, so a Protobuf body announced as JSON is not delivered.
  */
-namespace zlink::framework::test::actor_maintenance_join
+namespace zlink::framework::test::actor_maintenance_join::protobuf_content_type
 {
 namespace
 {
@@ -571,11 +572,13 @@ class ActorProtobufContentType : public testing::Test
         ASSERT_TRUE (place_on (owner_services, caller_services));
     }
 
-    // Sends what `owner` places from now on to `target`.
+    // Sends what either host places from now on to `target`.
     bool place_on (fw::service_provider_t &target, fw::service_provider_t &other)
     {
         return set_published_placement_weight (target, 100, &owner_services)
-               && set_published_placement_weight (other, 0, &owner_services);
+               && set_published_placement_weight (target, 100, &caller_services)
+               && set_published_placement_weight (other, 0, &owner_services)
+               && set_published_placement_weight (other, 0, &caller_services);
     }
 
     // Records the request of every actorJoin command that arrives at `caller`, "<packet name>,
@@ -700,7 +703,8 @@ class ActorProtobufContentType : public testing::Test
           std::make_unique<evidence_service_t> (evidence_service_t{evidence}));
         auto &options = host.app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         options.add_relocation_store (relocations);
         options.add_route_mesh (mesh_name)
@@ -1120,4 +1124,4 @@ TEST_F (ActorProtobufContentType, SpotRouteHop0ForHostedActorDispatchesNormally)
     EXPECT_EQ (0, caller_rejection_count->load (std::memory_order_acquire));
 }
 } // namespace
-} // namespace zlink::framework::test::actor_maintenance_join
+} // namespace zlink::framework::test::actor_maintenance_join::protobuf_content_type

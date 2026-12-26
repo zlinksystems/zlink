@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/host_lifecycle_remote_create_spot.hpp"
 #include "host_lifecycle_tests.hpp"
 
@@ -62,7 +63,8 @@ void configure_remote_actor_create_app (
                               before_accept = std::move (before_accept)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (location_store);
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
         auto mesh = options.add_route_mesh ("host-remote-actor-create-mesh");
@@ -152,7 +154,7 @@ bool verify_remote_actor_create_target_owns_completion ()
       source_services.get_required<zlink::framework::location_repository_t> ();
     const auto authority =
       location_repository
-        .read_authority (zlink::framework::runtime::actor_authority_key ("actor-a"))
+        .read_authority_core (zlink::framework::runtime::actor_authority_key ("actor-a"))
         .result ()
         .value ();
     const auto *authority_snapshot =
@@ -242,7 +244,8 @@ bool verify_remote_actor_create_target_owns_completion ()
            == factories_before;
     const auto closed_authority =
       location_repository
-        .read_authority (zlink::framework::runtime::actor_authority_key ("actor-closed-admission"))
+        .read_authority_core (
+          zlink::framework::runtime::actor_authority_key ("actor-closed-admission"))
         .result ();
     const bool closed_authority_missing =
       closed_authority
@@ -252,7 +255,7 @@ bool verify_remote_actor_create_target_owns_completion ()
         ? std::get_if<zlink::framework::authority_snapshot_t> (&closed_authority.value ())
         : nullptr;
     const auto descriptors =
-      location_repository.list_mesh_nodes ("host-remote-actor-create-mesh").result ().value ();
+      location_repository.list_mesh_nodes_core ("host-remote-actor-create-mesh").result ().value ();
     const auto target_descriptor =
       std::ranges::find (descriptors.items, zlink::routing_id_t::from ("host-remote-create-target"),
                          &zlink::framework::mesh_node_descriptor_t::rid);
@@ -265,6 +268,41 @@ bool verify_remote_actor_create_target_owns_completion ()
                                  return before.key.value == after.key.value
                                         && before.value.version.value == after.value.version.value;
                              });
+    const actor_id_t failed_read_actor ("actor-closed-target-read");
+    const auto target_terminal_reads_before =
+      target_location_store->terminal_reads.load (std::memory_order_acquire);
+    target_location_store->fail_terminal_reads.store (true, std::memory_order_release);
+    const auto failed_read_reply = actors.get_or_create (failed_read_actor, "remote-create-actor")
+                                     .timeout (std::chrono::seconds (5))
+                                     .async ()
+                                     .result ();
+    target_location_store->fail_terminal_reads.store (false, std::memory_order_release);
+    const bool closed_target_read_reported =
+      target_location_store->terminal_reads.load (std::memory_order_acquire)
+        > target_terminal_reads_before
+      && !failed_read_reply
+      && failed_read_reply.error_kind () == framework_error_kind_t::shutting_down
+      && configuration_actor_factory_t::create_count.load (std::memory_order_acquire)
+           == factories_before;
+    // A failed terminal read ends the target operation before it reaches reservation cleanup.
+    const auto failed_read_authority =
+      location_repository
+        .read_authority_core (runtime::actor_authority_key (failed_read_actor.value ()))
+        .result ()
+        .value ();
+    bool failed_read_released = std::holds_alternative<authority_missing_t> (failed_read_authority);
+    if (const auto *snapshot = std::get_if<authority_snapshot_t> (&failed_read_authority);
+        snapshot && snapshot->pending_creation) {
+        const auto aborted =
+          location_repository
+            .abort ({{placement_object_kind_t::actor, std::string (failed_read_actor.value ())},
+                     {snapshot->pending_creation->reservation_id, snapshot->store_version,
+                      snapshot->object_generation, snapshot->authority_owner_generation,
+                      snapshot->allocation.target, snapshot->allocation.capacity_bundle}})
+            .result ();
+        failed_read_released =
+          aborted && std::holds_alternative<object_aborted_t> (aborted.value ());
+    }
     target_repository.configure_access ({});
     const auto created_callbacks = remote_create_entry_spot_t::created_count.load ();
     const auto joined_callbacks = remote_create_entry_spot_t::joined_count.load ();
@@ -286,7 +324,7 @@ bool verify_remote_actor_create_target_owns_completion ()
                                  .async ();
     const bool entered =
       wait_until ([&] { return late_callback_started.load (); }, std::chrono::seconds (2));
-    const auto creating = location_repository.read_authority (late_key).result ().value ();
+    const auto creating = location_repository.read_authority_core (late_key).result ().value ();
     const auto *creating_snapshot = std::get_if<authority_snapshot_t> (&creating);
     const bool pending_request =
       creating_snapshot && creating_snapshot->pending_creation
@@ -298,7 +336,7 @@ bool verify_remote_actor_create_target_owns_completion ()
     const auto &late_failure = late_creation.result ();
     const auto authority_missing = [&] {
         return std::holds_alternative<authority_missing_t> (
-          location_repository.read_authority (late_key).result ().value ());
+          location_repository.read_authority_core (late_key).result ().value ());
     };
     const bool aborted = wait_until (authority_missing, std::chrono::seconds (2));
     release_late_callback.complete (result_t<void>::success ());
@@ -329,6 +367,38 @@ bool verify_remote_actor_create_target_owns_completion ()
                   << " live-actors=" << configuration_actor_t::live_count.load ()
                   << " before=" << live_actors << '\n';
 
+    // Location runtime §5.1: the host that receives the call ends the creation before the Store
+    // is read, so an unreadable Store cannot replace the result with Unavailable.
+    auto closed_source = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+    closed_source->admit = [] { return false; };
+    location_repository.configure_access (std::move (closed_source));
+    const auto closed_terminal_reads = source_location_store->terminal_reads.load ();
+    const auto ended_shutting_down = [] (const auto &result) {
+        return !result
+               && result.error_kind () == zlink::framework::framework_error_kind_t::shutting_down;
+    };
+    const bool closed_source_actor_ended =
+      ended_shutting_down (
+        actors.create (zlink::framework::actor_id_t ("actor-closed-source"), "remote-create-actor")
+          .timeout (std::chrono::seconds (5))
+          .async ()
+          .result ())
+      && ended_shutting_down (
+        actors
+          .get_or_create (zlink::framework::actor_id_t ("actor-closed-source"),
+                          "remote-create-actor")
+          .timeout (std::chrono::seconds (5))
+          .async ()
+          .result ())
+      && source_location_store->terminal_reads.load () == closed_terminal_reads;
+    const bool closed_source_spot_ended =
+      ended_shutting_down (source_services.get_required<zlink::framework::spot_manager_t> ()
+                             .create ("remote-create-room")
+                             .timeout (std::chrono::seconds (5))
+                             .async ()
+                             .result ());
+    location_repository.configure_access ({});
+
     const auto source_stopped = source.shutdown (std::chrono::seconds (2)).result ().value ();
     const auto target_stopped = target.shutdown (std::chrono::seconds (2)).result ().value ();
     source_thread.join ();
@@ -337,8 +407,9 @@ bool verify_remote_actor_create_target_owns_completion ()
     const bool passed =
       descriptor_rebuilt_once && route_ready && created && authority_active && cpp_schema_encoded
       && node_schema_decoded && exceptional_reply_replayed && closed_admission_reported
-      && closed_authority_missing && closed_capacity_returned && closed_terminal_absent
-      && source_terminal_reads == 1
+      && closed_target_read_reported && failed_read_released && closed_authority_missing
+      && closed_capacity_returned && closed_terminal_absent && closed_source_actor_ended
+      && closed_source_spot_ended && source_terminal_reads == 1
       && std::holds_alternative<zlink::framework::actor_create_created_t> (created.value ())
       && created_callbacks == 2 && joined_callbacks == 0 && late_accept_cleaned
       && source_stopped.outcome == zlink::framework::termination_outcome_t::stopped
@@ -363,10 +434,15 @@ bool verify_remote_actor_create_target_owns_completion ()
           << " exceptional-error="
           << (exceptional_reply_replay.error () ? exceptional_reply_replay.error ()->what () : "-")
           << " source-terminal-reads=" << source_terminal_reads
+          << " closed-target-read=" << closed_target_read_reported
+          << " closed-target-read-released=" << failed_read_released << " closed-target-read-error="
+          << (failed_read_reply.error () ? failed_read_reply.error ()->what () : "-")
           << " closed-admission=" << closed_admission_reported
           << " closed-authority-missing=" << closed_authority_missing
           << " closed-capacity-returned=" << closed_capacity_returned
-          << " closed-terminal-absent=" << closed_terminal_absent << " closed-pending-reservation="
+          << " closed-terminal-absent=" << closed_terminal_absent
+          << " closed-source-actor=" << closed_source_actor_ended
+          << " closed-source-spot=" << closed_source_spot_ended << " closed-pending-reservation="
           << (closed_snapshot && closed_snapshot->pending_creation.has_value ())
           << " closed-error=" << (closed_reply.error () ? closed_reply.error ()->what () : "-")
           << " error=" << (created.error () ? created.error ()->what () : "-") << '\n';

@@ -405,6 +405,195 @@ public sealed class AdmissionQueueSpotTests
         Assert.Equal(1, harness.Queue.RunningPermitCount);
     }
 
+    [Fact]
+    public void GlobalBudgetGoesToTheOldestWaiterOfAnyNode()
+    {
+        var harness = new QueueHarness(2);
+        AssertPositions(harness, ("a", "a1", 1), ("b", "b1", 2), ("a", "a2", 3));
+        AssertPositions(harness, ("c", "c1", 4), ("b", "b2", 5));
+
+        // Only b has reported, so it takes the global budget although a1 is older.
+        AssertDeliveries(harness.Report("b", limit: 1), ("b1", 0), ("b2", 4));
+        // One global place is left: a1 before a2, and c1 waits behind a2.
+        AssertDeliveries(harness.Report("a", limit: 5), ("a1", 0), ("a2", 1));
+        AssertDeliveries(harness.Report("c", limit: 5), ("c1", 2));
+        // Both a and c have a node budget; the place that a1 leaves goes to the older a2.
+        AssertDeliveries(harness.Report("a", limit: 5, used: ["a1"]), ("a2", 0));
+        AssertDeliveries(harness.Report("b", limit: 5, used: ["b1"]), ("b2", 1));
+        AssertDeliveries(harness.Report("c", limit: 5), ("c1", 0));
+    }
+
+    [Fact]
+    public void EachTicketExpiresAtItsOwnWallClockTime()
+    {
+        var harness = new QueueHarness(null);
+        harness.Report("a", limit: 1);
+        AssertPositions(harness, ("a", "first", 0));
+        // The wall clock may step back between two tickets.
+        harness.Time.Advance(TimeSpan.FromSeconds(1));
+        harness.Time.AdjustUtc(TimeSpan.FromSeconds(-5));
+        harness.Report("a", limit: 1);
+        AssertPositions(harness, ("a", "second", 0), ("a", "third", 1));
+
+        harness.Time.Advance(TimeSpan.FromMilliseconds(ZLinkAdmissionTicket.LifetimeMs - 1));
+        AssertPositions(harness, ("a", "second", 0), ("a", "third", 1));
+        harness.Time.Advance(TimeSpan.FromMilliseconds(1));
+        AssertPositions(harness, ("a", "third", 1), ("a", "second", 2), ("a", "first", 0));
+        harness.Time.Advance(TimeSpan.FromSeconds(4));
+        AssertPositions(harness, ("a", "first", 3));
+    }
+
+    [Fact]
+    public void UsedTicketCanAdmitUntilItExpires()
+    {
+        var harness = new QueueHarness(3);
+        harness.SeedTicket("a", "a1");
+        // A new wait of the same session does not end the used ticket.
+        AssertPositions(harness, ("a", "a1", 1));
+        Assert.True(harness.Admit("a", "a1", 1).Granted);
+        harness.Time.Advance(TimeSpan.FromMilliseconds(ZLinkAdmissionTicket.LifetimeMs - 1));
+        Assert.True(harness.Admit("a", "a1", 2).Granted);
+        harness.Time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.False(harness.Admit("a", "a1", 3).Granted);
+        AssertPositions(harness, ("a", "a1", 1));
+    }
+
+    [Fact]
+    public void DeniedWaiterMovesInFrontOfAWaiterWithATicket()
+    {
+        var harness = new QueueHarness(3);
+        harness.Report("a", limit: 3);
+        AssertPositions(harness, ("b", "b1", 1), ("a", "a1", 0), ("b", "b2", 2), ("a", "a2", 0));
+        harness.Report("a");
+        for (ulong seq = 1; seq <= 3; seq++)
+            Assert.True(harness.Admit("a", "a1", seq).Granted);
+
+        Assert.False(harness.Admit("a", "a2", 4).Granted);
+        AssertPositions(harness, ("b", "b1", 1), ("a", "a2", 2), ("b", "b2", 3));
+        Assert.False(harness.Admit("a", "a1", 5).Granted);
+        AssertPositions(harness, ("b", "b1", 1), ("a", "a1", 2), ("a", "a2", 3), ("b", "b2", 4));
+        // The denial ended the ticket.
+        harness.Queue.ReclaimOwner(new AdmissionOwnerLease("o1", 3));
+        Assert.False(harness.Admit("a", "a1", 6).Granted);
+        AssertDeliveries(harness.Report("a", limit: 2), ("a1", 0), ("a2", 0));
+    }
+
+    [Fact]
+    public void DeniedWaiterWithAUsedTicketReturnsToTheFrontOfItsNode()
+    {
+        var harness = new QueueHarness(1);
+        AssertPositions(harness, ("b", "b1", 1), ("a", "a1", 2), ("a", "a2", 3), ("b", "b2", 4));
+        harness.Report("a", limit: 1);
+        harness.Report("a", used: ["a1"]);
+        Assert.True(harness.Admit("a", "a1", 1).Granted);
+        AssertPositions(harness, ("b", "b1", 1), ("a", "a2", 2), ("b", "b2", 3));
+
+        Assert.False(harness.Admit("a", "a1", 2).Granted);
+        AssertPositions(harness, ("b", "b1", 1), ("a", "a1", 2), ("a", "a2", 3), ("b", "b2", 4));
+    }
+
+    [Fact]
+    public void DeniedWaiterOfANodeWithoutOtherWaitersIsLinkedAgain()
+    {
+        var harness = new QueueHarness(1);
+        AssertPositions(harness, ("b", "b1", 1), ("a", "a1", 2));
+        harness.Report("a", limit: 1);
+        Assert.True(harness.Admit("a", "a1", 1).Granted);
+        Assert.False(harness.Admit("a", "a1", 2).Granted);
+        AssertPositions(harness, ("b", "b1", 1), ("a", "a1", 2), ("a", "a2", 3));
+    }
+
+    [Fact]
+    public void RepeatedEnqueueKeepsThePlace()
+    {
+        var harness = new QueueHarness(1);
+        for (var round = 0; round < 3; round++)
+            AssertPositions(
+                harness,
+                ("a", "a1", 1),
+                ("b", "b1", 2),
+                ("a", "a2", 3),
+                ("b", "b2", 4)
+            );
+
+        harness.Report("a", limit: 1);
+        var ticket = harness.Enqueue("a", "a1").Ticket;
+        Assert.NotNull(ticket);
+        Assert.Equal(ticket, harness.Enqueue("a", "a1").Ticket);
+        AssertPositions(harness, ("b", "b2", 3), ("b", "b1", 1));
+        harness.Report("b", ended: ["b1"]);
+        AssertPositions(harness, ("b", "b1", 3), ("a", "a2", 1), ("b", "b2", 2));
+    }
+
+    [Fact]
+    public void ManyWaitersKeepFifoAfterRemovals()
+    {
+        const int count = 40_000;
+        const int tickets = 100;
+        string[] nodes = ["a", "b", "c"];
+        var harness = new QueueHarness(tickets);
+        foreach (var node in nodes)
+            harness.Report(node, limit: tickets);
+        for (var index = 0; index < count; index++)
+            AssertPositions(
+                harness,
+                (nodes[index % 3], index.ToString(), Math.Max(0, index + 1 - tickets))
+            );
+
+        // Without a node budget no ticket is issued while the waiters below are removed.
+        foreach (var node in nodes)
+            harness.Report(node);
+        // The first round of tickets is used and every fifth waiting session ends.
+        var left = Enumerable.Range(tickets, count - tickets).Where(index => index % 5 != 0);
+        var expected = left.Select((index, rank) => (Index: index, Position: rank + 1)).ToArray();
+        for (var node = 0; node < nodes.Length; node++)
+        {
+            var sessions = Enumerable.Range(0, count).Where(index => index % 3 == node).ToArray();
+            harness.Report(
+                nodes[node],
+                used: [.. sessions.Where(index => index < tickets).Select(Name)],
+                ended: [.. sessions.Where(index => index >= tickets && index % 5 == 0).Select(Name)]
+            );
+        }
+
+        harness.Time.Advance(TimeSpan.FromSeconds(6));
+        for (var node = 0; node < nodes.Length; node++)
+            AssertDeliveries(
+                harness.Report(nodes[node]),
+                [
+                    .. expected
+                        .Where(item => item.Index % 3 == node)
+                        .Select(item => (Name(item.Index), item.Position)),
+                ]
+            );
+        foreach (var item in new[] { expected[0], expected[expected.Length / 2], expected[^1] })
+            AssertPositions(harness, (nodes[item.Index % 3], Name(item.Index), item.Position));
+
+        static string Name(int index) => index.ToString();
+    }
+
+    // Enqueues each session in order. Position 0 stands for a ticket.
+    private static void AssertPositions(
+        QueueHarness harness,
+        params (string Node, string Session, int Position)[] expected
+    )
+    {
+        foreach (var (node, session, position) in expected)
+            Assert.Equal(
+                (session, position),
+                (session, harness.Enqueue(node, session).Position ?? 0)
+            );
+    }
+
+    private static void AssertDeliveries(
+        AdmissionReported reported,
+        params (string Session, int Position)[] expected
+    ) =>
+        Assert.Equal(
+            expected.Select(item => (Rid(item.Session), item.Position)),
+            reported.Deliveries.Select(item => (item.SessionRid, item.Position ?? 0))
+        );
+
     public static IEnumerable<object[]> Scenarios() =>
         AdmissionQueueFixture.Read(AdmissionQueueFixture.Queue, "queueScenarios");
 
@@ -506,6 +695,9 @@ public sealed class AdmissionQueueSpotTests
             SeedTicket(node, label);
             Assert.True(Admit(node, label, seq, _epoch, owner, lease, label).Granted);
         }
+
+        internal AdmissionPermitResult Admit(string node, string session, ulong seq) =>
+            Admit(node, session, seq, _epoch, "o1", 3, session);
 
         internal AdmissionPermitResult Admit(
             string node,

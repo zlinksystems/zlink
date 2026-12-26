@@ -2915,22 +2915,67 @@ std::vector<std::uint8_t> encode_service_reject (pb::RejectReason reason)
 
 std::vector<std::uint8_t> encode_liveness (service_command_t kind, std::uint64_t probe_id)
 {
-    pb::ServiceRecord record;
-    if (kind == service_command_t::kLivenessProbe)
-        record.mutable_liveness_probe ()->set_probe_id (probe_id);
-    else if (kind == service_command_t::kLivenessAck)
-        record.mutable_liveness_ack ()->set_probe_id (probe_id);
-    else
+    if (kind == service_command_t::kLivenessAck)
+        return encode_liveness_ack (probe_id, std::nullopt);
+    if (kind != service_command_t::kLivenessProbe)
         throw service_wire_error_t ("expected service liveness command");
+    pb::ServiceRecord record;
+    record.mutable_liveness_probe ()->set_probe_id (probe_id);
     return serialize_service_record (record);
 }
+
+std::vector<std::uint8_t> encode_liveness_ack (std::uint64_t probe_id,
+                                               const std::optional<store_time_t> &store_time)
+{
+    pb::ServiceRecord record;
+    auto &ack = *record.mutable_liveness_ack ();
+    ack.set_probe_id (probe_id);
+    if (store_time) {
+        // Rounding down never reports a Store time that has not been reached. The wire has no
+        // time at or before the epoch, so such a time is left out.
+        const auto milliseconds =
+          std::chrono::floor<std::chrono::milliseconds> (store_time->store_now.time_since_epoch ())
+            .count ();
+        if (milliseconds > 0) {
+            const auto &id = store_time->store_id.bytes;
+            auto &wire = *ack.mutable_store_time ();
+            wire.set_store_id (id.data (), id.size ());
+            wire.set_store_time_ms (static_cast<std::uint64_t> (milliseconds));
+        }
+    }
+    return serialize_service_record (record);
+}
+
+namespace
+{
+
+// The generated validator has checked the length of the ID and that the time is not zero.
+store_time_t read_store_time (const pb::StoreTime &wire)
+{
+    constexpr auto latest = std::chrono::floor<std::chrono::milliseconds> (
+      std::chrono::system_clock::time_point::max ().time_since_epoch ());
+    if (wire.store_time_ms () > static_cast<std::uint64_t> (latest.count ()))
+        throw service_wire_error_t ("Store time is out of range");
+    store_time_t result{{},
+                        std::chrono::system_clock::time_point (std::chrono::milliseconds (
+                          static_cast<std::int64_t> (wire.store_time_ms ())))};
+    std::ranges::transform (wire.store_id (), result.store_id.bytes.begin (),
+                            [] (char value) { return static_cast<std::byte> (value); });
+    return result;
+}
+
+} // namespace
 
 liveness_record_t service_liveness (const pb::ServiceRecord &record)
 {
     if (record.has_liveness_probe ())
         return {service_command_t::kLivenessProbe, record.liveness_probe ().probe_id ()};
-    if (record.has_liveness_ack ())
-        return {service_command_t::kLivenessAck, record.liveness_ack ().probe_id ()};
+    if (record.has_liveness_ack ()) {
+        const auto &ack = record.liveness_ack ();
+        return {service_command_t::kLivenessAck, ack.probe_id (),
+                ack.has_store_time () ? std::optional{read_store_time (ack.store_time ())}
+                                      : std::nullopt};
+    }
     throw service_wire_error_t ("expected service liveness command");
 }
 

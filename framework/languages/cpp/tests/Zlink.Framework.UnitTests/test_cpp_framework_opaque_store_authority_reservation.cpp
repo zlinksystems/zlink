@@ -49,7 +49,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, DescriptorCapacityUsesCurrentStoreCoun
 {
     in_memory_location_store_t store;
     provider_location_repository_t writer (store), reader (store);
-    writer.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    writer.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner =
       std::get<owner_lease_claimed_t> (
         writer.claim_owner_lease ("capacity-projection-owner", 60s).result ().value ())
@@ -272,7 +272,7 @@ TEST (CppFrameworkOpaqueLocationStore, AbortedReservationCanBeReservedAgainThrou
         .result ()
         .value ()));
     provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claim = repository.claim_owner_lease ("owner-retry", 30s).result ().value ();
     const auto *claimed = std::get_if<owner_lease_claimed_t> (&claim);
     ASSERT_NE (claimed, nullptr);
@@ -340,7 +340,7 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
 {
     creation_terminal_failure_store_t provider;
     provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claim = repository.claim_owner_lease ("owner-a", 30s).result ().value ();
     const auto *claimed = std::get_if<owner_lease_claimed_t> (&claim);
     ASSERT_NE (claimed, nullptr);
@@ -427,7 +427,7 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
                capacity.at ("pending").at ("actors").get<std::uint64_t> ());
 
     provider_location_repository_t reopened (provider);
-    reopened.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    reopened.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto actor_key = actor_authority_key ("actor-1");
     const auto spot_key = spot_authority_key ("spot-1");
     const auto found = reopened.read_authority (actor_key).result ().value ();
@@ -649,7 +649,7 @@ TEST (CppFrameworkOpaqueLocationStore, EveryAuthorityMutationRechecksConflictQua
             SCOPED_TRACE (loss);
             counter_conflict_store_t provider;
             provider_location_repository_t repository (provider);
-            repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+            repository.configure_release_wait (std::chrono::milliseconds::zero ());
             const auto owner =
               std::get<owner_lease_claimed_t> (
                 repository.claim_owner_lease ("mutation-owner", 30s).result ().value ())
@@ -755,7 +755,7 @@ TEST (CppFrameworkOpaqueLocationStore, ReincarnateAtomicallyIssuesPairAndPreserv
     counter_conflict_store_t conflict_store;
     auto &provider = conflict_store.inner;
     provider_location_repository_t repository (conflict_store);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto owner = std::get<owner_lease_claimed_t> (
                          repository.claim_owner_lease ("reincarnate-owner", 30s).result ().value ())
                          .token;
@@ -914,7 +914,7 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationKeepsRequestBytesInSeparateRec
 {
     in_memory_location_store_t provider;
     provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto lease = repository.claim_owner_lease ("single-row-owner", 30s).result ().value ();
     const auto *owner = std::get_if<owner_lease_claimed_t> (&lease);
     ASSERT_NE (owner, nullptr);
@@ -1026,7 +1026,7 @@ TEST (CppFrameworkOpaqueLocationStore, OversizedAuthorityRecordIsRejectedAsCalle
 {
     in_memory_location_store_t provider;
     provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto lease = repository.claim_owner_lease ("single-row-owner", 30s).result ().value ();
     const auto *owner = std::get_if<owner_lease_claimed_t> (&lease);
     ASSERT_NE (owner, nullptr);
@@ -1081,7 +1081,7 @@ TEST (CppFrameworkOpaqueLocationStore, RetargetUsesCapacityRowsAtomically)
 {
     reject_next_authority_capacity_write_store_t provider;
     provider_location_repository_t repository (provider);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto source_claim = repository.claim_owner_lease ("source-owner", 30s).result ().value ();
     const auto target_claim = repository.claim_owner_lease ("target-owner", 30s).result ().value ();
     const auto *source_owner = std::get_if<owner_lease_claimed_t> (&source_claim);

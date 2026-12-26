@@ -581,14 +581,16 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                   };
             }
             node->configure_actor_create_operations (
-              [weak_node = std::weak_ptr (node), store,
+              [this, weak_node = std::weak_ptr (node), store,
                weak_registration = std::weak_ptr (registration)] (
                 const protocol::actor_create_header_t &request,
                 host::actor_create_operation_target_completion_t completion) {
                   const auto registration = detail::lock_runtime_owner (weak_registration);
                   const auto node = detail::lock_runtime_owner (weak_node);
-                  execute_actor_create_operation_target (node, store, registration, request,
-                                                         completion);
+                  execute_actor_create_operation_target (
+                    node, store, registration,
+                    _location_runtime ? _location_runtime->begin_creation () : object_creation_t{},
+                    request, completion);
               });
             co_await node->start (
               [registration] (const stateful::object_ref_t &participant)
@@ -649,7 +651,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
               },
               [weak_registration = std::weak_ptr (registration)] (
                 const std::vector<stateful::object_ref_t> &targets,
-                const std::function<void ()> &before_actor_join_completion,
+                const std::function<void (bool)> &before_actor_join_completion,
                 const std::function<void ()> &actor_join_dispatch_open) {
                   const auto registration = detail::lock_runtime_owner (weak_registration);
                   return detail::spot_node_runtime_t (registration->spot_state)
@@ -671,7 +673,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
             const auto &registration = _registrations[index];
             const auto status = node->status ();
             mesh_node_descriptor_t descriptor;
-            const auto owner = current_location_owner ();
+            const auto owner = _location_runtime->descriptor_publication_owner ();
             descriptor.mesh_name = node->mesh_name ();
             descriptor.rid = status.routing_id ();
             descriptor.lifecycle_generation = status.lifecycle_generation ();

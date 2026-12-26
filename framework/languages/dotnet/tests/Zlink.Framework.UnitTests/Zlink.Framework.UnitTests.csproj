@@ -62,7 +62,6 @@
         <Compile Include="Runtime/EntrySpotGateTests.cs"/>
         <Compile Include="Runtime/ActorRemoteDestroyAcceptanceTests.cs"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
-        <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
         <Compile Include="Runtime/LocationStoreOnlyRelocationTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMarkerTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
@@ -126,6 +125,7 @@
         <Compile Include="Runtime/RequestAdmissionObservationTests.cs"/>
         <Compile Include="Runtime/SpotRequestSourceDiscoveryTests.cs"/>
         <Compile Include="Runtime/SourceRequestOwnerContractTests.cs"/>
+        <Compile Include="Runtime/PeerOwnerStoreOutageTests.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.HostReady.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.SealTimeout.cs"/>
@@ -197,8 +197,11 @@
         <Compile Include="Runtime/ActorHandoffDrainTests.cs"/>
         <Compile Include="Runtime/JoinCallbackSendTests.cs"/>
         <Compile Include="Runtime/JoinPostCommitCallbackFailureTests.cs"/>
+        <Compile Include="Runtime/SessionRouteBeforeCallbacksTests.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionRouteOrder.cs"/>
         <Compile Include="Runtime/JoinCommitGenerationTests.cs"/>
         <Compile Include="Runtime/RemoteActorSourceLeaveTests.cs"/>
+        <Compile Include="Runtime/ActorJoinFailureErrorKindTests.cs"/>
         <Compile Include="Runtime/ActorJoinPrewarmRegistryTests.cs"/>
         <Compile Include="Runtime/ActorHandlerActivationTests.cs"/>
         <Compile Include="Runtime/ActorClientTests.cs"/>
@@ -372,9 +375,7 @@
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.IsolationDeferredAcknowledgment.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OneMiBCreationRequest.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.CapacityReservation.cs"/>
-        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.FormatMigration.cs"/>
-        <!-- Generated with git archive framework-dotnet/v0.34.1 and verify.sh legacy-dump (DumpV0341FormatMigrationFixture). -->
-        <EmbeddedResource Include="Runtime/v0341-aggregate-rows.json" LogicalName="v0341-aggregate-rows.json"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregateRecovery.cs"/>
         <EmbeddedResource Include="../../../node/test/contract/fixtures/actor-saved-work-dotnet.hex" LogicalName="actor-saved-work-dotnet.hex"/>
         <EmbeddedResource Include="../../../node/test/contract/fixtures/actor-saved-work-cpp.hex" LogicalName="actor-saved-work-cpp.hex"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OwnerTokenReleaseWait.cs"/>
@@ -529,6 +530,9 @@
         <Compile Include="Runtime/WorkerPoolTests.cs"/>
         <Compile Include="Runtime/BlockingSubmitContractTests.cs"/>
         <Compile Include="Runtime/WeightContractTests.cs"/>
+        <Compile Include="Runtime/HostRelocationDisabledPreflightTests.cs"/>
+        <Compile Include="Runtime/SourceLeaveTurnSerializationTests.cs"/>
+        <Compile Include="Runtime/SpotSubscriptionRelocationReadyTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
         <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>

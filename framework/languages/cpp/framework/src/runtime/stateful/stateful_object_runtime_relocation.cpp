@@ -385,6 +385,7 @@ stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
         }
         seal->second.binding->bound.store (false, std::memory_order_release);
         finish = std::move (seal->second.binding->finish);
+        clear_message_follow_keys_on_lane (seal->second);
         _relocation_seals.erase (seal);
         notify_quiescence ();
         return stateful_error_t::none;
@@ -442,6 +443,145 @@ void stateful_object_runtime_t::finalize_relocation_source_on_lane (relocation_s
     seal.ingress_phase = relocation_ingress_phase_t::follow_only;
     seal.frozen.clear ();
     seal.boundary_application.clear ();
+}
+
+bool stateful_object_runtime_t::message_follow_key_matches_object (
+  const detail::message_follow_suppression_key_t &key, const object_ref_t &reference) noexcept
+{
+    if (const auto *spot = std::get_if<protocol::spot_route_fence_t> (&key.source)) {
+        return (reference.kind == object_kind_t::user_spot
+                || reference.kind == object_kind_t::instance_spot)
+               && spot->spot_id == reference.key
+               && spot->object_generation == reference.object_generation
+               && spot->authority_owner_generation == reference.authority_owner_generation;
+    }
+    const auto &actor = std::get<protocol::actor_route_fence_t> (key.source);
+    return reference.kind == object_kind_t::actor && actor.actor_id == reference.key
+           && actor.object_generation == reference.object_generation
+           && actor.authority_owner_generation == reference.authority_owner_generation;
+}
+
+void stateful_object_runtime_t::clear_message_follow_keys_on_lane (
+  relocation_seal_state_t &seal) noexcept
+{
+    for (const auto &key : seal.message_follow_keys)
+        _message_follow_suppression.erase (key);
+    seal.message_follow_keys.clear ();
+}
+
+void stateful_object_runtime_t::release_object_relocation_seal_on_lane (
+  const object_ref_t &reference, std::uint64_t token) noexcept
+{
+    if (token == 0)
+        return;
+    const auto seal = _relocation_seals.find (token);
+    if (seal == _relocation_seals.end ())
+        return;
+    const bool still_referenced =
+      std::any_of (seal->second.keys.begin (), seal->second.keys.end (), [&] (const auto &key) {
+          const auto object = _objects.find (key);
+          return object != _objects.end () && object->second.barrier_generation == token;
+      });
+    if (!still_referenced) {
+        clear_message_follow_keys_on_lane (seal->second);
+        _relocation_seals.erase (seal);
+        return;
+    }
+    std::erase_if (seal->second.message_follow_keys, [&] (const auto &key) {
+        if (!message_follow_key_matches_object (key, reference))
+            return false;
+        _message_follow_suppression.erase (key);
+        return true;
+    });
+}
+
+void stateful_object_runtime_t::expire_message_follow_notifications (std::uint64_t token) noexcept
+{
+    if (token == 0)
+        return;
+    try {
+        _lane.run_sync ([this, token] {
+            const auto seal = _relocation_seals.find (token);
+            if (seal == _relocation_seals.end ()
+                || seal->second.ingress_phase != relocation_ingress_phase_t::follow_only)
+                return;
+            seal->second.message_follow_expired = true;
+            clear_message_follow_keys_on_lane (seal->second);
+        });
+    }
+    catch (...) {
+    }
+}
+
+std::function<void ()>
+stateful_object_runtime_t::message_follow_expiry_callback (std::uint64_t token) const noexcept
+{
+    if (token == 0)
+        return {};
+    return [cleanup = _message_follow_cleanup, token] () noexcept {
+        std::lock_guard lock (cleanup->mutex);
+        if (!cleanup->owner)
+            return;
+        cleanup->owner->expire_message_follow_notifications (token);
+    };
+}
+
+std::size_t stateful_object_runtime_t::message_follow_suppression_size () const
+{
+    return _lane.run ([this] { return _message_follow_suppression.size (); }).get ();
+}
+
+task_t<bool> stateful_object_runtime_t::try_begin_message_follow_notification (
+  const object_ref_t &owner,
+  const protocol::spot_route_fence_t &source,
+  const protocol::spot_route_fence_t &target)
+{
+    co_return co_await _lane.run_task ([this, owner, source, target] {
+        const auto object = _objects.find (key_for (owner));
+        if (object == _objects.end () || !finalized_relocation_source_on_lane (object->second))
+            return false;
+        auto &seal = _relocation_seals.at (object->second.barrier_generation);
+        if (seal.message_follow_expired)
+            return false;
+        if (match_relocation_follow_source (
+              object->second.reference, seal.source_fence, source.object_generation,
+              source.authority_owner_generation, source.target_node_routing_id,
+              source.target_node_generation, source.owner_lease_generation)
+            != stateful_error_t::none)
+            return false;
+        if (target.spot_id != source.spot_id || target.object_generation != source.object_generation
+            || target.authority_owner_generation <= source.authority_owner_generation)
+            return false;
+        detail::message_follow_suppression_key_t key{source, target};
+        if (std::find (seal.message_follow_keys.begin (), seal.message_follow_keys.end (), key)
+            == seal.message_follow_keys.end ()) {
+            _message_follow_suppression.retain (key);
+            seal.message_follow_keys.push_back (key);
+        }
+        return _message_follow_suppression.try_begin (key);
+    });
+}
+
+task_t<bool> stateful_object_runtime_t::complete_message_follow_notification (
+  const object_ref_t &owner,
+  const protocol::spot_route_fence_t &source,
+  const protocol::spot_route_fence_t &target,
+  bool transport_accepted)
+{
+    co_return co_await _lane.run_task ([this, owner, source, target, transport_accepted] {
+        const auto object = _objects.find (key_for (owner));
+        if (object == _objects.end () || !finalized_relocation_source_on_lane (object->second))
+            return false;
+        const auto &seal = _relocation_seals.at (object->second.barrier_generation);
+        if (seal.message_follow_expired)
+            return false;
+        const detail::message_follow_suppression_key_t key{source, target};
+        if (std::find (seal.message_follow_keys.begin (), seal.message_follow_keys.end (), key)
+            == seal.message_follow_keys.end ())
+            return false;
+        return transport_accepted ? _message_follow_suppression.mark_sent (key)
+                                  : _message_follow_suppression.abort (key);
+    });
 }
 
 task_t<stateful_error_t>
@@ -657,7 +797,7 @@ stateful_object_runtime_t::restore_relocation (frozen_object_state_t frozen,
 stateful_error_t stateful_object_runtime_t::commit_relocation_restore (
   const object_ref_t &target,
   const relocation_restore_identity_t &identity,
-  const std::function<void ()> &before_actor_join_completion,
+  const std::function<void (bool)> &before_actor_join_completion,
   const std::function<void ()> &actor_join_dispatch_open)
 {
     relocation_state_commit_t commit;
@@ -680,6 +820,9 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore (
         try {
             if (!commit ({target}, before_actor_join_completion, actor_join_dispatch_open))
                 return stateful_error_t::conflict;
+        }
+        catch (const framework_exception_t &) {
+            throw;
         }
         catch (...) {
             return stateful_error_t::conflict;
@@ -736,6 +879,9 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate 
         try {
             if (!commit (targets, {}, {}))
                 return stateful_error_t::conflict;
+        }
+        catch (const framework_exception_t &) {
+            throw;
         }
         catch (...) {
             return stateful_error_t::conflict;
@@ -1039,6 +1185,12 @@ stateful_object_runtime_t::restore_relocation_aggregate (std::vector<frozen_obje
                     _objects.swap (next_objects);
                     _last_generation.swap (next_generations);
                     _relocation_restore_reservations.swap (next_reservations);
+                    for (const auto &remnant : remnant_keys) {
+                        if (const auto old = next_objects.find (remnant);
+                            old != next_objects.end ())
+                            release_object_relocation_seal_on_lane (old->second.reference,
+                                                                    old->second.barrier_generation);
+                    }
                 }
                 materialize = _relocation_state_materialize;
                 restore = _relocation_state_restore;

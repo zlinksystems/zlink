@@ -173,6 +173,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             _locationRuntime.DiscardExecutionFailed = error =>
                 ErrorSink.ReportRuntimeTaskException("location-discard", error);
             _locationRuntime.ExecutionResumed += ResumeLocationExecution;
+            _locationRuntime.ExecutionOpened += OnLocationExecutionOpened;
             _locationRuntime.SignalProbeConfirmation = SignalLocationProbeConfirmation;
         }
         _actors = components.Actors;
@@ -387,55 +388,63 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         ZLinkFrameworkRelocationReason? terminalReason = null;
         var commitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted;
         var sourceTerminalized = true;
+        var authorityError = false;
+        var hasNonCancelUnknownCommit = false;
+        OperationCanceledException? cancellation = null;
         var spotNodes = AwaitStateLane(state.RunStateAsync(() => state.SpotNodes.Values.ToArray()));
         foreach (var spotNode in spotNodes)
         {
-            var result = await spotNode
-                .TryDrainSpotsAsync(
-                    relocate,
-                    hostShutdown,
-                    _relocationTargetSelection,
-                    phase,
-                    absoluteDeadline,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            ZLinkSpotDrainResult result;
+            try
+            {
+                result = await spotNode
+                    .TryDrainSpotsAsync(
+                        relocate,
+                        hostShutdown,
+                        _relocationTargetSelection,
+                        phase,
+                        absoluteDeadline,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException error)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                cancellation ??= error;
+                drained = false;
+                terminalReason ??= ZLinkFrameworkRelocationReason.RelocationFailed;
+                commitKnowledge = ZLinkRelocationCommitKnowledge.Unknown;
+                sourceTerminalized = false;
+                continue;
+            }
             drained &= result.Completed;
             terminalReason ??= result.TerminalReason;
             committedUnitCount = checked(committedUnitCount + result.CommittedUnitCount);
-            commitKnowledge = CombineCommitKnowledge(
+            commitKnowledge = ZLinkRelocationDrainAggregation.CombineCommitKnowledge(
                 commitKnowledge,
                 result.CommitKnowledge,
                 committedUnitCount
             );
             sourceTerminalized &= result.SourceTerminalized;
+            authorityError |= result.AuthorityError;
+            hasNonCancelUnknownCommit |= result.HasNonCancelUnknownCommit;
         }
+        ZLinkRelocationDrainAggregation.ThrowIfCancellationOnly(
+            cancellation,
+            authorityError,
+            committedUnitCount,
+            hasNonCancelUnknownCommit
+        );
         return new ZLinkSpotDrainResult(
             drained,
             committedUnitCount,
             terminalReason,
             commitKnowledge,
-            sourceTerminalized
+            sourceTerminalized,
+            authorityError,
+            hasNonCancelUnknownCommit
         );
-    }
-
-    private static ZLinkRelocationCommitKnowledge CombineCommitKnowledge(
-        ZLinkRelocationCommitKnowledge left,
-        ZLinkRelocationCommitKnowledge right,
-        ulong committedUnitCount
-    )
-    {
-        if (
-            left == ZLinkRelocationCommitKnowledge.Unknown
-            || right == ZLinkRelocationCommitKnowledge.Unknown
-        )
-            return ZLinkRelocationCommitKnowledge.Unknown;
-        return
-            left == ZLinkRelocationCommitKnowledge.Committed
-            || right == ZLinkRelocationCommitKnowledge.Committed
-            || committedUnitCount != 0
-            ? ZLinkRelocationCommitKnowledge.Committed
-            : ZLinkRelocationCommitKnowledge.NotCommitted;
     }
 
     internal async ValueTask<ZLinkRelocationWorkloadDrainResult> DrainRelocationWorkloadsAsync(
@@ -849,6 +858,40 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 meshNode.ReadPendingProbeConfirmation = () => executionRight.PendingConfirmation;
                 meshNode.ProbeAcknowledgedCallback = executionRight.ProbeAcknowledged;
             }
+    }
+
+    private void OnLocationExecutionOpened()
+    {
+        if (Volatile.Read(ref _lifecyclePhase) != (int)ZLinkRuntimeLifecyclePhase.Running)
+            return;
+        if (Volatile.Read(ref _state) is { } state)
+            StartStreamNodes(state, reportFailures: true);
+    }
+
+    private void StartStreamNodes(ZLinkFrameworkComponentState state, bool reportFailures = false)
+    {
+        // Serialize delayed STREAM startup with shutdown/relocated sealing on the existing
+        // drain admission owner so StopAsync does not wait on a start callback holding _gate.
+        foreach (var streamNode in state.StreamNodes.Values)
+        {
+            try
+            {
+                if (
+                    !_drainAdmission.TryRunIfNotTerminallySealed(
+                        () =>
+                            Volatile.Read(ref _lifecyclePhase)
+                                == (int)ZLinkRuntimeLifecyclePhase.Running
+                            && ReferenceEquals(state, Volatile.Read(ref _state)),
+                        streamNode.Start
+                    )
+                )
+                    return;
+            }
+            catch (Exception error) when (reportFailures)
+            {
+                ErrorSink.ReportRuntimeTaskException($"stream-start:{streamNode.NodeName}", error);
+            }
+        }
     }
 
     private void SignalLocationProbeConfirmation()
@@ -1744,6 +1787,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 _drainAdmission.Reset();
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Running);
                 _locationLifecycle?.ResumeBackgroundWork();
+                // Location runtime §5 and host relocation §3: start STREAM loops only once Running
+                // and owner admission is open. Dekker ordering with OnLocationExecutionOpened
+                // guarantees neither side misses the other's transition.
+                if (_locationRuntime is null || _locationRuntime.IsOwnerAdmissionOpen)
+                    StartStreamNodes(_state);
             }
             catch (Exception startFailure)
             {

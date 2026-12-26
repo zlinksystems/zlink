@@ -1893,12 +1893,12 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             .ConfigureAwait(false);
         if (!stage.Envelope.IsCanonicalStream)
             return;
-        // Admission opens from the publish path once the queue merge is
-        // complete: replay orders the staged journal and held ingress, then
-        // the trailing-reserve-then-open primitive orders followed frames
-        // before direct ingress. Source cleanup, one-way session route update,
-        // and steady normalization converge asynchronously and never gate
-        // admission.
+        // Admission opens from the publish path once queue merge, the one-way
+        // session route update, and lifecycle callbacks complete: replay orders
+        // the staged journal and held ingress, then the
+        // trailing-reserve-then-open primitive orders followed frames before
+        // direct ingress. Source cleanup and steady normalization converge
+        // asynchronously and never gate admission.
         await runtime
             .OpenInboundSpotAggregateAdmissionAsync(
                 stage,

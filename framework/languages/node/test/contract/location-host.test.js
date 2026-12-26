@@ -3192,8 +3192,20 @@ test('degraded host rejects factory and restore confirmation until owner lease r
       /admission is closed/u
     );
 
-    scenario.recover();
-    await waitForCondition(() => scenario.runtime[inspectRuntime]().ownerLeaseUsable);
+    const serving = observeRuntimeState(
+      scenario.runtime,
+      framework.ZLinkFrameworkRuntimeState.Serving
+    );
+    try {
+      scenario.recover();
+      const recovery = waitForNextHostOwnerRecovery(scenario.runtime);
+      assert.equal(await scenario.runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+      await recovery;
+      assert.equal(await serving.reached, true);
+    } finally {
+      serving.controller.abort();
+    }
+    assert.equal(scenario.runtime.status.acceptingWork, true);
     const created = await scenario.spotManager.create('play', LeaseOwnedSpot);
     const restored = await scenario.spotManager.getOrCreateWithAuthority(
       'play',
@@ -3250,12 +3262,15 @@ test('degraded host rejects stateful target and relocation admission until owner
       scenario.runtime,
       framework.ZLinkFrameworkRuntimeState.Serving
     );
-    scenario.recover();
-    const recovery = waitForNextHostOwnerRecovery(scenario.runtime);
-    assert.equal(await scenario.runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
-    await recovery;
-    assert.equal(await serving.reached, true);
-    serving.controller.abort();
+    try {
+      scenario.recover();
+      const recovery = waitForNextHostOwnerRecovery(scenario.runtime);
+      assert.equal(await scenario.runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+      await recovery;
+      assert.equal(await serving.reached, true);
+    } finally {
+      serving.controller.abort();
+    }
     assert.equal(scenario.runtime.status.acceptingWork, true);
     assert.equal(scenario.runtime.spotNodeRuntime.options.peerAdmissionSealed('play'), false);
     await scenario.runtime.dispatchMeshRecord(() => 'remote',

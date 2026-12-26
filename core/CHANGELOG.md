@@ -12,6 +12,15 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.34.5]
+
+### Fixed
+
+- When a socket closed, the last messages it had sent could fail to reach the peer even though `ZLINK_OPT_LINGER` was set. The accepting side and the connecting side now both follow the socket's current `ZLINK_OPT_LINGER` value when `zlink_close()` handles the remaining output, and a session whose pipe has already ended no longer reconnects (#1408).
+- When a very large number of connections arrived, connecting and closing slowed down because the automatic HWM was recalculated. An insufficient budget no longer causes a full recalculation for each connection; Core adds the new connection to the existing plan at the minimum for its role, and the `06-auto-hwm` specification documents this rule (#1407, #1414).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
 ## [1.34.4]
 
 ### Fixed

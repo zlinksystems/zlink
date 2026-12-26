@@ -56,6 +56,17 @@ interface WriteSubject {
   counter: boolean;
 }
 
+function needsPayload(subject: WriteSubject, metadata: Metadata, clock: bigint) {
+  const condition = subject.condition;
+  return (
+    (subject.counter &&
+      live(metadata, clock) &&
+      metadata.payloadLength > 0 &&
+      metadata.payloadLength <= bounds.STORE_COUNTER_MAX_BYTES) ||
+    (condition?.kind === 'value' && metadata.payloadLength === condition.expected.byteLength)
+  );
+}
+
 function writeSubjects(request: ZLinkStoreWriteRequest): Map<string, WriteSubject> {
   const subjects = new Map<string, WriteSubject>();
   function addCounter(key: ZLinkStoreKey): void {
@@ -79,6 +90,16 @@ function writeSubjects(request: ZLinkStoreWriteRequest): Map<string, WriteSubjec
     if (mutation.kind === 'add') addCounter(mutation.key);
   }
   return subjects;
+}
+
+interface Entry {
+  settled: boolean;
+  request: ZLinkStoreWriteRequest;
+  subjects: Map<string, WriteSubject>;
+  keys: Set<string>;
+  operation: Operation;
+  resolve: (result: ZLinkStoreWriteResult) => void;
+  reject: (error: unknown) => void;
 }
 
 /** Opaque Location Store SPI backed by etcd linearizable transactions. */
@@ -124,150 +145,249 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
     signal?: AbortSignal
   ): Promise<ZLinkStoreWriteResult> {
     bounds.validateStoreWriteRequest(request, Number(MAX_TIME_MS));
-    const subjects = writeSubjects(request);
-    const observedKeys = [...subjects.values()].map((subject) =>
-      this.keys.metadata(subject.logical)
-    );
-    return this.perform(signal, async (operation) => {
-      for (;;) {
-        const response = await this.readTxn([this.keys.clock, ...observedKeys], operation);
-        const clock = this.clock(response);
-        const storeNow = date(clock);
-        const observations = new Map(
-          [...subjects.entries()].map(([logical, subject], index) => {
-            const record = response.responses[index + 1].response_range.kvs.at(0);
-            const metadata = record === undefined ? null : decodeMetadata(record.value);
-            return [
-              logical,
-              { subject, record, metadata, payload: undefined as Buffer | undefined }
-            ];
-          })
-        );
-        const payloadReads = [...observations.values()].filter(({ subject, metadata }) => {
-          if (metadata === null) return false;
-          const condition = subject.condition;
-          return (
-            (subject.counter &&
-              live(metadata, clock) &&
-              metadata.payloadLength > 0 &&
-              metadata.payloadLength <= bounds.STORE_COUNTER_MAX_BYTES) ||
-            (condition?.kind === 'value' &&
-              metadata.payloadLength === condition.expected.byteLength)
-          );
-        });
-        if (payloadReads.length > 0) {
-          let read: ReadTxnResponse;
-          try {
-            read = await this.readTxn(
-              payloadReads.map(({ subject }) => this.keys.payload(subject.logical)),
-              operation,
-              response.header.revision
-            );
-          } catch (error) {
-            if (error instanceof EtcdCallError && error.kind === 'compaction') continue;
-            throw error;
-          }
-          for (const [offset, observation] of payloadReads.entries()) {
-            const payload = read.responses[offset].response_range.kvs.at(0);
-            validateRecord(
-              observation.record!.value,
-              payload?.value ?? null,
-              observation.record!.mod_revision,
-              payload?.mod_revision ?? ''
-            );
-            observation.payload = payload!.value;
-          }
-        }
 
-        const counter = (key: string) => {
-          const { metadata, payload } = observations.get(key)!;
-          if (!live(metadata, clock)) return 0n;
-          return payload === undefined ? undefined : bounds.readStoreCounter(payload);
-        };
-        for (const condition of request.conditions) {
-          if (condition.kind === 'sumAtMost') {
-            const matched = bounds.sumStoreCounters(condition, counter);
-            if (matched === undefined) return { kind: 'corrupt', storeNow, putVersions: [] };
-            if (!matched) return { kind: 'conflict', storeNow };
+    return this.perform(
+      signal,
+      (operation) =>
+        new Promise<ZLinkStoreWriteResult>((resolve, reject) => {
+          const abort = () => entry.reject(new Error('Store operation stopped'));
+          const timeout = setTimeout(
+            () => entry.reject(new Error('Location Store operation failed')),
+            Math.max(0, operation.deadline.getTime() - Date.now())
+          );
+          signal?.addEventListener('abort', abort, { once: true });
+          const release = () => {
+            clearTimeout(timeout);
+            signal?.removeEventListener('abort', abort);
+          };
+          const entry: Entry = {
+            settled: false,
+            request,
+            operation,
+            resolve(result) {
+              if (entry.settled) return;
+              entry.settled = true;
+              release();
+              resolve(result);
+            },
+            reject(error) {
+              if (entry.settled) return;
+              entry.settled = true;
+              release();
+              reject(error);
+            },
+            subjects: writeSubjects(request),
+            keys: new Set(request.mutations.map((m) => m.key.value))
+          };
+          for (const k of entry.subjects.keys()) entry.keys.add(k);
+          if (!request.mutations.some((m) => m.kind === 'add')) {
+            this.track(this.applyGroup([entry]));
+            return;
+          }
+          this.queue.push(entry);
+          if (!this.running) {
+            this.running = true;
+            this.track(Promise.resolve().then(() => this.drain()));
+          }
+        })
+    );
+  }
+  private running = false;
+  private readonly queue: Entry[] = [];
+
+  private takeGroup() {
+    // Only counter operations can observe an earlier mutation in this transaction.
+    const changed = new Map<string, string>();
+    const keys = new Set<string>();
+    let size = 0;
+    const group: Entry[] = [];
+    for (const entry of this.queue) {
+      const bytes = bounds.storeWriteRequestSize(entry.request);
+      let count = keys.size;
+      for (const k of entry.keys) if (!keys.has(k)) count++;
+      if (
+        count > bounds.ZLINK_PROVIDER_MAX_WRITE_KEYS ||
+        size + bytes > bounds.ZLINK_PROVIDER_MAX_WRITE_BYTES
+      )
+        break;
+      const incompatible = (k: string, counter: boolean) =>
+        changed.has(k) && (!counter || changed.get(k) !== 'add');
+      if (
+        entry.request.conditions.some((c) =>
+          c.kind === 'sumAtMost'
+            ? c.keys.some((k) => incompatible(k.value, true))
+            : incompatible(c.key.value, false)
+        ) ||
+        entry.request.mutations.some((m) => incompatible(m.key.value, m.kind === 'add'))
+      )
+        break;
+      group.push(entry);
+      size += bytes;
+      for (const k of entry.keys) keys.add(k);
+      for (const m of entry.request.mutations) changed.set(m.key.value, m.kind);
+    }
+    return this.queue.splice(0, group.length);
+  }
+
+  private track(task: Promise<void>) {
+    this.pending.add(task);
+    void task.finally(() => this.pending.delete(task));
+  }
+
+  private async drain() {
+    while (this.queue.length) {
+      await this.applyGroup(this.takeGroup());
+    }
+    this.running = false;
+  }
+
+  private async applyGroup(group: Entry[]) {
+    try {
+      await this.runGroup(group);
+    } catch (error) {
+      for (const entry of group) entry.reject(error);
+    }
+  }
+
+  private async runGroup(group: Entry[]) {
+    const active = () =>
+      group.filter((entry) => {
+        if (entry.settled) return false;
+        if (entry.operation.signal?.aborted || entry.operation.deadline.getTime() <= Date.now()) {
+          entry.reject(new Error('Location Store operation failed'));
+          return false;
+        }
+        return true;
+      });
+    for (;;) {
+      group = active();
+      if (!group.length) return;
+      const operation: Operation = {
+        cancelsSent: group.length === 1,
+        signal: group.length === 1 ? group[0].operation.signal : undefined,
+        deadline: new Date(Math.max(...group.map((e) => e.operation.deadline.getTime())))
+      };
+      const subjects = new Map<string, WriteSubject>();
+      for (const entry of group)
+        for (const [key, subject] of entry.subjects) subjects.set(key, subject);
+      const response = await this.readTxn(
+        [this.keys.clock, ...Array.from(subjects.values(), (s) => this.keys.metadata(s.logical))],
+        operation
+      );
+      const clock = this.clock(response);
+      const records = new Map(
+        Array.from(subjects.keys(), (k, i) => [
+          k,
+          response.responses[i + 1].response_range.kvs.at(0)
+        ])
+      );
+      const payloadKeys = new Map<string, Buffer>();
+      const decoded = new Map<string, Metadata>();
+      const errors = new Map<Entry, unknown>();
+      for (const entry of group) {
+        try {
+          for (const [k, subject] of entry.subjects) {
+            const record = records.get(k);
+            if (!record) continue;
+            const metadata = decoded.get(k) ?? decodeMetadata(record.value);
+            decoded.set(k, metadata);
+            if (needsPayload(subject, metadata, clock))
+              payloadKeys.set(k, this.keys.payload(subject.logical));
+          }
+        } catch (error) {
+          errors.set(entry, error);
+        }
+      }
+      const payloads = new Map<string, KeyValue | undefined>();
+      if (payloadKeys.size) {
+        try {
+          const read = await this.readTxn(
+            [...payloadKeys.values()],
+            operation,
+            response.header.revision
+          );
+          Array.from(payloadKeys.keys()).forEach((k, i) =>
+            payloads.set(k, read.responses[i].response_range.kvs.at(0))
+          );
+        } catch (error) {
+          if (error instanceof EtcdCallError && error.kind === 'compaction') continue;
+          throw error;
+        }
+      }
+      // Only publish additions after the entire request has passed validation.
+      const counters = new Map<string, Buffer>();
+      const writes = new Map<string, object[]>();
+      const compared = new Map<
+        string,
+        { subject: WriteSubject; record: KeyValue | undefined; metadata: Metadata | null }
+      >();
+      const results = new Map<Entry, ZLinkStoreWriteResult>();
+      const accepted: Entry[] = [];
+      for (const entry of group) {
+        if (errors.has(entry)) continue;
+        try {
+          const result = this.evaluateWrite(
+            entry,
+            clock,
+            response,
+            records,
+            decoded,
+            payloads,
+            counters,
+            writes
+          );
+          // A decision that used a staged counter must survive the same CAS as its producer.
+          const dependent = result && [...entry.subjects.keys()].some((k) => counters.has(k));
+          if (result && !dependent) {
+            entry.resolve(result);
             continue;
           }
-          const { record, metadata, payload } = observations.get(condition.key.value)!;
-          const present = live(metadata, clock);
-          let matches: boolean;
-          if (condition.kind === 'missing') matches = !present;
-          else if (condition.kind === 'version') {
-            matches =
-              present &&
-              condition.expected.value ===
-                encodeVersion(response.header.cluster_id, record!.mod_revision);
-          } else {
-            matches = present && payload?.equals(Buffer.from(condition.expected)) === true;
-          }
-          if (!matches) return { kind: 'conflict', storeNow };
+          for (const [key, subject] of entry.subjects)
+            compared.set(key, {
+              subject,
+              record: records.get(key),
+              metadata: decoded.get(key) ?? null
+            });
+          if (result) results.set(entry, result);
+          else accepted.push(entry);
+        } catch (error) {
+          errors.set(entry, error);
         }
+      }
+      for (const [entry, error] of errors) entry.reject(error);
+      if (!accepted.length) return;
+      const expiries = [];
+      const compare: object[] = [
+        { key: this.keys.clock, target: 'CREATE', result: 'GREATER', create_revision: '0' }
+      ];
+      for (const { subject, record, metadata } of compared.values()) {
+        compare.push(same(this.keys.metadata(subject.logical), record));
+        if (metadata?.hasExpiry === true && live(metadata, clock))
+          expiries.push(metadata.expiresAtMs);
+      }
+      if (expiries.length > 0)
+        compare.push({
+          key: this.keys.clock,
+          target: 'VALUE',
+          result: 'LESS',
+          value: encodeClock(expiries.reduce((a, b) => (a < b ? a : b)))
+        });
+      const pendingCount = accepted.length + results.size;
+      if (active().length !== pendingCount) continue;
+      const success = [...writes.values()].flat();
+      const applied = await this.client.rpc<TxnResponse>(
+        'KV',
+        'txn',
+        { compare, success },
+        operation
+      );
+      if (!applied.succeeded) continue;
 
-        const expiries = [];
-        const compare: object[] = [
-          { key: this.keys.clock, target: 'CREATE', result: 'GREATER', create_revision: '0' }
-        ];
-        for (const { subject, record, metadata } of observations.values()) {
-          compare.push(same(this.keys.metadata(subject.logical), record));
-          if (metadata?.hasExpiry === true && live(metadata, clock))
-            expiries.push(metadata.expiresAtMs);
-        }
-        if (expiries.length > 0)
-          compare.push({
-            key: this.keys.clock,
-            target: 'VALUE',
-            result: 'LESS',
-            value: encodeClock(expiries.reduce((a, b) => (a < b ? a : b)))
-          });
-        const success: object[] = [];
-        for (const mutation of request.mutations) {
-          const logical = Buffer.from(mutation.key.value);
-          if (mutation.kind === 'delete') {
-            success.push(
-              { request_delete_range: { key: this.keys.metadata(logical) } },
-              { request_delete_range: { key: this.keys.payload(logical) } }
-            );
-          } else {
-            const bytes =
-              mutation.kind === 'add'
-                ? bounds.addStoreCounter(counter(mutation.key.value), mutation.delta)
-                : Buffer.from(mutation.bytes);
-            if (bytes === undefined) return { kind: 'corrupt', storeNow, putVersions: [] };
-            const retention = mutation.kind === 'put' ? mutation.retentionMs : undefined;
-            const expiresAtMs =
-              retention === undefined
-                ? 0n
-                : clock + BigInt(bounds.roundStoreRetentionMs(retention));
-            if (expiresAtMs > MAX_TIME_MS)
-              throw new RangeError('Store expiry exceeds its encoding range');
-            success.push(
-              {
-                request_put: {
-                  key: this.keys.metadata(logical),
-                  value: encodeMetadata({
-                    hasExpiry: retention !== undefined,
-                    expiresAtMs,
-                    payloadLength: bytes.byteLength
-                  })
-                }
-              },
-              {
-                request_put: { key: this.keys.payload(logical), value: bytes }
-              }
-            );
-          }
-        }
-        const applied = await this.client.rpc<TxnResponse>(
-          'KV',
-          'txn',
-          { compare, success },
-          operation
-        );
-        if (!applied.succeeded) continue;
-        return {
+      for (const [entry, result] of results) entry.resolve(result);
+      for (const entry of accepted) {
+        const request = entry.request;
+        const storeNow = date(clock);
+        entry.resolve({
           kind: 'applied',
           storeNow,
           putVersions: request.mutations
@@ -278,9 +398,115 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
                 value: encodeVersion(applied.header.cluster_id, applied.header.revision)
               } as ZLinkStoreVersion
             }))
-        };
+        });
       }
-    });
+      return;
+    }
+  }
+
+  // Stage both metadata/payload operations locally. A failed Add discards the
+  // whole batch, including any earlier mutations in the same request.
+  private evaluateWrite(
+    entry: Entry,
+    clock: bigint,
+    response: ReadTxnResponse,
+    records: Map<string, KeyValue | undefined>,
+    decoded: Map<string, Metadata>,
+    payloads: Map<string, KeyValue | undefined>,
+    counters: Map<string, Buffer>,
+    writes: Map<string, object[]>
+  ): ZLinkStoreWriteResult | undefined {
+    const request = entry.request;
+    const storeNow = date(clock);
+    const observations = new Map(
+      Array.from(entry.subjects, ([k, subject]) => {
+        const record = records.get(k);
+        const metadata = decoded.get(k) ?? null;
+        const raw = payloads.get(k);
+        let payload: Buffer | undefined;
+        if (metadata && needsPayload(subject, metadata, clock)) {
+          validateRecord(
+            record!.value,
+            raw?.value ?? null,
+            record!.mod_revision,
+            raw?.mod_revision ?? ''
+          );
+          payload = raw!.value;
+        }
+        return [k, { record, metadata, subject, payload }] as const;
+      })
+    );
+    const counter = (key: string) => {
+      const prior = counters.get(key);
+      if (prior) return bounds.readStoreCounter(prior);
+      const { metadata, payload } = observations.get(key)!;
+      if (!live(metadata, clock)) return 0n;
+      return payload === undefined ? undefined : bounds.readStoreCounter(payload);
+    };
+    for (const condition of request.conditions) {
+      if (condition.kind === 'sumAtMost') {
+        const matched = bounds.sumStoreCounters(condition, counter);
+        if (matched === undefined) return { kind: 'corrupt', storeNow, putVersions: [] };
+        if (!matched) return { kind: 'conflict', storeNow };
+        continue;
+      }
+      const { record, metadata, payload } = observations.get(condition.key.value)!;
+      const present = live(metadata, clock);
+      let matches: boolean;
+      if (condition.kind === 'missing') matches = !present;
+      else if (condition.kind === 'version') {
+        matches =
+          present &&
+          condition.expected.value ===
+            encodeVersion(response.header.cluster_id, record!.mod_revision);
+      } else {
+        matches = present && payload?.equals(Buffer.from(condition.expected)) === true;
+      }
+      if (!matches) return { kind: 'conflict', storeNow };
+    }
+
+    const success: object[] = [];
+    const additions = new Map<string, Buffer>();
+    for (const mutation of request.mutations) {
+      const logical = Buffer.from(mutation.key.value);
+      if (mutation.kind === 'delete') {
+        success.push(
+          { request_delete_range: { key: this.keys.metadata(logical) } },
+          { request_delete_range: { key: this.keys.payload(logical) } }
+        );
+      } else {
+        const bytes =
+          mutation.kind === 'add'
+            ? bounds.addStoreCounter(counter(mutation.key.value), mutation.delta)
+            : Buffer.from(mutation.bytes);
+        if (bytes === undefined) return { kind: 'corrupt', storeNow, putVersions: [] };
+        if (mutation.kind === 'add') additions.set(mutation.key.value, bytes);
+        const retention = mutation.kind === 'put' ? mutation.retentionMs : undefined;
+        const expiresAtMs =
+          retention === undefined ? 0n : clock + BigInt(bounds.roundStoreRetentionMs(retention));
+        if (expiresAtMs > MAX_TIME_MS)
+          throw new RangeError('Store expiry exceeds its encoding range');
+        success.push(
+          {
+            request_put: {
+              key: this.keys.metadata(logical),
+              value: encodeMetadata({
+                hasExpiry: retention !== undefined,
+                expiresAtMs,
+                payloadLength: bytes.byteLength
+              })
+            }
+          },
+          {
+            request_put: { key: this.keys.payload(logical), value: bytes }
+          }
+        );
+      }
+    }
+
+    for (const [k, v] of additions) counters.set(k, v);
+    request.mutations.forEach((m, i) => writes.set(m.key.value, success.slice(i * 2, i * 2 + 2)));
+    return undefined;
   }
 
   async scan(request: ZLinkStoreScanRequest, signal?: AbortSignal): Promise<ZLinkStoreScanResult> {

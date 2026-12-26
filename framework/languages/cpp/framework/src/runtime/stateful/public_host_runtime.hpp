@@ -11,6 +11,7 @@
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include <runtime/locations/location_repository.hpp>
+#include "runtime/locations/object_creation.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
@@ -454,13 +455,11 @@ using user_spot_close_completion_t =
 struct session_relocation_seal_result_t
 {
     protocol::session_relocation_sealed_t sealed;
-    stateful::durable_session_journal_root_t journal_root;
 
     friend bool operator== (const session_relocation_seal_result_t &,
                             const session_relocation_seal_result_t &) = default;
 };
 
-using session_relocation_journal_capture_t = std::function<std::vector<std::uint8_t> ()>;
 using session_relocation_seal_completion_t = std::function<void (
   foundation::operation_terminal_t, std::optional<session_relocation_seal_result_t>)>;
 
@@ -640,7 +639,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     public_host_runtime_t &operator= (const public_host_runtime_t &) = delete;
 
     void start ();
-    void close () noexcept;
+    void disable_shutdown_linger () noexcept;
+    void close (std::optional<std::chrono::steady_clock::time_point> shutdown_deadline =
+                  std::nullopt) noexcept;
 
     /* Flow-capture provider (flow-correlation §4): gates whether the host's
      * internal decode paths validate/materialize wire flow fields as flow
@@ -675,12 +676,15 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                           const std::string &endpoint) noexcept;
     node_status_t status () const;
     std::size_t pending_operation_count () const noexcept;
+    std::size_t pending_drain_operation_count () const noexcept;
     task_t<void> seal_relocation_targets ();
     task_t<bool> await_previous_relocation_target (protocol::relocation_id_t relocation,
                                                    std::uint64_t attempt_generation,
                                                    const stateful::object_ref_t &object,
                                                    std::chrono::steady_clock::time_point deadline);
     task_t<bool> has_finishing_relocation_target ();
+    task_t<void>
+    await_finishing_relocation_targets (std::chrono::steady_clock::time_point deadline_at);
     bool has_pending_relocation_requests (const actor_ref_t &actor);
     void set_channel_weight (const std::string &channel_name, std::uint32_t weight);
     task_t<void> register_actor_request (pending_operation_t &operation,
@@ -693,8 +697,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::function<std::chrono::steady_clock::time_point ()> clock,
       std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
         stateful::object_ref_t)> observer,
-      std::function<std::optional<location_owner_token_t> (
-        const runtime::serial_execution_queue_t &)> bound_owner = {});
+      std::function<object_creation_t ()> begin_creation = {});
     task_t<std::function<task_t<void> (std::optional<authority_snapshot_t>)>>
     prepare_store_ready (stateful::object_ref_t object);
     task_t<stateful::stateful_error_t>
@@ -811,8 +814,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                          std::uint64_t target_lease_generation,
                                          std::chrono::milliseconds window,
                                          std::optional<std::uint64_t> target_authority_generation);
-    void configure_session_relocation_store (
-      std::shared_ptr<stateful::relocation_store_port_t> relocations);
     void configure_message_follow_handler (
       std::function<void (const protocol::message_follow_notice_t &)> handler);
     void configure_bound_session_operations (bound_session_operations_t operations);
@@ -822,7 +823,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                       protocol::session_relocation_seal_t seal,
                                       std::chrono::milliseconds timeout,
                                       std::chrono::steady_clock::time_point operation_deadline,
-                                      session_relocation_journal_capture_t capture_journal,
                                       session_relocation_seal_completion_t completion);
     task_t<bool>
     activate_instance_spot_remote (const zlink::routing_id_t &target_node,
@@ -850,6 +850,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                             protocol::relocation_cutover_t cutover);
     task_t<bool> route_session_remote (const zlink::routing_id_t &session_owner_node,
                                        protocol::session_relocation_route_t route);
+    task_t<void> clear_session_journal_terminal (protocol::relocation_id_t relocation,
+                                                 std::string actor_id);
     // Host start: releases what ended hosts left Creating and finishes this host's Closing.
     task_t<std::size_t> release_ended_instance_spots ();
     task_t<bool> create_user_spot_remote (const zlink::routing_id_t &target_node,
@@ -1227,8 +1229,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::unique_ptr<stateful::raw_stateful_dispatch_t> _stateful_dispatch;
     // The lease observation of this node; local publication reads its source original from it.
     std::function<std::shared_ptr<const location_owner_token_t> ()> _local_lease_observation;
-    std::function<std::optional<location_owner_token_t> (const runtime::serial_execution_queue_t &)>
-      _bound_execution_owner;
     stateful::stateful_object_runtime_t _objects;
     stateful::stream_session_registry_t _sessions;
     std::unique_ptr<stateful::maintenance_runtime_t> _maintenance;
@@ -1256,7 +1256,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::shared_ptr<const bound_session_operations_t> _bound_session_operations;
     std::function<void (const protocol::session_relocation_route_t &)>
       _late_session_route_update_reporter;
-    std::shared_ptr<stateful::relocation_store_port_t> _session_relocations;
     using session_seal_local_completion_t = std::function<void (
       foundation::operation_terminal_t, std::optional<protocol::session_relocation_sealed_t>)>;
     struct session_seal_terminal_record_t
@@ -1300,6 +1299,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                 protocol::request_source_fence_t source,
                                 bool capture_flow);
     bool normalize_relocation_target (const relocation_target_attempt_t &attempt);
+    bool target_owner_lease_live (const relocation_target_attempt_t &attempt) const noexcept;
+    bool can_retry_committed_relocation_target (
+      const relocation_target_attempt_t &attempt) const noexcept;
+    task_t<bool> retire_committed_relocation_target (relocation_attempt_key_t key,
+                                                     const relocation_target_attempt_t &attempt,
+                                                     bool release_join_recovery);
     task_t<bool> finish_relocation_target (relocation_attempt_key_t key,
                                            const relocation_target_attempt_t &attempt,
                                            bool normalize);
@@ -1390,6 +1395,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::shared_ptr<task_completion_source_t<void>> terminal;
         /* The cutover_timeout Warning was recorded (once per attempt). */
         bool cutover_warned = false;
+        bool requires_join_dispatch_open = false;
+        bool join_dispatch_opened = false;
+        bool ready_fences_confirmed = false;
+        bool spot_restore_dispatched = false;
         /* Pre-boundary relay records in receive order, each kept as its own
          * accepted record (no content deduplication). A retransmitted batch
          * arrives whole right before its cutover, so the cutover's declared
@@ -1502,6 +1511,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::vector<relocation_target_attempt_t> attempts,
       std::optional<framework_exception_t> failure = std::nullopt);
     std::map<relocation_attempt_key_t, relocation_target_attempt_t> _relocation_target_attempts;
+    std::function<void ()> _finishing_relocation_target_wait_observer;
     std::shared_ptr<stateful::authority_relocation_port_t> _relocation_authority;
     std::shared_ptr<stateful::aggregate_authority_port_t> _aggregate_relocation_authority;
     /* Cutover wait measured from the relay-ready reply
@@ -1613,6 +1623,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
       stateful::object_ref_t)>
       _store_ready_observer;
+    std::function<object_creation_t ()> _begin_creation;
 };
 
 zlink::submit_result_t reply (const reply_token_t &token,

@@ -20,10 +20,6 @@ name: Examples smoke
 # - `workflow_dispatch` (`inputs.ref`, 기본값 `main`) — 수동 실행. **release가 아닌 ref는
 #   package pin이 아직 게시되지 않았을 수 있다** — 이 경우 레지스트리 조회 단계에서 실패하는
 #   것이 정상이며 tree 자체의 결함이 아니다.
-# - `schedule` (매일 UTC 02:30) — 언어별 최신 framework 태그를 다시 검증한다(각 미러 `main`이
-#   가리키는 tree와 같다). Maven Central 동기화 지연(release 직후 30분 이상) 같은 레지스트리
-#   쪽 일시적 문제를 다음 날 다시 잡아낸다 — 이 워크플로 자체에는 재시도 루프를 두지 않는다
-#   (AGENTS.md §3, 실패 지점 우회 금지).
 
 on:
   workflow_call:

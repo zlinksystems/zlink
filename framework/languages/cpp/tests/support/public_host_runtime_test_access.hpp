@@ -280,6 +280,9 @@ struct public_host_runtime_test_access_t
                            const stateful::object_ref_t &object,
                            bool pending_request);
 
+    static void observe_finishing_relocation_target_wait (public_host_runtime_t &host,
+                                                          std::function<void ()> on_waiting);
+
     enum class authority_interleaving_t
     {
         unchanged,
@@ -358,6 +361,25 @@ struct public_host_runtime_test_access_t
     static void set_dispatch (public_host_runtime_t &host, dispatch_options_t options);
     static bool post_terminal_turn (public_host_runtime_t &host, std::function<void ()> work);
     static bool on_terminal_lane (public_host_runtime_t &host);
+    static std::size_t session_journal_terminal_count (public_host_runtime_t &host)
+    {
+        return host._relocation_session_terminal_lane
+          .run ([&] { return host._session_journal_terminals.size (); })
+          .get ();
+    }
+    static void seed_session_journal_terminal (public_host_runtime_t &host,
+                                               protocol::session_relocation_seal_t seal,
+                                               session_relocation_seal_result_t result)
+    {
+        const public_host_runtime_t::session_relocation_key_t key{
+          seal.relocation.high, seal.relocation.low, seal.actor.actor_id};
+        host._relocation_session_terminal_lane
+          .run ([&] {
+              host._session_journal_terminals.insert_or_assign (
+                key, std::pair{std::move (seal), std::move (result)});
+          })
+          .get ();
+    }
     static void enqueue_lifetime_probe (public_host_runtime_t &host);
 
     static bool restore_saved (public_host_runtime_t &host,
@@ -383,6 +405,21 @@ struct public_host_runtime_test_access_t
                                 const mesh::service_mailbox_t::application_dispatch_t &dispatch);
 
     using key_t = public_host_runtime_t::relocation_attempt_key_t;
+
+    // The Store step that ends a committed target attempt.
+    static result_t<bool>
+    finish_relocation_target (public_host_runtime_t &host,
+                              stateful::object_ref_t target,
+                              ::zlink::framework::location_owner_token_t target_owner = {})
+    {
+        public_host_runtime_t::relocation_target_attempt_t attempt;
+        attempt.prepare.target.target_owner_id = std::move (target_owner.owner_id);
+        attempt.prepare.target.target_owner_lease_generation =
+          static_cast<std::uint64_t> (target_owner.lease_generation);
+        attempt.sources.push_back (target);
+        attempt.targets.push_back (std::move (target));
+        return host.finish_relocation_target (key_t{}, attempt, true).result ();
+    }
 
     static void insert_unscheduled_target_attempt (public_host_runtime_t &host, const key_t &key);
 

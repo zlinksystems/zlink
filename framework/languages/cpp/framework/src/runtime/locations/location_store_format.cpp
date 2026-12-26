@@ -8,6 +8,7 @@
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/location_record_fields.hpp"
+#include "runtime/locations/location_store_id.hpp"
 #include "runtime/locations/location_store_write.hpp"
 #include "runtime/locations/sha256.hpp"
 
@@ -15,11 +16,26 @@
 
 #include <nlohmann/json.hpp>
 
+#include <openssl/rand.h>
+
 #include <charconv>
 #include <iostream>
 #include <limits>
 #include <span>
 #include <syncstream>
+
+namespace zlink::framework
+{
+
+std::optional<std::string> authority_object_id (const authority_key_t &key)
+{
+    auto decoded = runtime::authority_key_codec_detail::decode_authority_key (key.value);
+    if (!decoded)
+        return std::nullopt;
+    return std::move (decoded->object_id);
+}
+
+} // namespace zlink::framework
 
 namespace zlink::framework::runtime
 {
@@ -66,12 +82,85 @@ void unreadable_actor_authority (std::string_view actor_id)
     unreadable_authority_payload ("actor", actor_id, actor_authority_key (actor_id));
 }
 
+namespace
+{
+const store_key_t store_id_key{"store-id"};
+
+std::optional<store_id_t> decode_store_id (const store_read_result_t &read)
+{
+    const auto *found = std::get_if<store_found_t> (&read);
+    if (!found)
+        return std::nullopt;
+    store_id_t id;
+    if (found->value.bytes.size () != id.bytes.size ())
+        throw framework_exception_t (framework_error_kind_t::data_lost,
+                                     "The Location Store ID is not 16 bytes");
+    std::ranges::copy (found->value.bytes, id.bytes.begin ());
+    return id;
+}
+} // namespace
+
+store_id_t new_store_id ()
+{
+    store_id_t id;
+    if (RAND_bytes (reinterpret_cast<unsigned char *> (id.bytes.data ()),
+                    static_cast<int> (id.bytes.size ()))
+        != 1)
+        throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                     "Could not generate a Location Store ID");
+    return id;
+}
+
+store_condition_t store_id_condition (const store_id_t &id)
+{
+    return store_value_condition_t{store_id_key, {id.bytes.begin (), id.bytes.end ()}};
+}
+
+task_t<std::optional<store_id_t>> read_store_id (location_store_t &store)
+{
+    co_return decode_store_id (co_await store.read (store_id_key));
+}
+
+task_t<store_id_t> read_or_create_store_id (location_store_t &store)
+{
+    for (;;) {
+        if (const auto current = co_await read_store_id (store))
+            co_return *current;
+        const auto candidate = new_store_id ();
+        store_write_request_t create{
+          {store_missing_condition_t{store_id_key}},
+          {store_put_t{
+            store_id_key, {candidate.bytes.begin (), candidate.bytes.end ()}, std::nullopt}}};
+        const auto result = co_await await_result (store.write (std::move (create)));
+        if (result && std::holds_alternative<store_write_applied_t> (result.value ()))
+            co_return candidate;
+        if (result && std::holds_alternative<store_write_conflict_t> (result.value ()))
+            continue;
+        // A lost response may hide a stored ID. Only the Store can tell.
+        if (const auto stored = co_await read_store_id (store))
+            co_return *stored;
+        (void) result.value ();
+        throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                     "The Location Store rejected the Store ID");
+    }
+}
+
 class provider_location_repository_t::store_format_t
 {
   public:
-    store_format_t (location_store_t &store, std::stop_token cancellation) :
-        _store (store), _cancellation (cancellation)
+    store_format_t (location_store_t &store,
+                    const store_id_t &store_id,
+                    std::stop_token cancellation) :
+        _store (store), _store_id (store_id), _cancellation (cancellation)
     {
+    }
+
+    bool store_changed () const noexcept { return _store_changed; }
+
+    static void validate_marker (const std::vector<std::byte> &bytes);
+    static void validate_generation_floor (const store_read_result_t &row)
+    {
+        (void) migration_generation (row);
     }
 
     task_t<std::uint64_t> convert ()
@@ -114,6 +203,28 @@ class provider_location_repository_t::store_format_t
         return _store.read (std::move (key));
     }
 
+    // Location runtime §5.1: the process holds no owner lease yet, so every batch of this
+    // preparation requires the Store ID it joined.
+    static store_write_request_t in_store (const store_id_t &id, store_write_request_t request)
+    {
+        request.conditions.push_back (store_id_condition (id));
+        return request;
+    }
+
+    task_t<result_t<store_write_result_t>> write (const store_write_request_t &request)
+    {
+        check_cancelled ();
+        auto result = co_await await_result (_store.write (request));
+        if (result && std::holds_alternative<store_write_conflict_t> (result.value ())) {
+            const auto current = co_await runtime::read_store_id (_store);
+            _store_changed = current != _store_id;
+            if (_store_changed)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "The Location Store changed during its preparation");
+        }
+        co_return result;
+    }
+
     task_t<store_scan_result_t> scan (std::string scan_prefix,
                                       std::optional<store_scan_cursor_t> cursor)
     {
@@ -136,16 +247,6 @@ class provider_location_repository_t::store_format_t
         return found ? migration_generation (found->value.bytes) : 1;
     }
 
-    static void validate_marker (const std::vector<std::byte> &bytes)
-    {
-        const auto value = to_string (bytes);
-        if (value == before_single_store)
-            invalid_format ("The Location Store was used by Framework 0.36 or earlier. Stop every "
-                            "server, empty the store, and start again.");
-        if (value != single_store)
-            invalid_format ("The Location Store format is unrecognized");
-    }
-
     task_t<std::optional<std::uint64_t>> read_completed_floor ()
     {
         const auto marker = co_await read (format_key);
@@ -154,10 +255,7 @@ class provider_location_repository_t::store_format_t
             co_return std::nullopt;
         validate_marker (found->value.bytes);
         const auto floor = co_await read (generation_floor_key);
-        const auto *stored = std::get_if<store_found_t> (&floor);
-        if (!stored)
-            invalid_format ("The converted Location Store has no generation floor");
-        co_return migration_generation (stored->value.bytes);
+        co_return migration_generation (floor);
     }
 
     enum class legacy_state_t
@@ -637,11 +735,10 @@ class provider_location_repository_t::store_format_t
 
     task_t<bool> settle_batch (const store_write_request_t &batch)
     {
-        if (!batch_fits (batch))
+        const auto request = in_store (_store_id, batch);
+        if (!batch_fits (request))
             invalid_format ("v11 aggregate settlement exceeds Store batch limits");
-        check_cancelled ();
-        const auto result = co_await await_result (_store.write (batch));
-        co_return applied (result);
+        co_return applied (co_await write (request));
     }
 
     task_t<void> settle_child (const store_scan_item_t &root,
@@ -1167,11 +1264,10 @@ class provider_location_repository_t::store_format_t
 
     task_t<std::vector<std::byte>> put_missing (store_key_t key, std::vector<std::byte> bytes)
     {
-        const store_write_request_t request{{store_missing_condition_t{key}},
-                                            {store_put_t{key, bytes, std::nullopt}}};
+        const auto request = in_store (
+          _store_id, {{store_missing_condition_t{key}}, {store_put_t{key, bytes, std::nullopt}}});
         for (;;) {
-            check_cancelled ();
-            const auto result = co_await await_result (_store.write (request));
+            const auto result = co_await write (request);
             if (applied (result))
                 co_return bytes;
             const auto current = co_await read (key);
@@ -1327,11 +1423,12 @@ class provider_location_repository_t::store_format_t
         }
     }
 
-    static store_write_request_t capacity_move (const std::string &scope,
+    static store_write_request_t capacity_move (const store_id_t &store_id,
+                                                const std::string &scope,
                                                 const store_key_t &key,
                                                 const std::vector<std::byte> &bytes)
     {
-        store_write_request_t request{{store_value_condition_t{key, bytes}}, {}};
+        auto request = in_store (store_id, {{store_value_condition_t{key, bytes}}, {}});
         try {
             auto record = parse_json (bytes);
             for_each_capacity_count (
@@ -1370,9 +1467,8 @@ class provider_location_repository_t::store_format_t
         const auto scope = capacity_prefix (mesh, resolve_rid (raw, descriptors->second));
         for (;;) {
             const auto bytes = std::get<store_found_t> (current).value.bytes;
-            const auto request = capacity_move (scope, key, bytes);
-            check_cancelled ();
-            const auto result = co_await await_result (_store.write (request));
+            const auto request = capacity_move (_store_id, scope, key, bytes);
+            const auto result = co_await write (request);
             if (applied (result))
                 co_return;
 
@@ -1411,18 +1507,125 @@ class provider_location_repository_t::store_format_t
     }
 
     location_store_t &_store;
+    const store_id_t _store_id;
     std::stop_token _cancellation;
+    bool _store_changed = false;
     std::map<std::string, descriptor_rids_t> _descriptor_rids;
 };
 
-task_t<void> provider_location_repository_t::ensure_store_format (std::stop_token cancellation)
+void provider_location_repository_t::store_format_t::validate_marker (
+  const std::vector<std::byte> &bytes)
 {
-    if (_generation_floor.load (std::memory_order_relaxed) != 0)
-        co_return;
-    store_format_t format (_store, cancellation);
-    const auto floor = co_await format.convert ();
-    _generation_floor.store (floor, std::memory_order_relaxed);
+    const auto value = to_string (bytes);
+    if (value == before_single_store)
+        invalid_format ("The Location Store was used by Framework 0.36 or earlier. Stop every "
+                        "server, empty the store, and start again.");
+    if (value != single_store)
+        invalid_format ("The Location Store format is unrecognized");
 }
+
+task_t<void> provider_location_repository_t::validate_existing_format (std::stop_token cancellation)
+{
+    if (cancellation.stop_requested ())
+        std::rethrow_exception (
+          detail::make_cancellation_exception ("Location Store conversion was cancelled"));
+    const auto marker = co_await _store.read ({"zlink:v12:format"}, cancellation);
+    if (const auto *found = std::get_if<store_found_t> (&marker)) {
+        store_format_t::validate_marker (found->value.bytes);
+        if (cancellation.stop_requested ())
+            std::rethrow_exception (
+              detail::make_cancellation_exception ("Location Store conversion was cancelled"));
+        const auto floor = co_await _store.read (generation_floor_key, cancellation);
+        store_format_t::validate_generation_floor (floor);
+    }
+}
+
+task_t<store_format_result_t>
+provider_location_repository_t::ensure_store_format (std::stop_token cancellation)
+{
+    return ensure_store_format (cancellation, std::nullopt);
+}
+
+task_t<store_format_result_t>
+provider_location_repository_t::ensure_store_format (std::stop_token cancellation,
+                                                     std::optional<store_id_t> expected_store_id)
+{
+    store_id_t store_id;
+    if (expected_store_id) {
+        const auto joined = current_joined_store ();
+        if (!joined || joined->store_id != *expected_store_id)
+            co_return store_format_result_t::store_changed;
+        if (joined->generation_floor != 0)
+            co_return store_format_result_t::ready;
+        store_id = joined->store_id;
+    } else {
+        if (const auto joined = current_joined_store (); joined && joined->generation_floor != 0)
+            co_return store_format_result_t::ready;
+        store_id = co_await join_store (cancellation);
+    }
+    store_format_t format (_store, store_id, cancellation);
+    const auto floor = co_await await_result (format.convert ());
+    if (format.store_changed ())
+        co_return store_format_result_t::store_changed;
+    const auto resolved_floor = floor.value ();
+    {
+        const std::lock_guard lock (_store_id_mutex);
+        if (!_joined_store || _joined_store->store_id != store_id)
+            co_return store_format_result_t::store_changed;
+        _joined_store->generation_floor = resolved_floor;
+    }
+    co_return store_format_result_t::ready;
+}
+
+std::optional<provider_location_repository_t::joined_store_t>
+provider_location_repository_t::current_joined_store () const
+{
+    const std::lock_guard lock (_store_id_mutex);
+    return _joined_store;
+}
+
+std::optional<store_id_t> provider_location_repository_t::remembered_store_id () const
+{
+    const auto joined = current_joined_store ();
+    return joined ? std::optional<store_id_t>{joined->store_id} : std::nullopt;
+}
+
+task_t<std::optional<store_id_t>>
+provider_location_repository_t::read_store_id (location_store_cancellation_t cancellation)
+{
+    co_return decode_store_id (co_await _store.read (store_id_key, cancellation));
+}
+
+task_t<store_id_t> provider_location_repository_t::join_store (std::stop_token cancellation)
+{
+    if (const auto joined = current_joined_store ())
+        co_return joined->store_id;
+    co_await validate_existing_format (cancellation);
+    const auto joined = co_await read_or_create_store_id (_store);
+    const std::lock_guard lock (_store_id_mutex);
+    // A concurrent first use may have joined already; its conditions decide which Store is current.
+    if (!_joined_store) {
+        _joined_store = joined_store_t{joined, 0};
+        _store_join_generation->fetch_add (1, std::memory_order_acq_rel);
+        _observation.identified (joined);
+    }
+    co_return _joined_store->store_id;
+}
+
+void provider_location_repository_t::forget_store ()
+{
+    {
+        const std::lock_guard lock (_store_id_mutex);
+        _joined_store.reset ();
+        _store_join_generation->fetch_add (1, std::memory_order_acq_rel);
+        _isolation_attempt_sequence->fetch_add (1, std::memory_order_acq_rel);
+        _latest_renewal_number->store (0, std::memory_order_release);
+        _observation.forget ();
+    }
+    forget_isolation_waits ();
+    location_repository_t::forget_store ();
+}
+
 store_location_runtime_query_t::store_location_runtime_query_t (
   location_repository_t &store,
   location_runtime_t &runtime,
@@ -1465,7 +1668,8 @@ task_t<location_page_t<location_topology_entry_t>>
 store_location_runtime_query_t::list_topology (location_topology_filter_t filter,
                                                location_page_request_t page)
 {
-    auto rows = co_await _store->list_mesh_nodes (filter.mesh_name.value_or (""), {});
+    auto rows =
+      co_await _store->live_page (_store->query_mesh_nodes (filter.mesh_name.value_or (""), {}));
     std::vector<location_topology_entry_t> entries;
     entries.reserve (rows.items.size ());
     for (const auto &row : rows.items) {
@@ -1492,7 +1696,7 @@ store_location_runtime_query_t::list_service_summaries (location_service_summary
     location_page_request_t descriptor_page;
     do {
         auto listed = co_await await_result (
-          _store->list_stored_mesh_nodes (filter.mesh_name.value_or (""), descriptor_page));
+          _store->query_mesh_nodes (filter.mesh_name.value_or (""), descriptor_page));
         if (!listed.has_value ())
             co_return detail::propagate_failure<summary_page_t> (
               listed, "Location Store MeshNode lookup failed");
@@ -1643,7 +1847,7 @@ store_location_runtime_query_t::scan_object_locations (location_object_filter_t 
 task_t<std::optional<location_object_entry_t>>
 store_location_runtime_query_t::find_object (authority_key_t key, std::string global_id)
 {
-    auto read = co_await _store->read_authority (std::move (key));
+    auto read = co_await _store->query_authority (std::move (key));
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
     if (snapshot == nullptr)
         co_return std::optional<location_object_entry_t>{};
@@ -2055,7 +2259,8 @@ store_location_resolvers_t::creation_target_is_live (const object_creation_targe
     const auto rid = zlink::routing_id_t::from (std::string (target.node_rid.value ()));
     location_page_request_t page;
     do {
-        const auto descriptors = co_await _store->list_stored_mesh_nodes (target.mesh_name, page);
+        const auto descriptors =
+          co_await _store->list_mesh_nodes_without_lease (target.mesh_name, page);
         if (std::any_of (
               descriptors.items.begin (), descriptors.items.end (), [&] (const auto &descriptor) {
                   return descriptor.rid == rid

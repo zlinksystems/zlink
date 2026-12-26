@@ -79,6 +79,7 @@ struct observation_t
     std::atomic_bool cleanup_context_preserved{false};
     bool observe_entry_closing = false;
     bool entry_closing_blocks = false;
+    std::stop_source entry_closing_cancel_source{std::nostopstate};
     std::optional<zf::spot_closing_context_t> entry_closing_context;
     std::stop_token entry_cleanup_token;
     bool entry_stopped_at_invocation = false;
@@ -216,6 +217,8 @@ class close_entry_spot_t final : public zf::entry_spot_t<member_actor_t>
             observation.entry_saw_cancellation.store (true);
             observation.entry_closing_released.complete (zf::result_t<void>::success ());
         });
+        if (observation.entry_closing_cancel_source.stop_possible ())
+            observation.entry_closing_cancel_source.request_stop ();
         if (observation.entry_closing_blocks)
             co_await observation.entry_closing_released.task ();
     }

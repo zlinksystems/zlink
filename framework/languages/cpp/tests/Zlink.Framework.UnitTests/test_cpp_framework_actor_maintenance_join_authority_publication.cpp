@@ -91,7 +91,7 @@ TEST (ActorMaintenanceJoin, ReadyAuthorityAcceptsLocalSendBeforeStoreWriteReturn
                          .timeout (wait_budget)
                          .async<probe_t> ()
                          .result ();
-    ASSERT_TRUE (reply);
+    ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "");
     EXPECT_EQ (reply.value ().value, 2);
     std::unique_lock lock (evidence.mutex);
     EXPECT_TRUE (evidence.changed.wait_for (

@@ -311,7 +311,19 @@ void mesh_node_runtime_t::cancel_pending_dispatch_waits () noexcept
     spot_node_runtime_t (_state->spot_state).cancel_dispatch_waits ();
 }
 
-void mesh_node_runtime_t::stop ()
+void mesh_node_runtime_t::disable_shutdown_linger () noexcept
+{
+    std::shared_ptr<host::public_host_runtime_t> node;
+    {
+        std::lock_guard lock (_peer_callback_gate->mutex);
+        node = _node;
+    }
+    if (node)
+        node->disable_shutdown_linger ();
+}
+
+void mesh_node_runtime_t::stop (
+  std::optional<std::chrono::steady_clock::time_point> shutdown_deadline)
 {
     // Stop timer producers before draining their serial/worker consumers, and
     // keep application instances alive until every admitted callback settles.
@@ -353,7 +365,7 @@ void mesh_node_runtime_t::stop ()
     for (auto &[_, spot] : _spots)
         (void) spot.close ();
     _spots.clear ();
-    _node->close ();
+    _node->close (shutdown_deadline);
     spot_runtime.detach_native_node ();
     spot_runtime.release_native_handles ();
     std::shared_ptr<host::public_host_runtime_t> retired_node;
@@ -714,7 +726,13 @@ mesh_node_runtime_t::create_application_actor_async (std::string actor_type,
                                                      std::uint64_t authority_owner_generation)
 {
     // State lanes §blocking boundary (06:211-226): this internal coroutine awaits its lane turns.
+    std::optional<std::uint64_t> discarded_generation;
     co_await _state->spot_state->lane.run_task ([&] {
+        const auto cleanup_key = actor_type + ":" + actor_id;
+        if (const auto cleanup = _state->spot_state->actor_cleanups.find (cleanup_key);
+            cleanup != _state->spot_state->actor_cleanups.end ()
+            && cleanup->second.generation < object_generation)
+            discarded_generation = cleanup->second.generation;
         _state->spot_state->actor_types_by_id[actor_id] = actor_type;
         _state->spot_state->mesh_runtime_owned_native_actor_ids.insert (actor_id);
     });
@@ -722,6 +740,10 @@ mesh_node_runtime_t::create_application_actor_async (std::string actor_type,
     try {
         if (!_node)
             throw configuration_error ("MeshNode has not started");
+        // Finish native cleanup for a discarded older incarnation before reserving the new one.
+        if (discarded_generation)
+            (void) co_await _node->destroy_application_actor_async (actor_id,
+                                                                    *discarded_generation);
         const auto &descriptor = _node->transport ().startup_descriptor ();
         auto native = co_await _node->create_reserved_actor_async (
           actor_type, runtime::stateful::object_ref_t{

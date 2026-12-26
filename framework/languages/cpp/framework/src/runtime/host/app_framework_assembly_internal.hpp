@@ -31,8 +31,7 @@ class store_actor_directory_t final : public actor_directory_t
 
 void validate_object_store_configuration (
   const std::vector<std::shared_ptr<mesh_node_builder_state_t>> &registrations,
-  bool has_location_store,
-  bool has_relocation_store);
+  bool has_location_store);
 
 zlink::framework::request_task_t<
   zlink::framework::result_t<zlink::framework::runtime::messaging::message_parts_t>>

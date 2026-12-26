@@ -300,7 +300,20 @@ internal sealed class ZLinkSpotActivationDispatcher
         }
         catch (Exception ex)
         {
-            ReplyInternalRouteError(received, header, ex);
+            ReplyInternalRouteError(
+                received,
+                header,
+                ex is OperationCanceledException && cancellationToken.IsCancellationRequested
+                    ? new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        "Remote actor join target is shutting down.",
+                        innerException: ex
+                    )
+                    {
+                        Origin = ZLinkErrorOrigin.Framework,
+                    }
+                    : ex
+            );
             return true;
         }
     }

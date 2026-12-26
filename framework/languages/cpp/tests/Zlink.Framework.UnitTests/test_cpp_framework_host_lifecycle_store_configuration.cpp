@@ -104,33 +104,45 @@ bool verify_object_store_configuration_preflight ()
 
     auto location_store =
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
-    if (!expect_not_configured (
-          "relocatable Actor without Relocation Store",
+    auto relocatable_actor_only = zlink::framework::app_t::create ();
+    try {
+        relocatable_actor_only.add_zlink_framework (
           [location_store] (zlink::framework::zlink_framework_options_t &options) {
               options.add_location_store (location_store);
-              options.add_route_mesh ("missing-actor-relocation")
+              options.add_route_mesh ("location-only-actor-relocation")
                 .set_object_role (zlink::framework::object_role_t::server)
-                .listen ("inproc://missing-actor-relocation")
+                .listen ("inproc://location-only-actor-relocation")
                 .add_actor_factory<configuration_actor_t, configuration_actor_factory_t> (
                   "configuration-actor", std::make_shared<configuration_actor_factory_t> (),
                   [] (auto &factory) { factory.recreate_on_relocation (); });
-          }))
+          });
+    }
+    catch (const std::exception &error) {
+        std::cerr << "relocatable Actor must start with Location Store only: " << error.what ()
+                  << '\n';
         return false;
-    if (!expect_not_configured (
-          "relocatable User Spot without Relocation Store",
+    }
+    auto relocatable_spot_only = zlink::framework::app_t::create ();
+    try {
+        relocatable_spot_only.add_zlink_framework (
           [location_store] (zlink::framework::zlink_framework_options_t &options) {
               options.add_location_store (location_store);
-              options.add_route_mesh ("missing-spot-relocation")
+              options.add_route_mesh ("location-only-spot-relocation")
                 .set_object_role (zlink::framework::object_role_t::server)
-                .listen ("inproc://missing-spot-relocation")
+                .listen ("inproc://location-only-spot-relocation")
                 .add_spot_factory<relocation_ready_spot_t> (
                   "configuration-spot",
                   [] (zlink::framework::spot_context_t context) {
                       return std::make_shared<relocation_ready_spot_t> (std::move (context));
                   },
                   [] (auto &factory) { factory.recreate_on_relocation (); });
-          }))
+          });
+    }
+    catch (const std::exception &error) {
+        std::cerr << "relocatable User Spot must start with Location Store only: " << error.what ()
+                  << '\n';
         return false;
+    }
     auto disabled = zlink::framework::app_t::create ();
     try {
         disabled.add_zlink_framework (

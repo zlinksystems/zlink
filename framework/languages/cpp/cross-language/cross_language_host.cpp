@@ -11,6 +11,9 @@
  * other languages resolve by default. */
 
 #include <zlink/framework.hpp>
+#ifdef ZLINK_CROSS_LANG_WITH_ETCD
+#include <zlink/locations/etcd.hpp>
+#endif
 #include <zlink/locations/redis.hpp>
 #include <zlink/stream_connector.hpp>
 #include <zlink/stream_connector/codecs/auto_codec.hpp>
@@ -1380,13 +1383,15 @@ class outage_control_t
                     g_outage_store->unavailable.store (true);
                     wait ([&] { return g_outage_store->failure_observed.load (); });
                     wait ([&] {
-                        return _location.observation_status_task ()
-                          .result ()
-                          .value ()
-                          .store_outage_cutoff.has_value ();
+                        return !_location.observation_status_task ()
+                                  .result ()
+                                  .value ()
+                                  .owner_lease_healthy;
                     });
+                    // The runtime has no cutoff any more; this only limits the scenario.
                     g_outage_store->set_cutoff (
-                      *_location.observation_status_task ().result ().value ().store_outage_cutoff);
+                      std::chrono::steady_clock::now () + g_outage_store->profile.duration ("ttlMs")
+                      + 2 * g_outage_store->profile.duration ("fencingMarginMs"));
                 } else if (command == "expired") {
                     wait ([&] {
                         const auto lease =
@@ -1444,7 +1449,7 @@ class outage_control_t
                            "Preserve confirmations missing");
                     wait ([&] {
                         const auto status = _location.observation_status_task ().result ().value ();
-                        return status.owner_lease_healthy && !status.store_outage_observed_at;
+                        return status.owner_lease_healthy && status.execution_open;
                     });
                     const auto reply = probe ("outage-resumed");
                     check (reply && reply.value ().node_rid == g_user_spot_node_rid,
@@ -2168,15 +2173,68 @@ class user_spot_source_service_t final : public fw::hosted_service_t
     std::thread _worker;
 };
 
-/* Shared Redis Location/Relocation Store wiring: the key-prefix suffixes must
- * match the peer hosts byte-for-byte or the two nodes never see each other. */
-void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool target)
+std::vector<std::string> parse_etcd_endpoints (std::string_view raw)
 {
-    const auto endpoint = require ("redis-endpoint");
-    const auto prefix = option ("redis-key-prefix", "zlink-cross-user-spot-join");
-    auto location =
-      std::make_shared<fw::redis::redis_location_store_t> (fw::redis::redis_location_options_t{
-        .connection_string = endpoint, .key_prefix = prefix + ":location"});
+    std::vector<std::string> endpoints;
+    std::size_t start = 0;
+    while (start <= raw.size ()) {
+        const auto comma = raw.find (',', start);
+        auto part =
+          raw.substr (start, comma == std::string_view::npos ? raw.size () - start : comma - start);
+        while (!part.empty () && (part.front () == ' ' || part.front () == '\t'))
+            part.remove_prefix (1);
+        while (!part.empty () && (part.back () == ' ' || part.back () == '\t'))
+            part.remove_suffix (1);
+        if (!part.empty ())
+            endpoints.emplace_back (part);
+        if (comma == std::string_view::npos)
+            break;
+        start = comma + 1;
+    }
+    if (endpoints.empty ())
+        throw std::invalid_argument ("--etcd-endpoints must contain at least one endpoint");
+    return endpoints;
+}
+
+/* Shared Location/Relocation Store wiring: prefers --etcd-endpoints when
+ * supplied for modes that do not require preserve_state/recreate relocation
+ * stores; falls back to Redis otherwise. */
+void configure_user_spot_stores (fw::zlink_framework_options_t &options,
+                                 bool target,
+                                 bool requires_relocation_store)
+{
+    const auto etcd_it = host_args.find ("etcd-endpoints");
+    const bool use_etcd = etcd_it != host_args.end ();
+    std::shared_ptr<fw::location_store_t> location;
+    std::string redis_endpoint;
+    std::string redis_prefix;
+    if (use_etcd) {
+        if (requires_relocation_store) {
+            throw std::runtime_error (
+              "--etcd-endpoints is not yet supported for modes requiring preserve_state/recreate "
+              "relocation store (add_relocation_store); use --redis-endpoint until #624 lands");
+        }
+#ifdef ZLINK_CROSS_LANG_WITH_ETCD
+        auto endpoints = parse_etcd_endpoints (etcd_it->second);
+        const auto ns_it = host_args.find ("etcd-namespace");
+        if (ns_it == host_args.end () || ns_it->second.empty ())
+            throw std::invalid_argument (
+              "--etcd-namespace is required when --etcd-endpoints is set");
+        location =
+          std::make_shared<fw::etcd::etcd_location_store_t> (fw::etcd::etcd_location_options_t{
+            .endpoints = std::move (endpoints), .key_namespace = ns_it->second});
+#else
+        throw std::runtime_error (
+          "--etcd-endpoints requires building zlink_cpp_cross_language_host with "
+          "-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON");
+#endif
+    } else {
+        redis_endpoint = require ("redis-endpoint");
+        redis_prefix = option ("redis-key-prefix", "zlink-cross-user-spot-join");
+        location =
+          std::make_shared<fw::redis::redis_location_store_t> (fw::redis::redis_location_options_t{
+            .connection_string = redis_endpoint, .key_prefix = redis_prefix + ":location"});
+    }
     if (!option ("outage-control-prefix").empty ()) {
         require ("outage-run-id");
         const auto order = require ("outage-order");
@@ -2192,14 +2250,15 @@ void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool ta
         locations.owner_lease_ttl = profile.duration ("ttlMs");
         locations.owner_lease_renew_timeout = profile.duration ("renewTimeoutMs");
         locations.store_failure_grace = profile.duration ("storeFailureGraceMs");
-        locations.store_outage_retention = true;
         fw::detail::validate_location_options (locations);
     } else {
         options.add_location_store (location);
     }
-    options.add_relocation_store (
-      std::make_shared<fw::redis::redis_relocation_store_t> (fw::redis::redis_relocation_options_t{
-        .connection_string = endpoint, .key_prefix = prefix + ":relocation"}));
+    if (!use_etcd) {
+        options.add_relocation_store (std::make_shared<fw::redis::redis_relocation_store_t> (
+          fw::redis::redis_relocation_options_t{.connection_string = redis_endpoint,
+                                                .key_prefix = redis_prefix + ":relocation"}));
+    }
 }
 
 int run_login_queue_server (int argc, char **argv)
@@ -2217,7 +2276,7 @@ int run_login_queue_server (int argc, char **argv)
         throw std::runtime_error ("Unexpected login queue role: " + files.role);
 
     auto &options = app.add_zlink_framework ();
-    configure_user_spot_stores (options, false);
+    configure_user_spot_stores (options, false, false);
     options.add_route_mesh (require ("mesh-name"))
       .listen (require ("bind-endpoint"))
       .set_automatic_routing_id_prefix (files.role)
@@ -2370,7 +2429,12 @@ int main (int argc, char **argv)
                 const auto mesh_name = require ("mesh-name");
                 g_user_spot_node_rid = require ("node-rid");
                 options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
-                configure_user_spot_stores (options, target);
+                const bool late_request_client =
+                  !target && std::getenv ("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS") != nullptr;
+                const bool disable_relocation =
+                  option ("disable-relocation", "0") == "1" || !option ("publish-topic").empty ();
+                configure_user_spot_stores (options, target,
+                                            !late_request_client && !disable_relocation);
 
                 auto mesh = options.add_route_mesh (mesh_name);
                 mesh.listen (require ("bind-endpoint"))
@@ -2382,7 +2446,7 @@ int main (int argc, char **argv)
                    * Spot exists. */
                   .set_placement_weight (100);
                 mesh.channel_name (mesh_name).server ();
-                if (!target && std::getenv ("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS")) {
+                if (late_request_client) {
                     mesh.objects ().client ();
                     return;
                 }
@@ -2405,8 +2469,12 @@ int main (int argc, char **argv)
                 }
                 mesh.add_actor_factory<relocation_actor_t, relocation_actor_factory_t> (
                   cross_lang_actor_type, std::make_shared<relocation_actor_factory_t> (),
-                  [] (auto &factory) {
-                      factory.template preserve_state_with<relocation_actor_adapter_t> ();
+                  [disable_relocation] (auto &factory) {
+                      if (disable_relocation) {
+                          factory.disable_relocation ();
+                      } else {
+                          factory.template preserve_state_with<relocation_actor_adapter_t> ();
+                      }
                   });
                 return;
             }

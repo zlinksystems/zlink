@@ -108,6 +108,22 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_remote_application_actor_to
   std::shared_ptr<remote_actor_join_state_t> s, std::optional<observed_spot_authority_t> observed)
 {
     assign_remote_actor_join_operation_id (*s);
+    const bool pre_admitted = s->admission_already_reserved
+                              || spot_node_runtime_t (_state->spot_state)
+                                   .reserved_actor_transfer_id (s->actor)
+                                   .has_value ();
+    if (!pre_admitted) {
+        if (const auto rejected = co_await _state->spot_state->lane.run_task (
+              [&] { return _state->spot_state->host_relocation_admission_rejection (); })) {
+            co_return co_await fail_remote_actor_join (
+              *s,
+              result_t<actor_join_reply_t>::failure (
+                *rejected, *rejected == framework_error_kind_t::shutting_down
+                             ? "spot node is draining and rejects new actor joins"
+                             : "spot node is relocating and rejects new actor joins"),
+              "Actor Join rejected by host lifecycle state");
+        }
+    }
     // The source owns the policy in its immutable startup factory catalog.
     const auto &factories = _state->spot_state->actor_factories;
     const auto factory =
@@ -906,7 +922,41 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
             return _node->transport ().peer_route (s->target.node_rid.to_bytes (),
                                                    s->target.node_generation);
         },
-      .abort_target_before_cutover = [] { return true; }};
+      .abort_target_before_cutover = [] { return true; },
+      .before_source_preserved_resume =
+        [this,
+         s] (const runtime::stateful::source_relocation_settlement_t &settled) -> task_t<void> {
+          if (settled.outcome != runtime::stateful::relocation_authority_t::source_preserved
+              || !s->completion_requested)
+              co_return;
+          const auto failure_kind = framework_error_kind_t::deadline_exceeded;
+          const auto failures = _state->spot_state->runtime_failures ();
+          try {
+              spot_node_runtime_t spot (_state->spot_state);
+              const actor_join_failed_t completion{s->completion_operation_id_high,
+                                                   s->completion_operation_id_low, failure_kind};
+              if (spot.actor_uses_spot_execution_gate (s->actor)) {
+                  // Post ahead of the retained replay prefix without waiting on the sealed gate.
+                  auto delivery = spot.deliver_actor_join_completion (
+                    s->actor, completion, "Actor Join stopped after source preserved ownership");
+                  detail::observe_task_terminal (
+                    delivery, [failures] (const result_t<result_t<void>> &result) {
+                        if (auto failure =
+                              result ? result.value ().exception () : result.exception ())
+                            failures->report (std::move (failure));
+                    });
+                  co_return;
+              }
+              auto delivered = co_await spot.deliver_actor_join_completion (
+                s->actor, completion, "Actor Join stopped after source preserved ownership");
+              if (!delivered)
+                  failures->report (delivered.exception ());
+          }
+          catch (...) {
+              failures->report (std::current_exception ());
+          }
+          co_return;
+      }};
     configure_relocation_metric_context (wire, s->source_actor.kind, object.stable_type);
     const auto inventory_digest =
       runtime::stateful::maintenance_runtime_t::compute_inventory_digest ({s->source_actor});
@@ -1001,6 +1051,10 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
           data_lost
           || relocated.reason == runtime::stateful::relocation_reason_t::owner_lease_expired
           || relocated.reason == runtime::stateful::relocation_reason_t::authority_missing;
+        const auto source_preserved =
+          !authority_lost
+          && relocated.settlement.outcome
+               == runtime::stateful::relocation_authority_t::source_preserved;
         if (authority_lost) {
             const runtime::protocol::actor_route_fence_t source_fence{
               std::string (s->actor.actor_id ().value ()),
@@ -1018,11 +1072,15 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
             spot.fail_remote_actor_transfer (s->actor, false);
         }
         (void) co_await abort_remote_actor_join_seal (s);
+        const auto failure_kind =
+          data_lost        ? framework_error_kind_t::data_lost
+          : authority_lost ? framework_error_kind_t::unavailable
+          : relocated.target_failure_code
+            ? classify_remote_actor_join_target_failure (relocated.target_failure_code)
+          : source_preserved ? framework_error_kind_t::deadline_exceeded
+                             : framework_error_kind_t::internal_failure;
         throw framework_exception_t (
-          data_lost ? framework_error_kind_t::data_lost
-          : authority_lost
-            ? framework_error_kind_t::unavailable
-            : classify_remote_actor_join_target_failure (relocated.target_failure_code),
+          failure_kind,
           "canonical Actor Join relocation did not complete (terminal="
             + std::to_string (static_cast<int> (relocated.terminal))
             + ", reason=" + std::to_string (static_cast<int> (relocated.reason)) + ")"
@@ -1030,6 +1088,7 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
                  ? ": authority missing"
                  : ""));
     }
+    co_await clear_relocation_session_terminals (s->session_seal);
     const auto followed = relocated.settlement.follow_generations.find (
       std::pair{s->source_actor.kind, s->source_actor.key});
     s->committed_actor_authority_owner_generation =

@@ -109,7 +109,8 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
                              std::optional<request_identity_t> request,
                              std::stop_token cancellation,
                              operation_submission_t *submission,
-                             bool submitted);
+                             bool submitted,
+                             bool blocks_drain);
     bool continue_operation (call_id_t id,
                              callback_t &&callback,
                              std::vector<std::uint8_t> target_routing_id,
@@ -146,6 +147,7 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
     std::optional<clock_t::time_point> next_deadline () const;
     std::size_t shutdown ();
     std::size_t size () const;
+    std::size_t drain_blocking_size () const;
     std::size_t index_size () const;
 
   public:
@@ -165,6 +167,7 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
         pending_t *deadline_next = nullptr;
         std::optional<request_identity_t> request;
         bool submitted = false;
+        bool blocks_drain = true;
     };
 
     template <typename Map> static auto find_pending (Map &pending, const call_id_t &id)
@@ -178,8 +181,11 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
     completion_item_ptr_t take_completion (pending_t &pending)
     {
         auto completion = std::exchange (pending.completion, {});
-        if (completion)
+        if (completion) {
             --_pending_count;
+            if (pending.blocks_drain)
+                --_drain_blocking_count;
+        }
         return completion;
     }
     bool take (const call_id_t &id, completion_item_ptr_t &completion);
@@ -197,6 +203,7 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
     // Observation only: terminal authority remains the completion slot above.
     // Map size also includes taken entries retained solely as index storage.
     std::size_t _pending_count = 0;
+    std::size_t _drain_blocking_count = 0;
     const now_t _now;
     const clock_t::time_point _deadline_origin;
     std::function<void ()> _deadline_changed;
@@ -506,7 +513,8 @@ bool operation_registry_state_t::register_operation (call_id_t id,
                                                      std::optional<request_identity_t> request,
                                                      std::stop_token cancellation,
                                                      operation_submission_t *submission,
-                                                     bool submitted)
+                                                     bool submitted,
+                                                     bool blocks_drain)
 {
     if (!callback) {
         throw std::invalid_argument ("operation callback is required");
@@ -520,6 +528,7 @@ bool operation_registry_state_t::register_operation (call_id_t id,
     prepared.id = id;
     prepared.deadline = deadline;
     prepared.submitted = submitted;
+    prepared.blocks_drain = blocks_drain;
     auto storage = callback.completion_storage ();
     auto *completion =
       storage
@@ -546,6 +555,8 @@ bool operation_registry_state_t::register_operation (call_id_t id,
         position->second = std::move (prepared);
         auto *entry = &position->second;
         ++_pending_count;
+        if (entry->blocks_drain)
+            ++_drain_blocking_count;
         entry->completion->request_metric.start ();
         if (_owner && runtime::state_lane_t::current () != _owner) {
             try {
@@ -1043,6 +1054,12 @@ std::size_t operation_registry_state_t::size () const
     return _pending_count;
 }
 
+std::size_t operation_registry_state_t::drain_blocking_size () const
+{
+    std::lock_guard lock (_mutex);
+    return _drain_blocking_count;
+}
+
 operation_registry_t::operation_registry_t () : operation_registry_t (&clock_t::now)
 {
 }
@@ -1086,12 +1103,13 @@ bool operation_registry_t::register_operation (call_id_t id,
                                                std::optional<request_identity_t> request,
                                                std::stop_token cancellation,
                                                operation_submission_t *submission,
-                                               bool submitted)
+                                               bool submitted,
+                                               bool blocks_drain)
 {
     return _state->register_operation (std::move (id), std::move (deadline), std::move (callback),
                                        std::move (target_routing_id), std::move (request_metric),
                                        std::move (request), std::move (cancellation), submission,
-                                       submitted);
+                                       submitted, blocks_drain);
 }
 
 bool operation_registry_t::continue_operation (call_id_t id,
@@ -1209,6 +1227,11 @@ std::size_t operation_registry_t::shutdown ()
 std::size_t operation_registry_t::size () const
 {
     return _state->size ();
+}
+
+std::size_t operation_registry_t::drain_blocking_size () const
+{
+    return _state->drain_blocking_size ();
 }
 
 std::size_t operation_registry_t::index_size () const

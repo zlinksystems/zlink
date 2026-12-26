@@ -934,9 +934,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                 || string.IsNullOrWhiteSpace(targetDescriptor.OwnerId)
             )
                 throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.DataLost,
-                    $"Actor '{actor.Context.ActorId}' target owner fence changed before root preparation.",
-                    retryAdvice: ZLinkRetryAdvice.DoNotRetry
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Actor '{actor.Context.ActorId}' target owner fence changed before root preparation."
                 );
             var targetActor = new ZLinkBackendActorRef(
                 targetNodeRid,

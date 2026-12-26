@@ -22,10 +22,7 @@ namespace zlink::framework::test::actor_maintenance_join
 class accepted_source_repository_t final : public fw::runtime::in_memory_location_repository_t
 {
   public:
-    accepted_source_repository_t ()
-    {
-        configure_reclaim_margin (std::chrono::milliseconds::zero ());
-    }
+    accepted_source_repository_t () { configure_release_wait (std::chrono::milliseconds::zero ()); }
 
     std::optional<fw::owner_lease_read_result_t> lease_override;
     int mesh_reads = 0, lease_reads = 0;

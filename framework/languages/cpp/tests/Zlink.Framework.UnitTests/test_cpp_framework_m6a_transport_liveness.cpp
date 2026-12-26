@@ -508,6 +508,52 @@ void verify_liveness_reuses_probe_and_fences_reconnect ()
             == std::vector<std::vector<std::uint8_t>>{node});
 }
 
+// Transport liveness §3: a stalled host does not accept the ACK of a probe it sent before.
+void verify_liveness_confirmation_replaces_the_outstanding_probe ()
+{
+    zlink::framework::runtime::state_lane_t lane;
+    mesh::service_liveness_registry_t liveness (lane);
+    const auto start = mesh::service_liveness_registry_t::clock_t::time_point{};
+    const auto peer = bytes ("peer");
+    const auto connection = bytes ("pair");
+    liveness.admit (peer, connection, start);
+    const auto before_stall = liveness.tick (start).probes.front ().probe_id;
+
+    const auto confirming = liveness.confirm (peer, connection, 7, start + 9s);
+    assert (confirming && confirming->probe_id != before_stall);
+    assert (confirming->node_routing_id == peer && confirming->connection_id == connection);
+    assert (!liveness.acknowledge (peer, connection, before_stall, start + 9s));
+    // Asking again for the same confirmation keeps the ID on its way.
+    assert (!liveness.confirm (peer, connection, 7, start + 10s));
+    // The next periodic probe is one interval later and repeats the new ID.
+    assert (liveness.next_activity () == start + 14s);
+    assert (liveness.tick (start + 14s - 1ns).probes.empty ());
+    assert (liveness.tick (start + 14s).probes.front ().probe_id == confirming->probe_id);
+
+    // A further stall replaces it once more, and a late request of the earlier one does not.
+    const auto again = liveness.confirm (peer, connection, 8, start + 15s);
+    assert (again && again->probe_id != confirming->probe_id);
+    assert (!liveness.confirm (peer, connection, 7, start + 15s));
+    assert (!liveness.acknowledge (peer, connection, confirming->probe_id, start + 15s));
+    assert (liveness.acknowledge (peer, connection, again->probe_id, start + 15s)
+            == std::optional<std::uint64_t> (8));
+    // Only the first ACK answers it, and the next periodic probe confirms nothing.
+    assert (!liveness.acknowledge (peer, connection, again->probe_id, start + 15s));
+    const auto periodic = liveness.tick (start + 20s).probes.front ().probe_id;
+    assert (periodic != again->probe_id);
+    assert (liveness.acknowledge (peer, connection, periodic, start + 20s)
+            == std::optional<std::uint64_t> (0));
+
+    // Another connection of the node is not the one that has to answer.
+    assert (!liveness.confirm (peer, bytes ("other"), 9, start + 20s));
+    assert (!liveness.confirm (bytes ("other"), connection, 9, start + 20s));
+    // A confirmation is no evidence of life: the deadline stays 15 s after the last record.
+    assert (liveness.confirm (peer, connection, 9, start + 34s));
+    assert (liveness.tick (start + 35s - 1ns).timed_out_nodes.empty ());
+    assert (liveness.tick (start + 35s).timed_out_nodes
+            == std::vector<std::vector<std::uint8_t>>{peer});
+}
+
 void verify_liveness_physical_close (bool receive, bool replacement)
 {
     auto context = std::make_shared<zlink::context_t> ();

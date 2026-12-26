@@ -84,6 +84,21 @@ struct raw_mesh_node_options_t
     std::string metric_source = "manual";
     std::shared_ptr<runtime_failure_collector_t> runtime_failures;
     metric_provider_t metric_provider = noop_metric_provider ();
+    // The Location runtime of a host that uses a Store sets these three. They must not throw. The
+    // first two run on the receive thread outside the lane.
+    // The Store time that goes into an ACK (execution_right_t::direct_store_time).
+    std::function<std::optional<store_time_t> ()> store_time;
+    // Every received ACK of a current or ended admission: the node, its connection ID, the
+    // confirmation number of the answered probe or 0, and the Store time of the peer
+    // (execution_right_t::probe_acknowledged).
+    std::function<void (const std::vector<std::uint8_t> &,
+                        std::span<const std::uint8_t>,
+                        std::uint64_t,
+                        const std::optional<store_time_t> &)>
+      probe_acknowledged;
+    // A connection became ready or stopped being so (execution_right_t::peer_ready, peer_closed).
+    // Runs on the lane, before a probe of a new connection is sent.
+    service_topology_registry_t::peer_changed_t peer_changed;
 };
 
 /* Outcome of an exact-identity-fenced relocationPrepare(40) round trip
@@ -152,7 +167,9 @@ class raw_mesh_node_owner_t
     raw_mesh_node_owner_t &operator= (const raw_mesh_node_owner_t &) = delete;
 
     void start ();
-    void close ();
+    void disable_shutdown_linger () noexcept;
+    void
+    close (std::optional<std::chrono::steady_clock::time_point> shutdown_deadline = std::nullopt);
     bool started () const noexcept;
 
     std::string endpoint () const;
@@ -310,6 +327,7 @@ class raw_mesh_node_owner_t
     void set_operation_owner_resolver (operation_owner_resolver_t resolver);
     bool operation_pending (const foundation::call_id_t &operation) const;
     std::size_t pending_operation_count () const;
+    std::size_t pending_drain_operation_count () const;
     task_t<bool> send_to_channel (const std::string &channel_name,
                                   protocol::application_payload_t application_payload);
     task_t<zlink::submit_result_t>
@@ -563,6 +581,12 @@ class raw_mesh_node_owner_t
     // section 4.2); the liveness registry owns that decision.
     task_t<service_liveness_tick_t>
     tick_liveness (service_liveness_registry_t::clock_t::time_point now);
+    // Sends one connection that rule 4 of Location runtime §5.1 waits for a probe with a new ID.
+    // Its ACK comes back through probe_acknowledged with the same confirmation number.
+    void confirm_peer (const std::vector<std::uint8_t> &node_routing_id,
+                       std::span<const std::uint8_t> connection_id,
+                       std::uint64_t confirmation,
+                       service_liveness_registry_t::clock_t::time_point now);
     // Polls this ROUTER through its ingress poller and applies the Core
     // selected-route snapshot (see apply_route_snapshot). pump_one does the
     // same whenever POLLROUTE is ready; returns the number of RIDs whose
@@ -814,7 +838,12 @@ class raw_mesh_node_owner_t
     std::map<std::string, std::string> _peer_endpoints;
     std::uint64_t _next_reply_route_id = 1;
     std::uint64_t _next_operation_sequence = 1;
+    std::atomic_bool _linger_disabled{false};
     bool _closed = false;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::function<void (zlink::router_socket_t &)> _before_router_close;
+    std::atomic_size_t _peer_disconnect_calls{0};
+#endif
 };
 
 } // namespace zlink::framework::runtime::mesh
