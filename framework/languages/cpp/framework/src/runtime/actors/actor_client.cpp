@@ -409,15 +409,21 @@ class actor_client_impl_t final : public actor_client_t,
         location_owner_token_t owner;
     };
 
-    static bool is_different_authority (const resolved_actor_t &cached,
-                                        std::string_view cached_version,
+    static bool is_different_authority (const std::optional<resolved_actor_t> &retained,
+                                        const route_revalidation_handle_t &handle,
                                         const authority_snapshot_t &snapshot)
     {
+        if (handle.has_entry ()
+            && !route_cache_policy_t::store_versions_equal (handle.store_version,
+                                                            snapshot.store_version))
+            return true;
+        if (!retained)
+            return false;
+        const auto &cached = *retained;
         const auto target_rid =
           zlink::routing_id_t::from (std::string (snapshot.allocation.target.node_rid.value ()))
             .to_string ();
-        return !route_cache_policy_t::store_versions_equal (cached_version, snapshot.store_version)
-               || cached.mesh_name != snapshot.allocation.target.mesh_name
+        return cached.mesh_name != snapshot.allocation.target.mesh_name
                || cached.native_ref.node_rid ().value () != target_rid
                || cached.node_generation != snapshot.allocation.target.node_lifecycle_generation
                || cached.framework_ref.object_generation () != snapshot.object_generation
@@ -426,9 +432,13 @@ class actor_client_impl_t final : public actor_client_t,
                || cached.owner.lease_generation != snapshot.owner.lease_generation;
     }
 
-    bool record_retry_failed (const std::string &actor_id,
-                              const route_revalidation_handle_t &handle)
+    std::optional<resolved_actor_t>
+    fallback_after_failure (const std::string &actor_id,
+                            const route_revalidation_handle_t &handle,
+                            framework_error_kind_t kind)
     {
+        if (!handle.has_entry () || !route_cache_policy_t::is_communication_failure (kind))
+            return std::nullopt;
         const auto current_recovery_generation = _store->store_recovery_generation ();
         const auto confirmed = _store->confirmed_store_time ();
         const auto now = std::chrono::steady_clock::now ();
@@ -516,7 +526,6 @@ class actor_client_impl_t final : public actor_client_t,
         } guard{this, actor_id, {}};
 
         std::optional<resolved_actor_t> retained;
-        bool revalidating = false;
         const auto start_recovery_generation = _store->store_recovery_generation ();
         if (_location_options.route_cache_max_age > std::chrono::milliseconds::zero ()) {
             const auto confirmed = _store->confirmed_store_time ();
@@ -528,15 +537,9 @@ class actor_client_impl_t final : public actor_client_t,
                 || lookup.action == route_cache_action_t::use_retained_during_outage) {
                 co_return result_t<resolved_actor_t>::success (std::move (*lookup.value));
             }
-            if (lookup.action == route_cache_action_t::revalidate) {
-                // Move handle into the outer guard before touching lookup.value so the attempt is
-                // released after unlocking even if a subsequent move/copy throws.
-                guard.handle = std::move (lookup.handle);
-                if (lookup.value) {
-                    retained = std::move (*lookup.value);
-                    revalidating = true;
-                }
-            }
+            // Install the guard before moving the value so unwinding releases the attempt.
+            guard.handle = std::move (lookup.handle);
+            retained = std::move (lookup.value);
         }
         const auto &handle = guard.handle;
 
@@ -544,18 +547,15 @@ class actor_client_impl_t final : public actor_client_t,
         auto read = co_await await_result (
           _store->read_authority (actor_authority_key (actor_id), read_sequence));
         if (!read) {
-            if (revalidating
-                && route_cache_policy_t::is_communication_failure (detail::failure_kind (read))) {
-                if (record_retry_failed (actor_id, handle))
-                    co_return result_t<resolved_actor_t>::success (std::move (*retained));
-            }
+            if (auto fallback =
+                  fallback_after_failure (actor_id, handle, detail::failure_kind (read)))
+                co_return result_t<resolved_actor_t>::success (std::move (*fallback));
             co_return detail::propagate_failure<resolved_actor_t> (read,
                                                                    "actor authority lookup failed");
         }
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read.value ());
         const bool saw_new_authority =
-          revalidating && snapshot
-          && is_different_authority (*retained, handle.store_version, *snapshot);
+          snapshot && is_different_authority (retained, handle, *snapshot);
         const auto projection =
           snapshot && snapshot->allocation.state == placement_allocation_state_t::active
               && snapshot->allocation.object_kind == placement_object_kind_t::actor
@@ -591,15 +591,10 @@ class actor_client_impl_t final : public actor_client_t,
         const auto lease_result =
           co_await await_result (_store->owner_lease_window (snapshot->owner));
         if (!lease_result.has_value ()) {
-            if (revalidating
-                && route_cache_policy_t::is_communication_failure (
-                  detail::failure_kind (lease_result))) {
-                if (saw_new_authority) {
-                    co_return detail::propagate_failure<resolved_actor_t> (
-                      lease_result, "actor owner lease lookup failed");
-                }
-                if (record_retry_failed (actor_id, handle))
-                    co_return result_t<resolved_actor_t>::success (std::move (*retained));
+            if (!saw_new_authority) {
+                if (auto fallback = fallback_after_failure (actor_id, handle,
+                                                            detail::failure_kind (lease_result)))
+                    co_return result_t<resolved_actor_t>::success (std::move (*fallback));
             }
             co_return detail::propagate_failure<resolved_actor_t> (
               lease_result, "actor owner lease lookup failed");
@@ -614,8 +609,8 @@ class actor_client_impl_t final : public actor_client_t,
         }
         if (!store_cached_route (actor_id, resolved, window->expires_at, snapshot->store_version,
                                  start_recovery_generation, read_sequence,
-                                 revalidating ? std::optional<route_revalidation_handle_t>{handle}
-                                              : std::nullopt)) {
+                                 handle ? std::optional<route_revalidation_handle_t>{handle}
+                                        : std::nullopt)) {
             if (start_recovery_generation != _store->store_recovery_generation ()) {
                 co_return result_t<resolved_actor_t>::failure (
                   framework_error_kind_t::unavailable,

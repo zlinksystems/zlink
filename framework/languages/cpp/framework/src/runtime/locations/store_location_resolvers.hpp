@@ -140,9 +140,13 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     std::optional<spot_address_t> find_cached_route (route_cache_table_t<spot_address_t> &routes,
                                                      std::string_view key);
 
-    bool record_route_retry_failed (route_cache_table_t<spot_address_t> &routes,
-                                    std::string_view key,
-                                    const route_revalidation_handle_t &handle);
+    static bool authority_changed (const route_lookup_t &lookup, const authority_snapshot_t &snap);
+
+    std::optional<spot_address_t>
+    fallback_after_failure (route_cache_table_t<spot_address_t> &routes,
+                            std::string_view key,
+                            const route_revalidation_handle_t &handle,
+                            framework_error_kind_t kind);
 
     void release_route_retry (route_cache_table_t<spot_address_t> &routes,
                               std::string_view key,

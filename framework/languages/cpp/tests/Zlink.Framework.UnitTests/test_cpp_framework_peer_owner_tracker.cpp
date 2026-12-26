@@ -603,7 +603,31 @@ TEST (PeerOwnerTracker, RouteCachePolicy_RetainsOnOutageAndRetriesAtRenewInterva
     EXPECT_EQ (concurrent.action, route_cache_action_t::read_store);
     EXPECT_FALSE (concurrent.value);
     EXPECT_FALSE (concurrent.handle);
+    EXPECT_EQ (concurrent.handle.entry_id, pending.handle.entry_id);
+    EXPECT_EQ (concurrent.handle.recovery_generation, pending.handle.recovery_generation);
+    EXPECT_EQ (concurrent.handle.attempt_id, 0U);
+    EXPECT_EQ (
+      table.record_retry_failed ("actor", concurrent.handle, t0 + 170ms, options, 1, at_sec (29)),
+      1);
+    EXPECT_EQ (table.in_flight_attempt_count (), 1U);
+    EXPECT_EQ (table.at_for_test ("actor").meta.active_attempt_id, pending.handle.attempt_id);
+    EXPECT_EQ (table.lookup ("actor", t0 + 669ms, options, 1, at_sec (29)).action,
+               route_cache_action_t::use_retained_during_outage);
+    EXPECT_EQ (table.lookup ("actor", t0 + 670ms, options, 1, at_sec (29)).action,
+               route_cache_action_t::read_store);
     EXPECT_TRUE (table.release_retry ("actor", pending.handle));
+    ASSERT_TRUE (table.commit ("actor", 2, t0 + 700ms, 100ms, at_sec (30), "10", 1, 1, 2));
+    EXPECT_FALSE (
+      table.record_retry_failed ("actor", concurrent.handle, t0 + 710ms, options, 1, at_sec (29)));
+
+    const auto before_recovery = table.lookup ("actor", t0 + 810ms, options, 1, at_sec (29));
+    const auto other_read = table.lookup ("actor", t0 + 820ms, options, 1, at_sec (29));
+    ASSERT_TRUE (before_recovery.handle);
+    ASSERT_EQ (other_read.action, route_cache_action_t::read_store);
+    EXPECT_FALSE (
+      table.record_retry_failed ("actor", other_read.handle, t0 + 830ms, options, 2, at_sec (29)));
+    EXPECT_FALSE (table.contains ("actor"));
+    EXPECT_EQ (table.in_flight_attempt_count (), 0U);
 
     // Mismatched attempt_id must not clear the active attempt.
     EXPECT_FALSE (route_cache_policy_t::record_retry_failed (entry, attempt_1 + 1, t0 + 160ms));
@@ -708,6 +732,113 @@ authority_snapshot_t make_ready_actor_authority (const std::string &actor_id,
                      .target = {"mesh-a", node_rid, 1, owner}}};
 }
 } // namespace
+
+TEST (PeerOwnerTracker, RouteCache_ConcurrentReadsCheckCurrentAuthorityAndLeaseOnFailure)
+{
+    enum class outcome_t
+    {
+        outage,
+        moved,
+        expired
+    };
+    for (const bool actor : {false, true}) {
+        for (const auto outcome : {outcome_t::outage, outcome_t::moved, outcome_t::expired}) {
+            SCOPED_TRACE (actor ? "Actor" : "Spot");
+            SCOPED_TRACE (static_cast<int> (outcome));
+            controlled_repository_t store;
+            const location_owner_token_t owner_a{"owner-a", 1};
+            const location_owner_token_t owner_b{"owner-b", 1};
+            const auto snapshot = [actor] (const location_owner_token_t &owner,
+                                           const std::string &version) {
+                return actor ? make_ready_actor_authority ("actor", "spot", owner, version)
+                             : make_ready_spot_authority ("spot", owner, version);
+            };
+            store.on_read_authority = [&] (authority_key_t) {
+                return ready_task<authority_read_result_t> (snapshot (owner_a, "A"));
+            };
+            store.on_read_owner_lease = [owner_a] (std::string) {
+                return ready_task<owner_lease_read_result_t> (
+                  owner_lease_found_t{owner_a, at_sec (100), at_sec (10)});
+            };
+            location_options_t options;
+            options.route_cache_max_age = 1ms;
+            options.owner_lease_renew_interval = 10s;
+            std::atomic<std::int64_t> confirmed{10};
+            live_location_reader_t reader (store, options);
+            reader.configure_confirmed_store_time ([&] { return at_sec (confirmed.load ()); });
+            store_location_resolvers_t resolvers (reader, options);
+            const auto resolve = [&] {
+                return actor ? resolvers.resolve_actor_address ("actor")
+                             : resolvers.resolve_spot_address ("mesh-a", "spot");
+            };
+            const auto attempts = [&] {
+                return actor
+                         ? auto_connect_cache_test_access_t::actor_in_flight_attempts (resolvers)
+                         : auto_connect_cache_test_access_t::spot_in_flight_attempts (resolvers);
+            };
+            const auto warm = resolve ().result ().value ();
+            ASSERT_TRUE (warm);
+            ASSERT_EQ (warm->store_version, "A");
+            std::this_thread::sleep_for (2ms);
+
+            task_completion_source_t<authority_read_result_t> first_read;
+            task_completion_source_t<authority_read_result_t> second_read;
+            task_completion_source_t<owner_lease_read_result_t> lease_b;
+            store.authority_reads.store (0);
+            store.lease_reads.store (0);
+            store.on_read_authority = [&] (authority_key_t) {
+                if (store.authority_reads.load () == 1)
+                    return first_read.task ();
+                if (outcome == outcome_t::moved)
+                    return ready_task<authority_read_result_t> (snapshot (owner_b, "B"));
+                return second_read.task ();
+            };
+            store.on_read_owner_lease = [&] (std::string) { return lease_b.task (); };
+            auto first = resolve ();
+            auto second = resolve ();
+            EXPECT_FALSE (first.await_ready ());
+            EXPECT_FALSE (second.await_ready ());
+            EXPECT_EQ (store.authority_reads.load (), 2);
+            EXPECT_EQ (attempts (), 1U);
+            const auto failure = [] {
+                return result_t<authority_read_result_t>::failure (
+                  framework_error_kind_t::unavailable, "simulated outage");
+            };
+            if (outcome == outcome_t::moved) {
+                EXPECT_EQ (store.lease_reads.load (), 1);
+                first_read.complete (failure ());
+                EXPECT_FALSE (first.result ().has_value ());
+                lease_b.complete (result_t<owner_lease_read_result_t>::success (
+                  owner_lease_found_t{owner_b, at_sec (120), at_sec (20)}));
+                const auto moved = second.result ().value ();
+                ASSERT_TRUE (moved);
+                EXPECT_EQ (moved->store_version, "B");
+            } else {
+                confirmed.store (outcome == outcome_t::expired ? 100 : 99);
+                second_read.complete (failure ());
+                const auto result = second.result ();
+                EXPECT_EQ (attempts (), 1U);
+                if (outcome == outcome_t::outage) {
+                    EXPECT_TRUE (result && result.value ()
+                                 && result.value ()->store_version == "A");
+                    const auto next = resolve ().result ();
+                    EXPECT_TRUE (next && next.value () && next.value ()->store_version == "A");
+                    EXPECT_EQ (store.authority_reads.load (), 2);
+                } else {
+                    EXPECT_FALSE (result.has_value ());
+                }
+                first_read.complete (failure ());
+                const auto original = first.result ();
+                if (outcome == outcome_t::outage)
+                    EXPECT_TRUE (original && original.value ()
+                                 && original.value ()->store_version == "A");
+                else
+                    EXPECT_FALSE (original.has_value ());
+            }
+            EXPECT_EQ (attempts (), 0U);
+        }
+    }
+}
 
 TEST (PeerOwnerTracker, RouteCache_NonCommunicationErrorAndNonReadyResponsesDoNotStickRetry)
 {

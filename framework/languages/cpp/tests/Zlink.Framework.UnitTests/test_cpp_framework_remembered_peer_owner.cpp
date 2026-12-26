@@ -31,6 +31,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -735,8 +736,16 @@ TEST (RememberedPeerOwner,
       client->send (fw::actor_id_t ("actor-move"), std::string ("warmup")).async ().result ());
     ASSERT_EQ (collect (target_a, 1, 2s), std::vector<std::string>{"warmup"});
 
-    // Expire route cache and move authority to target B (version "2"), holding only lease reads.
+    // Suspend an expired read of A before a concurrent send observes B.
     std::this_thread::sleep_for (80ms);
+    fw::task_completion_source_t<fw::authority_read_result_t> prior_read;
+    store.on_read_authority = [&prior_read] (fw::authority_key_t) { return prior_read.task (); };
+    auto prior_send =
+      client->send (fw::actor_id_t ("actor-move"), std::string ("before-move")).async ();
+    EXPECT_FALSE (prior_send.await_ready ());
+    EXPECT_EQ (rt::actor_client_test_access_t::in_flight_attempt_count (*client), 1U);
+    store.on_read_authority = nullptr;
+
     const auto node_rid_b = fw::node_rid_t::from_string (desc_b.rid.to_string ());
     const auto actor_payload_b = rt::encode_actor_authority_payload (
       {.stable_type = "worker-actor",
@@ -765,6 +774,13 @@ TEST (RememberedPeerOwner,
     store.hold_leases (true);
     auto first_after_move =
       client->send (fw::actor_id_t ("actor-move"), std::string ("after-move-1")).async ();
+    // B is waiting for admission. The earlier read can no longer fall back to A.
+    EXPECT_FALSE (first_after_move.await_ready ());
+    EXPECT_FALSE (rt::actor_client_test_access_t::cached (*client, "actor-move"));
+    prior_read.complete (fw::result_t<fw::authority_read_result_t>::failure (
+      fw::framework_error_kind_t::unavailable, "simulated outage"));
+    EXPECT_FALSE (prior_send.result ().has_value ());
+    EXPECT_EQ (rt::actor_client_test_access_t::in_flight_attempt_count (*client), 0U);
     EXPECT_TRUE (collect (target_a, 1, 30ms).empty ());
     EXPECT_TRUE (collect (target_b, 1, 30ms).empty ());
     store.hold_leases (false);
@@ -1015,9 +1031,27 @@ TEST (RememberedPeerOwner, ActorForegroundCommFailureRechecksConfirmedTimeAndSto
     std::this_thread::sleep_for (60ms);
 
     auto hang_time = std::make_shared<fw::task_completion_source_t<fw::authority_read_result_t>> ();
-    store.on_read_authority = [hang_time] (fw::authority_key_t) { return hang_time->task (); };
+    std::promise<void> request_read;
+    store.authority_reads.store (0);
+    store.on_read_authority = [&store, &request_read, hang_time] (fw::authority_key_t) {
+        if (store.authority_reads.load () == 1) {
+            request_read.set_value ();
+            return hang_time->task ();
+        }
+        return fw::task_t<fw::authority_read_result_t> (
+          fw::result_t<fw::authority_read_result_t>::failure (
+            fw::framework_error_kind_t::unavailable, "simulated outage"));
+    };
     auto time_req =
       client->request (fw::actor_id_t ("actor-fg"), std::string ("req-time")).async_message ();
+    // A concurrent send can use the route only after its own Store read fails. The pending
+    // request still owns its attempt and must recheck the lease when its read completes.
+    ASSERT_EQ (request_read.get_future ().wait_for (2s), std::future_status::ready);
+    EXPECT_EQ (rt::actor_client_test_access_t::in_flight_attempt_count (*client), 1U);
+    EXPECT_TRUE (
+      client->send (fw::actor_id_t ("actor-fg"), std::string ("during-outage")).async ().result ());
+    EXPECT_EQ (store.authority_reads.load (), 2);
+    EXPECT_EQ (rt::actor_client_test_access_t::in_flight_attempt_count (*client), 1U);
     confirmed_sec.store (100, std::memory_order_release);
     hang_time->complete (fw::result_t<fw::authority_read_result_t>::failure (
       fw::framework_error_kind_t::unavailable, "simulated outage"));

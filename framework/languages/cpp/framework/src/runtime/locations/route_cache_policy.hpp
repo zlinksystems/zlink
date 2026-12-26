@@ -52,7 +52,9 @@ struct route_revalidation_handle_t
     std::uint64_t attempt_id = 0;
     std::string store_version;
 
-    explicit operator bool () const noexcept { return entry_id != 0 && attempt_id != 0; }
+    // Concurrent readers identify the entry but do not own the outstanding attempt.
+    bool has_entry () const noexcept { return entry_id != 0; }
+    explicit operator bool () const noexcept { return has_entry () && attempt_id != 0; }
 };
 
 // Single decision owner for remembered route cache retention, confirmed Store-time lease expiry,
@@ -139,9 +141,6 @@ class route_cache_policy_t final
         }
         if (now < entry.soft_expires_at)
             return route_cache_action_t::hit;
-        // An outstanding read has not established a communication failure.
-        if (entry.active_attempt_id != 0)
-            return route_cache_action_t::read_store;
         if (entry.last_retry_at) {
             const auto interval = std::chrono::duration_cast<std::chrono::steady_clock::duration> (
               options.owner_lease_renew_interval);
@@ -150,7 +149,9 @@ class route_cache_policy_t final
                 return route_cache_action_t::use_retained_during_outage;
             }
         }
-        return route_cache_action_t::revalidate;
+        // A concurrent read can establish an outage while the first read is still pending.
+        return entry.active_attempt_id != 0 ? route_cache_action_t::read_store
+                                            : route_cache_action_t::revalidate;
     }
 
     static std::uint64_t record_retry_started (route_cache_entry_meta_t &entry) noexcept
@@ -164,9 +165,8 @@ class route_cache_policy_t final
                                      std::uint64_t attempt_id,
                                      std::chrono::steady_clock::time_point now) noexcept
     {
-        if (attempt_id == 0 || entry.active_attempt_id != attempt_id)
+        if (attempt_id != 0 && !clear_retry_in_flight (entry, attempt_id))
             return false;
-        entry.active_attempt_id = 0;
         entry.last_retry_at = now;
         return true;
     }
@@ -221,8 +221,11 @@ template <typename TValue> class route_cache_table_t final
             erase_entry_keeping_sequence (found);
             return {};
         }
-        if (action == route_cache_action_t::read_store)
-            return {action, {}, {}};
+        if (action == route_cache_action_t::read_store) {
+            const auto &meta = found->second.meta;
+            return {
+              action, {}, {current_recovery_generation, meta.entry_id, 0, meta.store_version}};
+        }
         // Copy value and store_version and register attempt protection before mutating
         // active_attempt_id so an exception cannot leave an entry permanently marked in flight.
         std::optional<TValue> value_copy = found->second.value;
@@ -262,33 +265,35 @@ template <typename TValue> class route_cache_table_t final
         return found->second.value;
     }
 
-    bool record_retry_failed (
+    std::optional<TValue> record_retry_failed (
       std::string_view key,
       const route_revalidation_handle_t &handle,
       std::chrono::steady_clock::time_point now,
       const location_options_t &options,
       std::uint64_t current_recovery_generation,
-      const std::optional<std::chrono::system_clock::time_point> &confirmed_store_time) noexcept
+      const std::optional<std::chrono::system_clock::time_point> &confirmed_store_time)
     {
-        erase_in_flight_attempt (handle);
-        if (!sync_recovery_generation (current_recovery_generation))
-            return false;
-        if (handle.recovery_generation != current_recovery_generation)
-            return false;
+        if (handle)
+            erase_in_flight_attempt (handle);
+        if (!sync_recovery_generation (current_recovery_generation)
+            || handle.recovery_generation != current_recovery_generation)
+            return std::nullopt;
         const auto found = _entries.find (key);
         if (found == _entries.end ()
-            || !route_cache_policy_t::matches_attempt (
-              found->second.meta, handle.recovery_generation, handle.entry_id, handle.attempt_id)) {
-            return false;
+            || !route_cache_policy_t::matches_entry (found->second.meta, handle.recovery_generation,
+                                                     handle.entry_id)
+            || (handle && found->second.meta.active_attempt_id != handle.attempt_id)) {
+            return std::nullopt;
         }
         if (route_cache_policy_t::evaluate (found->second.meta, now, options,
                                             current_recovery_generation, confirmed_store_time)
             == route_cache_action_t::evict) {
             erase_entry_keeping_sequence (found);
-            return false;
+            return std::nullopt;
         }
-        return route_cache_policy_t::record_retry_failed (found->second.meta, handle.attempt_id,
-                                                          now);
+        if (!route_cache_policy_t::record_retry_failed (found->second.meta, handle.attempt_id, now))
+            return std::nullopt;
+        return found->second.value;
     }
 
     bool release_retry (std::string_view key, const route_revalidation_handle_t &handle) noexcept
