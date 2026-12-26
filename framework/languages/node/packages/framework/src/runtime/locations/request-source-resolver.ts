@@ -259,6 +259,9 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   ): Promise<readonly ZLinkMeshNodeDescriptor[]> {
     if (order.epoch !== this.state.epoch || current !== this.state) return [];
     const observation = this.getOrCreateMesh(current, meshName);
+    if (order.sequence <= observation.read) return [];
+    observation.read = order.sequence;
+
     const seen = new Set<PeerEntry>();
     const ownerIds = new Set<string>();
     const snapshots = new Map<PeerEntry, ZLinkMeshNodeDescriptor>();
@@ -281,25 +284,23 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     // immediately from placement while keeping source-verification entries per §4.1/§5.
     // Retain existing verified snapshots so unverified capacity changes are not exposed before
     // the exact lease read completes.
-    if (order.sequence >= observation.read) {
-      const retained: LiveDescriptorSnapshot[] = [];
-      for (const live of observation.liveEntries) {
-        if (!seen.has(live.entry) || live.entry.removed) continue;
-        const nextDescriptor = snapshots.get(live.entry);
-        if (
-          nextDescriptor !== undefined &&
-          hasValidDescriptorIdentity(nextDescriptor) &&
-          sameToken(live.token, tokenOf(nextDescriptor)) &&
-          this.usableVerified(live.entry) !== undefined
-        ) {
-          retained.push(live);
-        }
+    const retained: LiveDescriptorSnapshot[] = [];
+    for (const live of observation.liveEntries) {
+      if (!seen.has(live.entry) || live.entry.removed) continue;
+      const nextDescriptor = snapshots.get(live.entry);
+      if (
+        nextDescriptor !== undefined &&
+        hasValidDescriptorIdentity(nextDescriptor) &&
+        sameToken(live.token, tokenOf(nextDescriptor)) &&
+        this.usableVerified(live.entry) !== undefined
+      ) {
+        retained.push(live);
       }
-      if (retained.length !== observation.liveEntries.length) {
-        // Drop absent/replaced candidates immediately without waking waiting selectors before
-        // the replacement candidates finish exact lease verification (avoids spurious rescans).
-        observation.liveEntries = retained;
-      }
+    }
+    if (retained.length !== observation.liveEntries.length) {
+      // Drop absent/replaced candidates immediately without waking waiting selectors before
+      // the replacement candidates finish exact lease verification (avoids spurious rescans).
+      observation.liveEntries = retained;
     }
 
     const combined = combineSignals(current.controller.signal, signal);
@@ -313,8 +314,6 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       signal.throwIfAborted();
     }
     if (current !== this.state || order.epoch !== this.state.epoch) return [];
-    if (order.sequence < observation.read) return [];
-    observation.read = order.sequence;
 
     const verifiedOwners = new Set<string>();
     let firstRejected: PromiseRejectedResult | undefined;
@@ -325,6 +324,12 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       } else {
         firstRejected ??= result;
       }
+    }
+    if (order.sequence < observation.read) {
+      if (firstRejected !== undefined) {
+        throw firstRejected.reason;
+      }
+      return [];
     }
 
     // Keep unseen entries that still have a usable remembered owner (for source verification) or

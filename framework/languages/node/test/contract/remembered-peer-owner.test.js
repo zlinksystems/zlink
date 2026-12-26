@@ -2019,6 +2019,7 @@ test('local identity cache clears on start failure, separates meshes, and scan f
   const errorSink = new ZLinkRuntimeTaskErrorSink();
   const detachedTaskRunner = new ZLinkRuntimeTaskRunner(errorSink, new AbortController().signal);
   let failRecord = true;
+  let failedStatus;
   managerA = new ZLinkSpotNodeRuntimeManager({
     registration: registrationA,
     backendAdapterFactory: factory,
@@ -2029,6 +2030,7 @@ test('local identity cache clears on start failure, separates meshes, and scan f
       record() {
         if (failRecord) {
           failRecord = false;
+          failedStatus = managerA.meshNode(meshName)?.status();
           throw new Error('simulated listener record failure');
         }
       }
@@ -2061,6 +2063,19 @@ test('local identity cache clears on start failure, separates meshes, and scan f
   );
 
   await assert.rejects(() => managerA.start(), /simulated listener record failure/);
+  assert.ok(failedStatus !== undefined);
+  assert.equal(
+    await managerA.locationAutoConnect.requestSources.accept(
+      meshName,
+      failedStatus.routingId,
+      failedStatus.lifecycleGeneration,
+      encodeRoutingIdStorageHex(failedStatus.routingId)
+    ),
+    undefined
+  );
+  assert.equal(storeReadsA, 1);
+  storeReadsA = 0;
+
   await managerA.start();
 
   const restartedStatus = managerA.meshNode(meshName).status();
@@ -2233,4 +2248,176 @@ test('local identity cache clears on start failure, separates meshes, and scan f
   assert.equal((await resolverC.selectPlacement('mesh-a', 'actor', 'room'))?.rid, 'node-keep');
   assert.equal(scanReads, 1);
   assert.equal(leaseReads, 0);
+});
+
+test('overlapping full scans keep vanished candidate excluded when older lease finishes first', async () => {
+  const nodeA = makeDescriptor({
+    rid: 'node-a',
+    lifecycleGeneration: 1n,
+    ownerId: 'owner-a',
+    leaseGeneration: 1n,
+    state: 1,
+    entrySpotId: 'entry-a',
+    objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }]
+  });
+  const nodeB = makeDescriptor({
+    rid: 'node-b',
+    lifecycleGeneration: 2n,
+    ownerId: 'owner-b',
+    leaseGeneration: 1n,
+    state: 1,
+    entrySpotId: 'entry-b',
+    objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }]
+  });
+
+  let rows = [nodeA];
+  let holdOwnerA = false;
+  let holdOwnerB = false;
+  let listCalls = 0;
+  let leaseCalls = 0;
+  const leaseAEntered = deferred();
+  const leaseAGate = deferred();
+  const leaseBEntered = deferred();
+  const leaseBGate = deferred();
+  const resolver = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => {
+      listCalls += 1;
+      return rows;
+    },
+    readOwnerLease: async (ownerId) => {
+      leaseCalls += 1;
+      if (ownerId === 'owner-a' && holdOwnerA) {
+        leaseAEntered.resolve();
+        await leaseAGate.promise;
+      }
+      if (ownerId === 'owner-b' && holdOwnerB) {
+        leaseBEntered.resolve();
+        await leaseBGate.promise;
+      }
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  const controller = new AbortController();
+  try {
+    await resolver.refreshLiveDescriptors('mesh-a');
+    assert.equal((await resolver.selectPlacement('mesh-a', 'actor', 'room'))?.rid, 'node-a');
+
+    holdOwnerA = true;
+    holdOwnerB = true;
+    const scan1 = resolver.refreshLiveDescriptors('mesh-a');
+    await leaseAEntered.promise;
+
+    rows = [nodeB];
+    const scan2 = resolver.refreshLiveDescriptors('mesh-a');
+    await leaseBEntered.promise;
+
+    // Older scan's lease finishes first; it must not republish A into placement.
+    leaseAGate.resolve();
+    assert.deepEqual(await scan1, []);
+
+    const duringPending = resolver.selectPlacement(
+      'mesh-a',
+      'actor',
+      'room',
+      undefined,
+      controller.signal
+    );
+    let pendingSelected = false;
+    duringPending.then(
+      () => {
+        pendingSelected = true;
+      },
+      () => {
+        pendingSelected = true;
+      }
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(pendingSelected, false);
+
+    // Source verification for A remains synchronously usable without Store reads.
+    const listCallsBeforeAccept = listCalls;
+    const leaseCallsBeforeAccept = leaseCalls;
+    assert.deepEqual(resolver.accept('mesh-a', 'node-a', 1n, encodeRoutingIdStorageHex('node-a')), {
+      ownerId: 'owner-a',
+      leaseGeneration: 1n,
+      nodeRid: 'node-a',
+      nodeGeneration: 1n
+    });
+    assert.equal(listCalls, listCallsBeforeAccept);
+    assert.equal(leaseCalls, leaseCallsBeforeAccept);
+
+    leaseBGate.resolve();
+    // duringPending issued a newer full scan for [node-b], so scan2 is superseded; placement
+    // still converges to node-b and A remains remembered for source verification.
+    assert.deepEqual(await scan2, []);
+    assert.equal((await duringPending)?.rid, 'node-b');
+    assert.deepEqual(resolver.accept('mesh-a', 'node-a', 1n, encodeRoutingIdStorageHex('node-a')), {
+      ownerId: 'owner-a',
+      leaseGeneration: 1n,
+      nodeRid: 'node-a',
+      nodeGeneration: 1n
+    });
+  } finally {
+    leaseAGate.resolve();
+    leaseBGate.resolve();
+    controller.abort();
+  }
+
+  // Older scan whose descriptor list arrives after a newer full scan must not overwrite placement
+  // or issue lease reads for vanished candidates.
+  const list1Entered = deferred();
+  const list1Gate = deferred();
+  let listCount = 0;
+  let lateLeaseCalls = 0;
+  let lateListCalls = 0;
+  const lateResolver = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => {
+      lateListCalls += 1;
+      const index = ++listCount;
+      if (index === 1) {
+        list1Entered.resolve();
+        await list1Gate.promise;
+        return [nodeA];
+      }
+      return [nodeB];
+    },
+    readOwnerLease: async (ownerId) => {
+      lateLeaseCalls += 1;
+      return {
+        kind: 'found',
+        token: { ownerId, leaseGeneration: 1n },
+        leaseExpiresAt: new Date(BASE_STORE_MS + LEASE_TTL_MS),
+        storeNow: new Date(BASE_STORE_MS)
+      };
+    },
+    hasStoreTimeReached: () => false
+  });
+
+  try {
+    const lateScan1 = lateResolver.refreshLiveDescriptors('mesh-a');
+    await list1Entered.promise;
+    const newerScan2 = await lateResolver.refreshLiveDescriptors('mesh-a');
+    assert.deepEqual(
+      newerScan2.map((descriptor) => descriptor.rid),
+      ['node-b']
+    );
+    const leasesBeforeLate = lateLeaseCalls;
+    list1Gate.resolve();
+    assert.deepEqual(await lateScan1, []);
+    assert.equal(lateLeaseCalls, leasesBeforeLate);
+
+    const listsBeforeSelect = lateListCalls;
+    assert.equal((await lateResolver.selectPlacement('mesh-a', 'actor', 'room'))?.rid, 'node-b');
+    assert.equal(lateListCalls, listsBeforeSelect);
+    assert.equal(lateLeaseCalls, leasesBeforeLate);
+  } finally {
+    list1Gate.resolve();
+  }
 });
