@@ -28,6 +28,8 @@
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <system_error>
+#include <typeinfo>
 
 #ifdef _WIN32
 #include <process.h>
@@ -819,7 +821,16 @@ class worker_t final : public fw::hosted_service_t
                 run (services, stop);
             }
             catch (const std::exception &error) {
-                _events->emit ("error", {{"message", error.what ()}});
+                if (const auto *store_error = dynamic_cast<const std::system_error *> (&error)) {
+                    _events->emit ("error",
+                                   {{"message", error.what ()},
+                                    {"errorClass", typeid (error).name ()},
+                                    {"errorCode", std::to_string (store_error->code ().value ())},
+                                    {"errorCategory", store_error->code ().category ().name ()}});
+                } else {
+                    _events->emit ("error", {{"message", error.what ()},
+                                             {"errorClass", typeid (error).name ()}});
+                }
                 _store->stop_holding ();
             }
         });
@@ -1127,15 +1138,25 @@ class worker_t final : public fw::hosted_service_t
             events.emit (destroy_event (label), {{"label", label},
                                                  {"kind", "error"},
                                                  {"reason", "injectedClosingCasFailure"},
-                                                 {"message", error.what ()}});
+                                                 {"message", error.what ()},
+                                                 {"errorClass", typeid (error).name ()}});
         }
         catch (const fw::framework_exception_t &error) {
-            events.emit (
-              destroy_event (label),
-              {{"label", label}, {"kind", name_of (error.kind ())}, {"message", error.what ()}});
+            events.emit (destroy_event (label), {{"label", label},
+                                                 {"kind", name_of (error.kind ())},
+                                                 {"errorKind", name_of (error.kind ())},
+                                                 {"message", error.what ()},
+                                                 {"errorClass", typeid (error).name ()}});
+        }
+        catch (const std::system_error &error) {
+            events.emit ("error", {{"message", error.what ()},
+                                   {"errorClass", typeid (error).name ()},
+                                   {"errorCode", std::to_string (error.code ().value ())},
+                                   {"errorCategory", error.code ().category ().name ()}});
         }
         catch (const std::exception &error) {
-            events.emit ("error", {{"message", error.what ()}});
+            events.emit ("error",
+                         {{"message", error.what ()}, {"errorClass", typeid (error).name ()}});
         }
     }
 
