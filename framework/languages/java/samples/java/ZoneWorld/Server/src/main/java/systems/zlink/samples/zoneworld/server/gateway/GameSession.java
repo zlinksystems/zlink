@@ -12,11 +12,13 @@ import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.samples.zoneworld.shared.Messages;
 import systems.zlink.samples.zoneworld.shared.ZoneWorldNames;
 
+import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 public final class GameSession implements ZLinkSession {
     private final ZLinkSessionContext context;
+    private volatile String lastBoundActorId = "-";
     private final ZLinkActorManager actors;
     private final ZLinkActorClient actorClient;
     private final RelocationProbeService probes;
@@ -37,18 +39,41 @@ public final class GameSession implements ZLinkSession {
         return context;
     }
 
+    private void logSession(String event, ZLinkStreamError error) {
+        System.err.println(
+                "gateway utc="
+                        + Instant.now()
+                        + " event="
+                        + event
+                        + " sessionId="
+                        + context.sessionId()
+                        + " lastBoundActorId="
+                        + lastBoundActorId
+                        + (error == null
+                                ? ""
+                                : " errorCode="
+                                        + error.error()
+                                        + " disconnectReason="
+                                        + error.disconnectReason()
+                                        + " message="
+                                        + error.message()));
+    }
+
     @Override
     public CompletionStage<Void> onConnected() {
+        logSession("connected", null);
         return CompletableFuture.completedFuture(null);
     }
 
     @Override
     public CompletionStage<Void> onDisconnected() {
+        logSession("disconnected", null);
         return CompletableFuture.completedFuture(null);
     }
 
     @Override
     public CompletionStage<Void> onError(ZLinkStreamError error) {
+        logSession("error", error);
         return CompletableFuture.completedFuture(null);
     }
 
@@ -117,7 +142,11 @@ public final class GameSession implements ZLinkSession {
                                             : ((ZLinkActorCreateResult.Existing) result).actor();
                             return context.actors()
                                     .bindOrGet(actorRef)
-                                    .thenCompose(actor -> actor.relay(dispatch, payload));
+                                    .thenCompose(
+                                            actor -> {
+                                                lastBoundActorId = actor.actorId();
+                                                return actor.relay(dispatch, payload);
+                                            });
                         });
         // --8<-- [end:doc-zw-session-bind]
     }
