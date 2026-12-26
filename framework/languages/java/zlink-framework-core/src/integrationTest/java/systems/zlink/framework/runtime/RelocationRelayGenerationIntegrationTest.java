@@ -666,8 +666,7 @@ final class RelocationRelayGenerationIntegrationTest {
             this.sender = sender;
             node = ZLinkFrameworkRuntimeTestAccess.meshNode(runtime, MESH);
             delegate =
-                    new ZLinkMeshPeerAuthorityResolver(
-                            new ZLinkProviderLocationRepository(store), Duration.ofMillis(20));
+                    new ZLinkMeshPeerAuthorityResolver(new ZLinkProviderLocationRepository(store));
             node.setPeerAuthorityResolver(this);
         }
 

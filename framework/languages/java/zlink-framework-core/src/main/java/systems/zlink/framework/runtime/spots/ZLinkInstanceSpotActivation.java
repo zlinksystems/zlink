@@ -142,10 +142,16 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         return context.nodeRid().equals(route.targetNodeRid())
                 && context.spotId().equals(route.targetSpotId())
                 && context.objectGeneration() == route.objectGeneration()
-                && authorityFenceMatches(
-                        route.ownerId(), route.leaseGeneration(), route.authorityOwnerGeneration())
-                && hasExpectedNodeGeneration()
-                && expectedNodeGeneration() == route.targetNodeGeneration();
+                && inStateLane(
+                        () ->
+                                authorityFence != null
+                                        && authorityFence.targetNodeGeneration()
+                                                == route.targetNodeGeneration()
+                                        && authorityFence.ownerId().equals(route.ownerId())
+                                        && authorityFence.leaseGeneration()
+                                                == route.leaseGeneration()
+                                        && authorityFence.authorityOwnerGeneration()
+                                                == route.authorityOwnerGeneration());
     }
 
     void markSealedStoreVersion(String storeVersion) {
