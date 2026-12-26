@@ -16,6 +16,8 @@ import systems.zlink.framework.spots.*;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkRelocationInitializationTest {
     @Test
@@ -199,6 +201,48 @@ final class ZLinkRelocationInitializationTest {
     }
 
     @Test
+    void onlyTargetShutdownMarkerPropagatesRelocationInitializationCancellation() {
+        var reports = new AtomicInteger();
+        var synchronousFailure = new IllegalStateException("synchronous initialize failure");
+        SpotActivationBase.handleRelocationInitializationFailure(
+                synchronousFailure,
+                reported -> {
+                    assertSame(synchronousFailure, reported);
+                    reports.incrementAndGet();
+                });
+        assertEquals(1, reports.get());
+
+        var asynchronousFailure = new IllegalStateException("stage initialize failure");
+        SpotActivationBase.handleRelocationInitializationFailure(
+                new CompletionException(asynchronousFailure),
+                reported -> {
+                    assertSame(asynchronousFailure, reported);
+                    reports.incrementAndGet();
+                });
+        assertEquals(2, reports.get());
+
+        var cancellation = new CancellationException("initialization cancelled");
+        SpotActivationBase.handleRelocationInitializationFailure(
+                cancellation,
+                reported -> {
+                    assertSame(cancellation, reported);
+                    reports.incrementAndGet();
+                });
+        assertEquals(3, reports.get());
+
+        var propagated =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                SpotActivationBase.handleRelocationInitializationFailure(
+                                        new CompletionException(
+                                                new TargetShutdownCancellationException()),
+                                        ignored -> reports.incrementAndGet()));
+        assertInstanceOf(TargetShutdownCancellationException.class, propagated.getCause());
+        assertEquals(3, reports.get(), "shutdown preserves the application failure count");
+    }
+
+    @Test
     void ordinaryInitializeOwnsRecordAndPublicYieldSucceeds() throws Exception {
         run(false, 1);
     }
@@ -281,7 +325,7 @@ final class ZLinkRelocationInitializationTest {
         queue.close();
     }
 
-    private void run(boolean target, int count) throws Exception {
+    private static DefaultZLinkFrameworkOptions probeOptions() {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.DETAILED);
         options.addLocationStore(new ZLinkInMemoryLocationStore());
@@ -290,6 +334,90 @@ final class ZLinkRelocationInitializationTest {
                 .objects()
                 .server()
                 .addSpotFactory("diagnostic", ProbeSpot.class, f -> f.disableRelocation());
+        return options;
+    }
+
+    @Test
+    void shutdownDuringSynchronousInitializationOwnsTheRegisteredWait() throws Exception {
+        try (var framework = ZLinkFrameworkRuntimeTestAccess.start(probeOptions())) {
+            var host = ZLinkFrameworkRuntimeTestAccess.spots(framework);
+            var result =
+                    host.awaitRelocationInitialization(
+                            () -> {
+                                host.beginClose();
+                                throw new IllegalStateException("late callback failure");
+                            });
+            var failure =
+                    assertThrows(CompletionException.class, result.toCompletableFuture()::join);
+            assertInstanceOf(TargetShutdownCancellationException.class, failure.getCause());
+            var invoked = new AtomicBoolean();
+            var closed =
+                    host.awaitRelocationInitialization(
+                            () -> {
+                                invoked.set(true);
+                                return CompletableFuture.completedFuture(null);
+                            });
+            assertFalse(invoked.get());
+            assertInstanceOf(
+                    TargetShutdownCancellationException.class,
+                    assertThrows(CompletionException.class, closed.toCompletableFuture()::join)
+                            .getCause());
+        }
+    }
+
+    @Test
+    void callbackFailureAndShutdownChooseOneRelocationOutcome() throws Exception {
+        try (var framework = ZLinkFrameworkRuntimeTestAccess.start(probeOptions())) {
+            var host = ZLinkFrameworkRuntimeTestAccess.spots(framework);
+            var lifecycle = host.spotLifecycle();
+            var envelope =
+                    ZLinkSpotTimerRelocationEnvelope.encode(
+                            new ZLinkSpotTimerRegistry.FrozenTimers(List.of()));
+            var prepared =
+                    lifecycle
+                            .prepareRelocationReserved("mesh", ProbeSpot.class, "race", 1, envelope)
+                            .toCompletableFuture()
+                            .get(10, TimeUnit.SECONDS);
+            var spot = (ProbeSpot) lifecycle.preparedSpot(prepared);
+            spot.gate = new CompletableFuture<>();
+            var errors = ZLinkSpotRuntimeTestAccess.dispatchErrors(host);
+            long before = errors.reportedCount();
+            try {
+                var ready = new AtomicBoolean();
+                var outcome =
+                        lifecycle
+                                .completeRelocationReady(prepared)
+                                .thenRun(() -> ready.set(true))
+                                .toCompletableFuture();
+                spot.entered.get(10, TimeUnit.SECONDS);
+                var start = new CompletableFuture<Void>();
+                var shutdown = start.thenRunAsync(host::sealAdmissionsForShutdown);
+                var callback =
+                        start.thenRunAsync(
+                                () ->
+                                        spot.gate.completeExceptionally(
+                                                new IllegalStateException("initialize failed")));
+                start.complete(null);
+                CompletableFuture.allOf(shutdown, callback).get(10, TimeUnit.SECONDS);
+                var failure = outcome.handle((ignored, error) -> error).get(10, TimeUnit.SECONDS);
+                if (failure == null) {
+                    assertTrue(ready.get());
+                    assertEquals(before + 1, errors.reportedCount());
+                } else {
+                    assertInstanceOf(
+                            TargetShutdownCancellationException.class,
+                            SpotActivationBase.unwrapCompletion(failure));
+                    assertFalse(ready.get());
+                    assertEquals(before, errors.reportedCount());
+                }
+            } finally {
+                lifecycle.discardReserved(prepared).toCompletableFuture().join();
+            }
+        }
+    }
+
+    private void run(boolean target, int count) throws Exception {
+        var options = probeOptions();
         try (var framework = ZLinkFrameworkRuntimeTestAccess.start(options);
                 var pool = Executors.newFixedThreadPool(Math.min(count, 8))) {
             var host =
@@ -364,8 +492,10 @@ final class ZLinkRelocationInitializationTest {
 
     public static final class ProbeSpot implements ZLinkSpot<ZLinkActor> {
         final ZLinkSpotContext context;
-        volatile boolean application, record, resumedRecord, ready;
+        volatile boolean application, record, resumedRecord;
         volatile Throwable error;
+        final CompletableFuture<Void> entered = new CompletableFuture<>();
+        volatile CompletableFuture<Void> gate;
 
         public ProbeSpot(ZLinkSpotContext context) {
             this.context = context;
@@ -388,6 +518,10 @@ final class ZLinkRelocationInitializationTest {
 
         @Override
         public CompletionStage<Void> onInitialize() {
+            if (gate != null) {
+                entered.complete(null);
+                return gate;
+            }
             application = ZLinkSuspendInvocationContext.currentApplicationExecution() != null;
             record = ZLinkSerialExecutionQueue.captureCurrentActiveTurnSealHandle().isPresent();
             try {
@@ -418,13 +552,6 @@ final class ZLinkRelocationInitializationTest {
                 error = failure;
                 return CompletableFuture.failedFuture(failure);
             }
-        }
-
-        @Override
-        public CompletionStage<Void> onRelocationReadyCompleted(
-                ZLinkSpotRelocationReadyCompletion completion) {
-            ready = true;
-            return CompletableFuture.completedFuture(null);
         }
     }
 }

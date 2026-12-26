@@ -39,6 +39,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 final class ZLinkJavaRawMeshNodeRelocationReplyTest {
     @Test
@@ -269,6 +270,7 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
                                     List.of(Message.from("cancel-me")),
                                     operations,
                                     cancelledOp,
+                                    Function.identity(),
                                     cancelledAdmission),
                             cancelledAdmission);
             var cancelledCause =
@@ -331,6 +333,7 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
                                     List.of(localPart),
                                     operations,
                                     localOp,
+                                    Function.identity(),
                                     localAdmission),
                             localAdmission);
             var localCause =

@@ -659,34 +659,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
 
     CompletionStage<Void> replayMessage(
             ZLinkBackendReceived received, ZLinkFlowContext.State inboundFlow) {
-        // Pending frames belong to the accepted queue record. Only the executing handler
-        // is registered for terminal dispatch cleanup, on the current incarnation.
-        trackRouteReceived(received);
-        boolean captureFlow = host.flowCaptureEnabled();
-        ParsedPacket packet;
-        try {
-            packet =
-                    ZLinkSpotRuntime.parsePacket(
-                            received.parts(), inboundFlow == null && captureFlow);
-        } catch (systems.zlink.framework.errors.ZLinkFrameworkException invalidEnvelope) {
-            failRouteInvalidFlow(received, invalidEnvelope);
-            return CompletableFuture.completedFuture(null);
-        } catch (RuntimeException failure) {
-            closeRouteReceived(received);
-            return CompletableFuture.failedFuture(failure);
-        }
-        ZLinkFlowContext.State flow = captureFlow ? inboundFlow : null;
-        if (captureFlow && flow == null) {
-            flow = ZLinkSpotFlowFrame.fromEnvelopeHeader(packet.header());
-        }
-        ZLinkFlowContext.State dispatchFlow = flow;
-        return context.runLifecycleExecution(
-                () -> {
-                    try (var flowScope =
-                            dispatchFlow == null ? null : ZLinkFlowContext.enter(dispatchFlow)) {
-                        return dispatchSpotRouteHandler(received, packet);
-                    }
-                });
+        return replayRouteMessage(received, inboundFlow, context::runLifecycleExecution);
     }
 
     CompletionStage<Void> closeResourcesAsync() {

@@ -166,6 +166,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.stream.Collectors;
@@ -249,6 +250,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             new ZLinkActivationAdmission(Integer.MAX_VALUE);
     private final ZLinkActivationAdmission membershipAdmissions =
             new ZLinkActivationAdmission(Integer.MAX_VALUE);
+    private final Set<CompletableFuture<Void>> relocationInitializations =
+            ConcurrentHashMap.newKeySet();
+    private BooleanSupplier relocationStopReached = () -> false;
     private volatile Runnable finalInventoryReadObserver;
     private volatile ZLinkLocationRepository userSpotAuthorityStore;
     volatile ZLinkLocationRepository userSpotLocationStore;
@@ -2242,9 +2246,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         reportSpotLifecycleFailure(null, failure);
                     }
                 });
-        forceStop.whenComplete(
-                (cause, failure) ->
-                        observed.completeExceptionally(failure == null ? cause : failure));
+        // The host owns the forced outcome. Release the cleanup wait at its deadline.
+        forceStop.thenRun(() -> observed.complete(null));
         return observed.handle(
                         (ignored, failure) ->
                                 SpotActivationBase.finishCleanup(failure, publishers.closeAsync()))
@@ -2295,6 +2298,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     public void beginClose() {
         sealAdmissionsForShutdown();
         closing = true;
+        endRelocationInitializations();
     }
 
     public CompletionStage<Void> beginDrain() {
@@ -2308,6 +2312,48 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         activationAdmissions.values().forEach(ZLinkActivationAdmission::beginShutdown);
         instanceReincarnations.beginShutdown();
         membershipAdmissions.beginShutdown();
+    }
+
+    public void bindRelocationShutdown(
+            CompletionStage<Throwable> forced, BooleanSupplier stopReached) {
+        relocationStopReached = stopReached;
+        forced.thenRun(this::endRelocationInitializations);
+    }
+
+    private void endRelocationInitializations() {
+        relocationInitializations.forEach(
+                wait -> wait.completeExceptionally(new TargetShutdownCancellationException()));
+    }
+
+    CompletionStage<Void> awaitRelocationInitialization(
+            Supplier<CompletionStage<Void>> initialize) {
+        // Register before checking the deadline so a concurrent forced stop sees this wait.
+        var wait = new CompletableFuture<Void>();
+        relocationInitializations.add(wait);
+        if (closing || relocationStopReached.getAsBoolean()) {
+            wait.completeExceptionally(new TargetShutdownCancellationException());
+        } else if (!wait.isDone()) {
+            ZLinkHandlerStages.fromStageSupplier(initialize)
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure == null) {
+                                    wait.complete(null);
+                                } else {
+                                    wait.completeExceptionally(failure);
+                                }
+                            });
+        }
+        return wait.handle(
+                (ignored, failure) -> {
+                    relocationInitializations.remove(wait);
+                    if (relocationStopReached.getAsBoolean()) {
+                        throw new TargetShutdownCancellationException();
+                    }
+                    if (failure != null) {
+                        throw new CompletionException(failure);
+                    }
+                    return null;
+                });
     }
 
     /** Refuses new placements. The stage ends with the placements admitted before. */
@@ -2378,8 +2424,22 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         .toArray(CompletableFuture[]::new));
     }
 
+    private final Set<CompletionStage<Void>> relocationReplies = ConcurrentHashMap.newKeySet();
+
+    void observeRelocationReply(CompletionStage<Void> delivery) {
+        relocationReplies.add(delivery);
+        delivery.whenComplete((ignored, failure) -> relocationReplies.remove(delivery));
+    }
+
     public CompletionStage<Void> awaitDrainBarrier() {
-        return spotLifecycle.awaitApplicationTurns();
+        // Publication registers the reply stages before the host enters this barrier.
+        var replies =
+                relocationReplies.stream()
+                        .map(CompletionStage::toCompletableFuture)
+                        .toArray(CompletableFuture[]::new);
+        return CompletableFuture.allOf(
+                spotLifecycle.awaitApplicationTurns().toCompletableFuture(),
+                CompletableFuture.allOf(replies));
     }
 
     public CompletionStage<Void> continueDrain() {
