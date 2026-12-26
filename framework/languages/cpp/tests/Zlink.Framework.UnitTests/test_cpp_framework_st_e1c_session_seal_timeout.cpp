@@ -22,7 +22,7 @@
 #include <string>
 #include <utility>
 
-namespace zlink::framework::test::actor_maintenance_join
+namespace zlink::framework::test::actor_maintenance_join::session_seal_timeout
 {
 namespace
 {
@@ -204,4 +204,4 @@ TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
     EXPECT_EQ (first.received_views (), 0u);
     EXPECT_FALSE (second.closed ());
 }
-} // namespace zlink::framework::test::actor_maintenance_join
+} // namespace zlink::framework::test::actor_maintenance_join::session_seal_timeout

@@ -29,7 +29,7 @@
  * receiving path has to hand it over as a message, and a reply that carries it must stay
  * distinguishable from an absent reply (wire protocol: a payload that is present may have 0 bytes).
  */
-namespace zlink::framework::test::actor_maintenance_join
+namespace zlink::framework::test::actor_maintenance_join::empty_protobuf_payload
 {
 namespace
 {
@@ -973,4 +973,4 @@ TEST_F (EmptyProtobufPayload, SpotCreationKeepsEmptyReplyApartFromNoReply)
     }
 }
 } // namespace
-} // namespace zlink::framework::test::actor_maintenance_join
+} // namespace zlink::framework::test::actor_maintenance_join::empty_protobuf_payload
