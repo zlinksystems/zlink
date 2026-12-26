@@ -74,15 +74,58 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
         TimeSpan? pollingInterval = null
     ) => ReadWithRetryAsync(identity, targetOwner, cancellationToken, pollingInterval);
 
+    internal ValueTask<(
+        ZLinkStandaloneActorRelocationProgress? Progress,
+        ZLinkAuthoritySnapshot? Normalized
+    )> ReadOrNormalizedAsync(
+        ZLinkRelocationEnvelope identity,
+        ZLinkLocationOwnerToken targetOwner,
+        CancellationToken cancellationToken,
+        TimeSpan? pollingInterval = null
+    ) =>
+        ReadWithRetryCoreAsync(
+            identity,
+            targetOwner,
+            allowNormalized: true,
+            cancellationToken,
+            pollingInterval
+        );
+
     private async ValueTask<ZLinkStandaloneActorRelocationProgress> ReadWithRetryAsync(
         ZLinkRelocationEnvelope identity,
         ZLinkLocationOwnerToken targetOwner,
         CancellationToken cancellationToken,
         TimeSpan? pollingInterval
+    ) =>
+        (
+            await ReadWithRetryCoreAsync(
+                    identity,
+                    targetOwner,
+                    allowNormalized: false,
+                    cancellationToken,
+                    pollingInterval
+                )
+                .ConfigureAwait(false)
+        ).Progress!;
+
+    private async ValueTask<(
+        ZLinkStandaloneActorRelocationProgress? Progress,
+        ZLinkAuthoritySnapshot? Normalized
+    )> ReadWithRetryCoreAsync(
+        ZLinkRelocationEnvelope identity,
+        ZLinkLocationOwnerToken targetOwner,
+        bool allowNormalized,
+        CancellationToken cancellationToken,
+        TimeSpan? pollingInterval
     )
     {
         if (pollingInterval is not { TotalMilliseconds: > 0 } delay)
-            return await ReadCurrentAsync(identity, targetOwner, cancellationToken)
+            return await ReadCurrentCoreAsync(
+                    identity,
+                    targetOwner,
+                    allowNormalized,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         while (true)
         {
@@ -95,7 +138,12 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                 );
             try
             {
-                return await ReadCurrentAsync(identity, targetOwner, cancellationToken)
+                return await ReadCurrentCoreAsync(
+                        identity,
+                        targetOwner,
+                        allowNormalized,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
             }
             catch (Exception error)

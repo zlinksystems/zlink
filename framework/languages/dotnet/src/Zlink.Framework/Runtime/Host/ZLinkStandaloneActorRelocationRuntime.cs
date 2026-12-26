@@ -2523,14 +2523,30 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             stage.Envelope.AggregateId,
             owner
         );
-        var progress = await coordinator
-            .ReadAsync(
+        var observed = await coordinator
+            .ReadOrNormalizedAsync(
                 stage.Envelope,
                 owner,
                 cancellationToken,
                 registration.Locations.Options.PollingInterval
             )
             .ConfigureAwait(false);
+        if (observed.Normalized is { } normalized)
+        {
+            if (
+                !IsExactSteadyTarget(
+                    normalized,
+                    stage.Participant.ObjectGeneration,
+                    stage.TargetAuthorityOwnerGeneration,
+                    stage.TargetAuthority
+                )
+            )
+                throw DataLost("Standalone Actor target completion lost its authority.");
+            await FinishSteadyTargetAsync(key, slot, stage, normalized, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+        var progress = observed.Progress!;
         if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Committed)
             progress = await coordinator
                 .AdvanceCanonicalPhaseAsync(
@@ -2821,19 +2837,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             )
         )
         {
-            //  Authority가 steady여도 bound session route는 아직 봉인돼 있을 수
-            //  있다. 여기서 stage를 지우면 뒤늦게 도착하는 완료 명령은 stage를
-            //  못 찾고 조용히 반환하므로, 그 seal을 풀 주체가 사라진다.
-            await runtime
-                .FinishRelocationTargetAsync(
-                    stage.ActorState,
-                    stage.TargetAuthority.MeshName,
-                    stage.Envelope.AggregateId.ToString("N"),
-                    found.Snapshot,
-                    cancellationToken
-                )
+            await FinishSteadyTargetAsync(key, slot, stage, found.Snapshot, cancellationToken)
                 .ConfigureAwait(false);
-            RemoveTargetStage(key, slot, stage);
             return;
         }
         if (!ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(found.Snapshot, out var canonical))
@@ -2943,6 +2948,29 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 static () => { }
             )
             .ConfigureAwait(false);
+    }
+
+    private async ValueTask FinishSteadyTargetAsync(
+        AttemptKey key,
+        AttemptSlot slot,
+        TargetStage stage,
+        ZLinkAuthoritySnapshot steadyAuthority,
+        CancellationToken cancellationToken
+    )
+    {
+        //  Authority가 steady여도 bound session route는 아직 봉인돼 있을 수
+        //  있다. 여기서 stage를 지우면 뒤늦게 도착하는 완료 명령은 stage를
+        //  못 찾고 조용히 반환하므로, 그 seal을 풀 주체가 사라진다.
+        await runtime
+            .FinishRelocationTargetAsync(
+                stage.ActorState,
+                stage.TargetAuthority.MeshName,
+                stage.Envelope.AggregateId.ToString("N"),
+                steadyAuthority,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        RemoveTargetStage(key, slot, stage);
     }
 
     internal static bool IsExactSteadyTarget(
