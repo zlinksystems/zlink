@@ -6,9 +6,11 @@ using Xunit;
 using Xunit.Abstractions;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
+using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -48,9 +50,9 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
             .Async<TurnReply>();
         await state.ActorJoined.Task.WaitAsync(Timeout);
 
-        var msg1Task = SendSafeAsync(spotClient, spotId, 1, state);
+        var msg1Task = SendAsync(spotClient, spotId, 1);
         await state.H1Entered.Task.WaitAsync(Timeout);
-        var msg2Task = SendSafeAsync(spotClient, spotId, 2, state);
+        var msg2Task = SendAsync(spotClient, spotId, 2);
         state.ReleaseMsg1WaitForQueue.TrySetResult();
 
         var replies = await Task.WhenAll(msg1Task, msg2Task).WaitAsync(Timeout);
@@ -70,6 +72,7 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
 
         Assert.True(state.JoinedActorCountBeforeClose > 0);
         Assert.True(state.PendingBeforeClose >= 2);
+        Assert.False(state.TurnSuspendedAfterCloseCall);
         Assert.False(closeResult);
         Assert.False(state.OnClosingRan);
         Assert.True(state.H2Ran);
@@ -96,32 +99,57 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
         var spotId = $"empty-{Guid.NewGuid():N}";
         await spots.GetOrCreate(spotId, RoomType).InMesh(MeshName).Async();
 
-        var msg1Task = SendSafeAsync(spotClient, spotId, 1, state);
+        var msg1Task = SendAsync(spotClient, spotId, 1);
         await state.H1Entered.Task.WaitAsync(Timeout);
-        var msg2Task = SendSafeAsync(spotClient, spotId, 2, state);
+        var msg2Task = SendAsync(spotClient, spotId, 2);
         state.ReleaseMsg1WaitForQueue.TrySetResult();
 
-        var replies = await Task.WhenAll(msg1Task, msg2Task).WaitAsync(Timeout);
+        var msg1Reply = await msg1Task.WaitAsync(Timeout);
+        TurnReply? msg2Reply = null;
+        ZLinkFrameworkException? msg2CloseError = null;
+        try
+        {
+            msg2Reply = await msg2Task.WaitAsync(Timeout);
+        }
+        catch (ZLinkFrameworkException ex) when (ex.Kind == ZLinkFrameworkErrorKind.NotFound)
+        {
+            msg2CloseError = ex;
+        }
         var closeResult = await (await state.CloseTaskSource.Task.WaitAsync(Timeout)).WaitAsync(
             Timeout
         );
         await state.OnClosingCompleted.Task.WaitAsync(Timeout);
 
+        var msg2Summary = msg2CloseError is not null
+            ? $"ex:{msg2CloseError.Kind}"
+            : msg2Reply!.Status;
         DumpLog(
             $"EmptyUserSpot(asyncHold={asyncHold})",
             state,
-            $"msg1={replies[0].Status} msg2={replies[1].Status} closeResult={closeResult}"
+            $"msg1={msg1Reply.Status} msg2={msg2Summary} closeResult={closeResult}"
         );
 
         Assert.Equal(0, state.JoinedActorCountBeforeClose);
         Assert.True(state.PendingBeforeClose >= 2);
+        Assert.False(state.TurnSuspendedAfterCloseCall);
         Assert.True(closeResult);
         Assert.True(state.OnClosingRan);
         Assert.True(state.H1ExitedWhenOnClosingRan);
         Assert.Equal(1, state.MaxActive);
         Assert.False(state.H2EnteredBeforeH1Exited);
         Assert.False(state.H1SawH2Mutation);
-        Assert.StartsWith("ok;", replies[0].Status);
+        Assert.StartsWith("ok;", msg1Reply.Status);
+        if (msg2CloseError is not null)
+        {
+            Assert.Equal(ZLinkFrameworkErrorKind.NotFound, msg2CloseError.Kind);
+            Assert.False(state.H2Ran);
+        }
+        else
+        {
+            Assert.NotNull(msg2Reply);
+            Assert.True(state.H2Ran);
+            Assert.StartsWith("ok;h1Exited=True", msg2Reply.Status);
+        }
     }
 
     [Theory]
@@ -137,9 +165,9 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
 
         var spotId = $"inst-{Guid.NewGuid():N}";
 
-        var msg1Task = SendSafeAsync(spotClient, spotId, 1, state, InstanceType);
+        var msg1Task = SendAsync(spotClient, spotId, 1, InstanceType);
         await state.H1Entered.Task.WaitAsync(Timeout);
-        var msg2Task = SendSafeAsync(spotClient, spotId, 2, state, InstanceType);
+        var msg2Task = SendAsync(spotClient, spotId, 2, InstanceType);
         state.ReleaseMsg1WaitForQueue.TrySetResult();
 
         var replies = await Task.WhenAll(msg1Task, msg2Task).WaitAsync(Timeout);
@@ -155,13 +183,16 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
         );
 
         Assert.True(state.PendingBeforeClose >= 2);
+        Assert.False(state.TurnSuspendedAfterCloseCall);
         Assert.True(closeResult);
         Assert.True(state.OnClosingRan);
         Assert.True(state.H1ExitedWhenOnClosingRan);
+        Assert.True(state.H2Ran);
         Assert.Equal(1, state.MaxActive);
         Assert.False(state.H2EnteredBeforeH1Exited);
         Assert.False(state.H1SawH2Mutation);
         Assert.StartsWith("ok;", replies[0].Status);
+        Assert.StartsWith("ok;h1Exited=True", replies[1].Status);
     }
 
     private void DumpLog(string label, TurnTestState state, string summary)
@@ -169,6 +200,7 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
         output.WriteLine(
             $"{label}: maxActive={state.MaxActive} h2BeforeH1Exit={state.H2EnteredBeforeH1Exited} "
                 + $"h2Ran={state.H2Ran} h1SawH2Mutation={state.H1SawH2Mutation} "
+                + $"turnSuspended={state.TurnSuspendedAfterCloseCall} "
                 + $"joinedBeforeClose={state.JoinedActorCountBeforeClose} pendingBeforeClose={state.PendingBeforeClose} "
                 + $"onClosingRan={state.OnClosingRan} h1ExitedWhenOnClosingRan={state.H1ExitedWhenOnClosingRan} | {summary}"
         );
@@ -176,26 +208,17 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
             output.WriteLine($"  {entry}");
     }
 
-    private static async Task<TurnReply> SendSafeAsync(
+    private static async Task<TurnReply> SendAsync(
         IZLinkSpotClient client,
         string spotId,
         int id,
-        TurnTestState state,
         string? instanceType = null
     )
     {
-        try
-        {
-            var call = client.RequestToSpot(spotId, new TurnRequest(id));
-            if (instanceType is not null)
-                call = call.InstanceSpot(instanceType).InMesh(MeshName);
-            return await call.Timeout(Timeout).Async<TurnReply>();
-        }
-        catch (Exception ex)
-        {
-            state.Log($"CLIENT_MSG{id}_EX {ex.GetType().Name}: {ex.Message}");
-            return new TurnReply(id, $"EX:{ex.GetType().Name}:{ex.Message}");
-        }
+        var call = client.RequestToSpot(spotId, new TurnRequest(id));
+        if (instanceType is not null)
+            call = call.InstanceSpot(instanceType).InMesh(MeshName);
+        return await call.Timeout(Timeout).Async<TurnReply>();
     }
 
     private static async Task<TestHost> StartHostAsync(TurnTestState state)
@@ -278,6 +301,7 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
         public int SpotOwnerTag;
         public int JoinedActorCountBeforeClose = -1;
         public int PendingBeforeClose = -1;
+        public bool TurnSuspendedAfterCloseCall = true;
         public bool OnClosingRan;
         public bool H1ExitedWhenOnClosingRan;
 
@@ -315,11 +339,10 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
                     Volatile.Write(ref SpotOwnerTag, 1);
                     H1Entered.TrySetResult();
 
-                    await ReleaseMsg1WaitForQueue.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                    await ReleaseMsg1WaitForQueue.Task.WaitAsync(Timeout, ct);
                     var waitSw = Stopwatch.StartNew();
                     while (
-                        activation._serial.PendingApplicationCount < 2
-                        && waitSw.ElapsedMilliseconds < 2000
+                        activation._serial.PendingApplicationCount < 2 && waitSw.Elapsed < Timeout
                     )
                         await Task.Delay(5, ct);
 
@@ -329,10 +352,13 @@ public sealed class SpotContextCloseTurnSerializationTests(ITestOutputHelper out
                         $"H1_before_close joined={JoinedActorCountBeforeClose} pending={PendingBeforeClose} asyncHold={AsyncHold}"
                     );
 
+                    var turn = ZLinkSerialTurn.Current;
+                    Assert.NotNull(turn);
                     var closeTask = invokeClose().AsTask();
+                    TurnSuspendedAfterCloseCall = turn.Suspended.IsCompleted;
                     CloseTaskSource.TrySetResult(closeTask);
                     Log(
-                        $"H1_after_close_call completed={closeTask.IsCompleted} status={closeTask.Status}"
+                        $"H1_after_close_call completed={closeTask.IsCompleted} status={closeTask.Status} turnSuspended={TurnSuspendedAfterCloseCall}"
                     );
 
                     if (AsyncHold)
