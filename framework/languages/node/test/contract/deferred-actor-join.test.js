@@ -22,6 +22,14 @@ const {
   ZLinkActorSerialExecutor
 } = require('../../packages/framework/dist/runtime/actors/actor-mailbox');
 const {
+  ZLinkSpotActorDispatcher,
+  ZLinkSpotActorHandlerRegistryRuntime,
+  ZLinkActorPacketKind
+} = require('../../packages/framework/dist/runtime/actors/spot-actor-dispatch');
+const {
+  ZLinkSpotSerialExecutor
+} = require('../../packages/framework/dist/runtime/spots/spot-serial-executor');
+const {
   ZLinkSpotSerialTurnExecutor
 } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
 const {
@@ -49,6 +57,14 @@ const {
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+
+function gate() {
+  let open;
+  const promise = new Promise((resolve) => {
+    open = resolve;
+  });
+  return { promise, open };
+}
 
 function actorHarness(events, completionResult = { accepted: true }, options = {}) {
   const actorId = options.actorId ?? 'alice';
@@ -95,6 +111,169 @@ function actorHarness(events, completionResult = { accepted: true }, options = {
   };
   state.bindActor(actor, context);
   return { actor, context, state };
+}
+
+for (const [joinFailure, caseLabel] of [
+  ['deadline', 'case A'],
+  ['target resolution', 'case B']
+]) {
+  const testName =
+    `SpotWide Actor request reply settlement preserves deferred Join ordering (${caseLabel})`;
+  test(testName, async () => {
+    const events = [];
+    const callbacks = [];
+    const joinStarted = gate();
+    const joinFailed = gate();
+    const replyStarted = gate();
+    const finishReply = gate();
+    const state = new ZLinkActorRuntimeState('alice');
+    const failure = new Error('Join settlement unavailable');
+    const coordinator = {
+      async joinSpot(_actor, _state, _spotId, _request, _timeout, signal) {
+        joinStarted.open();
+        if (joinFailure === 'target resolution') {
+          joinFailed.open();
+          throw failure;
+        }
+        await new Promise((resolve) => {
+          if (signal.aborted) {
+            resolve();
+            return;
+          }
+          signal.addEventListener(
+            'abort',
+            () => {
+              joinFailed.open();
+              resolve();
+            },
+            { once: true }
+          );
+        });
+        throw signal.reason;
+      },
+      async joinEntrySpot() {
+        throw new Error('unexpected Entry Spot join');
+      }
+    };
+    const context = new DefaultZLinkActorContext(
+      state,
+      coordinator,
+      undefined,
+      undefined,
+      () => 'game'
+    );
+    const actor = {
+      actorId: 'alice',
+      context,
+      async onJoinCompleted(completion) {
+        callbacks.push(completion);
+        events.push(completion);
+      }
+    };
+    state.bindActor(actor, context);
+    class JoinRequestHandler {
+      handle(_spot, currentActor) {
+        currentActor.context
+          .joinSpot('room-a')
+          .timeout(joinFailure === 'target resolution' ? 5_000 : 100)
+          .defer();
+        return 'reply';
+      }
+    }
+    class ContinueRequestHandler {
+      handle() {
+        events.push('continued');
+        return 'continued';
+      }
+    }
+    const registry = new ZLinkSpotActorHandlerRegistryRuntime()
+      .addPacket({
+        kind: ZLinkActorPacketKind.Request,
+        packetName: 'JoinRequest',
+        actorType: Object,
+        handlerType: JoinRequestHandler
+      })
+      .addPacket({
+        kind: ZLinkActorPacketKind.Request,
+        packetName: 'Continue',
+        actorType: Object,
+        handlerType: ContinueRequestHandler
+      });
+    const spotSerial = new ZLinkSpotSerialExecutor(
+      new ZLinkSpotSerialTurnExecutor(true, 'spot-a'),
+      framework.ZLinkUserSpotExecutionMode.SpotWide,
+      'spot-a'
+    );
+    const dispatch = (serial) =>
+      new ZLinkSpotActorDispatcher({
+        registry,
+        spot: { context: {} },
+        serial
+      });
+    const unhandled = [];
+    const observeUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', observeUnhandled);
+    try {
+      const request = spotSerial.executeActor(actor.actorId, (serial) =>
+        dispatch(serial).dispatchRequestThen(actor, 'JoinRequest', {}, undefined, () => {
+          events.push('reply:start');
+          replyStarted.open();
+          return finishReply.promise.then(() => {
+            events.push('reply:complete');
+            return 'reply';
+          });
+        })
+      );
+      await Promise.race([
+        Promise.all([joinStarted.promise, replyStarted.promise]),
+        request.then(
+          () => {
+            throw new Error('request completed before deferred Join started');
+          },
+          (error) => {
+            throw new Error('request failed before deferred Join started', { cause: error });
+          }
+        )
+      ]);
+      const followup = spotSerial.executeActor(actor.actorId, (serial) =>
+        dispatch(serial).dispatchRequest(actor, 'Continue', {})
+      );
+      await Promise.race([
+        joinFailed.promise,
+        request.then(
+          () => {
+            throw new Error('request completed before deferred Join failed');
+          },
+          (error) => {
+            throw new Error('request failed before deferred Join failed', { cause: error });
+          }
+        )
+      ]);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(unhandled, []);
+      assert.equal(events.filter((event) => event === 'reply:complete').length, 0);
+      assert.equal(callbacks.length, 0);
+      finishReply.open();
+      assert.equal(await request, 'reply');
+      assert.equal(await followup, 'continued');
+      assert.equal(events.filter((event) => event === 'reply:complete').length, 1);
+      assert.equal(callbacks.length, 1);
+      assert.equal(callbacks[0].status, 'failed');
+      assert.equal(
+        callbacks[0].kind,
+        joinFailure === 'deadline'
+          ? framework.ZLinkFrameworkErrorKind.DeadlineExceeded
+          : framework.ZLinkFrameworkErrorKind.InternalFailure
+      );
+      assert.equal(state.hasPendingMembershipTransition, false);
+      assert.equal(events.filter((event) => event === 'continued').length, 1);
+      assert.ok(events.indexOf(callbacks[0]) < events.indexOf('continued'));
+      assert.deepEqual(unhandled, []);
+    } finally {
+      finishReply.open();
+      process.off('unhandledRejection', observeUnhandled);
+    }
+  });
 }
 
 async function spotRequest(spot, handle) {

@@ -277,6 +277,7 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
       reportFailure,
       prepare: async () => {
         pending = start();
+        void pending.catch(() => undefined);
         if (captureZLinkSpotSerialTurn() === undefined) await pending.catch(() => undefined);
       },
       discard: async () => {
