@@ -328,6 +328,12 @@ CAS가 성공하면 target은 다음 순서의 ordered durable backlog를 확정
 그다음 temporary route를 기존 dispatch route로 전환한다. Bound Actor가 있으면 Session owner에 route 갱신을 보내고, 필요한
 lifecycle callback을 끝낸 뒤 dispatch를 연다.
 
+**Relocation target의 `OnInitializeAsync`가 예외로 끝나도 target은 Ready가 된다.** CAS가 이미 성공해 source로
+되돌릴 수 없고, 복원한 상태와 수락한 작업은 이 target에만 있다. Target은 예외를 diagnostics에 기록하고, callback이
+정상으로 끝났을 때와 같은 순서로 dispatch를 연다. 복원한 상태와 backlog를 버리지 않으며 이 callback을 다시 호출하지
+않는다. 초기화하지 못한 Spot을 계속 쓸지는 application이 callback 안에서 정한다. 예외를 직접 처리하거나
+context `Close`를 요청할 수 있다.
+
 **Backlog가 ordinary ingress보다 먼저 handler turn의 queue 순서를 확보하며, 이 보장을
 배타적 접근을 쥔 채 callback을 실행하는 방식으로 구현하지 않는다.** 그 방식은 외부
 callback이 같은 배타적 접근 primitive를 다시 획득하는 구조가 되기 쉬우며
@@ -710,6 +716,8 @@ target·source의 request·reply·send 결과, 반환하는 Error·Warning log)�
 - 한 node에만 일치하게 만든 publish로 확인한다. 멈추기 전에 수락하고 실행하지 않은 것과 멈춘 뒤 boundary 전에 수락한 것은
   이동이 성공하면 target에서, source `Preserve`가 이기면 source에서 각각 한 번 실행된다.
 - Boundary 뒤 source에 도착한 publish는 그 Spot에 일치하지 않고 target으로 전달되지도 않는다.
+- Relocation target의 `OnInitializeAsync`가 예외로 끝나도 target이 Ready가 되고, 복원한 상태로 backlog와 그 뒤의
+  message를 순서대로 한 번씩 처리하며, 예외가 diagnostics에 남는다(§4.6).
 - Target이 cutover를 검증한 뒤 수락한 publish는 CAS가 성공하기 전에 실행되지 않고, 성공하면 기존 작업 뒤에 한 번 실행되며,
   source `Preserve`가 이기면 버려진다.
 - Source memory payload로 확정한 saved queue prefix와 timer를 source relay로 다시 보내지 않는다.

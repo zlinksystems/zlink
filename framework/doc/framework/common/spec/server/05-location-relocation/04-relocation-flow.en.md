@@ -371,6 +371,13 @@ Once CAS succeeds, the target fixes the ordered durable backlog in this order.
 It then switches the temporary route to the regular dispatch route. For a bound Actor it sends the
 route update to the Session owner, finishes the required lifecycle callbacks, and opens dispatch.
 
+**A relocation target becomes Ready even when its `OnInitializeAsync` ends with an exception.** The CAS
+has already succeeded, so the object can't return to the source, and only this target holds the restored
+state and the accepted work. The target records the exception in diagnostics and opens dispatch in the
+same order as when the callback completes normally. It doesn't discard the restored state or the backlog,
+and it doesn't call this callback again. The application decides inside the callback whether to keep using
+a Spot it couldn't initialize: it can handle the exception itself or request the context `Close`.
+
 **The backlog secures the queue order of handler turns before ordinary ingress, and this
 guarantee is not implemented by running callbacks while holding exclusive access.** That
 approach can easily create a structure in which an external callback reacquires the same
@@ -788,6 +795,9 @@ test.
   after the stop and before the boundary, each run once on the target when the move succeeds, and once on the source when
   the source `Preserve` wins.
 - A publish that reaches the source after the boundary doesn't match that Spot and isn't forwarded to the target.
+- When a relocation target's `OnInitializeAsync` ends with an exception, the target still becomes Ready, processes
+  the backlog and later messages in order, once each, with the restored state, and records the exception in
+  diagnostics (§4.6).
 - A publish the target accepts after it verified the cutover doesn't run before the CAS succeeds, runs once after the
   existing work when it succeeds, and is discarded when the source `Preserve` wins.
 - The saved queue prefix and timers fixed by the source-memory payload aren't resent by
