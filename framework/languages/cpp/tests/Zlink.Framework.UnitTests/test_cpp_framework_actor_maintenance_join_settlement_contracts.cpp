@@ -564,6 +564,15 @@ TEST (ActorMaintenanceJoinSettlementContracts, PostCommitReadPermanentFailureSto
     std::this_thread::sleep_for (400ms);
     EXPECT_EQ (target_store->fault_count (), 1);
 
+    const auto &target_registrations =
+      fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ());
+    ASSERT_FALSE (target_registrations.empty ());
+    const auto target_state = target_registrations.front ()->spot_state;
+    ASSERT_NE (target_state, nullptr);
+    const std::size_t target_instances =
+      target_state->lane.run ([&] { return target_state->actor_instances.size (); }).get ();
+    EXPECT_EQ (target_instances, 1u);
+
     const auto stopped = target.app.shutdown (5s).result ();
     ASSERT_TRUE (stopped);
 }

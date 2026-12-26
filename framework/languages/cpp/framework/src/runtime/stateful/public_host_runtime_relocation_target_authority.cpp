@@ -287,6 +287,49 @@ bool public_host_runtime_t::can_retry_committed_relocation_target (
     return !live || *live;
 }
 
+task_t<bool> public_host_runtime_t::retire_committed_relocation_target (
+  relocation_attempt_key_t key,
+  const relocation_target_attempt_t &attempt,
+  bool release_join_recovery)
+{
+    for (const auto &object : attempt.wire_objects)
+        (void) _relocation_wire->unregister_target (
+          attempt.prepare.relocation, attempt.prepare.target_attempt_generation, object);
+
+    if (release_join_recovery && _actor_join_recovery_rollback) {
+        std::vector<std::pair<std::string, stateful::object_ref_t>> consumed;
+        co_await _spot_actor_index_lane.run_task ([&] {
+            for (const auto &target : attempt.targets) {
+                if (target.kind != stateful::object_kind_t::actor)
+                    continue;
+                const auto found = _actors.find (target.key);
+                if (found != _actors.end ())
+                    consumed.emplace_back (found->second.first, target);
+            }
+        });
+        if (!consumed.empty ())
+            co_await rollback_actor_join_recoveries (consumed, attempt.prepare);
+    }
+
+    const auto finalized = co_await _relocation_session_terminal_lane.run_task ([&] {
+        const auto found = _relocation_target_attempts.find (key);
+        if (found == _relocation_target_attempts.end ())
+            return std::shared_ptr<task_completion_source_t<void>>{};
+        return found->second.terminal;
+    });
+    if (!finalized)
+        co_return false;
+    finalized->complete (result_t<void>::success ());
+    co_await _relocation_session_terminal_lane.run_task ([&] {
+        const auto found = _relocation_target_attempts.find (key);
+        if (found != _relocation_target_attempts.end () && found->second.terminal == finalized) {
+            found->second.replies.reset ();
+            found->second.authority_fence.reset ();
+        }
+    });
+    co_return true;
+}
+
 task_t<bool> public_host_runtime_t::finish_relocation_target (
   relocation_attempt_key_t key, const relocation_target_attempt_t &attempt, bool normalize)
 {
@@ -309,6 +352,11 @@ task_t<bool> public_host_runtime_t::finish_relocation_target (
         }
     }
 
+    if (normalize_failure) {
+        (void) co_await retire_committed_relocation_target (key, attempt, false);
+        std::rethrow_exception (normalize_failure);
+    }
+
     for (const auto &object : attempt.wire_objects)
         (void) _relocation_wire->unregister_target (
           attempt.prepare.relocation, attempt.prepare.target_attempt_generation, object);
@@ -319,23 +367,8 @@ task_t<bool> public_host_runtime_t::finish_relocation_target (
             return std::shared_ptr<task_completion_source_t<void>>{};
         return found->second.terminal;
     });
-    if (!finalized) {
-        if (normalize_failure)
-            std::rethrow_exception (normalize_failure);
+    if (!finalized)
         co_return false;
-    }
-    if (normalize_failure) {
-        finalized->complete (result_t<void>::success ());
-        co_await _relocation_session_terminal_lane.run_task ([&] {
-            const auto found = _relocation_target_attempts.find (key);
-            if (found != _relocation_target_attempts.end ()
-                && found->second.terminal == finalized) {
-                found->second.replies.reset ();
-                found->second.authority_fence.reset ();
-            }
-        });
-        std::rethrow_exception (normalize_failure);
-    }
     /* Relocation flow §4.6: command 44 follows target dispatch opening.
      * A completion on another execution resource may run before this stack
      * returns (Submit and completion §11), so send completion cannot order

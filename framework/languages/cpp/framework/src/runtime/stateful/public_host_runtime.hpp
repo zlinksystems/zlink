@@ -1302,6 +1302,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     bool normalize_relocation_target (const relocation_target_attempt_t &attempt);
     bool can_retry_committed_relocation_target (
       const relocation_target_attempt_t &attempt) const noexcept;
+    task_t<bool> retire_committed_relocation_target (relocation_attempt_key_t key,
+                                                     const relocation_target_attempt_t &attempt,
+                                                     bool release_join_recovery);
     task_t<bool> finish_relocation_target (relocation_attempt_key_t key,
                                            const relocation_target_attempt_t &attempt,
                                            bool normalize);

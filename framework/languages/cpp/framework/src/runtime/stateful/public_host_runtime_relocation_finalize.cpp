@@ -247,7 +247,9 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             _options.mesh.runtime_failures->report_diagnostic (commit_failure);
             co_return false;
         }
-        co_await discard_attempt ();
+        // Location Store already committed this target; stop retries without
+        // discarding local actor materialization (membership §4.2).
+        (void) co_await retire_committed_relocation_target (key, attempt, true);
         std::rethrow_exception (commit_failure);
     }
     if (committed != stateful::stateful_error_t::none
