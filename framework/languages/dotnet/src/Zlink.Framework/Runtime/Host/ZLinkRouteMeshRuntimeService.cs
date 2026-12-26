@@ -293,11 +293,14 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
         var locationStore =
             nodeRuntime.Registration.Router?.AcquisitionMode
             == ZLinkPeerAcquisitionMode.AutoConnect;
-        return manual && locationStore ? ["manual_and_location_store"]
-            : manual ? ["manual"]
-            : locationStore ? ["location_store"]
-            : [];
+        return DescriptorSourceLabel(manual, locationStore) is { } source ? [source] : [];
     }
+
+    internal static string? DescriptorSourceLabel(bool manual, bool locationStore) =>
+        manual && locationStore ? "manual_and_location_store"
+        : manual ? "manual"
+        : locationStore ? "location_store"
+        : null;
 
     internal static ZLinkPlacementCapacity BuildPopulationCapacity(
         ZLinkSpotNodeRegistration registration

@@ -17,17 +17,38 @@ public sealed class EtcdRuntimeTestFixture : IAsyncLifetime
 
     public ZLinkEtcdLocationStore CreateStore(out string ns)
     {
-        ns = $"runtime-{Interlocked.Increment(ref storeIndex)}-{Guid.NewGuid():N}";
-        var current = server ?? throw new InvalidOperationException("Fixture is not initialized.");
-        current.Clock(ns: ns);
-        return current.CreateStore(ns);
+        ns =
+            Environment.GetEnvironmentVariable("ZLINK_ETCD_TEST_NAMESPACE")
+            ?? $"runtime-{Interlocked.Increment(ref storeIndex)}-{Guid.NewGuid():N}";
+        return CreateConfiguredStore(
+            Environment.GetEnvironmentVariable("ZLINK_ETCD_TEST_ENDPOINT"),
+            ns
+        );
     }
 
     public ZLinkEtcdLocationStore CreateStore(string ns)
     {
-        var current = Server;
-        current.Clock(ns: ns);
-        return current.CreateStore(ns);
+        return CreateConfiguredStore(
+            Environment.GetEnvironmentVariable("ZLINK_ETCD_TEST_ENDPOINT"),
+            ns
+        );
+    }
+
+    internal ZLinkEtcdLocationStore CreateConfiguredStore(string? endpoint, string ns)
+    {
+        if (endpoint is null)
+        {
+            var current = Server;
+            current.Clock(ns: ns);
+            return current.CreateStore(ns);
+        }
+
+        return new ZLinkEtcdLocationStore(options =>
+        {
+            options.Namespace = ns;
+            options.Endpoints.Add(endpoint);
+            options.OperationTimeout = TimeSpan.FromSeconds(5);
+        });
     }
 
     public Task DisposeAsync() => server?.DisposeAsync().AsTask() ?? Task.CompletedTask;

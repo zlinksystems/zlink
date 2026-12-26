@@ -8,6 +8,27 @@ namespace Zlink.Framework.Locations.Etcd.Tests;
 [Collection(EtcdRuntimeTestCollection.Name)]
 public sealed class EtcdProviderSmokeTests(EtcdRuntimeTestFixture fixture)
 {
+    [Fact]
+    public async Task External_endpoint_configuration_uses_http_endpoint()
+    {
+        fixture.Server.Clock(ns: "external-smoke");
+        await using var store = fixture.CreateConfiguredStore(
+            fixture.Server.Endpoint,
+            "external-smoke"
+        );
+        var key = new ZLinkStoreKey("external/endpoint");
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new ZLinkStoreWriteRequest(
+                    [new ZLinkStoreCondition.Missing(key)],
+                    [new ZLinkStoreMutation.Put(key, new byte[] { 7, 4, 2 }, null)]
+                )
+            )
+        );
+        var found = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key));
+        Assert.Equal(new byte[] { 7, 4, 2 }, found.Value.Bytes.ToArray());
+    }
+
     [SkippableFact]
     public async Task Dotnet_Opaque_Store_Round_Trip()
     {

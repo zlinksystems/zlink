@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
@@ -9,6 +11,26 @@ public sealed class EtcdAggregateInventoryMatrixTests(EtcdRuntimeTestFixture fix
 {
     private const string Prefix = "zlink:v11:";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    [Fact]
+    public async Task External_endpoint_configuration_uses_http_endpoint_and_bounded_namespace()
+    {
+        var ns = MatrixNamespace(new string('x', 80), "small-3");
+        Assert.InRange(Encoding.UTF8.GetByteCount(ns), 1, 64);
+        fixture.Server.Clock(ns: ns);
+        await using var store = fixture.CreateConfiguredStore(fixture.Server.Endpoint, ns);
+        var key = new ZLinkStoreKey("external/matrix");
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new ZLinkStoreWriteRequest(
+                    [new ZLinkStoreCondition.Missing(key)],
+                    [new ZLinkStoreMutation.Put(key, new byte[] { 3, 1, 4 }, null)]
+                )
+            )
+        );
+        var found = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key));
+        Assert.Equal(new byte[] { 3, 1, 4 }, found.Value.Bytes.ToArray());
+    }
 
     [SkippableTheory]
     [InlineData("small-3")]
@@ -62,9 +84,12 @@ public sealed class EtcdAggregateInventoryMatrixTests(EtcdRuntimeTestFixture fix
         var inputs = vector.GetProperty("participantHashInputs");
         var payload = Hex(inputs, "authorityPayloadHex");
         var mutation = Hex(inputs, "membershipMutationHex");
-        await using var store = keyPrefix is null
+        var namespaceBase =
+            keyPrefix ?? Environment.GetEnvironmentVariable("ZLINK_ETCD_TEST_NAMESPACE");
+        var storeNamespace = namespaceBase is null ? null : MatrixNamespace(namespaceBase, name);
+        await using var store = storeNamespace is null
             ? fixture.CreateStore()
-            : fixture.CreateStore($"{keyPrefix}:{name}");
+            : fixture.CreateStore(storeNamespace);
 
         if (mode == "write")
         {
@@ -166,6 +191,20 @@ public sealed class EtcdAggregateInventoryMatrixTests(EtcdRuntimeTestFixture fix
 
     private static byte[] Hex(JsonElement element, string field) =>
         Convert.FromHexString(element.GetProperty(field).GetString()!);
+
+    private static string MatrixNamespace(string prefix, string name)
+    {
+        var value = $"{prefix}:{name}";
+        if (Encoding.UTF8.GetByteCount(value) <= 64)
+            return value;
+
+        var suffix =
+            ":" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))[..16];
+        var prefixBytes = Encoding.UTF8.GetBytes(prefix);
+        var budget = 64 - Encoding.UTF8.GetByteCount(suffix);
+        return Encoding.UTF8.GetString(prefixBytes.AsSpan(0, Math.Min(prefixBytes.Length, budget)))
+            + suffix;
+    }
 
     private static string FindRoot()
     {
