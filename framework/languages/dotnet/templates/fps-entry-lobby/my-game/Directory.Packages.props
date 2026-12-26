@@ -3,20 +3,20 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
     <!-- The opt-in Network Sync packages ship with the Framework release. -->
-    <NetworkSyncPackageVersion>0.36.0</NetworkSyncPackageVersion>
-    <NetworkSyncBindingVersion>1.30.1</NetworkSyncBindingVersion>
+    <NetworkSyncPackageVersion>0.36.3</NetworkSyncPackageVersion>
+    <NetworkSyncBindingVersion>1.34.2</NetworkSyncBindingVersion>
     <NetworkSyncFrameworkVersion Condition="'$(NetworkSyncFrameworkVersion)' == ''">$(NetworkSyncPackageVersion)</NetworkSyncFrameworkVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Zlink" Version="1.27.0" />
     <PackageVersion Include="Zlink.Framework" Version="0.35.0" />
     <PackageVersion Include="Zlink.Framework.AspNetCore" Version="0.35.0" />
-    <PackageVersion Include="Zlink.Framework.Locations.Redis" Version="0.35.0" />
+    <PackageVersion Include="Zlink.Framework.Locations.Etcd" Version="0.35.0" />
     <PackageVersion Include="Zlink.Stream.Connector" Version="0.35.0" />
   </ItemGroup>
   <ItemGroup Condition="'$(EnableNetworkSync)' == 'true'">
     <PackageVersion Update="Zlink" Version="$(NetworkSyncBindingVersion)" />
-    <PackageVersion Update="Zlink.Framework;Zlink.Framework.AspNetCore;Zlink.Framework.Locations.Redis;Zlink.Stream.Connector"
+    <PackageVersion Update="Zlink.Framework;Zlink.Framework.AspNetCore;Zlink.Framework.Locations.Etcd;Zlink.Stream.Connector"
                     Version="$(NetworkSyncFrameworkVersion)" />
     <PackageVersion Include="Zlink.NetworkSync" Version="$(NetworkSyncPackageVersion)" />
     <PackageVersion Include="Zlink.NetworkSync.Server" Version="$(NetworkSyncPackageVersion)" />

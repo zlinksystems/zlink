@@ -8,7 +8,7 @@
 
 시나리오 하나만 실행하려면 `./run-e2e.sh --scenario cross`를 사용합니다. 마지막 request의 응답을 받은 뒤 연결을 닫습니다. send 직후 연결을 닫으면 서버가 메시지를 처리하지 못할 수 있습니다.
 
-Session node, Zone play node 두 개, Dungeon play node, Redis Location Store로 구성합니다. C# e2e 클라이언트를 포함합니다. zlink.structure.json은 초기 구성을 나타내며, 식별자, 참조, 설정 경로, 등록과 용량이 일치하면 구조 검사는 추가 노드·Spot·연결과 순서 변경을 허용합니다.
+Session node, Zone play node 두 개, Dungeon play node, Location server Location Store로 구성합니다. C# e2e 클라이언트를 포함합니다. zlink.structure.json은 초기 구성을 나타내며, 식별자, 참조, 설정 경로, 등록과 용량이 일치하면 구조 검사는 추가 노드·Spot·연결과 순서 변경을 허용합니다.
 
 ```mermaid
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
     zoneA -->|relocation| zoneB
     zoneB -->|border pub/sub| zoneA
     zoneB -->|GetOrCreate| instance
-    zoneB -->|Location / lease| location[(Redis Location Store)]
+    zoneB -->|Location / lease| location[(Location server Location Store)]
 ```
 
 이 템플릿은 참고용입니다. 새 게임을 개발할 때는 새 프로젝트를 만들고, 이 템플릿의 구조와 규칙을 참고해 해당 게임의 노드, Spot, Actor, 메시지를 설계합니다. 템플릿의 이름이나 내용을 바꿔 게임 프로젝트로 사용하지 않습니다.
@@ -51,7 +51,7 @@ Docker 빌드는 `server/MyGame.sln`의 프로젝트를 빌드합니다. 확인 
 .\run-server.cmd
 ```
 
-서버를 빌드한 뒤 Redis는 Docker에서, 게임 노드는 로컬 프로세스로 시작합니다. `Server ready`에 표시되는 WebSocket 주소를 클라이언트에서 사용합니다. HTTP API가 있는 구성은 API 주소도 표시합니다. Ctrl+C로 노드와 Redis를 종료합니다. 서버가 실행 중이면 두 번째 시작을 거부합니다.
+서버를 빌드한 뒤 Location server는 Docker에서, 게임 노드는 로컬 프로세스로 시작합니다. `Server ready`에 표시되는 WebSocket 주소를 클라이언트에서 사용합니다. HTTP API가 있는 구성은 API 주소도 표시합니다. Ctrl+C로 노드와 Location server를 종료합니다. 서버가 실행 중이면 두 번째 시작을 거부합니다.
 
 ## 클라이언트 연결
 
@@ -139,7 +139,7 @@ Console.WriteLine(await received.Task.WaitAsync(ct));
 | `reconnect` | 새 Session에서 같은 Actor와 서버가 저장한 좌표 및 시퀀스를 복원합니다. |
 | `update` | A의 drain과 교체 중에도 이동 요청을 처리합니다. snapshot은 위치, 시퀀스와 남은 이동 예산을 보관합니다. |
 
-격리 실행은 독립 Compose 프로젝트를 만들고 READY를 확인한 뒤 시나리오를 실행합니다. docker cp로 설정을 전달하고 docker start -a -i로 노드 표준 입출력을 연결합니다. 각 실행은 자신이 시작한 프로세스와 컨테이너를 정리합니다. 호스트 노드를 디버깅하려면 `--local` 또는 -Local을 사용합니다. Redis는 Docker에서 실행합니다. Debug 빌드가 있으면 `--no-build` 또는 -NoBuild로 빌드를 생략할 수 있습니다.
+격리 실행은 독립 Compose 프로젝트를 만들고 READY를 확인한 뒤 시나리오를 실행합니다. docker cp로 설정을 전달하고 docker start -a -i로 노드 표준 입출력을 연결합니다. 각 실행은 자신이 시작한 프로세스와 컨테이너를 정리합니다. 호스트 노드를 디버깅하려면 `--local` 또는 -Local을 사용합니다. Location server는 Docker에서 실행합니다. Debug 빌드가 있으면 `--no-build` 또는 -NoBuild로 빌드를 생략할 수 있습니다.
 
 별도 배포에 클라이언트만 연결하려면 빌드한 실행기에 --mode client --endpoint <주소>를 전달합니다. 이 모드에서는 cross, border, reconnect를 실행할 수 있습니다.
 
@@ -163,9 +163,9 @@ Console.WriteLine(await received.Task.WaitAsync(ct));
 
 ## 배포 순서
 
-Redis, Zone A, Zone B, Instance, Session 순으로 시작합니다. Zone A가 Zone 1~3을 만들고 READY를 표시한 뒤 Zone B가 Zone 4~6을 만듭니다. Zone A 용량은 3, Zone B 용량은 6입니다. 격리 update는 vacate-zone으로 비어 있는 첫 Zone을 닫은 뒤 drain합니다. 교체 노드의 초기 GetOrCreate는 해당 Zone을 다시 만들며 B로 이동한 기존 Zone은 B에 남습니다. 운영에서는 외부 오케스트레이터를 사용하고, 다른 버전으로 교체할 때는 호환 대상을 준비한 뒤 Framework RollingUpdate를 사용합니다.
+Location server, Zone A, Zone B, Instance, Session 순으로 시작합니다. Zone A가 Zone 1~3을 만들고 READY를 표시한 뒤 Zone B가 Zone 4~6을 만듭니다. Zone A 용량은 3, Zone B 용량은 6입니다. 격리 update는 vacate-zone으로 비어 있는 첫 Zone을 닫은 뒤 drain합니다. 교체 노드의 초기 GetOrCreate는 해당 Zone을 다시 만들며 B로 이동한 기존 Zone은 B에 남습니다. 운영에서는 외부 오케스트레이터를 사용하고, 다른 버전으로 교체할 때는 호환 대상을 준비한 뒤 Framework RollingUpdate를 사용합니다.
 
-server/config/*.json에 접근 가능한 Redis, mesh, STREAM 주소와 배포별 KeyPrefix를 설정합니다. 노드 실행 파일에 --config <경로>를 전달하고 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
+server/config/*.json에 접근 가능한 Location server, mesh, STREAM 주소와 배포별 LocationNamespace를 설정합니다. 노드 실행 파일에 --config <경로>를 전달하고 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
 
 ## 알려진 문제
 

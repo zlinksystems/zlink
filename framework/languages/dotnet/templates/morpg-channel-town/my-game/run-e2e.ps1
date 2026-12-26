@@ -65,8 +65,8 @@ try {
             $result = 0
         }
         else {
-            & docker @compose up -d --wait --wait-timeout 30 location *> (Join-Path $logs 'redis-start.log')
-            if ($LASTEXITCODE -ne 0) { throw 'Redis startup failed.' }
+            & docker @compose up -d --wait --wait-timeout 30 location *> (Join-Path $logs 'Location server-start.log')
+            if ($LASTEXITCODE -ne 0) { throw 'Location server startup failed.' }
             & docker @compose run --rm --no-deps -T --name "$project-control" runner @RunnerArguments
             $result = $LASTEXITCODE
         }
@@ -80,7 +80,7 @@ finally {
         & docker rm -f @containers *> (Join-Path $logs 'containers-stop.log')
         if ($LASTEXITCODE -ne 0) { $result = 1 }
     }
-    & docker @compose logs --no-color location *> (Join-Path $logs 'redis.log')
+    & docker @compose logs --no-color location *> (Join-Path $logs 'Location server.log')
     if ($LASTEXITCODE -ne 0) { $result = 1 }
     & docker @compose down --volumes *> (Join-Path $logs 'cleanup.log')
     if ($LASTEXITCODE -ne 0) { $result = 1 }

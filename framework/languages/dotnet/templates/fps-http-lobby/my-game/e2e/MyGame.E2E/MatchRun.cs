@@ -22,7 +22,7 @@ internal sealed class MatchRun(
     );
     private readonly List<string> containers = [];
     private bool composeStarted;
-    private string redisEndpoint = "";
+    private string etcdEndpoint = "";
     private readonly Dictionary<string, (string Config, ManagedProcess Process)> matches = [];
     public string Endpoint { get; private set; } = "";
     public string LobbyEndpoint { get; private set; } = "";
@@ -49,24 +49,26 @@ internal sealed class MatchRun(
         Directory.CreateDirectory(runDirectory);
         if (dockerProject is null)
         {
-            Console.WriteLine("[redis] Starting");
+            Console.WriteLine("[location] Starting");
             composeStarted = true;
             await Commands.RunAsync(
                 "docker",
                 Compose("up", "-d", "--wait", "--wait-timeout", "30", "location"),
-                Path.Combine(runDirectory, "redis-start.log"),
+                Path.Combine(runDirectory, "location-start.log"),
                 ct
             );
-            redisEndpoint = await Commands.RunAsync(
-                "docker",
-                Compose("port", "location", "6379"),
-                Path.Combine(runDirectory, "redis-port.log"),
-                ct
-            );
-            Console.WriteLine("[redis] Ready");
+            etcdEndpoint =
+                "http://"
+                + await Commands.RunAsync(
+                    "docker",
+                    Compose("port", "location", "2379"),
+                    Path.Combine(runDirectory, "location-port.log"),
+                    ct
+                );
+            Console.WriteLine("[location] Ready");
         }
         else
-            redisEndpoint = "location:6379";
+            etcdEndpoint = "http://location:2379";
         foreach (var configName in new[] { "match-a", "match-b" })
         {
             var table = await StartNodeAsync(configName, "MyGame.Match", false, ct);
@@ -99,9 +101,9 @@ internal sealed class MatchRun(
             ) ?? throw new InvalidOperationException($"Invalid {configName} configuration.");
         settings = settings with
         {
-            RedisEndpoint = redisEndpoint,
+            EtcdEndpoint = etcdEndpoint,
             RoomCapacity = foreground ? settings.RoomCapacity : roomCapacity,
-            KeyPrefix = project + ":",
+            LocationNamespace = project + ":",
             MeshEndpoint = "tcp://127.0.0.1:0",
             StreamEndpoint = settings.StreamEndpoint is null ? null : "ws://127.0.0.1:0",
             SessionEndpoint = settings.HttpEndpoint is null ? null : Endpoint,
@@ -245,13 +247,13 @@ internal sealed class MatchRun(
         }
         if (composeStarted)
         {
-            Console.WriteLine("[redis] Stopping");
+            Console.WriteLine("[location] Stopping");
             try
             {
                 await Commands.RunAsync(
                     "docker",
                     Compose("logs", "--no-color"),
-                    Path.Combine(runDirectory, "redis.log"),
+                    Path.Combine(runDirectory, "location.log"),
                     CancellationToken.None
                 );
             }
@@ -264,7 +266,7 @@ internal sealed class MatchRun(
                 await Commands.RunAsync(
                     "docker",
                     Compose("down", "--volumes", "--remove-orphans"),
-                    Path.Combine(runDirectory, "redis-stop.log"),
+                    Path.Combine(runDirectory, "location-stop.log"),
                     CancellationToken.None
                 );
             }

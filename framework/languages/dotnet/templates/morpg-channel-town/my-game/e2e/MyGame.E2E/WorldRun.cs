@@ -18,7 +18,7 @@ internal sealed class WorldRun(
     );
     private readonly List<string> containers = [];
     private bool composeStarted;
-    private string redisEndpoint = "";
+    private string etcdEndpoint = "";
     public Dictionary<string, ManagedProcess> Instances { get; } = new(StringComparer.Ordinal);
     public string Endpoint { get; private set; } = "";
 
@@ -45,24 +45,26 @@ internal sealed class WorldRun(
         Directory.CreateDirectory(runDirectory);
         if (dockerProject is null)
         {
-            Console.WriteLine("[redis] Starting");
+            Console.WriteLine("[location] Starting");
             composeStarted = true;
             await Commands.RunAsync(
                 "docker",
                 Compose("up", "-d", "--wait", "--wait-timeout", "30", "location"),
-                Path.Combine(runDirectory, "redis-start.log"),
+                Path.Combine(runDirectory, "location-start.log"),
                 ct
             );
-            redisEndpoint = await Commands.RunAsync(
-                "docker",
-                Compose("port", "location", "6379"),
-                Path.Combine(runDirectory, "redis-port.log"),
-                ct
-            );
-            Console.WriteLine("[redis] Ready");
+            etcdEndpoint =
+                "http://"
+                + await Commands.RunAsync(
+                    "docker",
+                    Compose("port", "location", "2379"),
+                    Path.Combine(runDirectory, "location-port.log"),
+                    ct
+                );
+            Console.WriteLine("[location] Ready");
         }
         else
-            redisEndpoint = "location:6379";
+            etcdEndpoint = "http://location:2379";
         await StartNodeAsync("townA", "MyGame.Town", true, ct);
         await StartNodeAsync("townB", "MyGame.Town", true, ct);
         foreach (var id in new[] { "instanceA", "instanceB" })
@@ -89,9 +91,9 @@ internal sealed class WorldRun(
             ) ?? throw new InvalidOperationException($"Invalid {configName} configuration.");
         settings = settings with
         {
-            RedisEndpoint = redisEndpoint,
+            EtcdEndpoint = etcdEndpoint,
             DungeonCapacity = foreground ? int.MaxValue : settings.DungeonCapacity,
-            KeyPrefix = (dockerProject ?? project) + ":",
+            LocationNamespace = dockerProject ?? project,
             MeshEndpoint = "tcp://127.0.0.1:0",
             StreamEndpoint = settings.StreamEndpoint is null ? null : "ws://127.0.0.1:0",
         };
@@ -212,13 +214,13 @@ internal sealed class WorldRun(
         }
         if (composeStarted)
         {
-            Console.WriteLine("[redis] Stopping");
+            Console.WriteLine("[location] Stopping");
             try
             {
                 await Commands.RunAsync(
                     "docker",
                     Compose("logs", "--no-color"),
-                    Path.Combine(runDirectory, "redis.log"),
+                    Path.Combine(runDirectory, "location.log"),
                     CancellationToken.None
                 );
             }
@@ -231,7 +233,7 @@ internal sealed class WorldRun(
                 await Commands.RunAsync(
                     "docker",
                     Compose("down", "--volumes", "--remove-orphans"),
-                    Path.Combine(runDirectory, "redis-stop.log"),
+                    Path.Combine(runDirectory, "location-stop.log"),
                     CancellationToken.None
                 );
             }

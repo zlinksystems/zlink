@@ -8,7 +8,7 @@
 
 시나리오 하나만 실행하려면 `./run-e2e.sh --scenario worlds`를 사용합니다. 마지막 request의 응답을 받은 뒤 연결을 닫습니다. send 직후 연결을 닫으면 서버가 메시지를 처리하지 못할 수 있습니다.
 
-독립적인 MMORPG 월드마다 Session node, 채널 play node, Redis, RouteMesh가 있습니다. Player Actor가 골드를 소유하고 고정 Zone User Spot이 채널을 관리합니다. 채널을 바꿀 때 공개 Actor relocation을 사용하며 클라이언트 연결을 유지합니다.
+독립적인 MMORPG 월드마다 Session node, 채널 play node, 게임 데이터용 Redis, etcd Location server namespace, RouteMesh가 있습니다. Player Actor가 골드를 소유하고 고정 Zone User Spot이 채널을 관리합니다. 채널을 바꿀 때 공개 Actor relocation을 사용하며 클라이언트 연결을 유지합니다.
 
 ```mermaid
 flowchart LR
@@ -57,7 +57,7 @@ Docker 빌드는 `server/MyGame.sln`의 프로젝트를 빌드합니다. 확인 
 .\run-server.cmd
 ```
 
-서버를 빌드한 뒤 Redis는 Docker에서, 게임 노드는 로컬 프로세스로 시작합니다. `Server ready`에 표시되는 WebSocket 주소를 클라이언트에서 사용합니다. HTTP API가 있는 구성은 API 주소도 표시합니다. Ctrl+C로 노드와 Redis를 종료합니다. 서버가 실행 중이면 두 번째 시작을 거부합니다.
+서버를 빌드한 뒤 Location server와 게임 데이터용 Redis는 Docker에서, 게임 노드는 로컬 프로세스로 시작합니다. `Server ready`에 표시되는 WebSocket 주소를 클라이언트에서 사용합니다. HTTP API가 있는 구성은 API 주소도 표시합니다. Ctrl+C로 노드, Location server, Redis를 종료합니다. 서버가 실행 중이면 두 번째 시작을 거부합니다.
 
 ## 클라이언트 연결
 
@@ -150,7 +150,7 @@ Console.WriteLine(await received.Task.WaitAsync(ct));
 | `reconnect` | 재접속 시 Actor generation, 채널, 골드를 유지합니다. |
 | `update` | channelA1의 상태가 channelA2로 이동하고 B에는 영향이 없습니다. SessionInfo와 골드를 유지하며 교체된 A1의 새 Zone에서 플레이어 요청을 처리합니다. |
 
-격리 실행은 독립 Compose 프로젝트를 만들고 READY를 확인한 뒤 시나리오를 실행합니다. docker cp로 설정을 전달하고 docker start -a -i로 노드 표준 입출력을 연결합니다. 각 실행은 자신이 시작한 프로세스와 컨테이너를 정리합니다. 호스트 노드를 디버깅하려면 `--local` 또는 -Local을 사용합니다. Redis는 Docker에서 실행합니다. Debug 빌드가 있으면 `--no-build` 또는 -NoBuild로 빌드를 생략할 수 있습니다.
+격리 실행은 독립 Compose 프로젝트를 만들고 READY를 확인한 뒤 시나리오를 실행합니다. docker cp로 설정을 전달하고 docker start -a -i로 노드 표준 입출력을 연결합니다. 각 실행은 자신이 시작한 프로세스와 컨테이너를 정리합니다. 호스트 노드를 디버깅하려면 `--local` 또는 -Local을 사용합니다. Location server와 Redis는 Docker에서 실행합니다. Debug 빌드가 있으면 `--no-build` 또는 -NoBuild로 빌드를 생략할 수 있습니다.
 
 콘솔에 시나리오별 성공·실패와 합계를 표시합니다. .logs/run-<id>/에 노드의 `.out.log`, `.err.log`, .flow.log와 실패 상세 *-failure.log를 기록합니다. Framework dispatch 진단은 `Normal`입니다. 독립 배포를 사용하는 시나리오는 해당 실행 디렉터리 아래 시나리오 디렉터리에 노드 로그를 기록합니다. Docker 빌드와 정리 로그는 .logs/docker-<project>/에 있습니다.
 
@@ -170,9 +170,9 @@ Console.WriteLine(await received.Task.WaitAsync(ct));
 
 ## 배포 순서
 
-A와 B의 Redis와 KeyPrefix를 분리합니다. channelA1(field@1), channelA2(field@2), channelB(field@1), sessionA, sessionB, accounts 순으로 시작합니다. accounts의 Worlds에는 각 Session의 READY 주소를 넣습니다. channelA1 용량은 1, channelA2 용량은 2입니다. 격리 update가 A1에서 create-update-zone으로 field@3을 생성하면 새 플레이어가 해당 노드에서 골드를 획득하는지 확인합니다. GoldBalance는 1000 ms마다 10을 지급하며 9,007,199,254,740,991을 초과하는 요청은 거부합니다. Zone은 연결된 플레이어 목록을 snapshot에 보관합니다.
+A와 B의 Location server namespace, Redis와 KeyPrefix를 분리합니다. channelA1(field@1), channelA2(field@2), channelB(field@1), sessionA, sessionB, accounts 순으로 시작합니다. accounts의 Worlds에는 각 Session의 READY 주소를 넣습니다. channelA1 용량은 1, channelA2 용량은 2입니다. 격리 update가 A1에서 create-update-zone으로 field@3을 생성하면 새 플레이어가 해당 노드에서 골드를 획득하는지 확인합니다. GoldBalance는 1000 ms마다 10을 지급하며 9,007,199,254,740,991을 초과하는 요청은 거부합니다. Zone은 연결된 플레이어 목록을 snapshot에 보관합니다.
 
-server/config/*.json에 접근 가능한 Redis, mesh, STREAM 주소와 배포별 KeyPrefix를 설정합니다. 노드 실행 파일에 --config <경로>를 전달하고 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
+server/config/*.json에 접근 가능한 EtcdEndpoint와 LocationNamespace, 게임 데이터용 RedisEndpoint와 배포별 KeyPrefix, mesh 및 STREAM 주소를 설정합니다. 노드 실행 파일에 --config <경로>를 전달하고 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
 
 ## 알려진 문제
 

@@ -36,9 +36,9 @@
       "config": "server/config/session.json"
     },
     {
-      "id": "redis",
+      "id": "location",
       "role": "location-store",
-      "title": "Redis",
+      "title": "Location server",
       "config": "docker-compose.yml"
     }
   ],
@@ -52,7 +52,7 @@
     },
     {
       "from": "session",
-      "to": "redis",
+      "to": "location",
       "label": "Location Store"
     }
   ]

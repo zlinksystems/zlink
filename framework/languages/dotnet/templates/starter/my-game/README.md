@@ -1,11 +1,11 @@
 # MyGame .NET starter
 
-This setup runs one Session node that accepts STREAM connections over WebSocket, with Redis for Location Store. It provides hosting, diagnostics, process control, and an e2e starting point. It contains no application Spot, Actor, Entry, authentication, subscriptions, or game packets.
+This setup runs one Session node that accepts STREAM connections over WebSocket, with Location server for Location Store. It provides hosting, diagnostics, process control, and an e2e starting point. It contains no application Spot, Actor, Entry, authentication, subscriptions, or game packets.
 
 ```mermaid
 flowchart LR
     Client["STREAM client"] -->|WebSocket| Session["Session node"]
-    Session -->|Location Store| Redis
+    Session -->|Location Store| Location server
 ```
 
 This template is a reference. To build a new game, create a new project and design its nodes, Spots, Actors and messages for that game, using this template's structure and rules as reference; do not rename or edit this template in place into the game.
@@ -34,7 +34,7 @@ Both commands build the projects listed in `server/MyGame.sln`.
 
 ## Local server
 
-Run from the template directory with the .NET 8 SDK and Docker Compose v2 available. The command builds the server and starts Redis in Docker and the game nodes as local processes.
+Run from the template directory with the .NET 8 SDK and Docker Compose v2 available. The command builds the server and starts Location server in Docker and the game nodes as local processes.
 
 ```bash
 ./run-server.sh
@@ -44,13 +44,13 @@ Run from the template directory with the .NET 8 SDK and Docker Compose v2 availa
 .\run-server.cmd
 ```
 
-Connect clients to the WebSocket address in the `Server ready` line. When the topology has an HTTP API, the runner also prints its address. Ctrl+C stops the nodes and Redis. A second start is rejected while the server is running.
+Connect clients to the WebSocket address in the `Server ready` line. When the topology has an HTTP API, the runner also prints its address. Ctrl+C stops the nodes and Location server. A second start is rejected while the server is running.
 
 ## Client connection
 
 ### Endpoint and connection handshake
 
-The Session `players` STREAM listener uses `StreamEndpoint` in `server/config/session.json`, defaulting to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Read `StreamEndpoint` from Session `READY` JSON, as `e2e/MyGame.E2E/WorldRun.cs` does. Mesh and Redis addresses are internal endpoints.
+The Session `players` STREAM listener uses `StreamEndpoint` in `server/config/session.json`, defaulting to `ws://127.0.0.1:0`: loopback WebSocket, OS-assigned port, root path `/`. Read `StreamEndpoint` from Session `READY` JSON, as `e2e/MyGame.E2E/WorldRun.cs` does. Mesh and Location server addresses are internal endpoints.
 
 This starter registers no game packet handler, Actor, Spot, or authentication. `e2e/MyGame.E2E/Scenarios.cs` only connects and disposes a public connector. The connector performs the STREAM protocol handshake; there is no application login/join packet or game response to await. Add typed DTOs, server handlers, and an e2e scenario before sending game messages. A raw WebSocket JSON message is not the STREAM handshake.
 
@@ -76,7 +76,7 @@ Use the release pinned in `Directory.Packages.props`, at `PackageVersion Include
 
 ### Connection example
 
-Create a .NET 8 console project in a copy and add `Zlink.Stream.Connector` using the pinned version described above. Save as `Program.cs`, then run `dotnet run --project <client-project> -- <actual-session-endpoint>` against a separately running Session and Redis. E2E removes its temporary deployment when finished. No game DTO project reference is needed.
+Create a .NET 8 console project in a copy and add `Zlink.Stream.Connector` using the pinned version described above. Save as `Program.cs`, then run `dotnet run --project <client-project> -- <actual-session-endpoint>` against a separately running Session and Location server. E2E removes its temporary deployment when finished. No game DTO project reference is needed.
 
 ```csharp
 using Systems.Zlink.Stream.Connector;
@@ -116,9 +116,9 @@ The `connect` scenario waits for node READY, connects and disposes one public ST
 
 A successful run prints `✓ connect` and `Scenarios: 1/1 passed`. Cleanup failures return a nonzero exit code.
 
-For host debugging, add `--local` or `-Local`; Redis still runs in Docker. Add `--no-build` or `-NoBuild` only after a local Debug build. The runner assigns unique Redis keys and Compose names, binds listeners to port zero, and reads published endpoints from READY. Logs and generated run settings are in `.logs/run-<id>/`; Docker build and cleanup logs are in `.logs/docker-<project>/`.
+For host debugging, add `--local` or `-Local`; Location server still runs in Docker. Add `--no-build` or `-NoBuild` only after a local Debug build. The runner assigns unique Location server keys and Compose names, binds listeners to port zero, and reads published endpoints from READY. Logs and generated run settings are in `.logs/run-<id>/`; Docker build and cleanup logs are in `.logs/docker-<project>/`.
 
-Validate the structure without starting Redis or the node.
+Validate the structure without starting Location server or the node.
 
 ```bash
 ./run-e2e.sh --check-structure
@@ -138,7 +138,7 @@ PowerShell uses the `-CheckStructure` switch. Changes to registrations, settings
 
 ## Deployment sequence
 
-Start Redis, set `RedisEndpoint` and a deployment-specific `KeyPrefix` in `server/config/session.json`, then start the published Session executable with `--config <path>`. The Docker `node` target runs `dotnet /app/session/MyGame.Session.dll --config /app/node.json`; mount your settings at that path and keep stdin open. Publish STREAM on a reachable interface when clients run outside the node's network namespace.
+Start Location server, set `EtcdEndpoint` and a deployment-specific `LocationNamespace` in `server/config/session.json`, then start the published Session executable with `--config <path>`. The Docker `node` target runs `dotnet /app/session/MyGame.Session.dll --config /app/node.json`; mount your settings at that path and keep stdin open. Publish STREAM on a reachable interface when clients run outside the node's network namespace.
 
 Wait for `READY <json>` before admitting clients. It contains the node ID and actual mesh and STREAM endpoints. This starter registers a RouteMesh listener for future node composition but registers no object server or game Entry. Use a separately downloaded sample when designing gameplay and play nodes for your game project.
 

@@ -1,7 +1,7 @@
 {
   "Id": "lobby",
-  "RedisEndpoint": "127.0.0.1:6379",
-  "KeyPrefix": "my-game:",
+  "EtcdEndpoint": "http://127.0.0.1:2379",
+  "LocationNamespace": "my-game",
   "MeshEndpoint": "tcp://127.0.0.1:0",
   "PartyCapacity": 64
 }

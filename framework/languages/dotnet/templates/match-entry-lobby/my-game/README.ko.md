@@ -18,7 +18,7 @@ flowchart LR
     end
     players[Players] -->|STREAM| session["Session node"]
     session -->|relay| matchA
-    matchA -->|Location / lease| location[(Redis)]
+    matchA -->|Location / lease| location[(Location server)]
     matchB --> location
     matchA <-->|host relocation| matchB
 ```
@@ -49,7 +49,7 @@ Docker 빌드는 `server/MyGame.sln`의 프로젝트를 빌드합니다. 확인 
 .\run-server.cmd
 ```
 
-서버를 빌드한 뒤 Redis는 Docker에서, 게임 노드는 로컬 프로세스로 시작합니다. `Server ready`에 표시되는 WebSocket 주소를 클라이언트에서 사용합니다. HTTP API가 있는 구성은 API 주소도 표시합니다. Ctrl+C로 노드와 Redis를 종료합니다. 서버가 실행 중이면 두 번째 시작을 거부합니다.
+서버를 빌드한 뒤 Location server는 Docker에서, 게임 노드는 로컬 프로세스로 시작합니다. `Server ready`에 표시되는 WebSocket 주소를 클라이언트에서 사용합니다. HTTP API가 있는 구성은 API 주소도 표시합니다. Ctrl+C로 노드와 Location server를 종료합니다. 서버가 실행 중이면 두 번째 시작을 거부합니다.
 
 ## 클라이언트 연결
 
@@ -142,7 +142,7 @@ await Task.WhenAll(QueueAsync("guide-player-a"), QueueAsync("guide-player-b"));
 | `reconnect` | 새 Session으로 Actor, Room, 위치, HP, 시퀀스를 복원합니다. 경기가 끝난 상태에서는 경기 단계와 승자도 유지됩니다. |
 | `update` | relocation과 안전 종료 뒤에도 기존 클라이언트 연결과 Room 상태를 유지합니다. 교체 노드가 새 Room을 수락합니다. |
 
-격리 실행은 독립 Compose 프로젝트를 만들고 READY를 확인한 뒤 시나리오를 실행합니다. docker cp로 설정을 전달하고 docker start -a -i로 노드 표준 입출력을 연결합니다. 각 실행은 자신이 시작한 프로세스와 컨테이너를 정리합니다. 호스트 노드를 디버깅하려면 `--local` 또는 -Local을 사용합니다. Redis는 Docker에서 실행합니다. Debug 빌드가 있으면 `--no-build` 또는 -NoBuild로 빌드를 생략할 수 있습니다.
+격리 실행은 독립 Compose 프로젝트를 만들고 READY를 확인한 뒤 시나리오를 실행합니다. docker cp로 설정을 전달하고 docker start -a -i로 노드 표준 입출력을 연결합니다. 각 실행은 자신이 시작한 프로세스와 컨테이너를 정리합니다. 호스트 노드를 디버깅하려면 `--local` 또는 -Local을 사용합니다. Location server는 Docker에서 실행합니다. Debug 빌드가 있으면 `--no-build` 또는 -NoBuild로 빌드를 생략할 수 있습니다.
 
 도메인 검사는 `./run-e2e.sh --check-domain` 또는 .\run-e2e.cmd -CheckDomain으로 실행합니다. 일반 e2e에서도 해당 검사를 실행합니다.
 
@@ -164,9 +164,9 @@ await Task.WhenAll(QueueAsync("guide-player-a"), QueueAsync("guide-player-b"));
 
 ## 배포 순서
 
-Redis, match A, match B, Session 순으로 시작합니다. match A가 공개 GetOrCreate로 고정 Matchmaking Spot을 생성하고 READY를 표시한 뒤 match B를 시작합니다. play node 두 개는 같은 stable type과 relocation adapter를 등록합니다.
+Location server, match A, match B, Session 순으로 시작합니다. match A가 공개 GetOrCreate로 고정 Matchmaking Spot을 생성하고 READY를 표시한 뒤 match B를 시작합니다. play node 두 개는 같은 stable type과 relocation adapter를 등록합니다.
 
-server/config/*.json에 접근 가능한 Redis, mesh, STREAM 주소와 배포별 KeyPrefix를 설정합니다. 노드 실행 파일에 --config <경로>를 전달하고 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
+server/config/*.json에 접근 가능한 Location server, mesh, STREAM 주소와 배포별 LocationNamespace를 설정합니다. 노드 실행 파일에 --config <경로>를 전달하고 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
 
 ## 알려진 문제
 
