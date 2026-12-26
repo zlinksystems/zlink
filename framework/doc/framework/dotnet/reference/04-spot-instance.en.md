@@ -331,9 +331,11 @@ returns the same close result as manager `CloseAsync(spotRef)` after the outcome
 `DestroyActorAsync` (`IZLinkEntrySpotContext` only) destroys the Actor entirely —
 unlike `LeaveActorAsync`, it does not just release membership, it removes the Actor itself.
 
-**Await `LeaveActorAsync` where you call it.** Other handlers and timer callbacks of this Spot can run while you wait, so read
-the state of the Spot and of other Actors again after you get the result. If the handler goes on without waiting, it
-can overlap the next handler
+**Await `LeaveActorAsync` where you call it.** In a `SpotWide` Spot, other handlers and timer callbacks of this Spot can run while you
+wait, so read the state of the Spot and of other Actors again after you get the result. If the handler goes on without
+waiting, it can overlap the next handler. When an
+Actor removes itself while it handles a request from its bound session, the call completes once the request is accepted,
+and the Actor returns after that processing ends
 ([execution contract §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.en.md#leave-actor-gate)).
 
 **Do not wait for `CloseAsync` inside a handler.** The Spot closes only after the handlers and timer callbacks that have already
@@ -347,8 +349,8 @@ timer, the cleanup continues after that ends. Do not create an Actor with the sa
 `Create` fails at once with `AlreadyExists`, and `GetOrCreate` with `InvalidOperation`
 ([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
-**When to use it.** Use `LeaveActorAsync` to remove a member Actor from this Spot without
-moving it elsewhere, `CloseAsync` to close the Spot itself, and `DestroyActorAsync` to
+**When to use it.** Use `LeaveActorAsync` to return a member Actor from this User Spot to the Entry
+Spot, `CloseAsync` to close the Spot itself, and `DestroyActorAsync` to
 permanently remove an Actor the Entry Spot no longer needs.
 
 ---

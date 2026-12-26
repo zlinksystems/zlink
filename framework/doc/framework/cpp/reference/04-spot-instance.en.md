@@ -336,9 +336,10 @@ membership and does not destroy the Actor itself. `close` (`spot_context_t`/
 `destroy_actor` (`entry_spot_context_t` only) destroys the Actor entirely — unlike `leave_actor`,
 it removes the Actor itself rather than releasing membership.
 
-**When `leave_actor` returns.** Called inside a handler, it returns success once the request is accepted, and the Actor moves
-to the Entry Spot after the handler ends. Until then the Actor stays a member of this Spot. A failure while moving it
-is not visible through this call
+**When `leave_actor` returns.** Called in a handler of this Spot or of the Actor being removed, it returns success once the
+request is accepted, and the Actor returns to the Entry Spot after the handler ends. Until then the Actor stays a member
+of this Spot, and a failure while returning it is not visible through this call. When a handler of one Actor removes
+another Actor in a `per_actor` Spot, the result comes after the Actor has returned
 ([execution contract §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.en.md#leave-actor-gate)).
 
 **Do not wait for `close` inside a handler.** The Spot closes only after the handlers and timer callbacks that have already
@@ -352,8 +353,8 @@ timer, the cleanup continues after that ends. Do not create an Actor with the sa
 `create` fails at once with `already_exists`, and `get_or_create` with `invalid_operation`
 ([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
-**When to use.** Use `leave_actor` to remove a member Actor from this Spot without moving it
-elsewhere, `close` to terminate the Spot itself, and `destroy_actor` to entirely remove an Actor
+**When to use.** Use `leave_actor` to return a member Actor from this User Spot to the Entry
+Spot, `close` to terminate the Spot itself, and `destroy_actor` to entirely remove an Actor
 that is no longer needed at an Entry Spot.
 
 ---

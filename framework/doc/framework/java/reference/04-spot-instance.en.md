@@ -329,9 +329,9 @@ earlier entry in the spot-instance category), but targets this Spot itself. `des
 (`ZLinkEntrySpotContext` only) destroys the Actor entirely — unlike `leaveActor`, it removes the
 Actor itself rather than releasing membership.
 
-**Await `leaveActor` where you call it.** Other handlers and timer callbacks of this Spot can run while you wait, so read
-the state of the Spot and of other Actors again after you get the result. If the handler goes on without waiting, it
-can overlap the next handler
+**Await `leaveActor` where you call it.** In a `SPOT_WIDE` Spot, other handlers and timer callbacks of this Spot can run while you
+wait, so read the state of the Spot and of other Actors again after you get the result. If the handler goes on without
+waiting, it can overlap the next handler
 ([execution contract §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.en.md#leave-actor-gate)).
 
 **Do not wait for `close` inside a handler.** The Spot closes only after the handlers and timer callbacks that have already
@@ -345,8 +345,8 @@ timer, the cleanup continues after that ends. Do not create an Actor with the sa
 `create` fails at once with `ALREADY_EXISTS`, and `getOrCreate` with `INVALID_OPERATION`
 ([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
-**When to use.** Use `leaveActor` to remove a member Actor from this Spot without moving it
-elsewhere, `close` to terminate the Spot itself, and `destroyActor` to entirely remove an Actor
+**When to use.** Use `leaveActor` to return a member Actor from this User Spot to the Entry
+Spot, `close` to terminate the Spot itself, and `destroyActor` to entirely remove an Actor
 that is no longer needed at an Entry Spot.
 
 ---
