@@ -47,7 +47,7 @@ import { projectRelocationAuthorityPayload } from './authority-payload-projectio
 import { ZLinkSpotKind } from '../../contracts';
 import { ZLINK_ACTOR_CREATE_TERMINAL_RETENTION_MS } from '../foundation/service-wire-constants';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
 import {
   type ZLinkClientServerServerDescriptor,
@@ -65,7 +65,6 @@ import {
   type ZLinkStoreReadResult,
   type ZLinkStoreScanResult,
   type ZLinkStoreScanCursor,
-  type ZLinkStoreScanItem,
   type ZLinkStoreValue,
   type ZLinkStoreVersion,
   type ZLinkStoreWriteRequest,
@@ -102,7 +101,6 @@ import {
   encodeAggregateStorageJson,
   ZLinkAggregateInventoryConflictError,
   ZLinkAggregateInventoryError,
-  isAggregateInventoryFailure,
   ZLinkAggregateInventoryStore,
   type StoredAggregateInventoryEntry
 } from './aggregate-inventory-store';
@@ -110,17 +108,9 @@ import {
   GENERATION_FLOOR_KEY,
   ZLinkLocationStoreFormat,
   ZLinkStoreChangedError,
-  validateStoreFormatMarker,
-  type FormatWrite
+  validateStoreFormatMarker
 } from './location-store-format';
-import {
-  aggregateKey,
-  legacyDotnetParticipantKey,
-  legacyJavaParticipantPayloadKey,
-  generation,
-  jsonObject,
-  type LegacyAggregate
-} from './legacy-aggregate-record';
+import { aggregateKey, generation, jsonObject } from './legacy-aggregate-record';
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
@@ -501,39 +491,21 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   }
 
   async ensureStoreFormat(signal?: AbortSignal): Promise<ZLinkStoreFormatResult> {
-    // The conversion runs once per repository; later lease renewals skip it (§8.2).
+    // The format check runs once per repository; later lease renewals skip it (§8.2).
     if (this.storeFormatConverted) return 'ready';
     // Judge format marker before creating/reading store-id so refused stores receive zero writes (§8.2).
     await validateStoreFormatMarker(this.provider, signal);
     const format = new ZLinkLocationStoreFormat(
       this.provider,
       await this.identifyStore(signal),
-      {
-        prefix: meshPrefix,
-        routingIdHex: (bytes) =>
-          routingIdHexSegment(
-            reviveMeshDescriptor(
-              decodeCanonicalDescriptorRecord<ZLinkMeshNodeDescriptor>(bytes).descriptor
-            ).rid
-          ),
-        ownerLeaseIsLive: async ({ ownerId, leaseGeneration }) => {
-          const lease = await this.provider.read(ownerKey(ownerId), signal);
-          return sameLiveLease(lease, { ownerId, leaseGeneration });
-        },
-        authorityKey,
-        settleParticipants: (root, aggregate, write) =>
-          this.settleLegacyParticipants(root, aggregate, write, signal)
-      },
       signal
     );
-    let floor: bigint;
     try {
-      floor = await format.convert();
+      await format.convert();
     } catch (error) {
       if (error instanceof ZLinkStoreChangedError) return 'storeChanged';
       throw error;
     }
-    this.generationFloor = Promise.resolve(floor);
     this.storeFormatConverted = true;
     return 'ready';
   }
@@ -4347,135 +4319,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     return committedParticipantSnapshot(record, marker, aggregate, payload);
   }
 
-  private async settleLegacyParticipants(
-    root: ZLinkStoreScanItem,
-    aggregate: LegacyAggregate,
-    write: FormatWrite,
-    signal?: AbortSignal
-  ): Promise<boolean> {
-    if (aggregate.layout === 'cpp') return true;
-    const target = {
-      targetOwner: { ownerId: aggregate.ownerId, leaseGeneration: aggregate.leaseGeneration },
-      targetDescriptor: {
-        meshName: aggregate.mesh,
-        rid: decodeRoutingId(aggregate.rid, aggregate.ridHex)
-      },
-      targetDescriptorLifecycleGeneration: aggregate.lifecycleGeneration
-    };
-    const fence = aggregateFence(aggregateId(aggregate.id), aggregate.generation);
-    let settled = true;
-    let cursor: ZLinkStoreScanCursor | undefined;
-    do {
-      const page = await this.provider.scan(
-        { prefix: AUTHORITY_PREIMAGE_PREFIX, cursor, limit: ZLINK_PROVIDER_MAX_PAGE_SIZE },
-        signal
-      );
-      if (page.kind === 'expired') {
-        cursor = undefined;
-        await macrotaskBoundary();
-        continue;
-      }
-      for (const authority of page.value.items) {
-        if (tryDecodeScannedAuthorityKey(authority.key) === undefined) continue;
-        const record = await this.decodeScannedAuthorityRecord(
-          authority.key,
-          authority.value,
-          signal
-        );
-        if (record === undefined) {
-          settled = false;
-          continue;
-        }
-        const marker = record.aggregate;
-        const markerId =
-          aggregate.layout === 'dotnet'
-            ? marker?.aggregateId.replaceAll('-', '')
-            : marker?.aggregateId;
-        if (
-          marker === undefined ||
-          markerId !== aggregate.id ||
-          marker.aggregateGeneration !== aggregate.generation
-        )
-          continue;
-        try {
-          let snapshot = record.snapshot;
-          if (aggregate.phase === 'committed') {
-            const payload =
-              aggregate.canonicalInventory === true
-                ? await this.aggregateInventory.readAuthorityPayload(
-                    fence,
-                    marker.index,
-                    marker.authorityPayloadSha256,
-                    signal
-                  )
-                : await requireProviderBytes(
-                    this.provider,
-                    aggregate.layout === 'java'
-                      ? legacyJavaParticipantPayloadKey(aggregate, marker.index)
-                      : aggregate.layout === 'dotnet'
-                        ? legacyDotnetParticipantKey(root.key, marker.index)
-                        : aggregateParticipantPayloadKey(fence, marker.index),
-                    signal
-                  );
-            if (
-              aggregate.canonicalInventory !== true &&
-              sha256Hex(payload) !== marker.authorityPayloadSha256
-            ) {
-              throw new TypeError('Committed participant payload checksum is invalid.');
-            }
-            snapshot = committedParticipantSnapshot(record, marker, target, payload);
-          }
-
-          const result = await write({
-            conditions: [
-              { kind: 'version', key: root.key, expected: root.value.version },
-              { kind: 'version', key: authority.key, expected: authority.value.version }
-            ],
-            mutations: [
-              {
-                kind: 'put',
-                key: authority.key,
-                bytes: encodeAuthorityRecord({
-                  ...record,
-                  snapshot,
-                  aggregate: undefined,
-                  visibleStoreVersion: undefined
-                })
-              }
-            ]
-          });
-          if (result === 'applied') continue;
-          if (result !== 'conflict') throw result;
-          throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.Unavailable,
-            'The aggregate participant changed during conversion.'
-          );
-        } catch (error) {
-          if (error instanceof ZLinkStoreChangedError) throw error;
-          // A peer can publish the participant and remove its payload after our scan.
-          const current = await this.provider.read(authority.key, signal);
-          if (
-            current.kind !== 'found' ||
-            current.value.version.value !== authority.value.version.value
-          )
-            continue;
-          if (!(
-            error instanceof MissingAggregateParticipantValue ||
-            isAggregateInventoryFailure(error) ||
-            error instanceof TypeError ||
-            error instanceof SyntaxError ||
-            error instanceof RangeError
-          ))
-            throw error;
-          unreadableAuthorityRecord(authority.key, error);
-          settled = false;
-        }
-      }
-      cursor = page.value.nextCursor;
-    } while (cursor !== undefined);
-    return settled;
-  }
-
   private async normalizeCommittedAggregate(
     fence: ZLinkAggregateFence,
     aggregate: AggregateRecord,
@@ -4952,27 +4795,11 @@ function addCapacityVector(
   };
 }
 
-class MissingAggregateParticipantValue extends Error {}
-
 /** An authority marker refers to an aggregate value that is missing or damaged. */
 class UnresolvedAggregateValue extends Error {
   constructor(override readonly cause: unknown) {
     super('Aggregate value is unresolved.');
   }
-}
-
-async function requireProviderBytes(
-  provider: ZLinkLocationStore,
-  key: ZLinkStoreKey,
-  signal?: AbortSignal
-): Promise<Uint8Array> {
-  const read = await provider.read(key, signal);
-  if (read.kind === 'missing') {
-    throw new MissingAggregateParticipantValue(
-      `Aggregate participant value is missing: ${key.value}.`
-    );
-  }
-  return read.value.bytes;
 }
 
 async function parallelForEach<T>(
@@ -4989,10 +4816,6 @@ async function parallelForEach<T>(
       }
     })
   );
-}
-
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
 }
 
 // Logical key preimages (21-location-runtime.md#2.4). Values are joined with
@@ -5071,13 +4894,6 @@ function aggregateId(value: string): ZLinkAggregateId {
 
 function aggregateFence(id: ZLinkAggregateId, generation: bigint): ZLinkAggregateFence {
   return { aggregateId: id, aggregateGeneration: generation };
-}
-
-function aggregateParticipantPayloadKey(fence: ZLinkAggregateFence, index: number): ZLinkStoreKey {
-  return storeKey(
-    `${PREFIX}aggregate-participant:${encodeURIComponent(fence.aggregateId.value)}:` +
-      `${fence.aggregateGeneration}:${index}:authority`
-  );
 }
 
 // Opaque record key (spec 01-location-runtime §3.4 preimage `creation-request\0{reservationId}`).
