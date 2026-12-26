@@ -459,6 +459,11 @@ final class ZLinkLocalSpotMessageFollowTest {
                                     .sendToSpot(SPOT, new WriteOneWay("pre-2"))
                                     .inMesh(MESH)
                                     .submit());
+                    // Section 4.2 transfers accepted work that has not run at capture time.
+                    // Let both queued sends run on the source before requesting relocation.
+                    sourceRecorder.holdPreGate.complete(null);
+                    await(sourceRecorder.oneWay("pre-1"));
+                    await(sourceRecorder.oneWay("pre-2"));
                     var relocating =
                             source.relocate(
                                             new ZLinkFrameworkRelocationOptions(
@@ -467,7 +472,6 @@ final class ZLinkLocalSpotMessageFollowTest {
                                                     null,
                                                     Duration.ofSeconds(30)))
                                     .toCompletableFuture();
-                    sourceRecorder.holdPreGate.complete(null);
                     await(sourceRecorder.captureEntered);
 
                     await(
@@ -493,7 +497,12 @@ final class ZLinkLocalSpotMessageFollowTest {
                                     .sendToSpot(SPOT, new WriteOneWay("post-2"))
                                     .inMesh(MESH)
                                     .submit());
-                    await(targetRecorder.oneWay("post-2"));
+                    await(
+                            CompletableFuture.allOf(
+                                    targetRecorder.oneWay("during-1"),
+                                    targetRecorder.oneWay("during-2"),
+                                    targetRecorder.oneWay("post-1"),
+                                    targetRecorder.oneWay("post-2")));
                     // Spec 04-relocation-flow §5.1 does not order relayed arrivals against direct
                     // post-relocation arrivals sent over a different route; assert group order and
                     // single delivery for each message.

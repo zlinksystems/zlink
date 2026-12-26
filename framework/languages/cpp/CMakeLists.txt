@@ -116,9 +116,9 @@ option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.34.4" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.34.5" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.34.4" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.34.5" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
 # The binding and Core package prefixes have three sources, in this order: the
 # two ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_*_PREFIX options, the repository's local
@@ -5603,6 +5603,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE)
     zlink::framework
     zlink::framework_locations_redis
     zlink::stream_e2e_client)
+  if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
+    target_link_libraries(zlink_cpp_cross_language_host PRIVATE
+      zlink::framework_locations_etcd)
+    target_compile_definitions(zlink_cpp_cross_language_host PRIVATE
+      ZLINK_CROSS_LANG_WITH_ETCD=1)
+  else()
+    message(STATUS
+      "zlink_cpp_cross_language_host built without etcd support; pass "
+      "-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON "
+      "(or --preset linux-ninja-cross-language-etcd) for etcd cross-language stages")
+  endif()
   target_include_directories(zlink_cpp_cross_language_host PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)

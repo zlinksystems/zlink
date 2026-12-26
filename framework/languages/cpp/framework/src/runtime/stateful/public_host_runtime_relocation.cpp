@@ -97,7 +97,11 @@ void public_host_runtime_t::forward_relocation_application (
 void public_host_runtime_t::configure_message_follow_handler (
   std::function<void (const protocol::message_follow_notice_t &)> handler)
 {
-    _lifecycle_configuration_lane.run_sync ([&] { _message_follow_handler = std::move (handler); });
+    _lifecycle_configuration_lane.run_sync ([&] {
+        _message_follow_handler = std::move (handler);
+        if (_stateful_dispatch)
+            _stateful_dispatch->set_local_message_follow_handler (_message_follow_handler);
+    });
 }
 
 void public_host_runtime_t::configure_actor_join_relocation (

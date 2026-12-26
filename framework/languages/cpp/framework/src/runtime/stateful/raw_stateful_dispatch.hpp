@@ -116,6 +116,13 @@ class raw_stateful_dispatch_t
                              mesh::raw_mesh_node_owner_t &transport,
                              accepted_record_authority_resolver_t authority_resolver = {});
 
+    void set_local_message_follow_handler (
+      std::function<void (const protocol::message_follow_notice_t &)> handler)
+    {
+        std::lock_guard lock (_mutex);
+        _local_message_follow_handler = std::move (handler);
+    }
+
     /* Flow-capture provider (flow-correlation §4): gates whether ingest
      * validates/materializes wire flow fields as flow values. Unset keeps
      * capture on. Set once before dispatch begins. */
@@ -304,6 +311,7 @@ class raw_stateful_dispatch_t
     stateful_object_runtime_t *_objects;
     mesh::raw_mesh_node_owner_t *_transport;
     std::function<bool ()> _flow_capture;
+    std::function<void (const protocol::message_follow_notice_t &)> _local_message_follow_handler;
     accepted_record_authority_resolver_t _authority_resolver;
     std::mutex _mutex;
     std::map<std::pair<object_kind_t, std::string>, std::uint64_t> _next_sequence;

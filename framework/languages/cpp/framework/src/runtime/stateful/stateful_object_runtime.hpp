@@ -23,6 +23,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <tuple>
 #include <optional>
 #include <set>
@@ -571,6 +572,18 @@ class stateful_object_runtime_t
       std::uint64_t token,
       std::optional<std::function<void (const object_ref_t &, const turn_record_t &)>> deliver =
         std::nullopt);
+    task_t<bool> try_begin_message_follow_notification (const object_ref_t &owner,
+                                                        const protocol::spot_route_fence_t &source,
+                                                        const protocol::spot_route_fence_t &target);
+    task_t<bool> complete_message_follow_notification (const object_ref_t &owner,
+                                                       const protocol::spot_route_fence_t &source,
+                                                       const protocol::spot_route_fence_t &target,
+                                                       bool transport_accepted);
+    // Reclaims suppression keys owned by a follow-only seal once its Message Follow window ends.
+    void expire_message_follow_notifications (std::uint64_t token) noexcept;
+    // Returns a lifetime-safe expiry callback for detached retention coroutines.
+    std::function<void ()> message_follow_expiry_callback (std::uint64_t token) const noexcept;
+    std::size_t message_follow_suppression_size () const;
     task_t<stateful_error_t>
     restore_relocation (frozen_object_state_t frozen,
                         object_ref_t target,
@@ -661,6 +674,8 @@ class stateful_object_runtime_t
         std::vector<std::vector<turn_record_t>> boundary_application;
         std::function<void (const object_ref_t &, const turn_record_t &)> deliver;
         protocol::request_source_fence_t source_fence;
+        std::vector<detail::message_follow_suppression_key_t> message_follow_keys;
+        bool message_follow_expired = false;
     };
 
     std::optional<retained_relocation_source_t>
@@ -721,6 +736,12 @@ class stateful_object_runtime_t
     void activate_object_on_lane (object_record_t &object);
     stateful_error_t abort_create_on_lane (std::uint64_t attempt);
     void finalize_relocation_source_on_lane (relocation_seal_state_t &seal);
+    void clear_message_follow_keys_on_lane (relocation_seal_state_t &seal) noexcept;
+    void release_object_relocation_seal_on_lane (const object_ref_t &reference,
+                                                 std::uint64_t token) noexcept;
+    static bool
+    message_follow_key_matches_object (const detail::message_follow_suppression_key_t &key,
+                                       const object_ref_t &reference) noexcept;
     static bool valid_text (const std::string &value);
     static bool same_exact_ref (const object_ref_t &left, const object_ref_t &right);
     /* Return-relocation remnant (spec 28 §2/§8): after this node handed an
@@ -767,12 +788,15 @@ class stateful_object_runtime_t
     }
     void erase_object_on_lane (object_iterator_t found)
     {
-        if (found != _objects.end ()) {
-            record_actor_population (found->second, -1);
-            if (auto gate = found->second.execution_gate.lock ())
-                gate->invalidate_execution_ready ();
-            _objects.erase (found);
-        }
+        if (found == _objects.end ())
+            return;
+        const auto token = found->second.barrier_generation;
+        const auto reference = found->second.reference;
+        record_actor_population (found->second, -1);
+        if (auto gate = found->second.execution_gate.lock ())
+            gate->invalidate_execution_ready ();
+        _objects.erase (found);
+        release_object_relocation_seal_on_lane (reference, token);
     }
     void erase_object_on_lane (const object_key_t &key)
     {
@@ -785,7 +809,15 @@ class stateful_object_runtime_t
     std::map<object_key_t, std::uint64_t> _last_generation;
     std::map<std::uint64_t, object_key_t> _attempts;
     std::map<std::uint64_t, membership_move_t> _membership_moves;
+    struct message_follow_cleanup_t
+    {
+        std::mutex mutex;
+        stateful_object_runtime_t *owner = nullptr;
+    };
+    std::shared_ptr<message_follow_cleanup_t> _message_follow_cleanup =
+      std::make_shared<message_follow_cleanup_t> ();
     std::map<std::uint64_t, relocation_seal_state_t> _relocation_seals;
+    detail::message_follow_suppression_registry_t _message_follow_suppression;
     std::map<object_key_t, std::uint64_t> _relocation_restore_reservations;
     relocation_state_capture_t _relocation_state_capture;
     relocation_state_restore_t _relocation_state_restore;
