@@ -379,7 +379,7 @@ spot_relocation_ready_call_t::spot_relocation_ready_call_t (
 void spot_relocation_ready_call_t::defer ()
 {
     if (!_state) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "relocation readiness call is not bound to a Spot");
     }
     _state->defer_relocation_ready ();
