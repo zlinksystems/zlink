@@ -586,7 +586,7 @@ public final class Program {
         return actorId + "-restart";
     }
 
-    private static ZLinkActorCreateResult createJoinActor(
+    static ZLinkActorCreateResult createJoinActor(
             ZLinkActorManager actors, String meshName, String actorId)
             throws InterruptedException, ExecutionException, TimeoutException {
         return actors.getOrCreate(actorId, ENTRY_RELOCATION_ACTOR_TYPE)
