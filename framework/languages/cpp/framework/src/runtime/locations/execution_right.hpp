@@ -161,11 +161,12 @@ class execution_right_t
     // that shows the stall; that is why reading the time and recording it are one call.
     lease_attempt_t start_lease_attempt ();
     // The Store granted this token. Its host stays closed until the descriptor is published.
-    void lease_claimed (const lease_attempt_t &attempt,
+    // Returns true when this attempt was accepted and the right now holds the token.
+    bool lease_claimed (const lease_attempt_t &attempt,
                         const location_owner_token_t &token,
                         std::chrono::system_clock::time_point expires_at,
                         std::chrono::system_clock::time_point store_now);
-    void lease_renewed (const lease_attempt_t &attempt,
+    bool lease_renewed (const lease_attempt_t &attempt,
                         const location_owner_token_t &token,
                         std::chrono::system_clock::time_point expires_at,
                         std::chrono::system_clock::time_point store_now);

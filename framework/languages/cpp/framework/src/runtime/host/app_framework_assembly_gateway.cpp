@@ -5,6 +5,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/configuration/endpoint_connections.hpp"
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "app_framework_assembly_internal.hpp"
 #include <typeindex>
@@ -76,7 +77,8 @@ void app_state_t::framework_assembly_t::register_actor_client (
            location_options = options.location_options (),
            dispatch = options.configure_dispatch ()] (service_provider_t &provider) mutable {
               return runtime::make_actor_client (
-                provider.get_required<runtime::live_location_reader_t> (),
+                detail::service_scope_access_t::get_required_shared<
+                  runtime::live_location_reader_t> (provider),
                 provider.get_required<serializer_registry_t> (), mesh_nodes,
                 actor_location_observer, location_options,
                 [admission] { admission.admit_outbound (); }, dispatch);
