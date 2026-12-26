@@ -4,11 +4,19 @@
 #include "cursor.hpp"
 #include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/location_store_write.hpp"
+#include <grpcpp/alarm.h>
 #include <algorithm>
 #include <map>
+#include <deque>
+#include <set>
 
 namespace zlink::framework::etcd
 {
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+std::atomic<bool> expire_before_metadata_read{false};
+thread_local std::chrono::milliseconds next_write_timeout{};
+#endif
+
 namespace
 {
 namespace wire = etcdserverpb;
@@ -149,21 +157,22 @@ struct etcd_location_store_t::impl_t
 
     struct observed_record_t
     {
-        bool counter = false;
-        const store_value_condition_t *value_condition = nullptr;
+        bool metadata_damaged = false;
+        bool payload_damaged = false;
+        std::optional<std::int64_t> accumulated;
+        bool payload_required = false;
         std::optional<kv_t> metadata;
         std::optional<metadata_t> info;
         std::optional<kv_t> payload;
 
         bool live (std::uint64_t now) const { return info && !info->expired (now); }
 
-        bool needs_payload (std::uint64_t now) const
+        bool
+        needs_payload (std::uint64_t now, bool counter, const store_value_condition_t *value) const
         {
-            return info
-                   && ((counter && live (now)
-                        && info->payload_length <= runtime::location_counter_digits)
-                       || (value_condition
-                           && info->payload_length == value_condition->expected.size ()));
+            return live (now)
+                   && ((counter && info->payload_length <= runtime::location_counter_digits)
+                       || (value && info->payload_length == value->expected.size ()));
         }
     };
 
@@ -174,9 +183,13 @@ struct etcd_location_store_t::impl_t
         std::int64_t revision = 0;
         std::map<std::string_view, observed_record_t> records;
 
-        std::optional<std::int64_t> counter (const store_key_t &key) const
+        std::optional<std::int64_t> counter (const store_key_t &key, bool &dependent) const
         {
             const auto &record = records.at (key.value);
+            if (record.accumulated) {
+                dependent = true;
+                return record.accumulated;
+            }
             if (!record.live (now))
                 return 0;
             // A live counter larger than 19 bytes cannot hold a valid int64.
@@ -186,75 +199,68 @@ struct etcd_location_store_t::impl_t
         }
     };
 
-    using write_input_t = std::shared_ptr<const store_write_request_t>;
-    using decision_ptr_t = std::shared_ptr<decision_t>;
-
-    task_t<decision_ptr_t> decide (write_input_t request, operation_t operation)
+    template <typename Visit>
+    static void for_each_input (const store_write_request_t &request, Visit visit)
     {
-        auto result = std::make_shared<decision_t> ();
-        for (const auto &condition : request->conditions) {
+        for (const auto &condition : request.conditions) {
             const bool counter = std::holds_alternative<store_sum_at_most_condition_t> (condition);
             const auto *value = std::get_if<store_value_condition_t> (&condition);
-            runtime::for_each_condition_key (condition, [&] (const store_key_t &key) {
-                auto &record = result->records[key.value];
-                record.counter = counter;
-                record.value_condition = value;
-            });
+            runtime::for_each_condition_key (
+              condition, [&] (const store_key_t &key) { visit (key, counter, value); });
         }
-        for (const auto &mutation : request->mutations)
+        for (const auto &mutation : request.mutations)
             if (const auto *add = std::get_if<store_add_t> (&mutation))
-                result->records[add->key.value].counter = true;
+                visit (add->key, true, nullptr);
+    }
 
-        wire::TxnRequest query;
-        *query.add_success () = read_key (clock);
-        for (const auto &[key, record] : result->records)
-            *query.add_success () = read_key (metadata_key (key));
-        const auto observed = co_await client.txn (std::move (query), operation);
-        check_response (observed, result->records.size () + 1);
-        result->now = store_now (observed);
-        result->cluster = observed.header ().cluster_id ();
-        result->revision = observed.header ().revision ();
+    static void read_metadata (decision_t &result, const wire::TxnResponse &observed)
+    {
+        check_response (observed, result.records.size () + 1);
+        result.now = store_now (observed);
+        result.cluster = observed.header ().cluster_id ();
+        result.revision = observed.header ().revision ();
         int position = 1;
-        for (auto &[key, entry] : result->records) {
-            const auto *metadata = one (observed.responses (position++).response_range ());
-            if (metadata) {
+        for (auto &[key, entry] : result.records) {
+            try {
+                const auto *metadata = one (observed.responses (position++).response_range ());
+                if (!metadata)
+                    continue;
                 if (metadata->mod_revision () <= 0)
                     store_failure ();
                 entry.metadata = *metadata;
                 entry.info = decode_metadata (metadata->value ());
             }
-        }
-        co_return result;
-    }
-
-    task_t<decision_ptr_t> read_payloads (decision_ptr_t decision, operation_t operation)
-    {
-        wire::TxnRequest query;
-        std::vector<observed_record_t *> entries;
-        for (auto &[key, entry] : decision->records) {
-            if (entry.needs_payload (decision->now)) {
-                entries.push_back (&entry);
-                *query.add_success () = read_key (payload_key (key), decision->revision);
+            catch (const framework_exception_t &) {
+                entry.metadata_damaged = true;
             }
         }
-        if (!entries.empty ()) {
-            const auto response = co_await client.txn (std::move (query), operation);
-            check_response (response, entries.size ());
-            if (response.header ().cluster_id () != decision->cluster)
-                store_failure ();
-            for (std::size_t i = 0; i < entries.size (); ++i) {
-                auto &entry = *entries[i];
+    }
+
+    task_t<void> read_payloads (decision_t &decision,
+                                operation_t operation,
+                                wire::TxnRequest query,
+                                std::vector<observed_record_t *> entries)
+    {
+        const auto response = co_await client.txn (std::move (query), operation);
+        check_response (response, entries.size ());
+        if (response.header ().cluster_id () != decision.cluster)
+            store_failure ();
+        for (std::size_t i = 0; i < entries.size (); ++i) {
+            auto &entry = *entries[i];
+            try {
                 const auto *payload =
                   one (response.responses (static_cast<int> (i)).response_range ());
                 record (&*entry.metadata, payload);
                 entry.payload = *payload;
             }
+            catch (const framework_exception_t &) {
+                entry.payload_damaged = true;
+            }
         }
-        co_return decision;
     }
 
-    static runtime::location_sum_result_t evaluate (const store_write_request_t &request,
-                                                    const decision_t &decision)
+    static runtime::location_sum_result_t
+    evaluate (const store_write_request_t &request, const decision_t &decision, bool &dependent)
     {
         using result_t = runtime::location_sum_result_t;
         for (const auto &condition : request.conditions) {
@@ -262,8 +268,9 @@ struct etcd_location_store_t::impl_t
               [&] (const auto &item) {
                   using T = std::decay_t<decltype (item)>;
                   if constexpr (std::is_same_v<T, store_sum_at_most_condition_t>) {
-                      return runtime::evaluate_location_sum (
-                        item, [&] (const store_key_t &key) { return decision.counter (key); });
+                      return runtime::evaluate_location_sum (item, [&] (const store_key_t &key) {
+                          return decision.counter (key, dependent);
+                      });
                   } else {
                       const auto &record = decision.records.at (item.key.value);
                       const bool live = record.live (decision.now);
@@ -288,13 +295,15 @@ struct etcd_location_store_t::impl_t
         return result_t::matches;
     }
 
-    std::optional<wire::TxnRequest> apply_request (const store_write_request_t &request,
-                                                   const decision_t &decision)
+    wire::TxnRequest apply_request (const store_write_request_t &request,
+                                    const decision_t &decision)
     {
         wire::TxnRequest apply;
         *apply.add_compare () = exists (clock, true);
         std::optional<std::uint64_t> minimum_expiry;
         for (const auto &[key, record] : decision.records) {
+            if (record.metadata_damaged)
+                continue;
             const auto physical = metadata_key (key);
             if (!record.metadata)
                 *apply.add_compare () = exists (physical, false);
@@ -320,8 +329,6 @@ struct etcd_location_store_t::impl_t
         const auto append_put = [&] (const store_put_t &put) {
             const auto retention =
               put.retention ? static_cast<std::uint64_t> (put.retention->count ()) : 0;
-            if (retention > max_time - decision.now)
-                throw std::invalid_argument ("Store expiry exceeds its bound.");
             auto *metadata = apply.add_success ()->mutable_request_put ();
             metadata->set_key (metadata_key (put.key.value));
             metadata->set_value (encode_metadata (
@@ -334,12 +341,7 @@ struct etcd_location_store_t::impl_t
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<store_put_t> (&mutation))
                 append_put (*put);
-            else if (const auto *add = std::get_if<store_add_t> (&mutation)) {
-                const auto put = runtime::prepare_location_add (*add, decision.counter (add->key));
-                if (!put)
-                    return std::nullopt;
-                append_put (*put);
-            } else {
+            else {
                 const auto &key = std::get<store_delete_t> (mutation).key.value;
                 apply.add_success ()->mutable_request_delete_range ()->set_key (metadata_key (key));
                 apply.add_success ()->mutable_request_delete_range ()->set_key (payload_key (key));
@@ -366,40 +368,359 @@ struct etcd_location_store_t::impl_t
         return result;
     }
 
-    task_t<store_write_result_t> write (store_write_request_t request, operation_t operation)
+    struct entry_t
     {
-        const auto input = std::make_shared<const store_write_request_t> (std::move (request));
-        for (;;) {
-            operation.check ();
-            auto decision = co_await decide (input, operation);
-            bool compacted = false;
+        using outcome_t = result_t<store_write_result_t>;
+
+        entry_t (store_write_request_t value, operation_t op, std::shared_ptr<std::mutex> mutex) :
+            request (std::move (value)),
+            operation (std::move (op)),
+            dispatch_mutex (std::move (mutex))
+        {
+        }
+
+        store_write_request_t request;
+        operation_t operation;
+        std::shared_ptr<std::mutex> dispatch_mutex;
+        task_completion_source_t<store_write_result_t> source;
+        grpc::Alarm alarm;
+        std::atomic<bool> settled{false};
+        std::optional<store_write_result_t> deferred;
+
+        void complete (outcome_t outcome)
+        {
+            bool won;
+            {
+                std::lock_guard lock (*dispatch_mutex);
+                won = !settled.exchange (true);
+            }
+            if (!won)
+                return;
+            alarm.Cancel ();
+            source.complete (std::move (outcome));
+        }
+
+        void finish (std::optional<store_write_result_t> result = {})
+        {
+            complete (result && !operation.expired ()
+                        ? outcome_t::success (std::move (*result))
+                        : outcome_t::failure (framework_error_kind_t::internal_failure,
+                                              store_failure_message));
+        }
+    };
+
+    using group_t = std::vector<std::shared_ptr<entry_t>>;
+    std::mutex writes_mutex;
+    std::shared_ptr<std::mutex> dispatch_mutex = std::make_shared<std::mutex> ();
+    std::deque<std::shared_ptr<entry_t>> waiting;
+    bool draining = false;
+
+    group_t take_group ()
+    {
+        std::lock_guard lock (writes_mutex);
+        group_t group;
+        std::map<std::string_view, bool> changed;
+        std::set<std::string_view> keys;
+        std::size_t bytes = 0;
+        while (!waiting.empty ()) {
+            if (waiting.front ()->settled) {
+                waiting.pop_front ();
+                continue;
+            }
+            const auto &request = waiting.front ()->request;
+            bytes += runtime::location_write_bytes (request);
+            bool compatible = true;
+            const auto visit = [&] (const store_key_t &key, bool counter) {
+                keys.insert (key.value);
+                const auto prior = changed.find (key.value);
+                if (prior != changed.end () && !(counter && prior->second))
+                    compatible = false;
+            };
+            for (const auto &condition : request.conditions)
+                runtime::for_each_condition_key (condition, [&] (const auto &key) {
+                    visit (key, std::holds_alternative<store_sum_at_most_condition_t> (condition));
+                });
+            for (const auto &mutation : request.mutations)
+                std::visit (
+                  [&] (const auto &item) {
+                      visit (item.key, std::holds_alternative<store_add_t> (mutation));
+                  },
+                  mutation);
+            if (!compatible || keys.size () > runtime::location_store_limits::write_keys
+                || bytes > runtime::location_store_limits::write_bytes)
+                break;
+            for (const auto &mutation : request.mutations)
+                std::visit (
+                  [&] (const auto &item) {
+                      changed[item.key.value] = std::holds_alternative<store_add_t> (mutation);
+                  },
+                  mutation);
+            group.push_back (std::move (waiting.front ()));
+            waiting.pop_front ();
+        }
+        draining = !group.empty ();
+        return group;
+    }
+
+    static bool expire (group_t &group)
+    {
+        // An alarm can settle a batch after its mutations entered the plan.
+        // Remove any settled or expired entry and rebuild before sending.
+        return std::erase_if (group,
+                              [] (const auto &entry) {
+                                  if (entry->settled)
+                                      return true;
+                                  if (!entry->operation.expired ())
+                                      return false;
+                                  entry->finish ();
+                                  return true;
+                              })
+               != 0;
+    }
+
+    // Only accepted batches advance the counter overlay. A failed comparison
+    // discards this overlay, but never reopens an independently settled entry.
+    static store_write_request_t
+    plan (const group_t &group, decision_t &decision, group_t &participants)
+    {
+        store_write_request_t writes;
+        std::map<std::string_view, store_put_t> counters;
+        const auto now = from_ms (decision.now);
+        for (auto &entry : group) {
+            if (entry->settled)
+                continue;
+            entry->deferred.reset ();
+            bool dependent = false;
+            const auto &request = entry->request;
+            std::vector<store_put_t> additions;
             try {
-                decision = co_await read_payloads (decision, operation);
+                for_each_input (request, [&] (const store_key_t &key, bool counter,
+                                              const store_value_condition_t *value) {
+                    const auto &record = decision.records.at (key.value);
+                    if (record.metadata_damaged
+                        || (record.payload_damaged
+                            && record.needs_payload (decision.now, counter, value)))
+                        store_failure ();
+                });
+                const auto evaluation = evaluate (request, decision, dependent);
+                if (evaluation == runtime::location_sum_result_t::exceeds)
+                    entry->deferred = store_write_conflict_t{now};
+                else if (evaluation == runtime::location_sum_result_t::corrupt)
+                    entry->deferred = store_write_corrupt_t{now};
+                else {
+                    for (const auto &mutation : request.mutations) {
+                        if (const auto *add = std::get_if<store_add_t> (&mutation)) {
+                            auto put = runtime::prepare_location_add (
+                              *add, decision.counter (add->key, dependent));
+                            if (!put) {
+                                entry->deferred = store_write_corrupt_t{now};
+                                break;
+                            }
+                            additions.push_back (std::move (*put));
+                        } else if (const auto *put = std::get_if<store_put_t> (&mutation);
+                                   put && put->retention
+                                   && static_cast<std::uint64_t> (put->retention->count ())
+                                        > max_time - decision.now)
+                            throw std::invalid_argument ("Store expiry exceeds its bound.");
+                    }
+                }
+            }
+            catch (const std::exception &) {
+                entry->complete (
+                  zlink::framework::detail::result_access_t::failure<store_write_result_t> (
+                    std::current_exception ()));
+                continue;
+            }
+            if (entry->deferred) {
+                if (!dependent)
+                    entry->finish (entry->deferred);
+                else
+                    participants.push_back (entry);
+                continue;
+            }
+            participants.push_back (entry);
+            for (auto &put : additions) {
+                auto &record = decision.records.at (put.key.value);
+                record.accumulated = runtime::parse_location_counter (to_string (put.bytes));
+                counters[decision.records.find (put.key.value)->first] = std::move (put);
+            }
+            for (const auto &mutation : request.mutations)
+                if (!std::holds_alternative<store_add_t> (mutation))
+                    writes.mutations.push_back (mutation);
+        }
+        for (auto &[key, put] : counters)
+            writes.mutations.emplace_back (std::move (put));
+        return writes;
+    }
+
+    task_t<void> commit_group (group_t &group)
+    {
+        for (;;) {
+            expire (group);
+            decision_t decision;
+            const operation_t *latest = nullptr;
+            for (const auto &entry : group) {
+                if (entry->settled)
+                    continue;
+                for_each_input (entry->request, [&] (const store_key_t &key, bool,
+                                                     const store_value_condition_t *) {
+                    decision.records.try_emplace (key.value);
+                });
+                if (!latest || gpr_time_cmp (latest->deadline, entry->operation.deadline) < 0)
+                    latest = &entry->operation;
+            }
+            if (!latest)
+                co_return;
+            wire::TxnRequest query;
+            *query.add_success () = read_key (clock);
+            for (const auto &[key, record] : decision.records)
+                *query.add_success () = read_key (metadata_key (key));
+
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+            if (expire_before_metadata_read.exchange (false))
+                group.front ()->operation.deadline = gpr_inf_past (GPR_CLOCK_MONOTONIC);
+#endif
+            if (expire (group))
+                continue;
+            read_metadata (decision, co_await client.txn (std::move (query), *latest));
+
+            for (const auto &entry : group)
+                if (!entry->settled)
+                    for_each_input (entry->request, [&] (const store_key_t &key, bool counter,
+                                                         const store_value_condition_t *value) {
+                        auto &record = decision.records.at (key.value);
+                        record.payload_required |=
+                          record.needs_payload (decision.now, counter, value);
+                    });
+            wire::TxnRequest payloads;
+            std::vector<observed_record_t *> entries;
+            for (auto &[key, record] : decision.records)
+                if (record.payload_required) {
+                    entries.push_back (&record);
+                    *payloads.add_success () = read_key (payload_key (key), decision.revision);
+                }
+            try {
+                if (expire (group))
+                    continue;
+                if (!entries.empty ())
+                    co_await read_payloads (decision, *latest, std::move (payloads),
+                                            std::move (entries));
             }
             catch (const call_failure_t &error) {
-                if (error.kind != error_kind_t::compaction)
-                    throw;
-                compacted = true;
+                if (error.kind == error_kind_t::compaction)
+                    continue;
+                throw;
             }
-            if (compacted)
+            if (expire (group))
                 continue;
-            const auto now = from_ms (decision->now);
-            const auto evaluation = evaluate (*input, *decision);
-            if (evaluation == runtime::location_sum_result_t::exceeds)
-                co_return store_write_conflict_t{now};
-            if (evaluation == runtime::location_sum_result_t::corrupt)
-                co_return store_write_corrupt_t{now};
-            auto apply = apply_request (*input, *decision);
-            if (!apply)
-                co_return store_write_corrupt_t{now};
-            auto response = co_await client.txn (std::move (*apply), operation);
-            if (!response.has_header () || response.header ().cluster_id () != decision->cluster)
+            group_t participants;
+            auto writes = plan (group, decision, participants);
+            if (writes.mutations.empty ()) {
+                // A condition-only success is linearized by the snapshot itself.
+                wire::TxnResponse snapshot;
+                for (auto &entry : participants)
+                    if (!entry->settled)
+                        entry->finish (applied (entry->request, decision.now, snapshot));
+                co_return;
+            }
+            auto apply = apply_request (writes, decision);
+            std::optional<task_t<wire::TxnResponse>> apply_task;
+            bool rebuild = false;
+            {
+                std::lock_guard lock (*dispatch_mutex);
+                for (const auto &entry : participants) {
+                    if (entry->settled || entry->operation.expired ()) {
+                        rebuild = true;
+                        break;
+                    }
+                }
+                if (!rebuild)
+                    apply_task.emplace (client.txn (std::move (apply), *latest));
+            }
+            if (rebuild) {
+                expire (group);
+                continue;
+            }
+            auto response = co_await std::move (*apply_task);
+            if (!response.has_header () || response.header ().cluster_id () != decision.cluster)
                 store_failure ();
-            if (response.succeeded ())
-                co_return applied (*input, decision->now, response);
+            if (!response.succeeded ())
+                continue;
+            for (auto &entry : group)
+                if (!entry->settled) {
+                    if (entry->deferred)
+                        entry->finish (entry->deferred);
+                    else
+                        entry->finish (applied (entry->request, decision.now, response));
+                }
+            co_return;
         }
     }
 
+    task_t<void> drain (std::shared_ptr<void> lifetime)
+    {
+        (void) lifetime;
+        for (;;) {
+            auto group = take_group ();
+            if (group.empty ())
+                co_return;
+            try {
+                co_await commit_group (group);
+            }
+            catch (...) {
+                for (auto &entry : group)
+                    entry->finish ();
+            }
+        }
+    }
+
+    task_t<void> commit_single (std::shared_ptr<entry_t> entry, std::shared_ptr<void> lifetime)
+    {
+        (void) lifetime;
+        group_t group{entry};
+        try {
+            co_await commit_group (group);
+        }
+        catch (...) {
+            entry->finish ();
+        }
+    }
+
+    task_t<store_write_result_t> write (store_write_request_t request, operation_t operation)
+    {
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+        if (const auto timeout = std::exchange (next_write_timeout, {}); timeout.count ())
+            operation = operation_t (timeout, operation.lifetime);
+#endif
+        auto entry = std::make_shared<entry_t> (std::move (request), operation, dispatch_mutex);
+        auto result = entry->source.task ();
+        entry->alarm.Set (operation.deadline, [weak = std::weak_ptr (entry)] (bool expired) {
+            if (expired)
+                if (auto pending = weak.lock ())
+                    pending->finish ();
+        });
+        const auto &mutations = entry->request.mutations;
+        if (std::none_of (mutations.begin (), mutations.end (), [] (const auto &mutation) {
+                return std::holds_alternative<store_add_t> (mutation);
+            })) {
+            auto pending = commit_single (entry, operation.lifetime);
+            zlink::framework::detail::observe_task_terminal (pending,
+                                                             [] (const result_t<void> &) {});
+            return result;
+        }
+        bool start;
+        {
+            std::lock_guard lock (writes_mutex);
+            waiting.push_back (entry);
+            start = !std::exchange (draining, true);
+        }
+        if (start) {
+            auto pending = drain (operation.lifetime);
+            zlink::framework::detail::observe_task_terminal (pending,
+                                                             [] (const result_t<void> &) {});
+        }
+        return result;
+    }
     struct selected_t
     {
         std::string key;
