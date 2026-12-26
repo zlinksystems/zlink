@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -18,9 +17,7 @@ internal sealed class OutageLocationStore(
     private readonly TaskCompletionSource _failed = Signal();
     private readonly TaskCompletionSource _claimed = Signal();
     private readonly TaskCompletionSource _descriptorHeld = Signal();
-    private readonly TaskCompletionSource _casHeld = Signal();
     private readonly TaskCompletionSource _descriptorRelease = Signal();
-    private readonly TaskCompletionSource _casRelease = Signal();
     private readonly TaskCompletionSource _commitRelease = Signal();
     private readonly TaskCompletionSource _commitHeld = Signal();
     internal readonly TaskCompletionSource SourceCreated = Signal();
@@ -41,20 +38,8 @@ internal sealed class OutageLocationStore(
     private static double ProfileMs(string key) =>
         double.Parse(Profile.Value[key], CultureInfo.InvariantCulture);
 
-    private static double MonotonicMs() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
-
-    private readonly ConcurrentDictionary<ZLinkStoreKey, double> _successfulWriteStarts = new();
-    private readonly object _writeObservation = new();
-    private readonly HashSet<Task> _pendingWrites = [];
     private readonly TaskCompletionSource _recoveryFailure = Signal();
-    private double _cutoffMs;
-    private double _descriptorConfirmedMs;
-    private double _casConfirmedMs;
-
-    private void Timing(string step, double timestamp) =>
-        _events?.Append(
-            $"outage-timing|event={step}|monotonicMs={timestamp.ToString("R", CultureInfo.InvariantCulture)}"
-        );
+    private readonly TaskCompletionSource _descriptorConfirmed = Signal();
 
     private Exception FailRecovery(string message)
     {
@@ -63,36 +48,12 @@ internal sealed class OutageLocationStore(
         return error;
     }
 
-    private void RequireBeforeCutoff(double timestamp, string step)
-    {
-        if (timestamp >= _cutoffMs)
-            throw FailRecovery(
-                $"deadline-exceeded|event={step}|monotonicMs={timestamp:R}|cutoffMs={_cutoffMs:R}"
-            );
-    }
-
-    private async Task WaitForRecoveryAsync(Task task, CancellationToken cancellationToken)
-    {
-        var remainingMs = _cutoffMs - MonotonicMs();
-        if (remainingMs <= 0)
-            throw FailRecovery($"deadline-exceeded|event=confirmation-wait|cutoffMs={_cutoffMs:R}");
-        try
-        {
-            await task.WaitAsync(TimeSpan.FromMilliseconds(remainingMs), cancellationToken);
-        }
-        catch (TimeoutException)
-        {
-            throw FailRecovery($"deadline-exceeded|event=confirmation-wait|cutoffMs={_cutoffMs:R}");
-        }
-    }
-
     private volatile bool _outage;
     private volatile bool _recovering;
     private ZLinkStoreKey _actorKey;
     private ZLinkStoreKey _meshKey;
     private ZLinkStoreKey _ownerKey;
     private OutageCanonicalStoreReader.Authority? _authorityBefore;
-    private OutageCanonicalStoreReader.Authority? _authorityRecovered;
     private long _oldLease;
     private long _newLease;
     private OutageProbeRes? _identity;
@@ -121,9 +82,9 @@ internal sealed class OutageLocationStore(
             throw new InvalidOperationException(
                 "--outage-run-id is required with --outage-control-prefix."
             );
-        if (options.OutageOrder is not ("descriptor-first" or "cas-first"))
+        if (options.OutageOrder is not ("before-expiry" or "after-expiry"))
             throw new InvalidOperationException(
-                "--outage-order must be descriptor-first or cas-first."
+                "--outage-order must be before-expiry or after-expiry."
             );
         var wrapper = new OutageLocationStore(store, options, source);
         services.AddSingleton(wrapper);
@@ -176,28 +137,10 @@ internal sealed class OutageLocationStore(
         CancellationToken cancellationToken = default
     )
     {
-        var startedMs = MonotonicMs();
         FailIfOutage();
         var actor = request
             .Mutations.OfType<ZLinkStoreMutation.Put>()
             .SingleOrDefault(put => put.Key == _actorKey);
-        if (_recovering && source)
-        {
-            if (
-                request
-                    .Mutations.OfType<ZLinkStoreMutation.Delete>()
-                    .Any(delete => delete.Key == _actorKey)
-            )
-                throw FailRecovery("discarded|actor-authority-delete");
-            if (actor is not null && _casConfirmedMs == 0)
-            {
-                Timing("cas-submit", startedMs);
-                if (startedMs + ProfileMs("renewTimeoutMs") > _cutoffMs)
-                    throw FailRecovery(
-                        $"deadline-exceeded|event=cas-submit|monotonicMs={startedMs:R}|cutoffMs={_cutoffMs:R}"
-                    );
-            }
-        }
         if (!source && actor is not null && !_commitRelease.Task.IsCompleted)
         {
             var before = await inner.ReadAsync(_actorKey, cancellationToken);
@@ -221,7 +164,7 @@ internal sealed class OutageLocationStore(
             _commitHeld.TrySetResult();
             await _commitRelease.Task.WaitAsync(cancellationToken);
         }
-        var result = await WriteObservedAsync(request, startedMs, cancellationToken);
+        var result = await inner.WriteAsync(request, cancellationToken);
         if (result is not ZLinkStoreWriteResult.Applied)
             return result;
         if (_recovering && source)
@@ -237,14 +180,13 @@ internal sealed class OutageLocationStore(
                     if (lease != _oldLease && _newLease == 0)
                     {
                         _newLease = lease;
-                        Timing("new-claim", MonotonicMs());
                         _claimed.TrySetResult();
                     }
                 }
                 var descriptor = request
                     .Mutations.OfType<ZLinkStoreMutation.Put>()
                     .SingleOrDefault(put => put.Key == _meshKey);
-                if (descriptor is not null && _descriptorConfirmedMs == 0)
+                if (descriptor is not null && !_descriptorConfirmed.Task.IsCompleted)
                 {
                     var descriptorOwner = OutageCanonicalStoreReader.ReadDescriptorOwner(
                         descriptor.Bytes
@@ -258,37 +200,8 @@ internal sealed class OutageLocationStore(
                         "Recovery descriptor changed owner identity."
                     );
                     _descriptorHeld.TrySetResult();
-                    await WaitForRecoveryAsync(_descriptorRelease.Task, cancellationToken);
-                    _descriptorConfirmedMs = MonotonicMs();
-                    Timing("descriptor-confirmed", _descriptorConfirmedMs);
-                    RequireBeforeCutoff(_descriptorConfirmedMs, "descriptor-confirmed");
-                }
-                if (actor is not null && _casConfirmedMs == 0)
-                {
-                    var meta = OutageCanonicalStoreReader.ReadAuthority(actor.Bytes);
-                    Require(_authorityBefore is not null, "Missing steady authority observation.");
-                    Require(
-                        _authorityBefore!.ObjectGeneration == meta.ObjectGeneration,
-                        "Recovery changed object generation."
-                    );
-                    Require(
-                        _authorityBefore!.AuthorityOwnerGeneration == meta.AuthorityOwnerGeneration,
-                        "Recovery did not Preserve authority generation."
-                    );
-                    Require(
-                        _authorityBefore!.OwnerId == meta.OwnerId,
-                        "Recovery changed owner identity."
-                    );
-                    Require(
-                        meta.OwnerLeaseGeneration == _newLease && _newLease != _oldLease,
-                        "Preserve did not use the recovered lease."
-                    );
-                    _authorityRecovered = meta;
-                    _casHeld.TrySetResult();
-                    await WaitForRecoveryAsync(_casRelease.Task, cancellationToken);
-                    _casConfirmedMs = MonotonicMs();
-                    Timing("cas-confirmed", _casConfirmedMs);
-                    RequireBeforeCutoff(_casConfirmedMs, "cas-confirmed");
+                    await _descriptorRelease.Task.WaitAsync(cancellationToken);
+                    _descriptorConfirmed.TrySetResult();
                 }
             }
             catch (Exception error) when (!_recoveryFailure.Task.IsCompleted)
@@ -327,42 +240,7 @@ internal sealed class OutageLocationStore(
         return result;
     }
 
-    private async Task<ZLinkStoreWriteResult> WriteObservedAsync(
-        ZLinkStoreWriteRequest request,
-        double startedMs,
-        CancellationToken cancellationToken
-    )
-    {
-        var settled = Signal();
-        Task<ZLinkStoreWriteResult> write;
-        lock (_writeObservation)
-        {
-            FailIfOutage();
-            write = inner.WriteAsync(request, cancellationToken).AsTask();
-            _pendingWrites.Add(settled.Task);
-        }
-        try
-        {
-            var result = await write;
-            if (source && !_recovering && result is ZLinkStoreWriteResult.Applied)
-                foreach (var put in request.Mutations.OfType<ZLinkStoreMutation.Put>())
-                    _successfulWriteStarts.AddOrUpdate(
-                        put.Key,
-                        startedMs,
-                        (_, previous) => Math.Max(previous, startedMs)
-                    );
-            return result;
-        }
-        finally
-        {
-            lock (_writeObservation)
-                _pendingWrites.Remove(settled.Task);
-            settled.TrySetResult();
-        }
-    }
-
     private IZLinkActorManager? _actors;
-    private TestHostEventSink? _events;
 
     private async Task<ActorRef> RequireSourceAsync(CancellationToken cancellationToken) =>
         await _actors!.FindAsync(options.ActorId ?? "cross-lang-user-spot-actor", cancellationToken)
@@ -386,7 +264,6 @@ internal sealed class OutageLocationStore(
     {
         var actorId = options.ActorId ?? "cross-lang-user-spot-actor";
         _actors = services.GetRequiredService<IZLinkActorManager>();
-        _events ??= services.GetRequiredService<TestHostEventSink>();
         var client = services.GetRequiredService<IZLinkActorClient>();
         var health = services.GetRequiredService<IZLinkLocationRuntimeQuery>();
         switch (command)
@@ -429,25 +306,8 @@ internal sealed class OutageLocationStore(
                 return;
             case "outage":
                 Require(source, "Only the source may inject outage.");
-                Task[] pending;
-                lock (_writeObservation)
-                {
-                    _outage = true;
-                    pending = _pendingWrites.ToArray();
-                }
+                _outage = true;
                 await _failed.Task.WaitAsync(cancellationToken);
-                await Task.WhenAll(pending).WaitAsync(cancellationToken);
-                await WaitForHealthAsync(health, healthy: false, cancellationToken);
-                Require(
-                    _successfulWriteStarts.TryGetValue(_ownerKey, out var writeStartMs),
-                    "No successful owner lease write was observed."
-                );
-                // Public status omits the runtime request start; bound it by the Store write start.
-                var t0Ms = writeStartMs - ProfileMs("renewTimeoutMs");
-                _cutoffMs = t0Ms + ProfileMs("ttlMs") + 2 * ProfileMs("fencingMarginMs");
-                Timing("t0", t0Ms);
-                _events.Append("outage-observation|cutoffSource=store-request-conservative-bound");
-                Timing("cutoff", _cutoffMs);
                 return;
             case "expired":
                 while (
@@ -456,27 +316,38 @@ internal sealed class OutageLocationStore(
                 )
                     await Task.Delay(10, cancellationToken);
                 return;
+            case "renew":
+                var previousRenewal = (
+                    await health.GetStatusAsync(cancellationToken)
+                ).OwnerLeaseRenewedAt;
+                _newLease = _oldLease;
+                _outage = false;
+                while (true)
+                {
+                    var status = await health.GetStatusAsync(cancellationToken);
+                    if (
+                        status.OwnerLeaseHealthy
+                        && status.OwnerLeaseRenewedAt is not null
+                        && status.OwnerLeaseRenewedAt != previousRenewal
+                    )
+                        break;
+                    await Task.Delay(10, cancellationToken);
+                }
+                return;
             case "recover":
                 _recovering = true;
                 _outage = false;
-                await WaitForRecoveryAsync(_claimed.Task, cancellationToken);
+                await _claimed.Task.WaitAsync(cancellationToken);
                 services
                     .GetRequiredService<TestHostEventSink>()
                     .Append($"outage-lease|old={_oldLease}|new={_newLease}");
                 return;
             case "release-descriptor":
-                await WaitForRecoveryAsync(_descriptorHeld.Task, cancellationToken);
+                await _descriptorHeld.Task.WaitAsync(cancellationToken);
                 _descriptorRelease.TrySetResult();
                 return;
-            case "release-cas":
-                await WaitForRecoveryAsync(_casHeld.Task, cancellationToken);
-                _casRelease.TrySetResult();
-                return;
             case "partial":
-                await WaitForRecoveryAsync(
-                    Task.WhenAll(_descriptorHeld.Task, _casHeld.Task),
-                    cancellationToken
-                );
+                await _descriptorHeld.Task.WaitAsync(cancellationToken);
                 var before = OutageActorObservations.Count(actorId);
                 try
                 {
@@ -496,27 +367,50 @@ internal sealed class OutageLocationStore(
                     .Append("outage-partial|error=ShuttingDown|handlerDelta=0");
                 return;
             case "resumed":
-                Require(
-                    _descriptorRelease.Task.IsCompleted && _casRelease.Task.IsCompleted,
-                    "Both recovery results must be released."
-                );
+                var expired = _newLease != _oldLease;
+                if (expired)
+                    await _descriptorConfirmed.Task.WaitAsync(cancellationToken);
                 await WaitForHealthAsync(health, healthy: true, cancellationToken);
+                if (expired)
+                {
+                    while (
+                        await inner.ReadAsync(_actorKey, cancellationToken)
+                            is not ZLinkStoreReadResult.Missing
+                    )
+                        await Task.Delay(10, cancellationToken);
+                    var created = await _actors!
+                        .GetOrCreate(actorId, RelocationEntrySpot.ActorType)
+                        .Request(new CrossLangActorCreateReq(7, 4))
+                        .Timeout(TimeSpan.FromSeconds(15))
+                        .Async(cancellationToken);
+                    Require(
+                        created is ZLinkActorCreateResult.Created,
+                        "Expected a new actor after expiry."
+                    );
+                }
                 var current = await ObserveResumedAsync(client, actorId, cancellationToken);
                 Require(
-                    current.InstanceId == _identity!.InstanceId
-                        && current.CreationCount == _identity.CreationCount,
-                    "Recovery replaced the source instance."
+                    (current.InstanceId != _identity!.InstanceId) == expired
+                        && current.CreationCount == _identity.CreationCount + (expired ? 1 : 0),
+                    "Unexpected recovered actor identity."
+                );
+                var recoveredRow = await inner.ReadAsync(_actorKey, cancellationToken);
+                var recovered = OutageCanonicalStoreReader.ReadAuthority(
+                    ((ZLinkStoreReadResult.Found)recoveredRow).Value.Bytes
                 );
                 Require(
-                    _authorityRecovered is not null,
-                    "Recovery Preserve result was not observed."
+                    recovered.OwnerId == _authorityBefore!.OwnerId
+                        && recovered.OwnerLeaseGeneration == _newLease
+                        && (recovered.ObjectGeneration != _authorityBefore.ObjectGeneration)
+                            == expired
+                        && (
+                            expired
+                            || recovered.AuthorityOwnerGeneration
+                                == _authorityBefore.AuthorityOwnerGeneration
+                        ),
+                    "Unexpected actor generation or owner token."
                 );
-                Require(
-                    _descriptorConfirmedMs > 0 && _casConfirmedMs > 0,
-                    "Both recovery confirmations must be observed."
-                );
-                RequireBeforeCutoff(_descriptorConfirmedMs, "descriptor-confirmed");
-                RequireBeforeCutoff(_casConfirmedMs, "cas-confirmed");
+                _authorityBefore = recovered;
                 _recovering = false;
                 services
                     .GetRequiredService<TestHostEventSink>()
@@ -703,11 +597,7 @@ internal sealed class OutageCommandService(
             }
             catch (Exception error)
             {
-                var message =
-                    error.Message.StartsWith("deadline-exceeded|", StringComparison.Ordinal)
-                    || error.Message.StartsWith("discarded|", StringComparison.Ordinal)
-                        ? error.Message
-                        : $"{error.GetType().Name}:{error.Message}";
+                var message = $"{error.GetType().Name}:{error.Message}";
                 services
                     .GetRequiredService<TestHostEventSink>()
                     .Append(

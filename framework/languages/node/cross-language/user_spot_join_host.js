@@ -76,8 +76,8 @@ function createLocationStore(options, defaultRedisKeyPrefix) {
 function locationStore(builder, target) {
   const store = createLocationStore(args, 'zlink-cross-user-spot-join');
   if (!args['outage-control-prefix']) return store;
-  const profile = configureOutage(builder);
-  outageStore = new OutageStore(store, args, appendEvent, target, profile);
+  configureOutage(builder);
+  outageStore = new OutageStore(store, args, appendEvent, target);
   return outageStore;
 }
 
@@ -782,6 +782,7 @@ async function userSpotJoinSource(afterJoin) {
       .timeout(15_000)
       .submit();
     appendEvent(`${event}|status=${created.status}|node=${created.actor?.nodeRid}`);
+    return created;
   };
   const requestUserSpotJoin = async (id) => {
     const reply = await actorClient
@@ -796,7 +797,7 @@ async function userSpotJoinSource(afterJoin) {
 
   await createActor(actorId, 'user-spot-source-actor-created');
   if (outageStore) {
-    await runOutageSource(app, actorManager, actorClient, actorId, targetSpotId);
+    await runOutageSource(app, actorManager, actorClient, actorId, targetSpotId, createActor);
     await new Promise(() => {});
   }
   await requestUserSpotJoin(actorId);
@@ -1104,7 +1105,7 @@ async function probeActorOwner(actorClient, actorId, marker, matchesOwner) {
   return { failure };
 }
 
-async function runOutageSource(app, actorManager, actorClient, actorId, targetSpotId) {
+async function runOutageSource(app, actorManager, actorClient, actorId, targetSpotId, createActor) {
   const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME, { strict: false });
   const probe = marker => actorClient.requestToActor(actorId, new UserSpotProbeReq(marker))
     .timeout(5_000).submit();
@@ -1125,13 +1126,21 @@ async function runOutageSource(app, actorManager, actorClient, actorId, targetSp
         break;
       }
       case 'outage':
-        outageStore.beginOutage(runtime.locationOwner.currentRuntime);
+        outageStore.outage = true;
         await until(() => outageStore.failed, 'actual Store failure');
-        await outageStore.captureOutage();
         break;
       case 'expired':
         await until(async () => (await outageStore.observer.readOwnerLease(outageStore.owner.ownerId)).kind === 'missing', 'old lease expiry');
         break;
+      case 'renew': {
+        const previous = runtime.locationOwner.currentRuntime.ownerLeaseRenewedAt?.getTime();
+        outageStore.outage = false;
+        await until(() => {
+          const renewed = runtime.locationOwner.currentRuntime.ownerLeaseRenewedAt?.getTime();
+          return renewed !== undefined && renewed !== previous;
+        }, 'same-token renewal');
+        break;
+      }
       case 'recover':
         outageStore.recovering = true;
         outageStore.outage = false;
@@ -1141,12 +1150,8 @@ async function runOutageSource(app, actorManager, actorClient, actorId, targetSp
       case 'release-descriptor':
         await outageStore.release('descriptor');
         break;
-      case 'release-cas':
-        await outageStore.release('cas');
-        break;
       case 'partial': {
-        const pending = args['outage-order'] === 'descriptor-first' ? 'cas' : 'descriptor';
-        await until(() => outageStore.holds.has(pending), `${pending} remains held`);
+        await until(() => outageStore.holds.has('descriptor'), 'descriptor pending');
         const before = probeExecutions;
         await assert.rejects(probe('outage-partial'), error =>
           error.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown);
@@ -1155,17 +1160,35 @@ async function runOutageSource(app, actorManager, actorClient, actorId, targetSp
         break;
       }
       case 'resumed': {
-        assert(outageStore.preserved, 'Preserve confirmation missing');
-        assert(outageStore.newOwner, 'new owner lease missing');
-        assert.notEqual(outageStore.newOwner.leaseGeneration, outageStore.owner.leaseGeneration);
-        assert(Number.isFinite(outageStore.descriptorConfirmed), 'descriptor confirmation missing');
-        assert(Number.isFinite(outageStore.casConfirmed), 'CAS confirmation missing');
-        await until(() => runtime.locationOwner.currentRuntime.boundExecutionUsable, 'source execution gate resumed');
+        const expired = args['outage-order'] === 'after-expiry';
+        await until(() => runtime.locationOwner.currentRuntime.ownerLeaseHealthy
+          && runtime.locationOwner.currentRuntime.boundExecutionUsable, 'source execution gate resumed');
+        const token = runtime.locationOwner.currentRuntime.currentOwnerToken;
+        assert.equal(token.ownerId, outageStore.owner.ownerId);
+        assert.equal(token.leaseGeneration !== outageStore.owner.leaseGeneration, expired);
+        if (expired) {
+          assert(outageStore.descriptorConfirmed);
+          await until(async () => {
+            const row = await outageStore.observer.readAuthority(outageStore.authorityKey);
+            return row.kind === 'missing';
+          }, 'discarded authority cleanup');
+          assert.equal(token.leaseGeneration, outageStore.newOwner.leaseGeneration);
+          const created = await createActor(actorId, 'outage-created');
+          assert.equal(created.status, 'created');
+          assert.equal(String(created.actor.nodeRid), args['node-rid']);
+        }
         const reply = await probe('outage-resumed');
-        assert.equal(reply.instanceId, initial.instanceId);
-        assert.equal(reply.creationCount, initial.creationCount);
+        assert.equal(reply.instanceId !== initial.instanceId, expired);
+        assert.equal(reply.creationCount, initial.creationCount + Number(expired));
+        const authority = await outageStore.observer.readAuthority(outageStore.authorityKey);
+        assert.equal(authority.kind, 'snapshot');
+        assert.equal(authority.ownerId, token.ownerId);
+        assert.equal(authority.ownerLeaseGeneration, token.leaseGeneration);
+        assert.equal(authority.objectGeneration !== outageStore.baseline.objectGeneration, expired);
+        if (!expired) assert.equal(authority.authorityOwnerGeneration, outageStore.baseline.authorityOwnerGeneration);
+        outageStore.baseline = authority;
         const fence = runtime.actorHandoff.options.currentOwnerFence(actorId);
-        assert.equal(fence.ownerLeaseGeneration, String(outageStore.newOwner.leaseGeneration));
+        assert.equal(fence.ownerLeaseGeneration, String(token.leaseGeneration));
         appendEvent(`outage-resumed|instance=${reply.instanceId}|creations=${reply.creationCount}|lease=${fence.ownerLeaseGeneration}`);
         outageStore.recovering = false;
         break;

@@ -39,57 +39,7 @@ struct outage_lease_profile_t
 class outage_location_store_t final : public fw::location_store_t
 {
   public:
-    static std::int64_t now_nanos ()
-    {
-        return std::chrono::duration_cast<std::chrono::nanoseconds> (
-                 std::chrono::steady_clock::now ().time_since_epoch ())
-          .count ();
-    }
-    void timing_event (const std::string &stage, std::int64_t nanos)
-    {
-        if (events)
-            events ("outage-timing|event=" + stage
-                    + "|monotonicMs=" + std::to_string (nanos / 1000000.0));
-    }
-    void set_cutoff (std::chrono::steady_clock::time_point cutoff)
-    {
-        cutoff_nanos.store (
-          std::chrono::duration_cast<std::chrono::nanoseconds> (cutoff.time_since_epoch ())
-            .count ());
-        const auto lifetime = profile.duration ("ttlMs") + 2 * profile.duration ("fencingMarginMs");
-        timing_event ("t0",
-                      cutoff_nanos.load ()
-                        - std::chrono::duration_cast<std::chrono::nanoseconds> (lifetime).count ());
-        timing_event ("cutoff", cutoff_nanos.load ());
-    }
-    void check_timing () const
-    {
-        if (failure.load () == 1)
-            throw std::runtime_error (
-              "deadline-exceeded|Preserve submission or confirmation exceeded cutoff");
-        if (failure.load () == 2)
-            throw std::runtime_error ("discarded|actor authority Delete during recovery");
-        if (recovering.load () && (!descriptor_delivered.load () || !cas_delivered.load ())
-            && now_nanos () >= cutoff_nanos.load ())
-            throw std::runtime_error ("deadline-exceeded|confirmation wait reached cutoff");
-    }
-    void confirm (bool descriptor)
-    {
-        const auto now = now_nanos ();
-        timing_event (descriptor ? "descriptor-confirmed" : "cas-confirmed", now);
-        if (now >= cutoff_nanos.load ()) {
-            failure.store (1);
-            check_timing ();
-        }
-        if (descriptor)
-            descriptor_delivered.store (true);
-        else
-            cas_delivered.store (true);
-    }
-    std::function<void (const std::string &)> events;
     outage_lease_profile_t profile;
-    std::atomic<std::int64_t> cutoff_nanos{0}, cas_submitted_nanos{0};
-    std::atomic<int> failure{0};
     explicit outage_location_store_t (std::shared_ptr<fw::location_store_t> inner,
                                       std::string actor_id,
                                       std::string mesh,
@@ -100,9 +50,7 @@ class outage_location_store_t final : public fw::location_store_t
         actor_key (runtime::actor_authority_key (actor_id)),
         target (target),
         mesh (std::move (mesh)),
-        node (std::move (node)),
-        authority_store_key (
-          runtime::provider_location_repository_test_access_t::key_authority (actor_key.value))
+        node (std::move (node))
     {
         cross_language::location_store_observation_t capture;
         runtime::provider_location_repository_t codecs (capture);
@@ -129,7 +77,6 @@ class outage_location_store_t final : public fw::location_store_t
 
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
     {
-        const auto submitted_at = now_nanos ();
         fail_if_outage ();
         if (target && !commit_released.load ()) {
             cross_language::location_store_observation_t overlay (inner.get (), &request);
@@ -146,43 +93,15 @@ class outage_location_store_t final : public fw::location_store_t
             }
         }
 
-        if (recovering.load () && (!descriptor_delivered.load () || !cas_delivered.load ())
-            && std::any_of (request.mutations.begin (), request.mutations.end (),
-                            [&] (const auto &mutation) {
-                                const auto *removed = std::get_if<fw::store_delete_t> (&mutation);
-                                return removed && removed->key.value == authority_store_key.value;
-                            })) {
-            failure.store (2);
-            check_timing ();
-        }
         const bool descriptor = contains_put (request, descriptor_store_key);
-        const bool authority = contains_put (request, authority_store_key);
-        if (recovering.load () && authority && !cas_delivered.load ()) {
-            cas_submitted_nanos.store (submitted_at);
-            timing_event ("cas-submit", submitted_at);
-            if (submitted_at
-                  + std::chrono::duration_cast<std::chrono::nanoseconds> (
-                      profile.duration ("renewTimeoutMs"))
-                      .count ()
-                > cutoff_nanos.load ()) {
-                failure.store (1);
-                check_timing ();
-            }
-        }
         auto result = co_await inner->write (std::move (request));
         if (recovering.load () && std::holds_alternative<fw::store_write_applied_t> (result)) {
             if (descriptor && !descriptor_released.load ()) {
                 descriptor_held.store (true);
                 co_await descriptor_release.task ();
             }
-            if (authority && !cas_released.load ()) {
-                cas_held.store (true);
-                co_await cas_release.task ();
-            }
-            if (descriptor && !descriptor_delivered.load ())
-                confirm (true);
-            if (authority && !cas_delivered.load ())
-                confirm (false);
+            if (descriptor)
+                descriptor_delivered.store (true);
         }
         co_return result;
     }
@@ -212,10 +131,10 @@ class outage_location_store_t final : public fw::location_store_t
     runtime::provider_location_repository_t repository;
     fw::authority_key_t actor_key;
     std::atomic_bool unavailable{false}, failure_observed{false}, recovering{false};
-    std::atomic_bool descriptor_held{false}, cas_held{false}, staged{false};
-    std::atomic_bool descriptor_delivered{false}, cas_delivered{false};
-    std::atomic_bool descriptor_released{false}, cas_released{false}, commit_released{false};
-    fw::task_completion_source_t<void> descriptor_release, cas_release, commit_release;
+    std::atomic_bool descriptor_held{false}, staged{false};
+    std::atomic_bool descriptor_delivered{false};
+    std::atomic_bool descriptor_released{false}, commit_released{false};
+    fw::task_completion_source_t<void> descriptor_release, commit_release;
     bool target;
     std::string mesh, node;
 
@@ -238,5 +157,5 @@ class outage_location_store_t final : public fw::location_store_t
                             });
     }
 
-    fw::store_key_t authority_store_key, descriptor_store_key;
+    fw::store_key_t descriptor_store_key;
 };
