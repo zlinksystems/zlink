@@ -411,8 +411,9 @@ subscription과 pending callback을 끝낸다.
 | 정상 `Shutdown`이 socket을 닫기 직전 | 1초와 남은 [deadline](../00-foundation/02-glossary.ko.md#drain-deadline) 중 짧은 쪽 |
 | Deadline이 지났거나, 강제로 종료하거나, 시작에 실패함 | 0 |
 
-- 정상 `Shutdown`은 peer마다 연결을 따로 끊지 않는다. Peer의 논리 상태를 정리한 뒤 socket을 닫는다.
-- Socket마다 닫기 직전에 같은 host deadline까지 남은 시간을 다시 계산한다.
+- 정상 `Shutdown`은 peer마다 연결을 따로 끊지 않는다. Peer의 논리 상태를 정리한 뒤 socket을 닫는다. 연결 등록은 socket과 함께
+  없어지므로, 실행 중에 intent를 제거할 때의 disconnect([MeshNode §7.1](../03-spot-actor/03-mesh-node.ko.md#71-peer-연결))를 여기서는 부르지 않는다.
+- Socket마다 닫기 직전에 같은 host deadline까지 남은 시간을 다시 계산한다. 1ms 미만은 0으로 내린다.
 - 이 시간은 전달을 보장하지 않는다. 상대가 그 안에 받지 않으면 남은 message는 버려질 수 있다.
 - 1초로 제한하는 까닭은 응답하지 않는 상대가 host의 종료를 오래 붙잡지 못하게 하기 위해서다.
 - ClientServer Server의 socket은 [ClientServer channel §6](03-client-server-channel.ko.md#6-drain)을,
@@ -529,10 +530,13 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
 - Reply, timeout, cancellation, disconnect와 shutdown이 경쟁해도 request 결과를 한 번만
   완료한다. 재제출은 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)를 확인한다.
 - `Relocate`·`Shutdown` 뒤 liveness timer, subscription과 callback이 남지 않는다.
-- Deadline이 1초 이상 남은 정상 `Shutdown`에서, 연결을 유지하며 계속 읽는 RouteMesh 상대는 host가 socket을 닫기 직전에 보낸 reply와
-  Session disconnect 통지를 각각 한 번 받는다.
+- 다른 송신이 없는 두 node에서 상대가 연결을 유지하며 계속 읽고 deadline이 1초 이상 남았을 때, 정상 `Shutdown`이 socket을 닫기
+  직전에 보낸 작은 message가 상대에 닿는다. Reply를 기다리던 상대의 request는 성공으로 끝나고, 현재 binding의 Session disconnect
+  통지는 상대 Actor의 callback을 한 번 실행한다.
 - 응답하지 않는 상대에게 보낼 message가 남아 있어도 정상 `Shutdown`은 deadline 안에 `Stopped/None`으로 끝난다.
-- 강제로 종료할 때는 RouteMesh socket이 남은 message를 기다리지 않는다.
+- RouteMesh socket의 linger는 공개 표면에 드러나지 않으므로 runtime 내부 시험으로 확인한다. 실행 중, deadline이 1초 넘게 남은 정상
+  `Shutdown`, 1초보다 적게 남은 정상 `Shutdown`, deadline 만료, 강제 종료와 시작 실패의 값이 [§7](#mesh-close-linger)의 표와 같고,
+  정상 `Shutdown`이 닫기 전에 peer마다 disconnect를 부르지 않는다.
 - C++·.NET·JVM·Node.js가 같은 고정 시간과 관찰 결과를 제공한다.
 
 ---

@@ -461,9 +461,10 @@ resend on its own.
 | The deadline has passed, the stop is forced, or startup failed | 0 |
 
 - A normal `Shutdown` doesn't disconnect the peers one by one. It cleans up the logical state of the peers
-  and then closes the socket.
+  and then closes the socket. The connection registrations go away with the socket, so the disconnect for an
+  intent removed while the host runs ([MeshNode §7.1](../03-spot-actor/03-mesh-node.en.md#71-peer-connection)) isn't called here.
 - It computes the time left until the same host deadline again for each socket, just before it closes that
-  socket.
+  socket. Less than 1 ms counts as 0.
 - This time doesn't guarantee delivery. If a peer doesn't receive within it, the remaining messages can be
   discarded.
 - The limit is 1 second so that a peer that doesn't respond can't hold the stop of the host for long.
@@ -598,12 +599,17 @@ contract test.
   completes exactly once. Verify resubmission against
   [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).
 - No liveness timer, subscription, or callback remains after `Relocate`/`Shutdown`.
-- In a normal `Shutdown` with at least 1 second left until the deadline, a RouteMesh peer that keeps its
-  connection and keeps reading receives each reply and Session disconnect notification that the host sent
-  just before it closed the socket exactly once.
+- Between two nodes with no other traffic, where the peer keeps its connection and keeps reading and at least
+  1 second is left until the deadline, the small messages that a normal `Shutdown` sent just before it closed
+  the socket reach the peer. The peer's request that waited for the reply succeeds, and the Session disconnect
+  notification of the current binding runs the callback of the peer's Actor once.
 - A normal `Shutdown` ends with `Stopped/None` within the deadline even when messages remain for a peer that
   doesn't respond.
-- In a forced stop, the RouteMesh socket doesn't wait for the remaining messages.
+- The linger of the RouteMesh socket isn't visible on the public surface, so internal runtime tests verify it.
+  The value matches the table in [§7](#mesh-close-linger) while the host runs, in a normal `Shutdown` with more
+  than 1 second left, in a normal `Shutdown` with less than 1 second left, after the deadline has passed, in a
+  forced stop, and after a failed startup. A normal `Shutdown` doesn't call disconnect for each peer before the
+  close.
 - C++/.NET/JVM/Node.js provide the same fixed times and observed results.
 
 ---
