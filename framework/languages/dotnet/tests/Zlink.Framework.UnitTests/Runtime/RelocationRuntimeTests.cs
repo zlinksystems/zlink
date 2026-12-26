@@ -2494,7 +2494,69 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public void SpotMessageFollowRejectedSubmitDisposesIngressAndAdmission()
+    public void SpotMessageFollowRejectedSubmitRepliesUnavailableBeforeDisposingIngress()
+    {
+        using var services = CreateRuntimeServices();
+        var runtime = CreateBareRuntime(services);
+        var messageFollow = new ZLinkSpotMessageFollow(
+            RoutingId.From("target-node"),
+            5,
+            11,
+            12,
+            7,
+            8,
+            new ZLinkLocationOwnerToken("source-owner", 3),
+            new ZLinkLocationOwnerToken("target-owner", 4),
+            Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(30),
+            new ZLinkBoundedIngressAdmission(1, 64)
+        );
+        Assert.True(messageFollow.TryAcquire(64, out var lease));
+        var header = ZLinkClientCallCodec.CreateEnvelope(
+            TimeProvider.System,
+            ZLinkMessageKind.Request,
+            "mesh",
+            "Ping"
+        );
+        var request = ZLinkEnvelopeCodec.EncodeParts(
+            header,
+            new { Value = 1 },
+            typeof(object),
+            null
+        );
+        var payload = request[0];
+        ZLinkEnvelopeHeader? replyHeader = null;
+        var replies = 0;
+        var received = new ZLinkBackendRouteReceived(
+            request,
+            RoutingId.From("caller-node"),
+            "source-spot",
+            7,
+            parts =>
+            {
+                replies++;
+                replyHeader = ZLinkEnvelopeCodec.DecodeHeader(parts);
+                return SubmitResult.Ok;
+            },
+            operationId: new MeshOperationId(1, 5)
+        );
+
+        Assert.False(
+            ZLinkSpotActivation.SubmitSpotMessageFollowRequest(received, lease!, static _ => false)
+        );
+        ZLinkSpotActivationDispatcher.RejectApplicationRouteForRelocation(
+            received,
+            "mesh",
+            runtime
+        );
+
+        Assert.Equal(1, replies);
+        Assert.Equal("unavailable", replyHeader?.ErrorCode);
+        Assert.True(request.All(MessageTestAssertions.IsDisposed));
+        Assert.Equal((0, 0L), messageFollow.AdmissionSnapshot());
+    }
+
+    [Fact]
+    public void SpotMessageFollowExpiredFailureDisposesPartsIngressAndAdmissionWithoutReply()
     {
         var messageFollow = new ZLinkSpotMessageFollow(
             RoutingId.From("target-node"),
@@ -2510,20 +2572,45 @@ public sealed partial class RelocationRuntimeTests
         );
         Assert.True(messageFollow.TryAcquire(64, out var lease));
         var payload = new Message((ReadOnlySpan<byte>)new byte[] { 1 });
+        var replyCount = 0;
         var received = new ZLinkBackendRouteReceived(
             [payload],
             RoutingId.From("caller-node"),
             "source-spot",
             7,
-            static _ => SubmitResult.Ok,
-            operationId: new MeshOperationId(1, 5)
+            _ =>
+            {
+                replyCount++;
+                return SubmitResult.Ok;
+            },
+            operationId: new MeshOperationId(1, 6),
+            deadlineUnixMs: checked(
+                (ulong)DateTimeOffset.UtcNow.AddSeconds(-1).ToUnixTimeMilliseconds()
+            )
+        );
+        ZLinkBackendTerminalRequestCallback? callback = null;
+
+        Assert.True(
+            ZLinkSpotActivation.SubmitSpotMessageFollowRequest(
+                received,
+                lease!,
+                candidate =>
+                {
+                    callback = candidate;
+                    return true;
+                }
+            )
+        );
+        var latePart = new Message((ReadOnlySpan<byte>)new byte[] { 2 });
+        callback!(
+            RequestResult.InternalError,
+            (int)Pb.FrameworkErrorCode.RouteNotConnected,
+            [latePart]
         );
 
-        Assert.False(
-            ZLinkSpotActivation.SubmitSpotMessageFollowRequest(received, lease!, static _ => false)
-        );
-
+        Assert.Equal(0, replyCount);
         Assert.True(MessageTestAssertions.IsDisposed(payload));
+        Assert.True(MessageTestAssertions.IsDisposed(latePart));
         Assert.Equal((0, 0L), messageFollow.AdmissionSnapshot());
     }
 

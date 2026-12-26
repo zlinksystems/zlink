@@ -2843,7 +2843,6 @@ internal abstract partial class ZLinkSpotActivation
             );
             if (accepted)
                 return true;
-            received.Dispose();
             admission.Dispose();
             return false;
         }
