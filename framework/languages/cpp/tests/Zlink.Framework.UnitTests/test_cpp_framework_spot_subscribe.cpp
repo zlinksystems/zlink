@@ -1081,7 +1081,12 @@ TEST_F (SpotSubscribe, SubscriptionTurnIsMutuallyExclusiveWithSpotHandlerAndTime
     case_context.handlers ().add_handler<&turn_probe_spot_t::on_packet> ();
     detail::spot_node_runtime_t (node).set_route_client (fw::route_client_t{});
     const auto spot_key = std::string (case_state->spot_id);
-    node->lane.run ([&] { node->spot_contexts_by_id.emplace (spot_key, case_context); }).get ();
+    node->lane
+      .run ([&] {
+          node->spot_contexts_by_id.emplace (spot_key,
+                                             detail::spot_context_access_t::create (case_state));
+      })
+      .get ();
     guard.registered_spot_id = spot_key;
 
     // Direction A: active subscription blocks regular Spot handler and Spot timer.
