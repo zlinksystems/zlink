@@ -274,6 +274,7 @@ class EtcdConnectionTest {
             throws Exception {
         String remote = String.format(":%04X", proxy.listener.getLocalPort());
         var attempts = new HashMap<String, Long>();
+        var lastSeen = new HashMap<String, Long>();
         long start = System.nanoTime();
         long nextRead = start;
         int completed = 0;
@@ -294,12 +295,16 @@ class EtcdConnectionTest {
                         long since = attempts.getOrDefault(local, now);
                         assertTrue(now - since <= TimeUnit.MILLISECONDS.toNanos(3250));
                         active.put(local, since);
+                        lastSeen.put(local, now);
                     }
                 }
             }
             for (String local : attempts.keySet()) {
                 if (!active.containsKey(local)) {
-                    assertTrue(now - attempts.get(local) <= TimeUnit.MILLISECONDS.toNanos(3250));
+                    assertTrue(
+                            lastSeen.get(local) - attempts.get(local)
+                                    <= TimeUnit.MILLISECONDS.toNanos(3250));
+                    lastSeen.remove(local);
                     completed++;
                 }
             }

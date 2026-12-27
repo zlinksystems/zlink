@@ -341,7 +341,14 @@ final class EtcdClient implements AutoCloseable {
                 throw new IllegalArgumentException("Invalid Store TLS material.");
             }
         }
-        transport = new NioEventLoopGroup(1);
+        transport =
+                new NioEventLoopGroup(
+                        1,
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "zlink-etcd-event-loop");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
         try {
             for (URI uri : endpoints) {
                 String host = uri.getHost();

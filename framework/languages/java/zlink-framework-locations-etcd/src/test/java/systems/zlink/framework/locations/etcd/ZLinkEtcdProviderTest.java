@@ -50,6 +50,46 @@ class ZLinkEtcdProviderTest {
         return request.getSuccessList().stream().anyMatch(RequestOp::hasRequestPut);
     }
 
+    private static boolean isNettyEventLoop(Thread thread, StackTraceElement[] stack) {
+        return thread.getName().equals("zlink-etcd-event-loop")
+                || Arrays.stream(stack)
+                        .map(StackTraceElement::getClassName)
+                        .anyMatch(
+                                className ->
+                                        className.contains("SingleThreadEventExecutor")
+                                                || className.contains("NioEventLoop"));
+    }
+
+    @Test
+    void unclosedStoreDoesNotKeepEtcdThreadsAlive() throws Exception {
+        try (var backend = new EtcdTestServer()) {
+            Set<Thread> beforeThreads = Thread.getAllStackTraces().keySet();
+            var store = new ZLinkEtcdLocationStore(backend.options());
+            try {
+                assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(KEY, NEVER)));
+                Map<Thread, StackTraceElement[]> afterThreads = Thread.getAllStackTraces();
+                var newThreads =
+                        afterThreads.keySet().stream()
+                                .filter(Thread::isAlive)
+                                .filter(thread -> !beforeThreads.contains(thread))
+                                .toList();
+                assertTrue(
+                        newThreads.stream().allMatch(Thread::isDaemon),
+                        "A thread created by the store can keep the JVM alive");
+                assertTrue(
+                        newThreads.stream()
+                                .anyMatch(
+                                        thread ->
+                                                thread.isDaemon()
+                                                        && isNettyEventLoop(
+                                                                thread, afterThreads.get(thread))),
+                        "A daemon Netty event loop did not start");
+            } finally {
+                store.close();
+            }
+        }
+    }
+
     @Test
     void reconnectsWithinTwoSecondsAfterOneMinuteOfConnectionRefusals() throws Exception {
         try (var backend = new EtcdTestServer()) {
