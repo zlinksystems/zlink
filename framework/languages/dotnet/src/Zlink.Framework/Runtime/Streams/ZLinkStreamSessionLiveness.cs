@@ -25,6 +25,7 @@ internal sealed class ZLinkStreamSessionLiveness
         private readonly Queue<ZLinkStreamSessionRuntime.LivenessTimer> _ready = [];
         private long _nextId;
         private long _frames;
+        private long _lastFrameAt = long.MinValue;
         private long _emptyAt = long.MinValue;
         private int _connections;
         private bool _stopped;
@@ -81,7 +82,12 @@ internal sealed class ZLinkStreamSessionLiveness
         private void Snapshot(long at)
         {
             if (_written > 0 && _history[(_written - 1) % _history.Length].At == at)
-                _history[(_written - 1) % _history.Length].End = FrameLimit;
+            {
+                ref var point = ref _history[(_written - 1) % _history.Length];
+                if (_lastFrameAt != at)
+                    point.Start = FrameLimit;
+                point.End = FrameLimit;
+            }
             else
                 _history[_written++ % _history.Length] = (at, FrameLimit, FrameLimit);
         }
@@ -148,10 +154,7 @@ internal sealed class ZLinkStreamSessionLiveness
                 var due = _pending[_scheduled.Min.Id];
                 var deadline = due.ScheduleKey.Deadline;
                 Cancel(due);
-                due.ObservedExpiry = (
-                    deadline,
-                    deadline == observedAt ? LimitAt(deadline) : FrameLimit
-                );
+                due.ObservedExpiry = (deadline, LimitAt(deadline));
                 _ready.Enqueue(due);
             }
             return _ready.Count != before;
@@ -165,18 +168,20 @@ internal sealed class ZLinkStreamSessionLiveness
                     return false;
                 var observedAt = receivedFrame ? time.GetTimestamp() : startedAt;
                 var readyBefore = _ready.Count;
+                if (_nextDeadline <= observedAt)
+                    ReleaseDeadlines(observedAt);
                 if (receivedFrame)
                 {
                     Snapshot(observedAt);
+                    _lastFrameAt = observedAt;
                     ++_frames;
                     _history[(_written - 1) % _history.Length].End = FrameLimit;
-                    if (observedAt < _nextDeadline && _frames < _nextTarget)
+                    if (_ready.Count == readyBefore && _frames < _nextTarget)
                         return false;
                 }
                 else
                     _emptyAt = startedAt;
 
-                ReleaseDeadlines(observedAt);
                 while (_targets.Count > 0 && (!receivedFrame || _targets.Min.Target <= _frames))
                 {
                     var timer = _pending[_targets.Min.Id];

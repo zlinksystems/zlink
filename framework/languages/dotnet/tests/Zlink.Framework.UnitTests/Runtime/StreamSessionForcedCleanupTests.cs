@@ -1467,6 +1467,61 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Theory]
+    [InlineData(2, 0, 128)]
+    [InlineData(2, 1, 128)]
+    [InlineData(3, 0, 192)]
+    public async Task Stream_reader_counts_first_frame_toward_scheduled_limit(
+        int connections,
+        int ticks,
+        int limit
+    )
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var time = new ControllableTimeProvider();
+        await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
+            provider,
+            new TestStreamSocket(),
+            RoutingId.From("scheduled"),
+            typeof(DrainRaceSession),
+            static _ => { },
+            "test",
+            time,
+            requireConnectionReady: true
+        );
+        var reader = new ZLinkStreamSessionLiveness.Reader(time, static () => { });
+        using var timer = new ZLinkStreamSessionRuntime.LivenessTimer(session);
+        reader.ConnectionsChanged(2);
+        var deadline = time.GetTimestamp() + 1;
+        reader.Schedule(timer, deadline);
+        time.Advance(TimeSpan.FromTicks(1));
+        if (connections == 3)
+        {
+            reader.ConnectionsChanged(1);
+            reader.ConnectionsChanged(2);
+            reader.ConnectionsChanged(3);
+        }
+        time.Advance(TimeSpan.FromTicks(ticks));
+        var due = new HashSet<ZLinkStreamSessionRuntime.LivenessTimer>();
+        Assert.True(reader.RecordReceiveAttempt(deadline, true));
+        reader.Collect(due, false);
+        Assert.Contains(timer, due);
+        due.Clear();
+        Assert.False(reader.Confirm(timer, deadline));
+        for (int frame = 2; frame < limit; frame++)
+            Assert.False(reader.RecordReceiveAttempt(deadline, true));
+        Assert.True(reader.RecordReceiveAttempt(deadline, true));
+        reader.Collect(due, false);
+        Assert.Contains(timer, due);
+        Assert.True(reader.Confirm(timer, deadline));
+    }
+
+    [Theory]
     [InlineData(3)]
     [InlineData(1)]
     [InlineData(1, true)]
