@@ -270,8 +270,6 @@ verify_ended_instance_intent (bool provider,
     // The Store clock advances by the release wait below; the new host's lease must outlive it.
     options.configure_locations ().owner_lease_ttl = 600s;
     options.add_location_store (opaque);
-    // Spot address messaging §4.1: only a type that can move needs the Relocation Store.
-    if (policy != policy_t::disabled)
     app.advanced ().services ().add_factory<fw::location_repository_t> (
       [store] (fw::service_provider_t &) { return store; }, fw::service_lifetime_t::singleton);
     options.configure_locations ().polling_interval = 10ms;
