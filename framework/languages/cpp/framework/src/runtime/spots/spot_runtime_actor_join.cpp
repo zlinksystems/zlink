@@ -889,9 +889,17 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
         }
         auto native = co_await owner.native_node_async ();
         if (!native) {
-            co_return result_t<actor_join_reply_t>::failure (
-              framework_error_kind_t::internal_failure, "target Core MeshNode is unavailable");
+            co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::unavailable,
+                                                             "target Core MeshNode is unavailable");
         }
+        const auto transfer_failure = [&] {
+            return _state->lane
+              .run ([&] {
+                  return _state->host_relocation_admission_rejection ().value_or (
+                    framework_error_kind_t::internal_failure);
+              })
+              .get ();
+        };
         runtime::host::actor_transfer_prepare_t transfer_prepare{
           .role = runtime::host::actor_transfer_role_t::target,
           .transfer_id = transfer_id,
@@ -904,8 +912,7 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
         if (!co_await native->prepare_actor_transfer_async (transfer_prepare, transfer_token,
                                                             transfer_result)) {
             co_return result_t<actor_join_reply_t>::failure (
-              framework_error_kind_t::internal_failure,
-              "target Framework Actor relocation prepare failed");
+              transfer_failure (), "target Framework Actor relocation prepare failed");
         }
         _state->lane
           .run ([&] {
@@ -934,8 +941,7 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
             activated = co_await transfer_token.activate ();
         if (!activated) {
             co_return result_t<actor_join_reply_t>::failure (
-              framework_error_kind_t::internal_failure,
-              "target Framework Actor relocation activation failed");
+              transfer_failure (), "target Framework Actor relocation activation failed");
         }
         if (actor_transfer_marker_enabled ()) {
             emit_actor_transfer_marker ("location_committed", committed.value ().actor, transfer_id,

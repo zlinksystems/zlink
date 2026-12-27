@@ -12,6 +12,7 @@ import systems.zlink.framework.locations.ZLinkCapacityUsage;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 
@@ -23,6 +24,32 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkRelocationTargetSelectorTest {
     @Test
+    void hostRelocationSectionFiveSelection() {
+        var current = descriptor(7, Optional.empty());
+        var next = descriptor(9, Optional.empty());
+        var policy =
+                new ZLinkRelocationTargetPolicy(
+                        ZLinkFrameworkRelocationMode.ROLLING_UPDATE,
+                        7,
+                        Optional.empty(),
+                        9,
+                        candidate -> candidate == current);
+
+        var failure =
+                assertThrows(
+                        ZLinkUserSpotRetireRuntime.RelocationBlockedException.class,
+                        () ->
+                                ZLinkRelocationTargetSelector.select(
+                                        List.of(current, next),
+                                        policy,
+                                        ignored -> true,
+                                        ignored -> true,
+                                        ignored -> true,
+                                        "unavailable"));
+        assertEquals(ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE, failure.reason());
+    }
+
+    @Test
     void plannedMaintenanceChecksVersionThenCapabilityThenDifferentWave() {
         AtomicInteger capabilityChecks = new AtomicInteger();
         AtomicInteger capacityChecks = new AtomicInteger();
@@ -31,7 +58,8 @@ final class ZLinkRelocationTargetSelectorTest {
                         ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
                         7,
                         Optional.of("blue"),
-                        7);
+                        7,
+                        candidate -> true);
 
         assertThrows(
                 IllegalStateException.class,
@@ -64,7 +92,11 @@ final class ZLinkRelocationTargetSelectorTest {
     void plannedMaintenanceDoesNotRequireWaveWhenSourceHasNone() {
         var policy =
                 new ZLinkRelocationTargetPolicy(
-                        ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE, 7, Optional.empty(), 7);
+                        ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                        7,
+                        Optional.empty(),
+                        7,
+                        candidate -> true);
 
         ZLinkMeshNodeDescriptor candidate = descriptor(7, Optional.empty());
         assertSame(
@@ -79,7 +111,8 @@ final class ZLinkRelocationTargetSelectorTest {
                         ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
                         7,
                         Optional.of("blue"),
-                        7);
+                        7,
+                        candidate -> true);
 
         ZLinkMeshNodeDescriptor candidate = descriptor(7, Optional.empty());
         assertSame(
@@ -93,7 +126,11 @@ final class ZLinkRelocationTargetSelectorTest {
         AtomicInteger capacityChecks = new AtomicInteger();
         var policy =
                 new ZLinkRelocationTargetPolicy(
-                        ZLinkFrameworkRelocationMode.ROLLING_UPDATE, 7, Optional.of("blue"), 9);
+                        ZLinkFrameworkRelocationMode.ROLLING_UPDATE,
+                        7,
+                        Optional.of("blue"),
+                        9,
+                        candidate -> true);
 
         assertThrows(
                 IllegalStateException.class,
@@ -121,7 +158,11 @@ final class ZLinkRelocationTargetSelectorTest {
         AtomicInteger capacityChecks = new AtomicInteger();
         var policy =
                 new ZLinkRelocationTargetPolicy(
-                        ZLinkFrameworkRelocationMode.ROLLING_UPDATE, 7, Optional.empty(), 9);
+                        ZLinkFrameworkRelocationMode.ROLLING_UPDATE,
+                        7,
+                        Optional.empty(),
+                        9,
+                        candidate -> true);
 
         assertThrows(
                 IllegalStateException.class,

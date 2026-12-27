@@ -17,7 +17,41 @@ final class ZLinkRelocationTargetSelector {
             Predicate<ZLinkMeshNodeDescriptor> capability,
             Predicate<ZLinkMeshNodeDescriptor> capacity,
             String unavailableMessage) {
-        List<ZLinkMeshNodeDescriptor> candidates = descriptors.stream().filter(base).toList();
+        var candidates =
+                eligible(descriptors, policy, base, capability, capacity, unavailableMessage);
+        policy.recordCheck()
+                .accept(
+                        nodes ->
+                                eligible(
+                                        nodes,
+                                        policy,
+                                        base,
+                                        capability,
+                                        capacity,
+                                        unavailableMessage));
+        long total =
+                candidates.stream()
+                        .mapToLong(ZLinkMeshNodeDescriptor::placementWeight)
+                        .reduce(0L, Math::addExact);
+        long selected = ThreadLocalRandom.current().nextLong(total);
+        for (ZLinkMeshNodeDescriptor candidate : candidates) {
+            selected -= candidate.placementWeight();
+            if (selected < 0) {
+                return candidate;
+            }
+        }
+        return candidates.getLast();
+    }
+
+    private static List<ZLinkMeshNodeDescriptor> eligible(
+            List<ZLinkMeshNodeDescriptor> descriptors,
+            ZLinkRelocationTargetPolicy policy,
+            Predicate<ZLinkMeshNodeDescriptor> base,
+            Predicate<ZLinkMeshNodeDescriptor> capability,
+            Predicate<ZLinkMeshNodeDescriptor> capacity,
+            String unavailableMessage) {
+        List<ZLinkMeshNodeDescriptor> candidates =
+                descriptors.stream().filter(base).filter(policy.admitted()).toList();
         requireCandidates(
                 candidates, unavailableMessage, ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE);
         candidates = candidates.stream().filter(policy::acceptsVersion).toList();
@@ -36,18 +70,7 @@ final class ZLinkRelocationTargetSelector {
                 candidates.stream().filter(candidate -> candidate.placementWeight() > 0).toList();
         requireCandidates(
                 candidates, unavailableMessage, ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE);
-        long total =
-                candidates.stream()
-                        .mapToLong(ZLinkMeshNodeDescriptor::placementWeight)
-                        .reduce(0L, Math::addExact);
-        long selected = ThreadLocalRandom.current().nextLong(total);
-        for (ZLinkMeshNodeDescriptor candidate : candidates) {
-            selected -= candidate.placementWeight();
-            if (selected < 0) {
-                return candidate;
-            }
-        }
-        return candidates.getLast();
+        return candidates;
     }
 
     private static void requireCandidates(

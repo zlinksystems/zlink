@@ -407,6 +407,9 @@ key 하나가 metadata 읽기·비교, metadata 쓰기와 payload 쓰기에 나�
 | `--auto-compaction-mode`·`--auto-compaction-retention` | `periodic`, `10m` | Snapshot 유효 시간 5분보다 길게 revision을 남긴다. 단위 없는 periodic 값은 시간 단위로 해석되므로 단위를 붙인다. |
 | `--quota-backend-bytes` | 운영 데이터 크기에 맞춤 | 공간이 차면(`NOSPACE`) 쓰기가 오류가 된다(§10). |
 
+`--grpc-keepalive-min-time`은 10초보다 크게 두지 않는다. Provider는 응답이 없는 연결을 찾으려고 최소 10초 간격으로
+PING을 보내며([§10.1](#101-etcd-호출-규칙)), etcd는 이 값보다 잦은 PING이 되풀이되면 연결을 닫는다.
+
 etcd는 큰 요청이 다른 요청의 지연을 늘릴 수 있다고 안내한다. 가장 큰 batch를 처리하는 동안에도 owner
 lease 갱신이 renew timeout(기본 3초) 안에 끝나는지 §12의 시험으로 확인한다.
 
@@ -443,6 +446,21 @@ cluster ID·오류 설명을 버리는 변환을 각자 가지고 있어, 네 �
   실패할 때마다 간격을 늘리며 그 상한은 120초다. 다음 시도를 기다리는 동안(`TRANSIENT_FAILURE`) 보낸 호출은 바로
   실패한다. 그대로 두면 Location 서버가 돌아온 뒤에도 다음 연결 시도까지 owner lease 갱신이 실패할 수 있다.
   연결이 복구됐다는 이유로 실패한 RPC를 다시 보내지는 않는다.
+- **응답이 없는 연결은 버린다.** 호출이 진행 중인데 그 연결로 10초 동안 아무것도 받지 못하면 HTTP/2 PING을
+  보내고, 3초 안에 답이 없으면 연결을 닫고 새로 연결한다. 서버가 연결을 끊는다는 신호 없이 사라지거나 중간
+  장비가 packet을 버리면, 이 확인이 없는 client는 닫히지 않은 옛 연결로 호출을 계속 보낸다. 호출마다 deadline에
+  실패하고, 운영체제가 TCP 연결을 포기할 때까지 다른 연결을 만들지 않는다.
+  - 10초는 그 연결로 마지막 데이터를 받은 때부터 재며, 호출이 끝나고 다음 호출이 시작돼도 다시 재지 않는다.
+    10초가 이미 지난 연결로 호출을 시작하면 바로 PING을 보낸다. 답을 기다리는 PING은 연결마다 하나다. 그동안
+    호출이 시작되거나 끝나도 PING을 더 보내지 않고, 처음 보낸 PING의 3초 시한도 바꾸지 않는다. 호출이
+    바뀔 때마다 처음부터 재면, 짧은 호출이 이어지는 동안에는 응답이 없는 연결을 찾지 못한다. gRPC library의 keepalive 설정이 이렇게 동작하지 않으면 provider가 직접 지킨다.
+  - 진행 중인 호출이 없으면 PING을 보내지 않는다. etcd는 호출이 없는 연결의 PING이나
+    `--grpc-keepalive-min-time`(기본 5초)보다 잦은 PING이 되풀이되면 연결을 닫는다.
+  - TCP 연결이 맺어진 때부터 13초 안에 TLS handshake와 HTTP/2 연결 준비가 끝나지 않으면, 그동안 데이터를
+    받았더라도 연결을 닫고 새로 연결한다. 이때는 아직 PING을 보낼 수 없다.
+  - 연결을 닫으면서 끝난 호출도 위 규칙을 따른다. 결과를 받지 못한 쓰기를 새 연결로 다시 보내지 않는다.
+- **TCP 연결 시도 한 번의 시한은 3초다.** 시한이 지나면 그 시도를 끝내고 위의 간격으로 다시 시도한다. gRPC library가
+  이 시한을 설정으로 제공하지 않으면 provider가 직접 지킨다.
 - **오류는 gRPC status code와 status 설명을 함께 보고 분류한다.** etcd는 서로 다른 오류에 같은 code를
   쓰기 때문이다. 이 표가 오류 분류를 소유하며 §6·§7·§10은 분류 결과를 사용한다.
 
@@ -482,7 +500,9 @@ http와 https endpoint를 섞은 목록, http endpoint에 준 `tls`, 비어 있�
 
 공개 표면 — 네 언어 etcd provider의 SPI 세 operation 반환값, §3 형식으로 etcd에 저장된 key·value
 bytes와 Location 서버의 실행·중지 — 만으로 다음을 확인한다. 각 항목은 test 하나로
-이어진다. [SPI §9](02-location-store.ko.md#9-검증-요구)의 모든 provider 공통 항목도 이 provider로
+이어진다. 연결과 재전송을 확인하는 항목은 provider와 endpoint 사이에 둔 시험용 프록시가 받은 연결과 요청의 수,
+provider가 연결을 닫은 시각도 관찰한다. 프록시와 endpoint는 정상으로 처리하는 연결에서 연결 준비와 read 하나를
+합해 0.5초 안에 끝내야 한다. [SPI §9](02-location-store.ko.md#9-검증-요구)의 모든 provider 공통 항목도 이 provider로
 통과해야 한다.
 
 **언어 간 형식**
@@ -520,6 +540,11 @@ bytes와 Location 서버의 실행·중지 — 만으로 다음을 확인한다.
 - 결과를 받기 전에 leader를 종료하면 commit 여부 불명으로 끝나고, 직접 읽기와 version으로 적용 여부를 판정할 수 있다.
 - Provider가 과반수에서 떨어진 member에만 닿으면 read와 commit이 Store failure를 반환하고 오래된 값을 성공으로 반환하지 않는다.
 - Endpoint 하나만 쓰는 provider instance로 read를 계속 보내면서 그 endpoint가 60초 동안 연결을 거부하게 한다. Endpoint가 다시 연결을 받고 read를 처리할 수 있게 된 때부터 2초 안에, 그 instance로 계속 보내는 read가 성공한다.
+- Endpoint 하나만 쓰는 provider instance로 1초마다 새 read를 보낸다. 앞의 read가 끝나기를 기다리지 않는다. 이미 맺은 연결만 닫지 않은 채 양방향 데이터를 모두 버리고 새 연결은 정상으로 처리한다. 그 연결로 마지막 데이터를 받은 때부터 16초 안에 read가 성공한다.
+- 같은 방법으로 read를 하나씩, 앞의 read가 끝난 뒤에 이어서 보내도 옛 연결은 마지막 데이터를 받은 때부터 14초 안에 닫힌다.
+- 같은 방법으로 1초마다 새 read를 보내면서, 연결 하나를 받아들이기만 하고 아무것도 보내지 않으며 그다음 연결부터 정상으로 처리한다. 첫 연결이 맺어진 때부터 16초 안에 read가 성공한다.
+- 같은 방법으로 1초마다 새 read를 보내면서, 60초 동안 이미 맺은 연결의 데이터를 모두 버리고 TCP 연결 요청에도 응답하지 않는다. 옛 연결은 끝까지 되살리지 않는다. 새 연결을 받고 read를 처리할 수 있게 된 때부터 6초 안에 read가 성공한다.
+- 쓰기 하나가 etcd에 도달한 뒤 그 응답부터 버린다. Provider가 그 연결을 닫고 새로 연결해 read가 다시 성공한 뒤에도, 프록시가 받은 그 쓰기 요청은 한 번이다.
 - Quota를 채운 cluster에서 쓰기가 Store failure로 끝나고 `Conflict`나 `Applied`로 반환되지 않는다.
 
 **Snapshot과 정리**

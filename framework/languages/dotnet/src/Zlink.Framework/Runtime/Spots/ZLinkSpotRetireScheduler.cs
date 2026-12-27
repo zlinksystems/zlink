@@ -190,7 +190,16 @@ internal sealed class ZLinkSpotRetireScheduler(
     {
         foreach (var unit in units)
         {
-            if (TryCreateInventory(unit.Activation, unit.Instance) is not { } inventory)
+            if (
+                await TryCreateInventoryAsync(
+                        unit.Activation,
+                        unit.Instance,
+                        preflight: true,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+                is not { } inventory
+            )
                 continue;
             if (
                 inventory.RequiredCapabilities.Any(static capability =>
@@ -209,49 +218,26 @@ internal sealed class ZLinkSpotRetireScheduler(
         return null;
     }
 
-    private static ZLinkSpotRetireInventory? TryCreateInventory(
+    private static async ValueTask<ZLinkSpotRetireInventory?> TryCreateInventoryAsync(
         ZLinkSpotActivation activation,
         bool instanceSpot,
-        IReadOnlyList<string>? actorIds = null,
-        bool perActorShell = false
+        bool preflight,
+        CancellationToken cancellationToken
     )
     {
         if (activation.GetRelocationDecision().Eligibility == ZLinkRelocationEligibility.Skip)
             return null;
         try
         {
-            return CreateInventory(activation, instanceSpot, actorIds, perActorShell);
+            return await activation
+                .CreateRetireInventoryAsync(instanceSpot, preflight, cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (Exception)
             when (activation.GetRelocationDecision().Eligibility == ZLinkRelocationEligibility.Skip)
         {
             return null;
         }
-    }
-
-    private static ZLinkSpotRetireInventory CreateInventory(
-        ZLinkSpotActivation activation,
-        bool instanceSpot,
-        IReadOnlyList<string>? actorIds = null,
-        bool perActorShell = false
-    )
-    {
-        actorIds ??= activation.SnapshotActorIds();
-        var includeActors = actorIds.Count != 0;
-        return new ZLinkSpotRetireInventory(
-            activation.MeshName,
-            activation.NodeRid,
-            activation.SourceNodeLifecycleGeneration,
-            activation.SourceOwnerToken,
-            activation.SpotId,
-            activation.ResolveStableTypeForRetire(),
-            activation.Spot.GetType(),
-            instanceSpot,
-            perActorShell,
-            activation.ObjectGeneration,
-            actorIds,
-            activation.ResolveRetireCapabilities(instanceSpot, includeActors)
-        );
     }
 
     internal async ValueTask<ZLinkRelocationUnitResult> TryRelocateAsync(
@@ -345,35 +331,17 @@ internal sealed class ZLinkSpotRetireScheduler(
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"relocation_begin spot={activation.SpotId} instance={instanceSpot}"
         );
-        var perActorShell =
-            !instanceSpot && activation.ExecutionMode == ZLinkUserSpotExecutionMode.PerActor;
-        IReadOnlyList<string> actorIds;
-        if (perActorShell)
-            actorIds = [];
-        else
-        {
-            var snapshotActorIds = activation.SnapshotActorIds();
-            var eligibleActorIds = new List<string>(snapshotActorIds.Count);
-            foreach (var actorId in snapshotActorIds)
-                if (
-                    await runtime
-                        .GetOrCreateActorState(actorId)
-                        .WaitForRelocationDecisionAsync(cancellationToken)
-                        .ConfigureAwait(false) != ZLinkRelocationEligibility.Skip
-                )
-                    eligibleActorIds.Add(actorId);
-            actorIds = eligibleActorIds.ToArray();
-        }
-        if (
-            TryCreateInventory(
+        var inventory = await TryCreateInventoryAsync(
                 activation,
                 instanceSpot,
-                perActorShell ? activation.SnapshotActorIds() : actorIds,
-                perActorShell
+                preflight: false,
+                cancellationToken
             )
-            is not { } inventory
-        )
+            .ConfigureAwait(false);
+        if (inventory is null)
             return ZLinkRelocationUnitResult.Skipped();
+        var perActorShell = inventory.PerActorShell;
+        IReadOnlyList<string> actorIds = perActorShell ? [] : inventory.ActorIds;
         var reservation = await target
             .TryReserveAsync(inventory, selection, cancellationToken)
             .ConfigureAwait(false);
@@ -569,8 +537,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                 }
                 // The seal started every member's handoff capture
                 // (ZLinkSpotActivation.SealRelocationAsync).
-                var sourceActorStates = actorIds.Select(runtime.GetOrCreateActorState).ToArray();
-                foreach (var actorState in sourceActorStates)
+                foreach (var actorState in admittedSeal.CapturedMembers)
                 {
                     var sourceActor =
                         actorState.NativeActorRef

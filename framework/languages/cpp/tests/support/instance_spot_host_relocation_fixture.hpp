@@ -178,11 +178,14 @@ class instance_t final : public fw::instance_spot_t
             ++tagged_sends;
         ++sends;
     }
-    reply_t read (fw::message_context_t &context, const request_t &)
+    reply_t read (fw::message_context_t &context, const request_t &request)
     {
         if (context.metadata.find ("relay") == "request")
             ++tagged_requests;
         ++requests;
+        if (request.value == -1)
+            throw fw::framework_exception_t (fw::framework_error_kind_t::not_found,
+                                             "Value missing");
         return {value};
     }
 

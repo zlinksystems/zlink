@@ -636,7 +636,13 @@ TEST_F (InstanceSpotHostRelocation, SourceNodeReachesInstanceSpotRightAfterReloc
     EXPECT_EQ (target_spot->requests.load (), 1u);
 }
 
-TEST_F (InstanceSpotHostRelocation, ObserverFollowsRelocatedInstanceSpotAndInvalidatesRouteCache)
+class FollowRequest : public InstanceSpotHostRelocation, public ::testing::WithParamInterface<bool>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P (ReplyAndFailure, FollowRequest, ::testing::Bool ());
+
+TEST_P (FollowRequest, ObserverFollowsRelocatedInstanceSpotAndInvalidatesRouteCache)
 {
     ASSERT_NO_FATAL_FAILURE (start_source ());
     ASSERT_NO_FATAL_FAILURE (start_target ());
@@ -775,12 +781,17 @@ TEST_F (InstanceSpotHostRelocation, ObserverFollowsRelocatedInstanceSpotAndInval
 
     ASSERT_NO_FATAL_FAILURE (relocate ());
     ASSERT_TRUE (target_spot);
-    const auto first = observer_client.request_to_spot (spot_id, request_t{})
+    const auto first = observer_client.request_to_spot (spot_id, request_t{GetParam () ? -1 : 0})
                          .timeout (wait_budget)
                          .async<reply_t> ()
                          .result ();
-    ASSERT_TRUE (first) << (first.error () ? first.error ()->what () : "");
-    EXPECT_EQ (first.value ().value, 5);
+    if (GetParam ()) {
+        ASSERT_FALSE (first);
+        EXPECT_EQ (first.error_kind (), fw::framework_error_kind_t::not_found);
+    } else {
+        ASSERT_TRUE (first) << (first.error () ? first.error ()->what () : "");
+        EXPECT_EQ (first.value ().value, 5);
+    }
     EXPECT_EQ (target_spot->requests.load (), 1u);
     {
         std::unique_lock lock (notices_mutex);

@@ -32,10 +32,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -49,6 +51,15 @@ final class ZLinkDeferredActorJoinScopeTest {
 
     @Test
     void completedActorsNextJoinDoesNotWaitForAnotherActorsCompletion() throws Exception {
+        verifyActorCompletionOrder("actor-a", "actor-b");
+    }
+
+    @Test
+    void actorsCompleteInReverseRegistrationOrder() throws Exception {
+        verifyActorCompletionOrder("actor-b", "actor-a");
+    }
+
+    private static void verifyActorCompletionOrder(String first, String second) throws Exception {
         BulkActorFactory.reset();
         BulkTargetSpot.reset();
         CompletableFuture<Void> completionA = new CompletableFuture<>();
@@ -116,28 +127,35 @@ final class ZLinkDeferredActorJoinScopeTest {
                         .toCompletableFuture()
                         .get(3, TimeUnit.SECONDS);
                 startedA.get(3, TimeUnit.SECONDS);
+                startedB.get(3, TimeUnit.SECONDS);
                 assertFalse(BulkActorFactory.allCompleted().isCompletedExceptionally());
+                assertEquals(2, BulkTargetSpot.joinCount());
                 assertEquals(
                         BULK_TARGET_SPOT_ID,
-                        BulkActorFactory.actor("actor-a").context().spotId().orElseThrow());
+                        BulkActorFactory.actor(first).context().spotId().orElseThrow());
                 // Accepted membership is visible, but completion ordering still owns the claim.
                 CompletionException pending =
                         assertThrows(
                                 CompletionException.class,
-                                () -> deferAgain(actors, "actor-a").toCompletableFuture().join());
+                                () -> deferAgain(actors, first).toCompletableFuture().join());
                 ZLinkFrameworkException error =
                         assertInstanceOf(ZLinkFrameworkException.class, pending.getCause());
                 assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
                 assertEquals(
                         "Actor already has a pending membership transition", error.getMessage());
-                completionA.complete(null);
-                startedB.get(3, TimeUnit.SECONDS);
-                assertFalse(BulkActorFactory.allCompleted().isCompletedExceptionally());
-                assertEquals(2, BulkTargetSpot.joinCount());
-                assertFalse(completionB.isDone());
-                // B can remain pending while A starts its own next operation.
-                deferAgain(actors, "actor-a").toCompletableFuture().get(3, TimeUnit.SECONDS);
-                assertFalse(completionB.isDone());
+                BulkActorFactory.completions.get(first).complete(null);
+                var turn =
+                        actors.dispatches
+                                .prepareAsync(first)
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS);
+                actors.dispatches
+                        .enqueue(turn, () -> CompletableFuture.completedFuture(null))
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+                assertFalse(BulkActorFactory.completions.get(second).isDone());
+                deferAgain(actors, first).toCompletableFuture().get(3, TimeUnit.SECONDS);
+                assertFalse(BulkActorFactory.completions.get(second).isDone());
             } finally {
                 completionA.complete(null);
                 completionB.complete(null);
@@ -612,6 +630,38 @@ final class ZLinkDeferredActorJoinScopeTest {
     }
 
     @Test
+    void spotRequestActivatesTheActorAtReplyEncoding() {
+        var encoded = new CompletableFuture<String>();
+        var delivery = new CompletableFuture<Void>();
+        var completed = new CompletableFuture<Void>();
+        var request =
+                ZLinkDeferredActorJoinHandlerScope.run(
+                        "actor-a"::equals,
+                        () -> {
+                            ZLinkDeferredActorJoinScope.registerWithActorBarrier(
+                                    "actor-a",
+                                    Long.MAX_VALUE,
+                                    () -> {
+                                        completed.complete(null);
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    Supplier::get);
+                            return ZLinkDeferredActorJoinHandlerScope.finishRequest(encoded)
+                                    .thenCompose(reply -> delivery);
+                        });
+
+        assertFalse(completed.isDone());
+        encoded.complete("scheduled");
+        assertTrue(completed.isDone());
+        assertFalse(request.toCompletableFuture().isDone());
+        var failure = new IllegalStateException("delivery");
+        delivery.completeExceptionally(failure);
+        var terminal =
+                assertThrows(CompletionException.class, () -> request.toCompletableFuture().join());
+        assertEquals(failure, terminal.getCause());
+    }
+
+    @Test
     void spotHandlerReservesEachActorMailboxBarrierBeforeItsTerminal() {
         List<String> order = new ArrayList<>();
         AtomicReference<Supplier<CompletionStage<Void>>> queued = new AtomicReference<>();
@@ -679,7 +729,7 @@ final class ZLinkDeferredActorJoinScopeTest {
     @Test
     void aFailingBarrierJoinStillActivatesLaterRegisteredJoinsAndDoesNotWedgeTheirQueue() {
         ZLinkActorDispatchSerials serials = new ZLinkActorDispatchSerials();
-        List<String> order = new ArrayList<>();
+        List<String> order = new CopyOnWriteArrayList<>();
 
         CompletionStage<Void> handler =
                 ZLinkDeferredActorJoinHandlerScope.run(
@@ -711,11 +761,17 @@ final class ZLinkDeferredActorJoinScopeTest {
         // join-a's own failure never reaches it or replaces its outcome.
         handler.toCompletableFuture().join();
 
-        // If join-a's failure had short-circuited the registration-order
-        // chain, actor-b's activation latch would never fire and its queue
-        // would stay wedged behind that barrier turn forever. Prove it did
-        // not: a turn enqueued after the barrier still runs.
-        List<String> followUp = new ArrayList<>();
+        // Both actors activate independently after the handler terminal; prove
+        // neither actor queue is wedged behind its barrier turn.
+        List<String> followUp = new CopyOnWriteArrayList<>();
+        serials.enqueue(
+                        serials.prepareAsync("actor-a").toCompletableFuture().join(),
+                        () -> {
+                            followUp.add("actor-a-next-turn");
+                            return CompletableFuture.completedFuture(null);
+                        })
+                .toCompletableFuture()
+                .join();
         serials.enqueue(
                         serials.prepareAsync("actor-b").toCompletableFuture().join(),
                         () -> {
@@ -725,8 +781,10 @@ final class ZLinkDeferredActorJoinScopeTest {
                 .toCompletableFuture()
                 .join();
 
-        assertEquals(List.of("handler-terminal", "join-a", "join-b"), order);
-        assertEquals(List.of("actor-b-next-turn"), followUp);
+        assertEquals(3, order.size());
+        assertEquals("handler-terminal", order.get(0));
+        assertEquals(Set.of("join-a", "join-b"), Set.copyOf(order.subList(1, 3)));
+        assertEquals(List.of("actor-a-next-turn", "actor-b-next-turn"), followUp);
     }
 
     @Test

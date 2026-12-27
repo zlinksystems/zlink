@@ -102,7 +102,114 @@ final class EtcdClient implements AutoCloseable {
     private volatile String token;
     final long timeoutNanos;
 
-    EtcdClient(ZLinkEtcdLocationOptions options) {
+    // gRPC can stay in TRANSIENT_FAILURE across successive failed connection attempts.
+    // Reset only the transport backoff, never resubmit an RPC (§10.1).
+    private static final class Reconnect implements Runnable {
+        private static final long INTERVAL = TimeUnit.SECONDS.toNanos(1);
+
+        private final ManagedChannel channel;
+        private final ScheduledExecutorService scheduler;
+        private ScheduledFuture<?> timer;
+        private long timerGen;
+        private boolean closed;
+
+        Reconnect(ManagedChannel channel, ScheduledExecutorService scheduler) {
+            this.channel = channel;
+            this.scheduler = scheduler;
+        }
+
+        @Override
+        public void run() {
+            onStateChange();
+        }
+
+        private void onStateChange() {
+            synchronized (this) {
+                if (closed) {
+                    cancelLocked();
+                    return;
+                }
+                ConnectivityState state = channel.getState(false);
+                if (state == ConnectivityState.SHUTDOWN) {
+                    cancelLocked();
+                    return;
+                }
+                if (state == ConnectivityState.TRANSIENT_FAILURE) armLocked();
+                else cancelLocked();
+                channel.notifyWhenStateChanged(state, this::onStateChange);
+            }
+        }
+
+        private void armLocked() {
+            cancelLocked();
+            long gen = timerGen;
+            timer = scheduler.schedule(() -> onReconnectTimer(gen), INTERVAL, TimeUnit.NANOSECONDS);
+        }
+
+        private void onReconnectTimer(long gen) {
+            synchronized (this) {
+                if (closed || gen != timerGen) return;
+                timer = null;
+                if (channel.getState(false) != ConnectivityState.TRANSIENT_FAILURE) {
+                    cancelLocked();
+                    return;
+                }
+                channel.resetConnectBackoff();
+                armLocked();
+            }
+        }
+
+        synchronized boolean timerActive() {
+            return timer != null && !timer.isDone();
+        }
+
+        synchronized boolean timerQueued() {
+            return scheduler instanceof ScheduledThreadPoolExecutor executor
+                    && timer instanceof Runnable task
+                    && executor.getQueue().contains(task);
+        }
+
+        synchronized ScheduledFuture<?> timer() {
+            return timer;
+        }
+
+        private void cancelLocked() {
+            timerGen++;
+            if (timer != null) {
+                timer.cancel(false);
+                if (scheduler instanceof ScheduledThreadPoolExecutor executor
+                        && timer instanceof Runnable task) executor.remove(task);
+                timer = null;
+            }
+        }
+
+        synchronized void close() {
+            closed = true;
+            cancelLocked();
+        }
+    }
+
+    private final List<Reconnect> reconnects = new ArrayList<>();
+
+    boolean reconnectTimerActive() {
+        for (Reconnect reconnect : reconnects) if (reconnect.timerActive()) return true;
+        return false;
+    }
+
+    boolean reconnectTimerQueued() {
+        for (Reconnect reconnect : reconnects) if (reconnect.timerQueued()) return true;
+        return false;
+    }
+
+    ScheduledFuture<?> reconnectTimer() {
+        for (Reconnect reconnect : reconnects) {
+            ScheduledFuture<?> timer = reconnect.timer();
+            if (timer != null) return timer;
+        }
+        return null;
+    }
+
+    EtcdClient(ZLinkEtcdLocationOptions options, ScheduledExecutorService scheduler) {
         if (options == null) throw new IllegalArgumentException("Store options are required.");
         var ns = EtcdEncoding.utf8(options.namespace());
         if (ns.isEmpty() || ns.size() > 64 || options.namespace().indexOf(0) >= 0)
@@ -177,7 +284,11 @@ final class EtcdClient implements AutoCloseable {
                                 .maxInboundMessageSize(MAX_RECEIVE_MESSAGE_BYTES);
                 if (secure) builder.sslContext(tls);
                 else builder.usePlaintext();
-                channels.add(builder.build());
+                ManagedChannel channel = builder.build();
+                channels.add(channel);
+                var reconnect = new Reconnect(channel, scheduler);
+                reconnects.add(reconnect);
+                reconnect.run();
             }
         } catch (RuntimeException error) {
             close();
@@ -324,6 +435,7 @@ final class EtcdClient implements AutoCloseable {
     }
 
     public void close() {
+        for (Reconnect reconnect : reconnects) reconnect.close();
         for (ManagedChannel channel : channels) channel.shutdownNow();
         boolean interrupted = false;
         for (ManagedChannel channel : channels) {

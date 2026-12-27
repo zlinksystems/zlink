@@ -303,11 +303,12 @@ void public_host_runtime_t::complete_relocation_assembly (
           messaging::request_failure_mapper_t{}.target_failure_code (
             error.kind (), detail::failure_code (error))));
     }
-    catch (const std::exception &) {
+    catch (const std::exception &error) {
         _options.mesh.runtime_failures->report (std::current_exception ());
         reply_failure (static_cast<protocol::pb::FrameworkErrorCode> (
           messaging::request_failure_mapper_t{}.target_failure_code (
-            framework_error_kind_t::internal_failure)));
+            detail::is_cancellation_exception (error) ? framework_error_kind_t::shutting_down
+                                                      : framework_error_kind_t::internal_failure)));
     }
 }
 
