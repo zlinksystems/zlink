@@ -9,8 +9,9 @@ const {
 const framework = require('../../packages/framework/dist/internal');
 const { ZLinkFrameworkExecutionState } = require('../../packages/framework/dist/runtime/execution');
 
-test('Shutdown awaits Draining publication then runs callbacks and cleanup without a polling wait', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+test('Shutdown awaits Draining publication then runs callbacks and cleanup without a polling wait', { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  t.mock.method(performance, 'now', () => Date.now());
   const host = new framework.ZLinkFrameworkRuntimeHost({
     registration: framework.createFrameworkRegistration({
       spotNodes: [{ name: 'game', router: { bind: 'tcp://127.0.0.1:1' } }],
@@ -19,9 +20,12 @@ test('Shutdown awaits Draining publication then runs callbacks and cleanup witho
   });
   const events = [];
   let publish;
+  let reportPublicationStarted;
+  const publicationStarted = new Promise(resolve => { reportPublicationStarted = resolve; });
   host.locationOwner.runtime = {
     async publishDraining() {
       events.push('publish');
+      reportPublicationStarted();
       return await new Promise(resolve => { publish = resolve; });
     },
     async cleanupOwner() { events.push('owner-cleanup'); },
@@ -39,17 +43,18 @@ test('Shutdown awaits Draining publication then runs callbacks and cleanup witho
   });
 
   const shutdown = host.shutdown({ deadlineMs: 500 });
-  await new Promise(resolve => setImmediate(resolve));
+  await publicationStarted;
   assert.deepEqual(events, ['publish']);
   publish(true);
-  await new Promise(resolve => setImmediate(resolve));
-  // No timeout has advanced: successful publication is enough to start cleanup (§14).
+  const result = await shutdown;
   assert.deepEqual(events, ['publish', 'spot-callbacks-and-cleanup', 'owner-cleanup', 'stop']);
-  assert.equal((await shutdown).outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);
+  assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);
 });
 
 for (const failure of ['publication-false', 'publication-throw', 'owner-cleanup']) {
   test(`Shutdown consumes the first ${failure} terminal without a polling wait`, { timeout: 5_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+    t.mock.method(performance, 'now', () => Date.now());
     const pollingIntervalMs = 1_000;
     const host = new framework.ZLinkFrameworkRuntimeHost({
       registration: framework.createFrameworkRegistration({
@@ -96,7 +101,7 @@ for (const failure of ['publication-false', 'publication-throw', 'owner-cleanup'
     const startedAt = performance.now();
     const result = await host.shutdown({ deadlineMs: 2_500 });
     const elapsed = performance.now() - startedAt;
-    assert.ok(elapsed < pollingIntervalMs, `first failure finished shutdown after ${elapsed} ms`);
+    assert.equal(elapsed, 0, `first failure advanced the fake clock by ${elapsed} ms`);
     assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.ForceStopped);
     assert.equal(result.reason, framework.ZLinkFrameworkTerminationReason.TeardownFailed);
     assert.equal(publications, 1);
