@@ -2,6 +2,7 @@
 
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
@@ -63,6 +64,10 @@ void public_host_runtime_t::complete_relocation_assembly (
             reply_failure ();
             return;
         }
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (runtime::relocation_envelope_probe)
+            runtime::relocation_envelope_probe (*envelope);
+#endif
         if (envelope->relocation != pending.prepare.relocation
             || envelope->object != pending.prepare.object
             || envelope->application_version != pending.prepare.application_version) {
@@ -114,7 +119,40 @@ void public_host_runtime_t::complete_relocation_assembly (
         catch (...) {
             rows = std::nullopt;
         }
-        if (envelope->application_states.size () == 1) {
+        if (principal_kind == stateful::object_kind_t::user_spot && rows) {
+            const auto principal_row =
+              std::find_if (rows->begin (), rows->end (), [&] (const auto &row) {
+                  return row.owner.kind == principal_kind
+                         && row.owner.key == principal_identity.owner.key;
+              });
+            if (principal_row != rows->end ()) {
+                if (principal_row->owner.object_generation
+                      != principal_identity.owner.object_generation
+                    || principal_row->owner.authority_owner_generation
+                         != principal_identity.owner.authority_owner_generation) {
+                    reply_failure ();
+                    return;
+                }
+                if (!principal_row->stable_type.empty ())
+                    principal_identity.stable_type = principal_row->stable_type;
+            }
+        }
+        const auto registered_execution_mode =
+          principal_kind == stateful::object_kind_t::user_spot
+            ? _options.user_spot_execution_mode (principal_identity.stable_type)
+            : std::optional<user_spot_execution_mode_t>{};
+        if (principal_kind == stateful::object_kind_t::user_spot && !registered_execution_mode) {
+            reply_failure (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
+            return;
+        }
+        const bool single_participant =
+          principal_kind != stateful::object_kind_t::user_spot
+          || *registered_execution_mode == user_spot_execution_mode_t::per_actor;
+        if (single_participant) {
+            if (envelope->application_states.size () != 1) {
+                reply_failure ();
+                return;
+            }
             /* Even a single-participant unit takes its stable type (which the
          * wire object deliberately omits for Actors and User Spots) from
          * the principal's authority row when the store can serve it. */
@@ -137,6 +175,21 @@ void public_host_runtime_t::complete_relocation_assembly (
                     }
                     if (!row.stable_type.empty ())
                         principal_identity.stable_type = row.stable_type;
+                    if (principal_kind == stateful::object_kind_t::actor && row.spot_membership) {
+                        const auto target_node_id =
+                          std::string (pending.prepare.target.target_node_routing_id.begin (),
+                                       pending.prepare.target.target_node_routing_id.end ());
+                        const auto target_spot =
+                          std::find_if (rows->begin (), rows->end (), [&] (const auto &candidate) {
+                              return candidate.owner.kind == stateful::object_kind_t::user_spot
+                                     && candidate.owner.key == row.spot_membership->first
+                                     && candidate.owner.object_generation
+                                          == row.spot_membership->second
+                                     && candidate.owner.node_id == target_node_id;
+                          });
+                        if (target_spot != rows->end ())
+                            principal_identity.spot_membership = row.spot_membership;
+                    }
                     if (!row.owner.mesh_name.empty ())
                         principal_identity.owner.mesh_name = row.owner.mesh_name;
                     if (!row.owner.node_id.empty ())
@@ -150,7 +203,8 @@ void public_host_runtime_t::complete_relocation_assembly (
             }
             inventory.push_back (principal_identity);
         } else {
-            if (principal_kind != stateful::object_kind_t::user_spot) {
+            if (principal_kind != stateful::object_kind_t::user_spot
+                || *registered_execution_mode != user_spot_execution_mode_t::spot_wide) {
                 reply_failure ();
                 return;
             }

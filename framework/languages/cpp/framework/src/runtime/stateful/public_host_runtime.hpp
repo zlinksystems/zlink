@@ -29,6 +29,7 @@
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/framework/contracts/errors/result.hpp>
 #include <zlink/framework/contracts/locations/options.hpp>
+#include <zlink/framework/contracts/spots/spot.hpp>
 
 #include "runtime/actors/actor_ref_access.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
@@ -283,6 +284,8 @@ struct host_options_t
     std::chrono::milliseconds session_relocation_seal_timeout =
       zlink::framework::detail::default_session_relocation_seal_timeout;
     std::chrono::milliseconds user_spot_operation_replay_retention = std::chrono::minutes (5);
+    std::function<std::optional<user_spot_execution_mode_t> (std::string_view)>
+      user_spot_execution_mode;
 };
 
 struct user_spot_materialize_result_t

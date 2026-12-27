@@ -257,7 +257,9 @@ void test_envelope_round_trip (test_context_t &test)
                                 .stable_type = "actor",
                                 .application_state = {1},
                                 .pending_application = {},
-                                .timers = {}};
+                                .timers = {},
+                                .spot_membership =
+                                  std::pair{std::string ("spot-a"), std::uint64_t{3}}};
     std::uint32_t aggregate_crc = 0;
     const auto aggregate_encoded =
       maintenance_runtime_t::encode_envelope ({frozen, actor}, relocation, 1, {}, &aggregate_crc);

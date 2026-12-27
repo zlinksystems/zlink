@@ -215,6 +215,14 @@ task_t<void> mesh_node_runtime_t::start (
           std::move (native_options), spot_snapshot.entry_spot_name.value_or ("entry"),
           std::move (stable_types),   _owner_lease_fencing_margin,
           _state->core_context,       _session_relocation_seal_timeout};
+        const auto spot_state = _state->spot_state;
+        options.user_spot_execution_mode = [spot_state] (std::string_view stable_type) {
+            const auto found =
+              spot_state->snapshot.spot_execution_modes.find (std::string (stable_type));
+            if (found == spot_state->snapshot.spot_execution_modes.end ())
+                return std::optional<user_spot_execution_mode_t>{};
+            return std::optional{found->second};
+        };
         return std::make_tuple (std::move (options), _state->mesh_name, routing_id);
     });
     node_options.mesh.shutdown_admission_seal = co_await spot_state->lane.run_task ([&] {

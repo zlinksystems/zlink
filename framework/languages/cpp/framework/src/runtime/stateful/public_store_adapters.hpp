@@ -554,8 +554,9 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                         const auto projection = runtime::decode_actor_authority_payload (
                           snapshot.payload, snapshot.object_generation);
                         if (projection) {
-                            identity.spot_membership = std::pair{std::string (projection->spot_id),
-                                                                 projection->spot_generation};
+                            if (projection->spot_kind == runtime::actor_authority_spot_kind_t::user)
+                                identity.spot_membership = std::pair{
+                                  std::string (projection->spot_id), projection->spot_generation};
                             if (identity.stable_type.empty ())
                                 identity.stable_type =
                                   ::zlink::framework::detail::actor_ref_access_t::actor_type (

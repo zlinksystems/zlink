@@ -111,8 +111,15 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
                                          "Relocation target queue is already registered");
         }
         std::optional<stateful::actor_relocation_spot_t> spot;
-        if (actor)
+        if (actor) {
             spot = actor_relocation_target_spot (staging->targets.front (), pending->prepare);
+            if (staging->frozen.front ().spot_membership
+                && (!spot || spot->kind == runtime::actor_authority_spot_kind_t::entry)) {
+                const auto &[spot_id, spot_generation] = *staging->frozen.front ().spot_membership;
+                spot = stateful::actor_relocation_spot_t{
+                  spot_id, spot_generation, runtime::actor_authority_spot_kind_t::user};
+            }
+        }
         if (_actor_join_recovery_consumer) {
             const auto deadline =
               messaging::request_deadline_from_unix_ms (pending->prepare.deadline_unix_ms);

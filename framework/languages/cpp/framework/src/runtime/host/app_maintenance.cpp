@@ -845,7 +845,81 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                               std::move (source_descriptor), std::move (units)});
         }
 
-        // Host §7: all Actor units settle before any Spot aggregate starts.
+        // Host relocation §7: PerActor shells transfer before their independent Actors.
+        for (auto &[node, node_mesh, local_rid, spot_runtime, source_descriptor, units] : plans) {
+            if (std::none_of (units.spots.begin (), units.spots.end (),
+                              [] (const auto &unit) { return unit.per_actor_shell; }))
+                continue;
+            while (!co_await spot_runtime.relocation_ready_async ()) {
+                if (shutdown_requested () || std::chrono::steady_clock::now () >= deadline_at) {
+                    terminal.reason = shutdown_requested ()
+                                        ? relocation_reason_t::shutdown_requested
+                                        : relocation_reason_t::deadline_exceeded;
+                    complete (terminal);
+                    co_return;
+                }
+                co_await detail::delay (state.delays, std::chrono::milliseconds (1));
+            }
+            for (const auto &unit : units.spots) {
+                if (!unit.per_actor_shell)
+                    continue;
+                if (shutdown_requested ()) {
+                    terminal.reason = relocation_reason_t::shutdown_requested;
+                    complete (terminal);
+                    co_return;
+                }
+                if (std::chrono::steady_clock::now () >= deadline_at) {
+                    terminal.reason = relocation_reason_t::deadline_exceeded;
+                    complete (terminal);
+                    co_return;
+                }
+                const auto target = co_await wait_for_relocation_target (
+                  peers->get (), state.delays, node_mesh, deadline_at, topology_poll_interval,
+                  shutdown_requested, *node, source_descriptor,
+                  terminal.effective_target_application_version,
+                  relocation_spot_requirement_t{unit.kind, unit.spot_type}, {}, terminal.reason);
+                if (!target) {
+                    complete (terminal);
+                    co_return;
+                }
+                auto authority_read = co_await location_store->get ().read_authority (
+                  runtime::spot_authority_key (unit.spot_id));
+                const auto *authority = std::get_if<authority_snapshot_t> (&authority_read);
+                if (!authority
+                    || authority->allocation.state != placement_allocation_state_t::active
+                    || authority->allocation.object_kind != unit.kind
+                    || authority->allocation.stable_type != unit.spot_type
+                    || authority->allocation.target.node_rid.value () != local_rid->to_string ()) {
+                    terminal.reason = relocation_reason_t::state_incompatible;
+                    complete (terminal);
+                    co_return;
+                }
+                const auto source =
+                  co_await node->native_node ().resolve_spot_async (std::string (unit.spot_id));
+                if (!source) {
+                    terminal.reason = relocation_reason_t::state_incompatible;
+                    complete (terminal);
+                    co_return;
+                }
+                const std::vector<runtime::stateful::object_ref_t> sources{*source};
+                const std::vector<std::string> stable_types{unit.spot_type};
+                const std::vector<authority_snapshot_t> authorities{*authority};
+                const auto moved = co_await node->relocate_application_unit (
+                  sources, stable_types, *target, authorities, deadline_at);
+                if (moved.terminal
+                    == runtime::stateful::relocation_terminal_t::closed_before_relocation) {
+                    terminal.reason = relocation_reason_t::relocation_failed;
+                    complete (terminal);
+                    co_return;
+                }
+                if (!record_settlement (moved))
+                    co_return;
+                co_await spot_runtime.retire_relocation_source (sources);
+                relocated_ready_spots[node_mesh].push_back (unit.spot_id);
+            }
+        }
+
+        // Host relocation §7: all Actor units settle after PerActor shells.
         for (auto &[node, node_mesh, local_rid, spot_runtime, source_descriptor, units] : plans) {
             for (const auto &actor : units.standalone_actors) {
                 if (shutdown_requested ()) {
@@ -921,6 +995,8 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 co_await detail::delay (state.delays, std::chrono::milliseconds (1));
             }
             for (const auto &unit : units.spots) {
+                if (unit.per_actor_shell)
+                    continue;
                 const auto spot_key = runtime::spot_authority_key (unit.spot_id);
                 std::vector<std::string> actor_types;
                 actor_types.reserve (unit.actors.size ());

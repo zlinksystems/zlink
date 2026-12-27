@@ -13,11 +13,19 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include "runtime/host/host_relocation_test_probe.hpp"
+#endif
 #include <gtest/gtest.h>
 #include <chrono>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string_view>
+#include <thread>
 
 namespace
 {
@@ -42,6 +50,7 @@ struct where_t
     std::string spot;
     std::string node;
     std::string handler;
+    std::size_t turns = 0;
 };
 }
 
@@ -49,7 +58,8 @@ template <> struct zlink::json::dto_traits<where_t>
 {
     static constexpr auto fields = std::tuple{zlink::json::field ("spot", &where_t::spot),
                                               zlink::json::field ("node", &where_t::node),
-                                              zlink::json::field ("handler", &where_t::handler)};
+                                              zlink::json::field ("handler", &where_t::handler),
+                                              zlink::json::field ("turns", &where_t::turns)};
 };
 
 namespace
@@ -88,6 +98,10 @@ struct joins_t
     std::mutex mutex;
     std::condition_variable changed;
     std::size_t accepted = 0;
+    std::size_t spot_admissions = 0;
+    std::size_t spot_joins = 0;
+    std::size_t spot_leaves = 0;
+    std::set<std::string> reject_restore_actor_ids;
 };
 class member_t final : public fw::actor_t
 {
@@ -98,6 +112,8 @@ class member_t final : public fw::actor_t
     }
     fw::actor_context_t &context () noexcept override { return _context; }
     const fw::actor_context_t &context () const noexcept override { return _context; }
+    std::size_t turns = 0;
+    bool reject_restore = false;
     fw::task_t<void> on_join_completed (const fw::actor_join_completion_t &completion) override
     {
         {
@@ -120,11 +136,36 @@ class member_factory_t final : public fw::actor_factory_t<member_t>
     fw::task_t<std::shared_ptr<member_t>> create (fw::actor_context_t context,
                                                   std::stop_token) override
     {
-        co_return std::make_shared<member_t> (std::move (context), _joins);
+        const auto id = std::string (context.actor_ref ().actor_id ().value ());
+        bool reject_restore = false;
+        {
+            std::lock_guard lock (_joins.mutex);
+            reject_restore = _joins.reject_restore_actor_ids.contains (id);
+        }
+        auto actor = std::make_shared<member_t> (std::move (context), _joins);
+        actor->reject_restore = reject_restore;
+        co_return actor;
     }
 
   private:
     joins_t &_joins;
+};
+class member_state_adapter_t final : public fw::actor_relocation_adapter_t<member_t>
+{
+  public:
+    fw::task_t<std::vector<std::byte>> capture (member_t &actor, std::stop_token) override
+    {
+        co_return std::vector<std::byte>{static_cast<std::byte> (actor.turns)};
+    }
+    fw::task_t<void>
+    restore (member_t &actor, std::vector<std::byte> state, std::stop_token) override
+    {
+        if (actor.reject_restore)
+            throw std::runtime_error ("restore");
+        if (!state.empty ())
+            actor.turns = std::to_integer<std::size_t> (state.front ());
+        co_return;
+    }
 };
 class entry_t final : public fw::entry_spot_t<member_t>
 {
@@ -144,7 +185,8 @@ class entry_t final : public fw::entry_spot_t<member_t>
     where_t where (member_t &actor, fw::message_context_t &, const where_t &)
     {
         return {std::string (_context.spot_id ()),
-                std::string (actor.context ().actor_ref ().node_rid ().value ()), "Entry"};
+                std::string (actor.context ().actor_ref ().node_rid ().value ()), "Entry",
+                ++actor.turns};
     }
     fw::task_t<fw::actor_create_response_t> on_create_actor (member_t &,
                                                              const fw::message_t &) override
@@ -160,7 +202,10 @@ class entry_t final : public fw::entry_spot_t<member_t>
 class room_t final : public fw::spot_t<member_t>
 {
   public:
-    explicit room_t (fw::spot_context_t context) : _context (std::move (context)) {}
+    explicit room_t (fw::spot_context_t context, joins_t *events = nullptr) :
+        _context (std::move (context)), _events (events)
+    {
+    }
     fw::spot_context_t &context () noexcept override { return _context; }
     const fw::spot_context_t &context () const noexcept override { return _context; }
     void configure () override
@@ -177,6 +222,7 @@ class room_t final : public fw::spot_t<member_t>
     std::function<void (int)> received;
     std::function<void ()> requested;
     std::function<fw::task_t<std::vector<std::byte>> ()> capture;
+    std::function<void ()> initialize;
 
     where_t probe (fw::message_context_t &, const where_t &)
     {
@@ -188,23 +234,48 @@ class room_t final : public fw::spot_t<member_t>
     where_t where (member_t &actor, fw::message_context_t &, const where_t &)
     {
         return {std::string (_context.spot_id ()),
-                std::string (actor.context ().actor_ref ().node_rid ().value ()), room_type};
+                std::string (actor.context ().actor_ref ().node_rid ().value ()), room_type,
+                ++actor.turns};
     }
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
     {
         co_return fw::spot_create_response_t::accept ();
     }
-    fw::task_t<void> on_initialize () override { co_return; }
+    fw::task_t<void> on_initialize () override
+    {
+        if (initialize)
+            initialize ();
+        co_return;
+    }
     fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
                                                             const fw::message_t &) override
     {
+        if (_events) {
+            std::lock_guard lock (_events->mutex);
+            ++_events->spot_admissions;
+        }
         co_return fw::spot_actor_join_result_t::accept ();
     }
-    fw::task_t<void> on_actor_joined (member_t &) override { co_return; }
-    fw::task_t<void> on_leave_actor (member_t &) override { co_return; }
+    fw::task_t<void> on_actor_joined (member_t &) override
+    {
+        if (_events) {
+            std::lock_guard lock (_events->mutex);
+            ++_events->spot_joins;
+        }
+        co_return;
+    }
+    fw::task_t<void> on_leave_actor (member_t &) override
+    {
+        if (_events) {
+            std::lock_guard lock (_events->mutex);
+            ++_events->spot_leaves;
+        }
+        co_return;
+    }
 
   private:
     fw::spot_context_t _context;
+    joins_t *_events;
 };
 class room_capture_adapter_t final : public fw::spot_relocation_adapter_t<room_t>
 {
@@ -1267,5 +1338,480 @@ TEST (SpotWideHostRelocation, ObserverFollowsRelocatedUserSpotAndInvalidatesRout
         EXPECT_EQ (spy->resolved_targets[2], target_rid);
     }
 }
+
+TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
+{
+    joins_t joins;
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    const auto configure = [&] (host_t &host, const char *rid) {
+        auto &options = host.app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
+        options.add_location_store (locations);
+        options.add_relocation_store (relocations);
+        options.add_route_mesh (mesh_name)
+          .set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from (rid))
+          .listen ("tcp://127.0.0.1:0")
+          .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
+              return std::make_shared<entry_t> (std::move (context));
+          })
+          .add_actor_factory<member_t, member_factory_t> (
+            actor_type, std::make_shared<member_factory_t> (joins),
+            [] (auto &factory) { factory.template preserve_state_with<member_state_adapter_t> (); })
+          .add_spot_factory<room_t> (
+            room_type,
+            [&] (fw::spot_context_t context) {
+                return std::make_shared<room_t> (std::move (context), &joins);
+            },
+            [] (auto &factory) {
+                factory.set_execution_mode (fw::user_spot_execution_mode_t::per_actor);
+                factory.recreate_on_relocation ();
+            });
+    };
+    host_t source, target;
+    configure (source, source_rid);
+    ASSERT_TRUE (source.start (mesh_name));
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto &spots = services.get_required<fw::spot_manager_t> ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    auto &client = services.get_required<fw::actor_client_t> ();
+    ASSERT_TRUE (spots.get_or_create (fw::spot_id_t (room_id), room_type).async ().result ());
+    for (const auto *id : {"per-actor-a", "per-actor-b"}) {
+        ASSERT_TRUE (actors.get_or_create (fw::actor_id_t (id), actor_type).async ().result ());
+        ASSERT_TRUE (client.send (fw::actor_id_t (id), enter_t{room_id}).async ().result ());
+    }
+    {
+        std::unique_lock lock (joins.mutex);
+        ASSERT_TRUE (
+          joins.changed.wait_for (lock, wait_budget, [&] { return joins.accepted == 2; }));
+    }
+    for (const auto *id : {"per-actor-a", "per-actor-b"}) {
+        const auto before = client.request (fw::actor_id_t (id), where_t{})
+                              .timeout (wait_budget)
+                              .async<where_t> ()
+                              .result ();
+        ASSERT_TRUE (before);
+        ASSERT_EQ (before.value ().spot, room_id);
+        ASSERT_EQ (before.value ().handler, room_type);
+        ASSERT_EQ (before.value ().turns, 1u);
+    }
+    configure (target, target_rid);
+    ASSERT_TRUE (target.start (mesh_name));
+    ASSERT_TRUE (observe ([&] {
+        return services.get_required<fw::route_mesh_runtime_t> ()
+                 .snapshot (mesh_name)
+                 ->ready_peer_count
+               == 1;
+    }));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::mutex probe_mutex;
+    std::condition_variable probe_changed;
+    bool actor_settled = false;
+    bool continue_relocation = false;
+    fw::runtime::actor_settlement_probe = [&] (auto &) {
+        std::unique_lock lock (probe_mutex);
+        if (actor_settled)
+            return;
+        actor_settled = true;
+        probe_changed.notify_all ();
+        probe_changed.wait (lock, [&] { return continue_relocation; });
+    };
+    std::optional<fw::result_t<fw::relocation_result_t>> relocation_result;
+    auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    std::thread relocation_thread ([&] { relocation_result.emplace (moving.result ()); });
+    fw::test::scope_exit_t release_relocation ([&] {
+        {
+            std::lock_guard lock (probe_mutex);
+            continue_relocation = true;
+        }
+        probe_changed.notify_all ();
+        if (relocation_thread.joinable ())
+            relocation_thread.join ();
+        fw::runtime::actor_settlement_probe = {};
+    });
+    {
+        std::unique_lock lock (probe_mutex);
+        ASSERT_TRUE (probe_changed.wait_for (lock, wait_budget, [&] { return actor_settled; }));
+    }
+    const auto spot_in_flight = std::get<fw::authority_snapshot_t> (
+      services.get_required<fw::location_repository_t> ()
+        .read_authority (fw::runtime::spot_authority_key (room_id))
+        .result ()
+        .value ());
+    ASSERT_EQ (spot_in_flight.allocation.target.node_rid.value (), target_rid);
+    const auto actor_owner = [&] (const char *id) {
+        return std::get<fw::authority_snapshot_t> (
+                 services.get_required<fw::location_repository_t> ()
+                   .read_authority (fw::runtime::actor_authority_key (id))
+                   .result ()
+                   .value ())
+          .allocation.target.node_rid.value ();
+    };
+    const char *target_actor = actor_owner ("per-actor-a") == target_rid   ? "per-actor-a"
+                               : actor_owner ("per-actor-b") == target_rid ? "per-actor-b"
+                                                                           : nullptr;
+    ASSERT_NE (target_actor, nullptr);
+    const char *source_actor =
+      std::string_view (target_actor) == "per-actor-a" ? "per-actor-b" : "per-actor-a";
+    const auto target_request = client.request (fw::actor_id_t (target_actor), where_t{})
+                                  .timeout (wait_budget)
+                                  .async<where_t> ()
+                                  .result ();
+    const auto source_request = client.request (fw::actor_id_t (source_actor), where_t{})
+                                  .timeout (wait_budget)
+                                  .async<where_t> ()
+                                  .result ();
+    ASSERT_TRUE (target_request);
+    ASSERT_TRUE (source_request);
+    EXPECT_EQ (target_request.value ().node, target_rid);
+    EXPECT_EQ (source_request.value ().node, source_rid);
+    EXPECT_EQ (target_request.value ().turns, 2u);
+    EXPECT_EQ (source_request.value ().turns, 2u);
+    {
+        std::lock_guard lock (probe_mutex);
+        continue_relocation = true;
+    }
+    probe_changed.notify_all ();
+    relocation_thread.join ();
+    ASSERT_TRUE (relocation_result && *relocation_result);
+    const auto &moved = *relocation_result;
+#else
+    const auto moved =
+      source.app
+        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
+        .result ();
+#endif
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    auto &target_client = target_services.get_required<fw::actor_client_t> ();
+    for (const auto *id : {"per-actor-a", "per-actor-b"}) {
+        const auto after = target_client.request (fw::actor_id_t (id), where_t{})
+                             .timeout (wait_budget)
+                             .async<where_t> ()
+                             .result ();
+        ASSERT_TRUE (after);
+        EXPECT_EQ (after.value ().node, target_rid);
+        EXPECT_EQ (after.value ().spot, room_id);
+        EXPECT_EQ (after.value ().handler, room_type);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        EXPECT_EQ (after.value ().turns, 3u);
+#else
+        EXPECT_EQ (after.value ().turns, 2u);
+#endif
+    }
+    std::lock_guard lock (joins.mutex);
+    EXPECT_EQ (joins.spot_admissions, 2u);
+    EXPECT_EQ (joins.spot_joins, 2u);
+    EXPECT_EQ (joins.spot_leaves, 0u);
+}
+
+TEST (PerActorHostRelocation, HostRelocationSettlesEachMemberIndependently)
+{
+    joins_t joins;
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    const auto configure_source = [&] (host_t &host) {
+        auto &options = host.app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
+        options.add_location_store (locations);
+        options.add_relocation_store (relocations);
+        options.add_route_mesh (mesh_name)
+          .set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from (source_rid))
+          .listen ("tcp://127.0.0.1:0")
+          .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
+              return std::make_shared<entry_t> (std::move (context));
+          })
+          .add_actor_factory<member_t, member_factory_t> (
+            actor_type, std::make_shared<member_factory_t> (joins),
+            [] (auto &factory) { factory.template preserve_state_with<member_state_adapter_t> (); })
+          .add_spot_factory<room_t> (
+            room_type,
+            [&] (fw::spot_context_t context) {
+                return std::make_shared<room_t> (std::move (context), &joins);
+            },
+            [] (auto &factory) {
+                factory.set_execution_mode (fw::user_spot_execution_mode_t::per_actor);
+                factory.recreate_on_relocation ();
+            });
+    };
+    host_t source, target;
+    configure_source (source);
+    ASSERT_TRUE (source.start (mesh_name));
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto &spots = services.get_required<fw::spot_manager_t> ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    auto &client = services.get_required<fw::actor_client_t> ();
+    auto &repository = services.get_required<fw::location_repository_t> ();
+    ASSERT_TRUE (spots.get_or_create (fw::spot_id_t (room_id), room_type).async ().result ());
+    for (const auto *id : {"moves-member", "reject-member"}) {
+        ASSERT_TRUE (actors.get_or_create (fw::actor_id_t (id), actor_type).async ().result ());
+        ASSERT_TRUE (client.send (fw::actor_id_t (id), enter_t{room_id}).async ().result ());
+    }
+    {
+        std::unique_lock lock (joins.mutex);
+        ASSERT_TRUE (
+          joins.changed.wait_for (lock, wait_budget, [&] { return joins.accepted == 2; }));
+    }
+    auto &target_options = target.app.add_zlink_framework ();
+    target_options.configure_locations ().owner_lease_renew_interval =
+      std::chrono::milliseconds (10);
+    target_options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
+    target_options.add_location_store (locations);
+    target_options.add_relocation_store (relocations);
+    target_options.add_route_mesh (mesh_name)
+      .set_object_role (fw::object_role_t::server)
+      .set_routing_id (zlink::routing_id_t::from (target_rid))
+      .listen ("tcp://127.0.0.1:0")
+      .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
+          return std::make_shared<entry_t> (std::move (context));
+      })
+      .add_actor_factory<member_t, member_factory_t> (
+        actor_type, std::make_shared<member_factory_t> (joins),
+        [] (auto &factory) { factory.template preserve_state_with<member_state_adapter_t> (); })
+      .add_spot_factory<room_t> (
+        room_type,
+        [&] (fw::spot_context_t context) {
+            return std::make_shared<room_t> (std::move (context), &joins);
+        },
+        [] (auto &factory) {
+            factory.set_execution_mode (fw::user_spot_execution_mode_t::per_actor);
+            factory.recreate_on_relocation ();
+        });
+    ASSERT_TRUE (target.start (mesh_name));
+    ASSERT_TRUE (observe ([&] {
+        return services.get_required<fw::route_mesh_runtime_t> ()
+                 .snapshot (mesh_name)
+                 ->ready_peer_count
+               == 1;
+    }));
+    {
+        std::lock_guard lock (joins.mutex);
+        joins.reject_restore_actor_ids.insert ("reject-member");
+    }
+    const auto moved =
+      source.app
+        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
+        .result ();
+    ASSERT_TRUE (moved);
+    EXPECT_NE (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+    const auto spot = std::get<fw::authority_snapshot_t> (
+      repository.read_authority (fw::runtime::spot_authority_key (room_id)).result ().value ());
+    const auto moved_actor = std::get<fw::authority_snapshot_t> (
+      repository.read_authority (fw::runtime::actor_authority_key ("moves-member"))
+        .result ()
+        .value ());
+    const auto rejected_actor = std::get<fw::authority_snapshot_t> (
+      repository.read_authority (fw::runtime::actor_authority_key ("reject-member"))
+        .result ()
+        .value ());
+    EXPECT_EQ (spot.allocation.target.node_rid.value (), target_rid);
+    EXPECT_EQ (moved_actor.allocation.target.node_rid.value (), target_rid);
+    EXPECT_EQ (rejected_actor.allocation.target.node_rid.value (), source_rid);
+    for (const auto &[id, expected_node] :
+         {std::pair{"moves-member", target_rid}, std::pair{"reject-member", source_rid}}) {
+        const auto reply = client.request (fw::actor_id_t (id), where_t{})
+                             .timeout (wait_budget)
+                             .async<where_t> ()
+                             .result ();
+        ASSERT_TRUE (reply);
+        EXPECT_EQ (reply.value ().node, expected_node);
+        EXPECT_EQ (reply.value ().spot, room_id);
+    }
+    std::lock_guard lock (joins.mutex);
+    EXPECT_EQ (joins.spot_joins, 2u);
+    EXPECT_EQ (joins.spot_leaves, 0u);
+}
+
+TEST (PerActorHostRelocation, HostRelocationPreservesTheSourceWhenShellPreparationFails)
+{
+    joins_t joins;
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t source, target;
+    auto &source_options = source.app.add_zlink_framework ();
+    source_options.configure_locations ().owner_lease_renew_interval =
+      std::chrono::milliseconds (10);
+    source_options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
+    source_options.add_location_store (locations);
+    source_options.add_relocation_store (relocations);
+    source_options.add_route_mesh (mesh_name)
+      .set_object_role (fw::object_role_t::server)
+      .set_routing_id (zlink::routing_id_t::from (source_rid))
+      .listen ("tcp://127.0.0.1:0")
+      .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
+          return std::make_shared<entry_t> (std::move (context));
+      })
+      .add_actor_factory<member_t, member_factory_t> (
+        actor_type, std::make_shared<member_factory_t> (joins),
+        [] (auto &factory) { factory.template preserve_state_with<member_state_adapter_t> (); })
+      .add_spot_factory<room_t> (
+        room_type,
+        [&] (fw::spot_context_t context) {
+            return std::make_shared<room_t> (std::move (context), &joins);
+        },
+        [] (auto &factory) {
+            factory.set_execution_mode (fw::user_spot_execution_mode_t::per_actor);
+            factory.recreate_on_relocation ();
+        });
+    ASSERT_TRUE (source.start (mesh_name));
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto &spots = services.get_required<fw::spot_manager_t> ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    auto &client = services.get_required<fw::actor_client_t> ();
+    auto &repository = services.get_required<fw::location_repository_t> ();
+    ASSERT_TRUE (spots.get_or_create (fw::spot_id_t (room_id), room_type).async ().result ());
+    ASSERT_TRUE (
+      actors.get_or_create (fw::actor_id_t ("shell-member"), actor_type).async ().result ());
+    ASSERT_TRUE (
+      client.send (fw::actor_id_t ("shell-member"), enter_t{room_id}).async ().result ());
+    {
+        std::unique_lock lock (joins.mutex);
+        ASSERT_TRUE (
+          joins.changed.wait_for (lock, wait_budget, [&] { return joins.accepted == 1; }));
+    }
+    auto &target_options = target.app.add_zlink_framework ();
+    target_options.configure_locations ().owner_lease_renew_interval =
+      std::chrono::milliseconds (10);
+    target_options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
+    target_options.add_location_store (locations);
+    target_options.add_relocation_store (relocations);
+    target_options.add_route_mesh (mesh_name)
+      .set_object_role (fw::object_role_t::server)
+      .set_routing_id (zlink::routing_id_t::from (target_rid))
+      .listen ("tcp://127.0.0.1:0")
+      .add_spot_factory<room_t> (
+        room_type,
+        [&] (fw::spot_context_t context) {
+            auto spot = std::make_shared<room_t> (std::move (context), &joins);
+            spot->initialize = [] { throw std::runtime_error ("target initialization rejected"); };
+            return spot;
+        },
+        [] (auto &factory) {
+            factory.set_execution_mode (fw::user_spot_execution_mode_t::per_actor);
+            factory.recreate_on_relocation ();
+        });
+    ASSERT_TRUE (target.start (mesh_name));
+    ASSERT_TRUE (observe ([&] {
+        return services.get_required<fw::route_mesh_runtime_t> ()
+                 .snapshot (mesh_name)
+                 ->ready_peer_count
+               == 1;
+    }));
+    const auto moved =
+      source.app
+        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
+        .result ();
+    ASSERT_TRUE (moved);
+    EXPECT_NE (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+    const auto spot = std::get<fw::authority_snapshot_t> (
+      repository.read_authority (fw::runtime::spot_authority_key (room_id)).result ().value ());
+    const auto actor = std::get<fw::authority_snapshot_t> (
+      repository.read_authority (fw::runtime::actor_authority_key ("shell-member"))
+        .result ()
+        .value ());
+    EXPECT_EQ (spot.allocation.target.node_rid.value (), source_rid);
+    EXPECT_EQ (actor.allocation.target.node_rid.value (), source_rid);
+    const auto reply = client.request (fw::actor_id_t ("shell-member"), where_t{})
+                         .timeout (wait_budget)
+                         .async<where_t> ()
+                         .result ();
+    ASSERT_TRUE (reply);
+    EXPECT_EQ (reply.value ().node, source_rid);
+    EXPECT_EQ (reply.value ().spot, room_id);
+    std::lock_guard lock (joins.mutex);
+    EXPECT_EQ (joins.spot_joins, 1u);
+    EXPECT_EQ (joins.spot_leaves, 0u);
+}
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+TEST (SpotWideHostRelocation, HostRelocationValidatesParticipantsByExecutionMode)
+{
+    joins_t joins;
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    const auto configure = [&] (host_t &host, const char *rid) {
+        auto &options = host.app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
+        options.add_location_store (locations);
+        options.add_relocation_store (relocations);
+        options.add_route_mesh (mesh_name)
+          .set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from (rid))
+          .listen ("tcp://127.0.0.1:0")
+          .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
+              return std::make_shared<entry_t> (std::move (context));
+          })
+          .add_actor_factory<member_t, member_factory_t> (
+            actor_type, std::make_shared<member_factory_t> (joins),
+            [] (auto &factory) { factory.template preserve_state_with<member_state_adapter_t> (); })
+          .add_spot_factory<room_t> (
+            room_type,
+            [&] (fw::spot_context_t context) {
+                return std::make_shared<room_t> (std::move (context), &joins);
+            },
+            [] (auto &factory) { factory.recreate_on_relocation (); });
+    };
+    host_t source, target;
+    configure (source, source_rid);
+    ASSERT_TRUE (source.start (mesh_name));
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto &spots = services.get_required<fw::spot_manager_t> ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    auto &client = services.get_required<fw::actor_client_t> ();
+    auto &repository = services.get_required<fw::location_repository_t> ();
+    ASSERT_TRUE (spots.get_or_create (fw::spot_id_t (room_id), room_type).async ().result ());
+    for (const auto *id : {"wide-member-a", "wide-member-b"}) {
+        ASSERT_TRUE (actors.get_or_create (fw::actor_id_t (id), actor_type).async ().result ());
+        ASSERT_TRUE (client.send (fw::actor_id_t (id), enter_t{room_id}).async ().result ());
+    }
+    {
+        std::unique_lock lock (joins.mutex);
+        ASSERT_TRUE (
+          joins.changed.wait_for (lock, wait_budget, [&] { return joins.accepted == 2; }));
+    }
+    configure (target, target_rid);
+    ASSERT_TRUE (target.start (mesh_name));
+    ASSERT_TRUE (observe ([&] {
+        return services.get_required<fw::route_mesh_runtime_t> ()
+                 .snapshot (mesh_name)
+                 ->ready_peer_count
+               == 1;
+    }));
+    std::atomic<bool> omitted = false;
+    fw::runtime::relocation_envelope_probe = [&] (auto &envelope) {
+        if (envelope.object.object_id == room_id && envelope.application_states.size () == 3) {
+            envelope.application_states.resize (1);
+            omitted.store (true, std::memory_order_release);
+        }
+    };
+    fw::test::scope_exit_t clear_probe ([] { fw::runtime::relocation_envelope_probe = {}; });
+    const auto moved =
+      source.app
+        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
+        .result ();
+    ASSERT_TRUE (moved);
+    EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_TRUE (omitted.load (std::memory_order_acquire));
+    EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::serving);
+    const auto spot = std::get<fw::authority_snapshot_t> (
+      repository.read_authority (fw::runtime::spot_authority_key (room_id)).result ().value ());
+    EXPECT_EQ (spot.allocation.target.node_rid.value (), source_rid);
+    EXPECT_EQ (joins.spot_admissions, 2u);
+    EXPECT_EQ (joins.spot_leaves, 0u);
+}
+#endif
 } // namespace
 } // namespace

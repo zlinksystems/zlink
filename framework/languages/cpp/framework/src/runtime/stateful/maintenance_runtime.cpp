@@ -1634,7 +1634,8 @@ try {
                                                       .stable_type = identity.stable_type,
                                                       .application_state = std::move (state.state),
                                                       .pending_application = {},
-                                                      .timers = {}});
+                                                      .timers = {},
+                                                      .spot_membership = identity.spot_membership});
     }
 
     for (auto &entry : envelope.saved_work) {

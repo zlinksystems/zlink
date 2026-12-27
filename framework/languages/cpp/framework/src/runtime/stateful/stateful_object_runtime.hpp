@@ -201,6 +201,7 @@ struct frozen_object_state_t
     std::vector<std::uint8_t> application_state;
     std::vector<turn_record_t> pending_application;
     std::vector<logical_timer_t> timers;
+    std::optional<std::pair<std::string, std::uint64_t>> spot_membership;
 
     friend bool operator== (const frozen_object_state_t &, const frozen_object_state_t &) = default;
 };
