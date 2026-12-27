@@ -3818,6 +3818,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIMEOUT 120)
 
   zlink_framework_cpp_add_test_program(test_cpp_framework_target_reservation
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_creation_response.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_target_reservation.cpp)
   target_compile_features(test_cpp_framework_target_reservation PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_target_reservation)
