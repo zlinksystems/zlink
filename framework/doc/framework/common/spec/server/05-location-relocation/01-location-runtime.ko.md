@@ -1857,10 +1857,13 @@ participant마다 marker를 먼저 지우고, dispatch를 연 뒤 `aggregate.rel
 - 이 target의 owner lease가 끝나거나 host가 `Draining`에 들어가면 새로 다시 시도하지 않는다. 이미 보낸 Store 요청은
   [Host relocation §14](05-host-relocation-flow.ko.md#14-shutdown과-relocate의-경쟁)의 deadline을 따른다. Target process가 끝난 뒤의 object는
   [실패 정책 §5](06-failure-failover-policy.ko.md#5-host-relocation-장애)를 따른다.
-- 정리가 늦어져도 확인된 commit의 결과를 바꾸지 않는다. Dispatch는 marker를 지우는 첫 시도의 결과까지만 기다린다. 그 시도가
-  실패하거나 일부 participant만 끝나도 dispatch를 열고, 다시 시도하는 것은 기다리지 않는다. Join completion callback 전에
-  정규화하는 이동([Actor membership §4.2](../03-spot-actor/05-spot-actor-membership.ko.md#42-다른-node의-spot으로-actor를-join하는-순서))에서도
-  callback은 첫 시도의 결과까지만 기다리며, 그 순서는 callback 다음에 dispatch다. Owner lease 갱신은 이 정리를 기다리지 않는다.
+- 정리가 늦어져도 확인된 commit의 결과를 바꾸지 않는다. Dispatch는 정리의 첫 시도만 기다리고, 다시 시도하는 것은 기다리지 않는다.
+  첫 시도는 모든 participant를 합쳐 owner lease의 renew timeout(기본 3초)까지만 기다린다. 일부가 실패했거나 그때까지 결과를
+  받지 못했으면 그대로 진행하고, 남은 것은 위의 주기에 다시 시도한다. Owner lease 갱신은 이 정리를 기다리지 않는다.
+  - 기본 순서에서 첫 시도는 marker 제거다. 그다음 dispatch를 열고 `aggregate.relocation`을 지운다.
+  - 수락한 request가 없는 Deferred Join은 Join completion callback 전에 정규화하므로
+    ([Actor membership §4.2](../03-spot-actor/05-spot-actor-membership.ko.md#42-다른-node의-spot으로-actor를-join하는-순서)), 첫 시도가 marker와
+    `aggregate.relocation`을 모두 지운다. 그다음 callback을 끝내고 dispatch를 연다. 첫 시도가 실패해도 이 순서는 같다.
 - Target 흐름은 모든 participant의 정리가 끝난 뒤에 terminal이 되고, 그때 완료 신호를 낸다. 정리가 끝나기 전에 시작한 다음 Actor Join과
   User Spot authority 이전은 [공통 relocation §9](04-relocation-flow.ko.md#9-timeout-failure와-cancellation)대로 자기 deadline 안에서 이
   신호를 기다린다. Host `Relocate`는 같은 절의 `Blocked/OperationInProgress` 규칙을 따른다.
@@ -2392,8 +2395,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - Commit된 `SpotWide` User Spot 이동에서 participant의 marker 제거와 `aggregate.relocation` 제거가 각각 Store 오류나 반복된 조건 불일치로
   실패해도, Store가 돌아온 뒤 target이 둘을 모두 지우고 그 participant의 다음 이동, `Join`, `Leave`와 `Destroy`가 성공한다.
   Owner가 바뀌지 않은 participant와 commit 뒤 `payload`가 바뀐 participant에서도 같고, 바뀐 `payload`는 남는다. 정리하는 동안 시작한
-  Join은 정리가 끝나면 이어진다. 첫 시도가 실패해도 dispatch가 열리고, Deferred Join이면 Join completion callback이 끝난 뒤에 열린다.
-  첫 시도가 성공하면 첫 handler가 부른 User Spot `Close`가 이 이동의 marker 때문에 실패하지 않는다. Owner lease 갱신은 멈추지 않는다. 다른 owner나 다른 이동의 것으로 바뀐 record는 바꾸지
+  Join은 정리가 끝나면 이어진다. 첫 시도가 실패하거나 Store가 답하지 않아도 그 기다림은 renew timeout
+  안에 끝나고 dispatch가 열린다. Deferred Join이면 Join completion callback이 끝난 뒤에 열린다. 첫 시도가 성공하면 첫 handler가 부른
+  User Spot `Close`가 이 이동의 marker 때문에 실패하지 않는다. Owner lease 갱신은 멈추지 않는다. 다른 owner나 다른 이동의 것으로 바뀐 record는 바꾸지
   않는다. 정리가 남은 record가 없으면 이 정리를 위한 Store 요청도 없다. 정리가 남은 채 owner lease가 끝나거나 host가
   `Draining`에 들어가면 기다리던 Join은 deadline까지 남지 않고 `Unavailable` 또는 `ShuttingDown`으로 끝난다(§8.3).
 
