@@ -1860,6 +1860,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6a_bound_session_bind.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6a_mesh_standby.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6a_actor_create.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_object_creation_mesh_errors.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6a_mesh_admission.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6a_mailbox.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6a_transport_liveness.cpp
@@ -1904,6 +1905,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     NAME test_cpp_framework_m6a_runtime
     COMMAND test_cpp_framework_m6a_runtime
     LABELS "framework-unit;framework-m6-runtime;topology;mailbox;liveness;raw-binding"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_object_creation_mesh_errors
+    COMMAND test_cpp_framework_m6a_runtime --object-creation-mesh-errors
+    LABELS "framework-unit;framework-regression;framework-m6-runtime;topology"
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_standby_promotion_observed_send

@@ -271,6 +271,7 @@ void configure_app_instance_spot (
   zlink_framework_options_t &options,
   channel_runtime_t &channel_runtime,
   std::vector<std::shared_ptr<mesh_node_builder_state_t>> &mesh_node_registrations,
+  runtime::mesh_node_host_service_t &mesh_node_service,
   std::vector<std::weak_ptr<mesh_node_runtime_t>> &weak_mesh_nodes);
 
 void configure_app_store_repositories (app_state_t *_state);

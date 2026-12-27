@@ -159,14 +159,11 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
             const auto registration = _registrations[index];
             const auto source = _nodes[index];
             registration->spot_state->create_user_spot =
-              [this, weak_source = std::weak_ptr (source)] (
-                bool exclusive, std::optional<spot_id_t> spot_id, std::string stable_type,
-                std::optional<std::string> mesh_name, std::optional<message_t> request,
-                std::chrono::milliseconds timeout) {
-                  const auto source = detail::lock_runtime_owner (weak_source);
-                  return create_user_spot (source, exclusive, std::move (spot_id),
-                                           std::move (stable_type), std::move (mesh_name),
-                                           std::move (request), timeout);
+              [this] (bool exclusive, std::optional<spot_id_t> spot_id, std::string stable_type,
+                      std::optional<std::string> mesh_name, std::optional<message_t> request,
+                      std::chrono::milliseconds timeout) {
+                  return create_user_spot (exclusive, std::move (spot_id), std::move (stable_type),
+                                           std::move (mesh_name), std::move (request), timeout);
               };
             registration->spot_state->find_user_spot = [this] (spot_id_t spot_id) {
                 return find_user_spot (std::move (spot_id));
