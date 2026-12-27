@@ -557,8 +557,8 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
                   "invalid Join saved work must end as an encoding failure");
     test.require (reported.size () == 1 && reported.front ().find (source.key) != std::string::npos,
                   "an encoding failure must be reported once with its object");
-    test.require (
-                  "invalid Join saved work must fail before target preparation or a Store write");
+    test.require (target_prepares == 0,
+                  "invalid Join saved work must fail before target preparation");
 
     const auto bounded = create_actor (objects, "bounded-payload");
     wire.augment_frozen = {};
