@@ -1,3 +1,4 @@
+import { createAbortError, throwIfAborted } from '../abort';
 import {
   admissionConnectionKey,
   admissionSessionIdentity,
@@ -17,6 +18,7 @@ import {
 import type { AdmissionTickets } from './admission-tickets';
 
 interface AdmissionQueueNodePorts {
+  readonly signal?: AbortSignal;
   readonly local: () => AdmissionNodeIdentity | undefined;
   readonly owner: () => AdmissionOwner | undefined;
   readonly limit: () => number;
@@ -33,7 +35,21 @@ export type AdmissionResult =
   | { readonly kind: 'queueRequired' }
   | { readonly kind: 'unavailable' };
 
+const maxConcurrentEnqueues = 16;
+
+interface WaitingEnqueue {
+  readonly start: () => void;
+  readonly cancel: () => void;
+  prev?: WaitingEnqueue;
+  next?: WaitingEnqueue;
+  queued: boolean;
+}
+
 export class AdmissionQueueNode {
+  private activeEnqueues = 0;
+  private waitingHead?: WaitingEnqueue;
+  private waitingTail?: WaitingEnqueue;
+  private readonly bySession = new Map<string, Set<WaitingEnqueue>>();
   private epoch?: string;
   private requestSeq = 0n;
   private readonly pending = new Set<bigint>();
@@ -46,7 +62,15 @@ export class AdmissionQueueNode {
     private readonly tickets: AdmissionTickets,
     readonly globalLimitEnabled: boolean,
     private readonly ports: AdmissionQueueNodePorts
-  ) {}
+  ) {
+    ports.signal?.addEventListener(
+      'abort',
+      () => {
+        while (this.waitingHead !== undefined) this.waitingHead.cancel();
+      },
+      { once: true }
+    );
+  }
 
   connection(streamName: string, sessionRid: string): AdmissionConnection | undefined {
     const local = this.ports.local();
@@ -104,7 +128,9 @@ export class AdmissionQueueNode {
   }
 
   sessionEnded(connection: AdmissionConnection): void {
-    this.ended.set(admissionConnectionKey(connection), admissionSessionIdentity(connection));
+    const key = admissionConnectionKey(connection);
+    this.ended.set(key, admissionSessionIdentity(connection));
+    this.bySession.get(key)?.forEach((request) => request.cancel());
   }
 
   snapshot(): Pick<AdmissionReport, 'resolvedRequestSeq' | 'heldPermits'> {
@@ -115,12 +141,73 @@ export class AdmissionQueueNode {
     };
   }
 
-  async enqueue(submit: () => Promise<unknown>): Promise<AdmissionEnqueueReply> {
+  async enqueue(
+    submit: () => Promise<unknown>,
+    { signal, connection }: { signal?: AbortSignal; connection?: AdmissionConnection } = {}
+  ): Promise<AdmissionEnqueueReply> {
+    throwIfAborted(this.ports.signal);
+    throwIfAborted(signal);
+    return new Promise<AdmissionEnqueueReply>((resolve, reject) => {
+      const key = connection === undefined ? undefined : admissionConnectionKey(connection);
+      const remove = (): void => {
+        if (request.queued) {
+          if (request.prev === undefined) this.waitingHead = request.next;
+          else request.prev.next = request.next;
+          if (request.next === undefined) this.waitingTail = request.prev;
+          else request.next.prev = request.prev;
+          request.prev = undefined;
+          request.next = undefined;
+          request.queued = false;
+        }
+        signal?.removeEventListener('abort', request.cancel);
+        if (key === undefined) return;
+        const entries = this.bySession.get(key)!;
+        entries.delete(request);
+        if (entries.size === 0) this.bySession.delete(key);
+      };
+      const request: WaitingEnqueue = {
+        queued: true,
+        start: () => {
+          remove();
+          resolve(this.submitEnqueue(submit));
+        },
+        cancel: () => {
+          remove();
+          reject(createAbortError());
+        }
+      };
+      request.prev = this.waitingTail;
+      if (this.waitingTail === undefined) this.waitingHead = request;
+      else this.waitingTail.next = request;
+      this.waitingTail = request;
+      if (key !== undefined) {
+        const entries = this.bySession.get(key) ?? new Set<WaitingEnqueue>();
+        entries.add(request);
+        this.bySession.set(key, entries);
+      }
+      signal?.addEventListener('abort', request.cancel, { once: true });
+      this.drainEnqueues();
+    });
+  }
+
+  private async submitEnqueue(submit: () => Promise<unknown>): Promise<AdmissionEnqueueReply> {
     try {
       return readEnqueueReply(await submit());
     } catch (error) {
       this.epoch = undefined;
       throw error;
+    } finally {
+      this.activeEnqueues -= 1;
+      if (this.waitingHead !== undefined) queueMicrotask(() => this.drainEnqueues());
+    }
+  }
+
+  private drainEnqueues(): void {
+    while (this.activeEnqueues < maxConcurrentEnqueues) {
+      const next = this.waitingHead;
+      if (next === undefined) return;
+      this.activeEnqueues += 1;
+      next.start();
     }
   }
 
