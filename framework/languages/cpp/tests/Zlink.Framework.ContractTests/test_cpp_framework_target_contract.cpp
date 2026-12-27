@@ -507,8 +507,8 @@ int main ()
       "_state->services.add_factory<runtime::live_location_reader_t>");
     const auto store_resolvers_registration = compact_location_services.find (
       "_state->services.add_factory<runtime::store_location_resolvers_t>");
-    const auto location_runtime_registration = compact_location_services.find (
-      "_state->services.add_factory<runtime::location_runtime_t>");
+    const auto location_runtime_registration =
+      compact_location_services.find ("_state->services.add_factory<runtime::location_runtime_t>");
     const auto location_lifecycle_registration = compact_location_services.find (
       "_state->services.add_factory<runtime::location_lifecycle_t>");
     const auto spot_address_resolver_registration = compact_location_services.find (
