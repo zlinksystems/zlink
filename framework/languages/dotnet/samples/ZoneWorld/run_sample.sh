@@ -627,6 +627,9 @@ fi
 
 echo "==> scenarios ($SCENARIO)"
 set +e
+if scenario_selected ZW-D2 && ! scenario_selected ZW-D1; then
+  run_client ZW-D1
+fi
 CLIENT_SCENARIO="$(printf '%s' "$SCENARIO" | tr ',' '\n' \
   | grep -vxE 'ZW-D2|ZW-F2|ZW-C2|ZW-C3|ZW-B4|ZW-E5|ZW-E5-arm|ZW-G[1-5]' \
   | paste -sd, -)"
@@ -777,6 +780,31 @@ runner_scenario_all() {
   pass "$id"
 }
 
+# Matches an announcement ID as a complete log token, so a longer ID cannot satisfy a verdict.
+runner_scenario_announcement_id() {
+  local id="$1" description="$2" announcement_id="$3" pattern="$4"; shift 4
+  selects "$id" || return 0
+  if [[ ! "$announcement_id" =~ ^[[:alnum:]][[:alnum:]_-]*$ ]]; then
+    fail "$id" "$description (D1 announcement ID missing)"
+    return 0
+  fi
+  local log
+  for log in "$@"; do
+    if ! grep -Eq "$pattern.*(^|[^[:alnum:]_-])announcement=$announcement_id([^[:alnum:]_-]|$)" \
+      "$LOG_DIR/$log" 2>/dev/null; then
+      fail "$id" "$description ($log did not contain announcement ID $announcement_id)"
+      return 0
+    fi
+  done
+  pass "$id"
+}
+
+extract_d1_announcement_id() {
+  local client_log="$1"
+  [[ -f "$client_log" ]] || return 0
+  sed -nE 's/^d1 announcementId=([[:alnum:]_-]+)\r?$/\1/p' "$client_log" | tail -1
+}
+
 # Passes only when the pattern appears nowhere. An assertion about something that must not
 # happen has to be written as an absence, or it asserts nothing.
 runner_scenario_absent() {
@@ -819,14 +847,19 @@ if [[ "$SCENARIO" == "all" || "$SCENARIO" == *"ZW-E5"* ]]; then
   wait "$e5_client_pid" || status=1
 fi
 
-# ZW-D1: one publish, no node list, and it comes out of *both* nodes' fanout subscribers and
-# reaches *every* zone spot. The client half of ZW-D1 asserts what a client can see — that an
-# announcement it receives is never a duplicate — so these carry their own ids: a client verdict
-# and a runner verdict on the same id would be indistinguishable in the log.
-runner_scenario_all ZW-D1-subscribers "a node's fanout subscriber never received the announcement" \
-  "fanout subscriber received announcement" zone-node-1.log zone-node-2.log
-runner_scenario_all ZW-D1-spots "a zone spot never received the announcement" \
-  "zone spot: announcement delivered" zone-node-1.log zone-node-2.log
+# ZW-D1 publishes once; tie both node and spot evidence to that publish's ID.
+d1_announcement_id=""
+if scenario_selected ZW-D1 || scenario_selected ZW-D2; then
+  d1_announcement_id="$(extract_d1_announcement_id "$LOG_DIR/client.log")"
+  runner_scenario_announcement_id ZW-D1-subscribers \
+    "a node's fanout subscriber never received the published announcement ID" \
+    "$d1_announcement_id" "fanout subscriber received announcement" \
+    zone-node-1.log zone-node-2.log
+  runner_scenario_announcement_id ZW-D1-spots \
+    "a zone spot never received the published announcement ID" \
+    "$d1_announcement_id" "zone spot: announcement delivered" \
+    zone-node-1.log zone-node-2.log
+fi
 
 # ZW-F1: the world holds eight bots. No client sees them all — a client only ever receives one
 # zone's view — so the population is counted here.
@@ -870,8 +903,11 @@ runner_scenario_absent ZW-F4-no-push "a push was attempted to a bot (an actor wi
   zone-node-1.log zone-node-2.log zone-node-3.log
 
 # ZW-D2: the third node received the announcement with no change to Ops.
-runner_scenario ZW-D2 "zone-node-3 never received a world announcement" \
-  zone-node-3.log "fanout subscriber received announcement"
+if scenario_selected ZW-D2; then
+  runner_scenario_announcement_id ZW-D2 \
+    "zone-node-3 never received the published announcement ID" \
+    "$d1_announcement_id" "fanout subscriber received announcement" zone-node-3.log
+fi
 
 # ZW-F2: a bot crossed to the other node. The bots run with no client attached, so a
 # relocation recorded here proves the actor moved without a bound session.

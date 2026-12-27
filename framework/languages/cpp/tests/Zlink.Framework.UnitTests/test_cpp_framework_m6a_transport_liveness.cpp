@@ -288,6 +288,64 @@ void verify_liveness_pause_ends_at_the_peers_own_first_read ()
         require (owner.tick (resume_at + 10s + 1ms - 1ns).timed_out_nodes.empty ());
         require (owner.tick (resume_at + 10s + 1ms).timed_out_nodes.size () == 2);
     }
+
+    // A route change starts first reads over. Re-reading a peer in the new pass is not a
+    // duplicate from the prior pass, and a peer that has not been read keeps its 1ms pause.
+    {
+        const auto busy_peer = bytes ("route-phase-busy");
+        const auto leaving_peer = bytes ("route-phase-leaving");
+        const auto next_peer = bytes ("route-phase-next");
+        const auto last_peer = bytes ("route-phase-last");
+        const auto busy_connection = bytes ("route-phase-busy-conn");
+        const auto leaving_connection = bytes ("route-phase-leaving-conn");
+        const auto resume_at = start + 60s;
+        const auto prepare = [&] (mesh::service_liveness_registry_t &owner) {
+            owner.admit (busy_peer, busy_connection, start);
+            owner.admit (leaving_peer, leaving_connection, start);
+            owner.admit (next_peer, bytes ("route-phase-next-conn"), start);
+            owner.admit (last_peer, bytes ("route-phase-last-conn"), start);
+            require (owner.tick (start).timed_out_nodes.empty ());
+            (void) owner.begin_receive_turn (false, start + 15s - 1ms);
+            require (owner.tick (resume_at).timed_out_nodes.empty ());
+            require (owner.begin_receive_turn (true, resume_at));
+            require (!owner.received (*owner.connection (busy_peer), resume_at));
+            require (!owner.received (*owner.connection (leaving_peer), resume_at + 1ms));
+            owner.connection (busy_peer)->record_received (resume_at + 1s);
+
+            const auto left_at = resume_at + 15s + 1ms;
+            require (owner.tick (left_at).timed_out_nodes
+                     == std::vector<std::vector<std::uint8_t>>{leaving_peer});
+            require (owner.size () == 3);
+            return left_at;
+        };
+
+        // New readable turn models the changed route's first-read restart.
+        {
+            zlink::framework::runtime::state_lane_t owner_lane;
+            mesh::service_liveness_registry_t owner (owner_lane);
+            const auto left_at = prepare (owner);
+            (void) owner.begin_receive_turn (false, left_at);
+            require (owner.begin_receive_turn (true, left_at));
+            require (!owner.received (*owner.connection (next_peer), left_at + 1ms));
+            require (!owner.received (*owner.connection (busy_peer), left_at + 2ms));
+            require (owner.tick (left_at + 10ms).timed_out_nodes.empty ());
+            require (!owner.received (*owner.connection (last_peer), left_at + 10ms));
+            require (owner.connection (last_peer)->deadline.load () == left_at + 10ms + 15s);
+        }
+
+        // Without the restart, busy is a same-pass duplicate. Draining then resumes last's
+        // original 1ms, so it expires before the 10ms observation.
+        {
+            zlink::framework::runtime::state_lane_t owner_lane;
+            mesh::service_liveness_registry_t owner (owner_lane);
+            const auto left_at = prepare (owner);
+            require (!owner.received (*owner.connection (next_peer), left_at + 1ms));
+            require (owner.received (*owner.connection (busy_peer), left_at + 2ms));
+            owner.receive_drained (left_at + 2ms);
+            require (owner.tick (left_at + 10ms).timed_out_nodes
+                     == std::vector<std::vector<std::uint8_t>>{last_peer});
+        }
+    }
 }
 
 void verify_liveness_expired_deadline_does_not_pause ()
@@ -340,9 +398,12 @@ struct paused_node_t
     template <typename Ready> void wait_until (Ready ready)
     {
         const auto until = clock_t::now () + 5s;
-        while (!ready () && clock_t::now () < until)
+        bool is_ready = ready ();
+        while (!is_ready && clock_t::now () < until) {
             (void) node.observe_routes ();
-        require (ready ());
+            is_ready = ready ();
+        }
+        require (is_ready);
     }
 
     // Admits every peer, then ends supply when each has 1ms left.
@@ -374,7 +435,34 @@ struct paused_node_t
         }
     }
 
-    void read_one (clock_t::time_point at) { (void) await_task (node.pump_one (at, true)); }
+    void read_one (clock_t::time_point at)
+    {
+        const auto until = clock_t::now () + 5s;
+        while (clock_t::now () < until) {
+            const auto remaining =
+              std::chrono::ceil<std::chrono::milliseconds> (until - clock_t::now ());
+            const auto readiness = node.wait_for_activity (remaining, true);
+            if (!readiness)
+                break;
+            if ((static_cast<short> (*readiness)
+                 & static_cast<short> (zlink::poll_event_flag_t::pollin))
+                != 0) {
+                (void) await_task (node.pump_one (at, true));
+                return;
+            }
+        }
+        require (false);
+    }
+    void read_until (const peer_t &peer, clock_t::time_point at)
+    {
+        const auto until = clock_t::now () + 5s;
+        bool received = read_at (peer, at);
+        while (!received && clock_t::now () < until) {
+            read_one (at);
+            received = read_at (peer, at);
+        }
+        require (received);
+    }
     // Reading a record gives its peer a full timeout from that moment.
     bool read_at (const peer_t &peer, clock_t::time_point at)
     {
@@ -426,16 +514,12 @@ void verify_liveness_route_end_starts_the_first_reads_over ()
     paused_node_t::peer_t last (*paused.context, "liveness-end-last");
     leaving.socket.options ().reconnect_interval (0ms);
     paused.admit_and_pause ({&busy, &leaving, &next, &last});
-    paused.send (busy, 3);
-    paused.send (leaving);
-    paused.send (next);
-    paused.send (last);
-
+    paused.send (busy);
     const auto resume_at = paused.resume_at;
-    paused.read_one (resume_at);
-    require (paused.read_at (busy, resume_at));
-    paused.read_one (resume_at);
-    require (paused.read_at (leaving, resume_at));
+    paused.read_until (busy, resume_at);
+
+    paused.send (leaving);
+    paused.read_until (leaving, resume_at);
 
     // Only the leaving peer stays silent after its record, so the node closes its connection.
     // The ROUTER drops the pipe in the step that ends the route.
@@ -447,14 +531,16 @@ void verify_liveness_route_end_starts_the_first_reads_over ()
              == std::vector<std::vector<std::uint8_t>>{leaving.identity.node_routing_id});
     paused.wait_until ([&] { return !paused.routed (leaving); });
 
-    paused.read_one (left_at + 1ms);
-    require (paused.read_at (next, left_at + 1ms));
-    paused.read_one (left_at + 2ms);
-    require (paused.read_at (busy, left_at + 2ms));
+    paused.send (next);
+    paused.read_until (next, left_at + 1ms);
+
+    paused.send (busy);
+    paused.read_until (busy, left_at + 2ms);
     // The last peer had 1ms left and no turn yet.
     require (paused.none_expired (left_at + 10ms));
-    paused.read_one (left_at + 10ms);
-    require (paused.read_at (last, left_at + 10ms));
+
+    paused.send (last);
+    paused.read_until (last, left_at + 10ms);
     paused.node.close ();
 }
 

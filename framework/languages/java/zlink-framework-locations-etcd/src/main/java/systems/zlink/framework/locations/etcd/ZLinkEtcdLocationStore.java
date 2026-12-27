@@ -46,30 +46,6 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
         return scheduler.getTaskCount();
     }
 
-    boolean schedulerTerminated() {
-        return scheduler.isTerminated() && scheduler.getQueue().isEmpty();
-    }
-
-    boolean reconnectTimerActive() {
-        return client.reconnectTimerActive();
-    }
-
-    boolean reconnectTimerQueued() {
-        return client.reconnectTimerQueued();
-    }
-
-    ScheduledFuture<?> reconnectTimer() {
-        return client.reconnectTimer();
-    }
-
-    boolean schedulerQueueEmpty() {
-        return scheduler.getQueue().isEmpty();
-    }
-
-    void closeClient() {
-        client.close();
-    }
-
     private ByteString metadataKey(ByteString key) {
         return EtcdEncoding.key(namespace, 'm', key);
     }
@@ -1365,7 +1341,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                     }
             }
             try {
-                closeClient();
+                client.close();
                 scheduler.shutdownNow();
                 while (!scheduler.isTerminated()) {
                     try {

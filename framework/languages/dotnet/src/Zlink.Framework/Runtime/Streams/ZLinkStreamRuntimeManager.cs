@@ -15,6 +15,7 @@ internal sealed class ZLinkStreamRuntimeManager(
     private Task? _disposeTask;
     private IDisposable? _authenticationAdmissionMetrics;
     private ZLinkTimer? _admissionReportTimer;
+    private ZLinkAdmissionQueueNode? _admissionQueue;
 
     public ValueTask DisposeAsync() =>
         new(
@@ -25,6 +26,8 @@ internal sealed class ZLinkStreamRuntimeManager(
                     var failures = new ZLinkFailureCollector();
                     if (_admissionReportTimer is { } timer)
                         await failures.CaptureAsync(timer.DisposeAsync).ConfigureAwait(false);
+                    if (_admissionQueue is { } queue)
+                        await failures.CaptureAsync(queue.DisposeAsync).ConfigureAwait(false);
                     foreach (var socket in _unattachedSockets.ToArray())
                         await failures
                             .CaptureAsync(async () =>
@@ -76,6 +79,7 @@ internal sealed class ZLinkStreamRuntimeManager(
                 authenticationAdmission,
                 authenticationOptions.Limit
             );
+            _admissionQueue = queue;
         }
 
         // One connect token consumption record per server instance (02-udp-transport.md:87,115):

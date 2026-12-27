@@ -17364,7 +17364,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             return actor;
         }
 
-        public ZLinkBackendActorRef? ActorLookup(string actorId) => ActorLookupResult;
+        public Action? BeforeActorLookup { get; set; }
+
+        public ZLinkBackendActorRef? ActorLookup(string actorId)
+        {
+            BeforeActorLookup?.Invoke();
+            return ActorLookupResult;
+        }
 
         public bool JoinActor(
             ZLinkBackendActorRef actor,

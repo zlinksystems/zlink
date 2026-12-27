@@ -365,7 +365,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
 
         const auto local_result = co_await await_result (create_local_actor (
           target_runtime, target, actor_id, stable_type, std::move (request_body),
-          request_content_type, timeout, key, winner->fence, operation, operation_deadline,
+          request_content_type, deadline, key, winner->fence, operation, operation_deadline,
           reserved_outcome.value ().tracked, attempt));
         if (!local_result) {
             bool outcome_unconfirmed = false;

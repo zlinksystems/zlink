@@ -11,7 +11,6 @@
 #include "runtime/locations/target_reservation.hpp"
 #include "runtime/spots/activation_admission.hpp"
 
-#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -29,7 +28,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
   std::string &stable_type,
   std::vector<std::uint8_t> creation_payload,
   std::string content_type,
-  std::chrono::milliseconds timeout,
+  std::chrono::steady_clock::time_point deadline,
   const object_creation_key_t &reserve_key,
   const object_reservation_fence_t &fence,
   const creation_operation_identity_t &operation,
@@ -104,12 +103,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
     auto joining =
       std::make_shared<task_completion_source_t<zlink::framework::detail::actor_join_reply_t>> ();
     host::pending_operation_t join_operation;
-    const auto remaining = std::max (std::chrono::milliseconds::zero (),
-                                     std::chrono::ceil<std::chrono::milliseconds> (
-                                       operation_deadline - std::chrono::system_clock::now ()));
     auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
       created.value (), node_rid_t::from_string (target.rid.to_string ()),
-      zlink::message_t::from (creation_payload), std::min (timeout, remaining), join_operation,
+      zlink::message_t::from (creation_payload), deadline, join_operation,
       [joining] (result_t<zlink::framework::detail::actor_join_reply_t> reply) {
           joining->complete (std::move (reply));
       },
@@ -145,8 +141,6 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
     creating_snapshot.allocation.capacity_bundle = fence.capacity_bundle;
     creating_snapshot.pending_creation = pending_object_creation_t{fence.reservation_id};
 
-    const auto deadline =
-      std::chrono::steady_clock::now () + (operation_deadline - std::chrono::system_clock::now ());
     auto creation = complete_local_actor_creation (
       joining->task (), ops, _location_store, node, std::move (activation_admission), _serializers,
       deadline, target, created.value (), std::move (actor_id), std::move (stable_type),

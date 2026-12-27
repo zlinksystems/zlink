@@ -729,7 +729,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         this::sendAdmissionPush,
                         ZLinkStreamAdmissionQueueSupport.link(
                                 admissionRouteClient, queue.spotId(), queue.meshName()),
-                        System::currentTimeMillis);
+                        System::currentTimeMillis,
+                        registration.defaultRequestTimeout(),
+                        nanoTime,
+                        (callback, delay) -> {
+                            var task =
+                                    livenessExecutor.schedule(
+                                            callback, delay, TimeUnit.NANOSECONDS);
+                            return () -> task.cancel(false);
+                        });
         admissionQueue = node;
         // The report cadence rides the runtime's existing timer owner (§3.5.3).
         livenessExecutor.scheduleAtFixedRate(
@@ -1956,7 +1964,16 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 && dispatchHeader.kind() == ZLinkStreamMessageKind.REQUEST
                 && ZLinkStreamAdmissionQueueSupport.ENQUEUE_PACKET.equals(
                         dispatchHeader.packetName())) {
-            return admitEnqueue(queue, stream, streamNode, routingId, dispatchHeader, capturedFlow);
+            var session =
+                    receivedState != null
+                            ? receivedState
+                            : getOrCreateSessionState(
+                                    streamNode, stream, routingId, dispatchHeader);
+            if (session == null) {
+                return CompletableFuture.completedFuture(null);
+            }
+            return admitEnqueue(
+                    queue, stream, streamNode, routingId, dispatchHeader, capturedFlow, session);
         }
         ZLinkStreamAuthenticationAdmission.Lease lease = null;
         boolean ticketed = false;
@@ -2154,10 +2171,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             StreamNodeRegistration streamNode,
             RoutingId routingId,
             ZLinkStreamHeader header,
-            ZLinkFlowContext.State incomingFlow) {
+            ZLinkFlowContext.State incomingFlow,
+            SessionState session) {
         CompletionStage<ZLinkAdmissionQueueMessages.EnqueueReply> call;
         try {
-            call = queue.enqueue(streamNode.name(), routingId.toBytes());
+            call =
+                    queue.enqueue(
+                            streamNode.name(), routingId.toBytes(), session.routeClosing::isDone);
         } catch (RuntimeException failure) {
             call = CompletableFuture.failedFuture(failure);
         }
@@ -2440,10 +2460,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     streamNode, receiveLoops.get(streamNode.name()).stream, routingId, null);
             return;
         }
-        var endedQueue = admissionQueue;
-        if (endedQueue != null) {
-            endedQueue.sessionEnded(streamNode.name(), routingId.toBytes());
-        }
         SessionState state =
                 inStateLane(
                         () -> {
@@ -2451,6 +2467,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             if (ledger != null) ledger.disconnect(routingId);
                             return sealSessionAdmissionOnLane(streamNode, routingId);
                         });
+        var endedQueue = admissionQueue;
+        if (endedQueue != null) {
+            endedQueue.sessionEnded(streamNode.name(), routingId.toBytes());
+        }
         if (state == null) {
             return;
         }
@@ -3010,6 +3030,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             return registeredSessions();
                         });
         if (activeSessions == null) return sessionShutdown;
+        ZLinkAdmissionQueueNode queue = admissionQueue;
+        if (queue != null) queue.close();
         try {
             finishSessions(activeSessions, notifyServer)
                     .whenComplete(

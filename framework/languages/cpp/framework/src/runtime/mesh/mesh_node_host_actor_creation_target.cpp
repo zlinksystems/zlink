@@ -14,7 +14,6 @@
 #include "runtime/spots/activation_admission.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -339,11 +338,8 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
 
     auto joining = std::make_shared<task_completion_source_t<detail::actor_join_reply_t>> ();
     host::pending_operation_t join_operation;
-    const auto timeout = std::max (std::chrono::milliseconds::zero (),
-                                   std::chrono::ceil<std::chrono::milliseconds> (
-                                     deadline_sys - std::chrono::system_clock::now ()));
     const auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
-      *actor, fence.target.node_rid, zlink::message_t::from (creation_payload), timeout,
+      *actor, fence.target.node_rid, zlink::message_t::from (creation_payload), deadline_steady,
       join_operation,
       [joining] (result_t<detail::actor_join_reply_t> result) {
           joining->complete (std::move (result));

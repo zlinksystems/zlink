@@ -215,7 +215,8 @@ async function createFakeRelocationHost({
   nodeRid = 'source',
   pollingIntervalMs = 5,
   provider = new ZLinkInMemoryProviderLocationStore(),
-  peersForMesh
+  peersForMesh,
+  start = true
 }) {
   const host = new ZLinkFrameworkRuntimeHost(
     {
@@ -238,7 +239,7 @@ async function createFakeRelocationHost({
       backendAdapterFactory: createFakeBackendAdapterFactory(nodeRid, peersForMesh)
     }
   );
-  await host.start();
+  if (start) await host.start();
   return { host, provider };
 }
 
