@@ -513,6 +513,20 @@ TEST (ActorEntryPlacementRegression, EntrylessNodeTakesJoinAndRelocation)
     EXPECT_EQ (probe.value ().value, 7);
 }
 
+static void
+replace_entry_actor (fw::actor_manager_t &actors, fw::actor_manager_t &remote, const auto &initial)
+{
+    const auto removed = actors.destroy (initial).result ();
+    ASSERT_TRUE (removed);
+    const auto next =
+      remote.get_or_create (fw::actor_id_t (actor_id), actor_type).async ().result ();
+    ASSERT_TRUE (next);
+    const auto *replacement = std::get_if<fw::actor_create_created_t> (&next.value ());
+    ASSERT_NE (replacement, nullptr);
+    EXPECT_NE (replacement->actor.object_generation (), initial.object_generation ());
+    EXPECT_EQ (replacement->actor.node_rid ().value (), third_rid);
+}
+
 TEST (ActorMaintenanceJoin, AppliesSectionTwelveToEntry)
 {
     auto evidence_owner = std::make_shared<observations_t> ();
@@ -538,33 +552,42 @@ TEST (ActorMaintenanceJoin, AppliesSectionTwelveToEntry)
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), third_rid));
     auto provider = target.app.advanced ().services ().build_provider ();
     auto &remote = provider.get_required<fw::actor_manager_t> ();
-    bool completed = false;
+    // A Store continuation may run on the worker needed by the actor operation.
+    // Suspend the scan and drive the public calls from the test thread.
+    fw::task_completion_source_t<void> entered, resume;
     store->before_scan_when (
       [&] { return source.app.runtime_state () == fw::framework_runtime_state_t::serving; },
-      [&] () -> fw::task_t<void> {
-          const auto removed = co_await actors.destroy (initial->actor);
-          EXPECT_TRUE (removed);
-          if (!removed)
-              co_return;
-          const auto next =
-            co_await remote.get_or_create (fw::actor_id_t (actor_id), actor_type).async ();
-          const auto *replacement = std::get_if<fw::actor_create_created_t> (&next);
-          EXPECT_NE (replacement, nullptr);
-          if (replacement) {
-              EXPECT_NE (replacement->actor.object_generation (),
-                         initial->actor.object_generation ());
-              EXPECT_EQ (replacement->actor.node_rid ().value (), third_rid);
-              completed = true;
-          }
+      [&] {
+          entered.complete (fw::result_t<void>::success ());
+          return resume.task ();
       });
-    const auto relocated =
-      source.app
-        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
-        .result ();
+    auto relocation = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    const auto scanning = entered.task ().result_for (wait_budget);
     store->before_scan_when ({}, {});
-    EXPECT_TRUE (completed);
+    if (scanning && *scanning)
+        replace_entry_actor (actors, remote, initial->actor);
+    resume.complete (fw::result_t<void>::success ());
+    const auto relocated = relocation.result ();
+    ASSERT_TRUE (scanning && *scanning);
     ASSERT_TRUE (relocated);
     EXPECT_EQ (relocated.value ().outcome, fw::relocation_outcome_t::relocated);
+}
+
+static fw::task_t<void> finish_deferred_join (observations_t &evidence, host_t &source)
+{
+    evidence.release_join_admission.complete (fw::result_t<void>::success ());
+    co_await evidence.join_completed.task ();
+    {
+        std::lock_guard lock (evidence.mutex);
+        // ASSERT_* returns from the function, which a coroutine does not allow.
+        EXPECT_FALSE (evidence.completions.empty ());
+        if (!evidence.completions.empty ()) {
+            EXPECT_TRUE (
+              std::holds_alternative<fw::actor_join_accepted_t> (evidence.completions.back ()));
+        }
+    }
+    EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::serving);
 }
 
 TEST (ActorMaintenanceJoin, HostRelocationAcquiresUnitsAfterEarlierDeferredJoin)
@@ -620,20 +643,7 @@ TEST (ActorMaintenanceJoin, HostRelocationAcquiresUnitsAfterEarlierDeferredJoin)
           return relocation_started
                  && source.app.runtime_state () == fw::framework_runtime_state_t::serving;
       },
-      [&] () -> fw::task_t<void> {
-          evidence.release_join_admission.complete (fw::result_t<void>::success ());
-          co_await evidence.join_completed.task ();
-          {
-              std::lock_guard lock (evidence.mutex);
-              // ASSERT_* returns from the function, which a coroutine does not allow.
-              EXPECT_FALSE (evidence.completions.empty ());
-              if (!evidence.completions.empty ()) {
-                  EXPECT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (
-                    evidence.completions.back ()));
-              }
-          }
-          EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::serving);
-      });
+      [&] { return finish_deferred_join (evidence, source); });
     relocation_started = true;
     const auto relocated =
       source.app

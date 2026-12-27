@@ -472,6 +472,16 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
     // Only an object created after the discard answers under the same ID.
     void expect_new_object (object_t object)
     {
+        // Reclaiming the lease precedes publication of the new execution right.
+        // Start the independent creation only once the owner admits work again.
+        const auto deadline = std::chrono::steady_clock::now () + wait_budget;
+        while (rt::lease_access::decide (runtime ()).state != rt::execution_right_t::state_t::open
+               && std::chrono::steady_clock::now () < deadline) {
+            renew ();
+            std::this_thread::yield ();
+        }
+        ASSERT_EQ (rt::execution_right_t::state_t::open,
+                   rt::lease_access::decide (runtime ()).state);
         const auto before = gate->instances.load ();
         const auto again = create (caller (), object);
         ASSERT_TRUE (again.succeeded) << again.message;
