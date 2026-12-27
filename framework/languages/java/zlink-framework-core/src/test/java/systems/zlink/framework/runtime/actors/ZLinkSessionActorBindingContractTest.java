@@ -52,6 +52,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
+import systems.zlink.framework.runtime.streams.ZLinkStreamBindingIndex;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -905,7 +906,7 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     @Test
-    void throwingUdpBoundAdmissionStillPublishesInstalledBinding() {
+    void throwingUdpBoundAdmissionLeavesNoPublishedBinding() {
         var failure = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
         FakeStream stream = new FakeStream();
         stream.boundAdmissionFailure = failure;
@@ -919,7 +920,10 @@ final class ZLinkSessionActorBindingContractTest {
                                         .toCompletableFuture()
                                         .join());
         assertSame(failure, rejected.getCause());
-        assertEquals(List.of("actor-1"), List.copyOf(stream.nativePublished));
+        assertTrue(runtime.bound().isEmpty());
+        assertTrue(runtime.findBySlot(1).isEmpty());
+        assertTrue(stream.nativePublished.isEmpty());
+        assertEquals(List.of("actor-1"), stream.unbinds);
     }
 
     @Test
@@ -945,7 +949,7 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     @Test
-    void failedBoundControlPhysicalTerminalKeepsTheAdmittedBindingPublished() {
+    void failedBoundControlPhysicalTerminalLeavesNoPublishedBinding() {
         FakeStream stream = new FakeStream();
         ZLinkSessionActorsRuntime runtime = runtime(stream);
         stream.controlAvailable = false;
@@ -957,9 +961,9 @@ final class ZLinkSessionActorBindingContractTest {
                                 .toCompletableFuture()
                                 .join());
 
-        assertEquals("actor-1", runtime.bound().getFirst().actorId());
-        assertEquals("actor-1", runtime.findBySlot(1).orElseThrow().actorId());
-        assertTrue(stream.nativePublished.contains("actor-1"));
+        assertTrue(runtime.bound().isEmpty());
+        assertTrue(runtime.findBySlot(1).isEmpty());
+        assertTrue(stream.nativePublished.isEmpty());
     }
 
     @Test
@@ -974,6 +978,262 @@ final class ZLinkSessionActorBindingContractTest {
 
         assertTrue(observation.accepted());
         assertTrue(observation.nativePublished());
+    }
+
+    private static ZLinkSessionActorsRuntime sessionWithStreamLane(FakeStream stream) {
+        return sessionWithStreamLane(stream, new ZLinkStreamBindingIndex(new ZLinkStateLane()));
+    }
+
+    private static ZLinkSessionActorsRuntime sessionWithStreamLane(
+            FakeStream stream, ZLinkStreamBindingIndex index) {
+        var runtime =
+                new ZLinkSessionActorsRuntime(
+                        authoritySpotNode(Map.of()),
+                        stream,
+                        SESSION,
+                        null,
+                        new RawSerializer(),
+                        null,
+                        true,
+                        ZLinkStreamCodec.RAW,
+                        null,
+                        Duration.ofSeconds(30),
+                        new java.util.concurrent.atomic.AtomicLong()::incrementAndGet,
+                        index,
+                        () -> true);
+        stream.runtime = runtime;
+        return runtime;
+    }
+
+    private static ZLinkServiceM6BWireCodec.BoundSessionClose sessionClose(long generation) {
+        var session =
+                new ZLinkServiceM6BWireCodec.RetiredSessionRouteFence(
+                        RoutingId.from("session-owner"),
+                        3,
+                        "session-owner",
+                        3,
+                        SESSION,
+                        generation);
+        return new ZLinkServiceM6BWireCodec.BoundSessionClose(17, "actor-1", 7, session);
+    }
+
+    @Test
+    void sessionBindingDeliversOrderedEgressOnActivation() {
+        var stream = new FakeStream();
+        var runtime = sessionWithStreamLane(stream);
+        var accepted = new CompletableFuture<Void>();
+        stream.bindingAcknowledgement = accepted;
+        var binding = runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A));
+        stream.bindSubmitted.join();
+        var command = boundSend(NODE_A, 3, 9, 4);
+        var first = runtime.acceptBoundSessionSendAsync(command, outboundPayload("A"));
+        var second = runtime.acceptBoundSessionSendAsync(command, outboundPayload("B"));
+        var terminal =
+                runtime.closeCurrentBinding(
+                                sessionClose(BINDING_GENERATION),
+                                () -> true,
+                                slot -> {
+                                    stream.boundPushes.add("close");
+                                    return CompletableFuture.completedFuture(null);
+                                })
+                        .toCompletableFuture();
+        assertFalse(push(runtime, boundSend(NODE_A, 3, 9, 4, 7, BINDING_GENERATION + 1), "X"));
+        assertFalse(terminal.isDone());
+        assertTrue(stream.boundPushes.isEmpty());
+        stream.onPublication = () -> stream.boundPushes.add("bound");
+        accepted.complete(null);
+        binding.toCompletableFuture().join();
+        terminal.join();
+        assertTrue(first.toCompletableFuture().join());
+        assertTrue(second.toCompletableFuture().join());
+        assertEquals(List.of("bound", "A", "B", "close"), stream.boundPushes);
+        assertEquals(
+                List.of("$zlink.actor.bound", "$zlink.actor.generation"), stream.controlNames());
+    }
+
+    @Test
+    void sessionBindingPreservesSubmissionOrderThroughPublication() {
+        var stream = new FakeStream();
+        var runtime = sessionWithStreamLane(stream);
+        var accepted = new CompletableFuture<Void>();
+        stream.bindingAcknowledgement = accepted;
+        var binding = runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A));
+        stream.bindSubmitted.join();
+        var command = boundSend(NODE_A, 3, 9, 4);
+        var first = runtime.acceptBoundSessionSendAsync(command, outboundPayload("A"));
+        var second = runtime.acceptBoundSessionSendAsync(command, outboundPayload("B"));
+        stream.onPublication =
+                () -> {
+                    assertTrue(runtime.find("actor-1").isPresent());
+                    runtime.acceptBoundSessionSendAsync(command, outboundPayload("C"));
+                };
+        accepted.complete(null);
+        binding.toCompletableFuture().join();
+        assertTrue(push(runtime, command, "D"));
+        assertTrue(first.toCompletableFuture().join());
+        assertTrue(second.toCompletableFuture().join());
+        assertEquals(List.of("A", "B", "C", "D"), stream.boundPushes);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "failure",
+                "cancel",
+                "retire",
+                "disconnect",
+                "timeout",
+                "replace",
+                "generation",
+                "reject",
+                "admission"
+            })
+    void sessionBindingReleasesEgressWhenActivationEnds(String outcome) throws Exception {
+        var stream = new FakeStream();
+        var index = new ZLinkStreamBindingIndex(new ZLinkStateLane());
+        var runtime = sessionWithStreamLane(stream, index);
+        var accepted = new CompletableFuture<Void>();
+        stream.bindingAcknowledgement = accepted;
+        var admission = new CompletableFuture<Void>();
+        if (outcome.equals("admission")) stream.boundAdmission = admission;
+        if (outcome.equals("reject")) {
+            stream.boundAdmissionFailure = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+        }
+        var binding = runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture();
+        stream.bindSubmitted.join();
+        var command = boundSend(NODE_A, 3, 9, 4);
+        var first = runtime.acceptBoundSessionSendAsync(command, outboundPayload("A"));
+        var second = runtime.acceptBoundSessionSendAsync(command, outboundPayload("B"));
+        var closeReplies = new java.util.concurrent.atomic.AtomicInteger();
+        var terminal =
+                runtime.closeCurrentBinding(
+                                sessionClose(BINDING_GENERATION),
+                                () -> true,
+                                slot -> {
+                                    stream.boundPushes.add("close");
+                                    return CompletableFuture.completedFuture(null);
+                                })
+                        .toCompletableFuture();
+        var reply = terminal.whenComplete((value, error) -> closeReplies.incrementAndGet());
+        assertFalse(push(runtime, boundSend(NODE_A, 3, 9, 4, 8, BINDING_GENERATION), "X"));
+        assertFalse(terminal.isDone());
+        switch (outcome) {
+            case "reject" -> accepted.complete(null);
+            case "admission" -> {
+                accepted.complete(null);
+                stream.admissionStarted.get(5, TimeUnit.SECONDS);
+                assertFalse(first.toCompletableFuture().isDone());
+                assertFalse(second.toCompletableFuture().isDone());
+                assertFalse(terminal.isDone());
+                assertTrue(stream.boundPushes.isEmpty());
+                var duplicate =
+                        runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A))
+                                .toCompletableFuture();
+                assertFalse(duplicate.isDone());
+                admission.completeExceptionally(new IllegalStateException("rejected"));
+                assertThrows(CompletionException.class, duplicate::join);
+            }
+            case "failure" -> accepted.completeExceptionally(new IllegalStateException("rejected"));
+            case "cancel" -> assertTrue(binding.cancel(false));
+            case "retire" -> runtime.retireBoundSessionPushes().toCompletableFuture().join();
+            case "disconnect" -> runtime.notifyDisconnectedAll().toCompletableFuture().join();
+            case "generation" -> {
+                stream.nativeBindingGeneration++;
+                accepted.complete(null);
+            }
+            case "replace" -> {
+                var other = new FakeStream();
+                other.nativeBindingGeneration = BINDING_GENERATION + 1;
+                var replacement = sessionWithStreamLane(other, index);
+                replacement
+                        .bind(new ActorRef("actor-1", 7, MESH, NODE_B))
+                        .toCompletableFuture()
+                        .join();
+                var active = boundSend(NODE_B, 3, 9, 4, 7, BINDING_GENERATION + 1);
+                assertTrue(push(replacement, active, "C"));
+                assertEquals(List.of("C"), other.boundPushes);
+            }
+            case "timeout" ->
+                    accepted.completeExceptionally(new java.util.concurrent.TimeoutException());
+            default -> throw new AssertionError(outcome);
+        }
+        assertFalse(first.toCompletableFuture().join());
+        assertFalse(second.toCompletableFuture().join());
+        assertThrows(CompletionException.class, reply::join);
+        accepted.complete(null);
+        assertEquals(1, closeReplies.get());
+        if (outcome.equals("cancel")) {
+            assertTrue(binding.isCancelled());
+        } else {
+            assertThrows(CompletionException.class, binding::join);
+        }
+        assertFalse(push(runtime, command, "B"));
+        assertTrue(runtime.bound().isEmpty());
+        assertTrue(runtime.findBySlot(1).isEmpty());
+        assertTrue(stream.nativePublished.isEmpty());
+        if (outcome.equals("admission") || outcome.equals("reject")) {
+            assertEquals(List.of("actor-1"), stream.unbinds);
+        }
+        assertTrue(stream.boundPushes.isEmpty());
+    }
+
+    @Test
+    void sessionBindingHonorsTheCloseDeadlineAtSubmission() {
+        var stream = new FakeStream();
+        var runtime = sessionWithStreamLane(stream);
+        var accepted = new CompletableFuture<Void>();
+        stream.bindingAcknowledgement = accepted;
+        var binding = runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A));
+        stream.bindSubmitted.join();
+        var pending = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var terminal =
+                runtime.closeCurrentBinding(
+                                sessionClose(BINDING_GENERATION),
+                                () -> true,
+                                pending::get,
+                                (slot, active) -> {
+                                    stream.boundPushes.add("close");
+                                    return CompletableFuture.completedFuture(null);
+                                })
+                        .toCompletableFuture();
+        assertFalse(push(runtime, boundSend(NODE_A, 3, 9, 4, 8, BINDING_GENERATION), "X"));
+        assertFalse(terminal.isDone());
+        pending.set(false);
+        accepted.complete(null);
+        binding.toCompletableFuture().join();
+        assertThrows(CompletionException.class, terminal::join);
+        assertTrue(stream.boundPushes.isEmpty());
+    }
+
+    @Test
+    void sessionBindingPreservesEgressOrderAcrossReplacement() {
+        var stream = new FakeStream();
+        var runtime = sessionWithStreamLane(stream);
+        runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+        var accepted = new CompletableFuture<Void>();
+        stream.bindingAcknowledgement = accepted;
+        stream.nativeBindingGeneration = BINDING_GENERATION + 1;
+        stream.bindSubmitted = new CompletableFuture<>();
+        var binding = runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_B));
+        stream.bindSubmitted.join();
+        var command = boundSend(NODE_B, 3, 9, 4, 7, BINDING_GENERATION + 1);
+        var channel =
+                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                        command.actor(), command.expectedBindingGeneration(), 1);
+        var other =
+                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                        command.actor(), command.expectedBindingGeneration(), 2);
+        var original = runtime.acceptBoundSessionSendAsync(channel, outboundPayload("old"));
+        var independent = runtime.acceptBoundSessionSendAsync(other, outboundPayload("other"));
+        var latest = runtime.acceptBoundSessionSendAsync(channel, outboundPayload("latest"));
+        assertTrue(push(runtime, boundSend(NODE_A, 3, 9, 4), "current"));
+        assertEquals(List.of("current"), stream.boundPushes);
+        accepted.complete(null);
+        binding.toCompletableFuture().join();
+        assertTrue(original.toCompletableFuture().join());
+        assertTrue(independent.toCompletableFuture().join());
+        assertTrue(latest.toCompletableFuture().join());
+        assertEquals(List.of("current", "old", "other", "latest"), stream.boundPushes);
     }
 
     @Test
@@ -1945,7 +2205,8 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     static final class FakeStream implements ZLinkBackendStreamSocket {
-        private final CompletableFuture<Duration> bindSubmitted = new CompletableFuture<>();
+        private CompletableFuture<Duration> bindSubmitted = new CompletableFuture<>();
+        private Runnable onPublication;
         private long nativeBindingGeneration = BINDING_GENERATION;
         private String disconnectPacketName;
         private ZLinkStreamCodec disconnectCodec;
@@ -1976,6 +2237,8 @@ final class ZLinkSessionActorBindingContractTest {
         private final Map<String, CompletableFuture<Void>> pendingUnbinds =
                 new ConcurrentHashMap<>();
         private RuntimeException boundAdmissionFailure;
+        private CompletableFuture<Void> boundAdmission;
+        private final CompletableFuture<Void> admissionStarted = new CompletableFuture<>();
         private boolean deferUnbind;
         private List<Integer> lastUnreliablePush;
         private SubmitResult relayFailure;
@@ -2080,6 +2343,10 @@ final class ZLinkSessionActorBindingContractTest {
                 ZLinkStreamHeader generation,
                 Message generationPayload) {
             if (boundAdmissionFailure != null) throw boundAdmissionFailure;
+            if (boundAdmission != null) {
+                admissionStarted.complete(null);
+                return boundAdmission;
+            }
             return ZLinkBackendStreamSocket.super.admitActorBound(
                     rid, bound, boundPayload, generation, generationPayload);
         }
@@ -2194,6 +2461,7 @@ final class ZLinkSessionActorBindingContractTest {
             }
             bindingEvents.add("publish:" + actorId);
             nativePublished.add(actorId);
+            if (onPublication != null) onPublication.run();
         }
 
         @Override
