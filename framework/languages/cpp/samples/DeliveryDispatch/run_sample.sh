@@ -22,9 +22,9 @@ CONFIG_DIR="$RUN_DIR/config"
 FLOW_LOG_DIR="$RUN_DIR/flow-logs"
 mkdir -p "$LOG_DIR" "$CONFIG_DIR" "$FLOW_LOG_DIR"
 cleanup() {
-  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   local code=${1:-$?}
   zlink_cpp_sample_stop_processes "${PIDS[@]}"
+  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   zlink_sample_close_run_dir "$RUN_DIR" "$code" "DeliveryDispatch"
   return "$code"
 }

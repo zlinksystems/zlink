@@ -41,7 +41,6 @@ LOCATION_NAMESPACE=""
 declare -A ROLE_PID
 REDIS_CONTAINER_NAME=""
 cleanup() {
-  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   local code=${1:-$?}
   if [[ "$code" -ne 0 ]]; then
     for log in "$LOG_DIR"/*.log; do
@@ -51,6 +50,7 @@ cleanup() {
     done
   fi
   zlink_cpp_sample_stop_processes "${PIDS[@]}"
+  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   [[ -z "$REDIS_CONTAINER_NAME" ]] || zlink_redis_remove_by_id "$REDIS_CONTAINER_NAME" || true
   zlink_sample_close_run_dir "$RUN_DIR" "$code" "ZoneWorld"
   return "$code"

@@ -180,13 +180,13 @@ TICTACTOE_CPP_REDIS_KEY_PREFIX="zlink:tictactoe-cpp:${RANDOM}:$$:room:"
 REDIS_KEY_PREFIX="$TICTACTOE_CPP_REDIS_KEY_PREFIX"
 
 cleanup() {
-  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   local code=${1:-$?}
   if [[ "$cleanup_done" == true ]]; then
     return
   fi
   cleanup_done=true
   zlink_cpp_sample_stop_processes "${PIDS[@]}"
+  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   if [[ -n "$REDIS_CONTAINER" ]]; then
     zlink_redis_remove_by_id "$REDIS_CONTAINER" || true
   fi

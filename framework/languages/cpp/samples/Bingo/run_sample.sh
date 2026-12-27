@@ -189,7 +189,6 @@ cleanup_done=false
 BINGO_REDIS_KEY_PREFIX="bingo:cpp:${RANDOM}:$$:"
 
 cleanup() {
-  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   local code=${1:-$?}
   set +e
   if [[ "$cleanup_done" == true ]]; then
@@ -197,6 +196,7 @@ cleanup() {
   fi
   cleanup_done=true
   zlink_cpp_sample_stop_processes "${PIDS[@]}"
+  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   if [[ -n "$REDIS_CONTAINER" ]]; then
     zlink_redis_remove_by_id "$REDIS_CONTAINER" || true
   fi
