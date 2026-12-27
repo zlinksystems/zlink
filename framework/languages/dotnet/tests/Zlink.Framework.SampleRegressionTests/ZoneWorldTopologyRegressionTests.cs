@@ -19,88 +19,108 @@ public sealed partial class RegressionTests
             client,
             StringComparison.Ordinal
         );
-        Assert.Contains("d1 announcementId=([[:alnum:]_-]+)", shell, StringComparison.Ordinal);
-        Assert.Contains("D1 announcement ID missing", shell, StringComparison.Ordinal);
-        Assert.Contains("([^[:alnum:]_-]|$)", shell, StringComparison.Ordinal);
-        Assert.Contains("d1 announcementId=(\\S+)", powershell, StringComparison.Ordinal);
-        Assert.Contains(
-            "Get-Content -Raw -LiteralPath $ClientLog",
-            powershell,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "IsNullOrWhiteSpace($AnnouncementId)",
-            powershell,
-            StringComparison.Ordinal
-        );
-        Assert.Contains("(?<![A-Za-z0-9_-])", powershell, StringComparison.Ordinal);
-        Assert.Contains("(?![A-Za-z0-9_-])", powershell, StringComparison.Ordinal);
-        Assert.Contains("$announcementId", powershell, StringComparison.Ordinal);
-
-        Assert.Contains(
-            "Get-ZoneWorldAnnouncementId $announcementText",
-            powershell,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "scenario_selected ZW-D2 && ! scenario_selected ZW-D1",
-            shell,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "Test-ZoneWorldVerdictSelected \"ZW-D1-subscribers\"",
-            powershell,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "Test-ZoneWorldVerdictSelected \"ZW-D1-spots\"",
-            powershell,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "Test-ZoneWorldVerdictSelected \"ZW-D2\"",
-            powershell,
-            StringComparison.Ordinal
-        );
-
+        Assert.Contains("scenario_selected ZW-D2 && ! scenario_selected ZW-D1", shell);
         var temp = Path.Combine(Path.GetTempPath(), "zoneworld-id-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
         try
         {
-            var psScript = Path.Combine(temp, "verify.ps1");
-            var psFunctions = ScriptPart(
-                powershell,
-                "function Get-ZoneWorldAnnouncementId {",
-                "function Assert-ZoneWorldPhase {"
-            );
-            var actualLogReader = ScriptPart(
-                powershell,
-                "function Get-ZoneWorldLogText {",
-                "function Split-ZoneWorldLogLines {"
-            );
-            var actualMatcher = ScriptPart(
-                powershell,
-                "function Test-ZoneWorldAnnouncementEveryLog {",
-                "function Get-ZoneWorldAnnouncementId {"
-            );
-            File.WriteAllText(
-                psScript,
-                actualLogReader + actualMatcher + psFunctions + PowerShellAnnouncementChecks(temp)
-            );
-            Assert.Equal(0, RunScript("pwsh", $"-NoProfile -File {psScript}", temp));
-
-            var bashScript = Path.Combine(temp, "verify.sh");
-            var bashFunction =
-                ScriptPart(
-                    shell,
-                    "runner_scenario_announcement_id() {",
-                    "\n}\n\nextract_d1_announcement_id() {"
+            var ps =
+                """
+                    $ErrorActionPreference = 'Stop'
+                    $LogDir = $PWD.Path
+                    $ClientLog = Join-Path $LogDir 'client.log'
+                    function Test-ZoneWorldVerdictSelected { return $true }
+                    function Add-ZoneWorldVerdict($id, $passed, $reason) {
+                        if (-not $passed) { $script:failed += $id }
+                    }
+                    """
+                + "\n"
+                + ScriptPart(
+                    powershell,
+                    "function Get-ZoneWorldLogText {",
+                    "function Split-ZoneWorldLogLines {"
                 )
-                + "\n}"
-                + ScriptPart(shell, "extract_d1_announcement_id() {", "\n}\n\n# Passes only when")
-                + "\n}";
-            File.WriteAllText(bashScript, BashAnnouncementChecks(temp, bashFunction));
-            Assert.Equal(0, RunScript("bash", bashScript, temp));
+                + ScriptPart(
+                    powershell,
+                    "function Test-ZoneWorldAnnouncementEveryLog {",
+                    "function Assert-ZoneWorldPhase {"
+                )
+                + "function Check-Verdicts {\n$script:failed = @()\n"
+                + ScriptPart(
+                    powershell,
+                    "$announcementText = if",
+                    "if (Test-ZoneWorldVerdictSelected \"ZW-F4-no-push\")"
+                )
+                + "\n$script:failed -join ','\n}\n";
+            var bash =
+                """
+                    set -euo pipefail
+                    LOG_DIR=.
+                    SCENARIO=all
+                    scenario_selected() { return 0; }
+                    selects() { return 0; }
+                    pass() { :; }
+                    fail() { failed+=("$1"); }
+                    """
+                + "\n"
+                + ScriptPart(shell, "runner_scenario_announcement_id() {", "# Passes only when")
+                + "check_verdicts() {\nlocal -a failed=()\n"
+                + ScriptPart(shell, "d1_announcement_id=\"\"", "# ZW-F1:")
+                + ScriptPart(shell, "if scenario_selected ZW-D2; then", "# ZW-F2:")
+                + "\nlocal IFS=,\necho \"${failed[*]}\"\n}\n";
+
+            File.WriteAllText(Path.Combine(temp, "verify.ps1"), ps + "Check-Verdicts\n");
+            File.WriteAllText(Path.Combine(temp, "verify.sh"), bash + "check_verdicts\n");
+            void Check(string expected)
+            {
+                Assert.Equal(expected, RunScript("bash", "verify.sh", temp));
+                Assert.Equal(expected, RunScript("pwsh", "-NoProfile -File verify.ps1", temp));
+            }
+
+            const string all = "ZW-D1-subscribers,ZW-D1-spots,ZW-D2";
+            const string subscriber = "fanout subscriber received announcement";
+            const string spot = "zone spot: announcement delivered";
+            void WriteNode(int node, string subscriberId, string spotId)
+            {
+                var log =
+                    $"{subscriber}. announcement={subscriberId}, zones=3\n{spot}. announcement={spotId}, zones=3\n";
+                File.WriteAllText(Path.Combine(temp, $"zone-node-{node}.log"), log);
+                File.WriteAllText(Path.Combine(temp, $"zone-node-{node}.out.log"), log);
+            }
+
+            for (var node = 1; node <= 3; node++)
+                WriteNode(node, "ann-0001", "ann-0001");
+
+            var clientLog = Path.Combine(temp, "client.log");
+            Check(all);
+            foreach (
+                var invalid in new[]
+                {
+                    "other event",
+                    "d1 announcementId=",
+                    "F4 announcement=ann-0001",
+                }
+            )
+            {
+                File.WriteAllText(clientLog, invalid + "\n");
+                Check(all);
+            }
+            File.WriteAllText(clientLog, "d1 announcementId=ann-0001\r\n");
+            Check("");
+            File.WriteAllText(clientLog, "d1 announcementId=ann-0001\n");
+            Check("");
+            foreach (var wrong in new[] { "ann-0002", "ann-00010", "" })
+            {
+                WriteNode(1, wrong, "ann-0001");
+                Check("ZW-D1-subscribers");
+                WriteNode(1, "ann-0001", "ann-0001");
+                WriteNode(2, "ann-0001", wrong);
+                Check("ZW-D1-spots");
+                WriteNode(2, "ann-0001", "ann-0001");
+                WriteNode(3, wrong, "ann-0001");
+                Check("ZW-D2");
+                WriteNode(3, "ann-0001", "ann-0001");
+            }
         }
         finally
         {
@@ -117,38 +137,21 @@ public sealed partial class RegressionTests
         return source[first..last];
     }
 
-    private static int RunScript(string file, string args, string workingDirectory)
+    private static string RunScript(string file, string args, string workingDirectory)
     {
         using var process = Process.Start(
             new ProcessStartInfo(file, args)
             {
                 WorkingDirectory = workingDirectory,
                 UseShellExecute = false,
+                RedirectStandardOutput = true,
             }
         )!;
+        var output = process.StandardOutput.ReadToEnd();
         process.WaitForExit();
-        return process.ExitCode;
+        Assert.Equal(0, process.ExitCode);
+        return output.Trim();
     }
-
-    private static string PowerShellAnnouncementChecks(string dir) =>
-        "$LogDir='"
-        + dir.Replace("'", "''", StringComparison.Ordinal)
-        + "'\n"
-        + "foreach ($t in @(\"d1 announcementId=ann-0001`n\",\"d1 announcementId=ann-0001`r`n\")) { if ((Get-ZoneWorldAnnouncementId $t) -ne 'ann-0001') { exit 1 } }\n"
-        + "foreach ($t in @('', \"d1 announcementId=`n\",\"F4 announcement=ann-0001`n\")) { if (Get-ZoneWorldAnnouncementId $t) { exit 2 } }; if ((Get-ZoneWorldAnnouncementId \"d1 announcementId=ann-0002`n\") -ne 'ann-0002') { exit 5 }; if ((Get-ZoneWorldAnnouncementId \"d1 announcementId=ann-00010`n\") -ne 'ann-00010') { exit 6 }\n"
-        + "function Write-NodeLog([string]$node, [string]$line) { Set-Content -LiteralPath (Join-Path $LogDir ($node+'.out.log')) -Value $line -NoNewline }; Write-NodeLog 'zone-node-1' 'fanout subscriber received announcement. node=zone-node-1, announcement=ann-0001, zones=3'; Write-NodeLog 'zone-node-2' 'fanout subscriber received announcement. node=zone-node-2, announcement=ann-0001, zones=3'; if (-not (Test-ZoneWorldAnnouncementEveryLog @('zone-node-1','zone-node-2') 'fanout subscriber received announcement' 'ann-0001')) { exit 3 }; foreach ($wrongId in @('ann-0002','ann-00010')) { Write-NodeLog 'zone-node-2' ('fanout subscriber received announcement. node=zone-node-2, announcement=' + $wrongId + ', zones=3'); if (Test-ZoneWorldAnnouncementEveryLog @('zone-node-1','zone-node-2') 'fanout subscriber received announcement' 'ann-0001') { exit 4 } }; Write-NodeLog 'zone-node-2' 'F4 announcement=ann-0001'; if (Test-ZoneWorldAnnouncementEveryLog @('zone-node-1','zone-node-2') 'fanout subscriber received announcement' 'ann-0001') { exit 7 }; Write-NodeLog 'zone-node-3' 'fanout subscriber received announcement. node=zone-node-3, announcement=ann-0001, zones=3'; if (-not (Test-ZoneWorldAnnouncementEveryLog @('zone-node-3') 'fanout subscriber received announcement' 'ann-0001')) { exit 8 }; foreach ($wrongId in @('ann-0002','ann-00010')) { Write-NodeLog 'zone-node-3' ('fanout subscriber received announcement. node=zone-node-3, announcement=' + $wrongId + ', zones=3'); if (Test-ZoneWorldAnnouncementEveryLog @('zone-node-3') 'fanout subscriber received announcement' 'ann-0001') { exit 9 } }; Write-NodeLog 'zone-node-3' 'F4 announcement=ann-0001'; if (Test-ZoneWorldAnnouncementEveryLog @('zone-node-3') 'fanout subscriber received announcement' 'ann-0001') { exit 10 }\n";
-
-    private static string BashAnnouncementChecks(string dir, string function) =>
-        "set -euo pipefail\nLOG_DIR='"
-        + dir
-        + "'\nSCENARIO=all\n"
-        + function
-        + "\nselects() { return 0; }; pass() { :; }; fail() { status=1; }\nstatus=0\n"
-        + "printf '%s\\n' 'd1 announcementId=ann-0001' >\"$LOG_DIR/client.log\"; [[ $(extract_d1_announcement_id \"$LOG_DIR/client.log\") == ann-0001 ]]; printf '%s\\r\\n' 'd1 announcementId=ann-0001' >\"$LOG_DIR/client.log\"; [[ $(extract_d1_announcement_id \"$LOG_DIR/client.log\") == ann-0001 ]]; for bad in 'd1 announcementId=' 'F4 announcement=ann-0001'; do printf '%s\\n' \"$bad\" >\"$LOG_DIR/client.log\"; [[ -z $(extract_d1_announcement_id \"$LOG_DIR/client.log\") ]]; done; printf '%s\\n' 'd1 announcementId=ann-0002' >\"$LOG_DIR/client.log\"; [[ $(extract_d1_announcement_id \"$LOG_DIR/client.log\") == ann-0002 ]]; printf '%s\\n' 'd1 announcementId=ann-00010' >\"$LOG_DIR/client.log\"; [[ $(extract_d1_announcement_id \"$LOG_DIR/client.log\") == ann-00010 ]]; rm \"$LOG_DIR/client.log\"; [[ -z $(extract_d1_announcement_id \"$LOG_DIR/client.log\") ]]\n"
-        + "status=0; printf '%s\\n' 'fanout subscriber received announcement. node=zone-node-1, announcement=ann-0001, zones=3' >\"$LOG_DIR/zone-node-1.log\"; printf '%s\\n' 'fanout subscriber received announcement. node=zone-node-2, announcement=ann-0001, zones=3' >\"$LOG_DIR/zone-node-2.log\"; runner_scenario_announcement_id ZW-D1-subscribers failure ann-0001 'fanout subscriber received announcement' zone-node-1.log zone-node-2.log; [[ $status == 0 ]]\n"
-        + "status=0; printf '%s\\n' 'fanout subscriber received announcement. node=zone-node-1, announcement=ann-0001, zones=3' >\"$LOG_DIR/zone-node-1.log\"; printf '%s\\n' 'fanout subscriber received announcement. node=zone-node-2, announcement=ann-0002, zones=3' >\"$LOG_DIR/zone-node-2.log\"; runner_scenario_announcement_id ZW-D1-spots failure ann-0001 'fanout subscriber received announcement' zone-node-1.log zone-node-2.log; [[ $status == 1 ]]\n"
-        + "status=0; printf '%s\\n' 'fanout subscriber received announcement. node=zone-node-3, announcement=ann-0001, zones=3' >\"$LOG_DIR/zone-node-3.log\"; runner_scenario_announcement_id ZW-D2 failure ann-0001 'fanout subscriber received announcement' zone-node-3.log; [[ $status == 0 ]]\n"
-        + "status=0; printf '%s\\n' 'fanout subscriber received announcement. node=zone-node-3, announcement=ann-00010, zones=3' >\"$LOG_DIR/zone-node-3.log\"; runner_scenario_announcement_id ZW-D2 failure ann-0001 'fanout subscriber received announcement' zone-node-3.log; [[ $status == 1 ]]\n";
 
     [Fact]
     public void ZoneWorld_Bot_Spawn_Evidence_Follows_Completed_Join()
