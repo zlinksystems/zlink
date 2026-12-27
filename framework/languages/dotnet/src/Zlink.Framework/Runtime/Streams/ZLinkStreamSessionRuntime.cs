@@ -472,11 +472,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 var (next, delay) = _liveness.Evaluate(
                     _connectionReady.Task.Result.ConnectedAt,
                     timestamp,
-                    confirmExpiry
-                );
-                var expiryDeadlineIsNext = _liveness.ExpiryDeadlineIsNext(
-                    _connectionReady.Task.Result.ConnectedAt,
-                    timestamp
+                    confirmExpiry,
+                    dueTimer
                 );
                 if (_markLivenessDue is not null && delay != Timeout.InfiniteTimeSpan)
                 {
@@ -487,7 +484,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                         _livenessTimer?.Dispose();
                         _livenessTimer = new LivenessTimer(this);
                     }
-                    _livenessTimer!.Arm(timestamp, delay, expiryDeadlineIsNext);
+                    _livenessTimer!.Arm(timestamp, delay);
                 }
                 return next;
             })
@@ -532,14 +529,6 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         }
     }
 
-    internal long ExpiryDeadlineTimestamp =>
-        _connectionReady.Task.IsCompletedSuccessfully
-            ? _liveness.ExpiryDeadlineTimestamp(
-                _connectionReady.Task.Result.ConnectedAt,
-                _timeProvider.GetTimestamp()
-            )
-            : long.MaxValue;
-
     internal sealed class LivenessTimer : IDisposable
     {
         private readonly ITimer _timer;
@@ -568,18 +557,22 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
         internal void MarkDue() => Session._markLivenessDue!(this);
 
-        internal bool RequiresExpiryConfirmation { get; private set; }
+        internal long? PendingDeadline { get; set; }
+        internal (long Target, long Id) Target { get; set; }
 
-        internal void Arm(long timestamp, TimeSpan delay, bool requiresExpiryConfirmation)
+        internal void Arm(long timestamp, TimeSpan delay)
         {
-            RequiresExpiryConfirmation = requiresExpiryConfirmation;
             // System.Threading.Timer accepts millisecond deadlines up to uint.MaxValue - 1.
             var remaining = delay - Session._timeProvider.GetElapsedTime(timestamp);
             var due = Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 0, uint.MaxValue - 1);
             _timer.Change(TimeSpan.FromMilliseconds(due), Timeout.InfiniteTimeSpan);
         }
 
-        public void Dispose() => _timer.Dispose();
+        public void Dispose()
+        {
+            Session._liveness.Cancel(this);
+            _timer.Dispose();
+        }
     }
 
     public void EnqueueDisconnected(ZLinkStreamError error)

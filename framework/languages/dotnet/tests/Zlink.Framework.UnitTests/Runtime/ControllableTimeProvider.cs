@@ -46,6 +46,12 @@ internal sealed class ControllableTimeProvider : TimeProvider
         }
     }
 
+    internal int ArmedTimerCount(TimeSpan delay)
+    {
+        lock (_gate)
+            return _timers.Count(timer => timer.IsDueAt(_timestamp + delay.Ticks));
+    }
+
     internal bool HasTimerDueIn(TimeSpan delay) => FindTimerDueIn(delay) is not null;
 
     internal ITimer? FindTimerDueIn(TimeSpan delay, ITimer? excludedTimer = null)

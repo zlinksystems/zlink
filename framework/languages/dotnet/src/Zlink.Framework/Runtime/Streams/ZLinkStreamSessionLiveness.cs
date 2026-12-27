@@ -18,10 +18,20 @@ internal sealed class ZLinkStreamSessionLiveness
         private long _permitResumedAt = long.MinValue;
         private int _wakeRequested;
         private readonly object _expiryGate = new();
-        private readonly Dictionary<
-            ZLinkStreamSessionRuntime.LivenessTimer,
-            ExpiryConfirmation
-        > _expiryConfirmations = [];
+        private readonly SortedSet<(long Target, long Id)> _targets = [];
+        private readonly Dictionary<long, ZLinkStreamSessionRuntime.LivenessTimer> _pending = [];
+        private readonly HashSet<ZLinkStreamSessionRuntime.LivenessTimer> _deferred = [];
+        private readonly Queue<ZLinkStreamSessionRuntime.LivenessTimer> _ready = [];
+        private long _nextId;
+        private long _frames;
+        private long _emptyAt = long.MinValue;
+        private int _connections;
+        private bool _stopped;
+
+        // Only the suffix since the last empty read can affect a delayed notification.
+        private readonly List<(long At, long StartFrames, long Frames, int Connections)> _history =
+        [];
+        private int _first;
 
         internal bool WakeRequested => Volatile.Read(ref _wakeRequested) != 0;
 
@@ -38,82 +48,174 @@ internal sealed class ZLinkStreamSessionLiveness
             get
             {
                 lock (_expiryGate)
-                    return _expiryConfirmations.Count != 0;
+                    return _targets.Count != 0 && PermitResumedAt != WaitingForPermit;
             }
         }
 
-        internal void MarkExpiryDue(
-            ZLinkStreamSessionRuntime.LivenessTimer timer,
-            long deadline,
-            int activeConnectionCount
-        )
+        internal void ConnectionsChanged(int count)
         {
             lock (_expiryGate)
             {
-                _expiryConfirmations.TryAdd(
-                    timer,
-                    new ExpiryConfirmation(
-                        deadline,
-                        (long)activeConnectionCount * ZLinkReceiveBatchBudget.MaximumRecords
-                    )
-                );
+                if (_stopped)
+                    return;
+                _connections = count;
+                Snapshot(time.GetTimestamp());
+            }
+        }
+
+        private void Snapshot(long at, bool frame = false)
+        {
+            var point = (at, _frames - (frame ? 1 : 0), _frames, _connections);
+            if (_history.Count > _first && _history[^1].At == at)
+                _history[^1] = (at, _history[^1].StartFrames, _frames, _connections);
+            else
+                _history.Add(point);
+
+            // Retire a prefix only once every deadline in it has exhausted its own budget.
+            while (_first < _history.Count && _frames >= Target(_first))
+                _first++;
+            if (_first > 1024 && _first * 2 >= _history.Count)
+            {
+                _history.RemoveRange(0, _first);
+                _first = 0;
+            }
+        }
+
+        private long Target(int index)
+        {
+            var point = _history[index];
+            return point.Frames + (long)point.Connections * ZLinkReceiveBatchBudget.MaximumRecords;
+        }
+
+        internal bool Confirm(ZLinkStreamSessionRuntime.LivenessTimer timer, long deadline)
+        {
+            lock (_expiryGate)
+            {
+                if (_stopped)
+                    return false;
+                _deferred.Remove(timer);
+                if (timer.PendingDeadline == deadline)
+                    return false;
+                Cancel(timer);
+                if (_emptyAt >= deadline)
+                    return true;
+
+                // Frames starting exactly at the deadline count. Connection changes at
+                // the deadline take effect before that timestamp's first frame.
+                var low = _first;
+                var high = _history.Count;
+                while (low < high)
+                {
+                    var mid = low + (high - low) / 2;
+                    if (_history[mid].At < deadline)
+                        low = mid + 1;
+                    else
+                        high = mid;
+                }
+                var target = low > _first ? Target(low - 1) : 0;
+                if (low < _history.Count && _history[low].At == deadline)
+                    target =
+                        _history[low].StartFrames
+                        + (long)_history[low].Connections * ZLinkReceiveBatchBudget.MaximumRecords;
+                if (target <= _frames)
+                    return true;
+                timer.PendingDeadline = deadline;
+                timer.Target = (target, ++_nextId);
+                _targets.Add(timer.Target);
+                _pending.Add(timer.Target.Id, timer);
+                return false;
             }
         }
 
         internal bool RecordReceiveAttempt(long startedAt, bool receivedFrame)
         {
-            var becameConfirmed = false;
             lock (_expiryGate)
             {
-                foreach (var confirmation in _expiryConfirmations.Values)
+                if (_stopped)
+                    return false;
+                if (receivedFrame)
                 {
-                    if (confirmation.Confirmed || startedAt < confirmation.Deadline)
-                        continue;
-                    if (
-                        !receivedFrame
-                        || ++confirmation.FramesRead >= confirmation.FrameLimit
-                    )
-                    {
-                        confirmation.Confirmed = true;
-                        becameConfirmed = true;
-                    }
+                    ++_frames;
+                    Snapshot(startedAt, true);
+                }
+                else
+                {
+                    _emptyAt = startedAt;
+                    _history.Clear();
+                    _first = 0;
+                    Snapshot(startedAt);
+                }
+                if (_targets.Count == 0 || (receivedFrame && _targets.Min.Target > _frames))
+                    return false;
+                while (_targets.Count > 0 && (!receivedFrame || _targets.Min.Target <= _frames))
+                {
+                    var timer = _pending[_targets.Min.Id];
+                    Cancel(timer);
+                    _ready.Enqueue(timer);
                 }
             }
-            if (becameConfirmed)
-                Wake();
-            return becameConfirmed;
+            Wake();
+            return true;
         }
 
-        internal bool IsExpiryConfirmed(ZLinkStreamSessionRuntime.LivenessTimer timer)
+        internal void Defer(ZLinkStreamSessionRuntime.LivenessTimer timer)
         {
             lock (_expiryGate)
-                return _expiryConfirmations.TryGetValue(timer, out var confirmation)
-                    && confirmation.Confirmed;
+            {
+                Cancel(timer);
+                if (!_stopped)
+                    _deferred.Add(timer);
+            }
         }
 
-        internal void ClearExpiryConfirmation(ZLinkStreamSessionRuntime.LivenessTimer timer)
+        internal void Collect(HashSet<ZLinkStreamSessionRuntime.LivenessTimer> due, bool resumed)
         {
             lock (_expiryGate)
-                _expiryConfirmations.Remove(timer);
+            {
+                while (_ready.TryDequeue(out var timer))
+                    due.Add(timer);
+                if (resumed)
+                {
+                    due.UnionWith(_deferred);
+                    _deferred.Clear();
+                    foreach (var pending in _pending.Values)
+                    {
+                        pending.PendingDeadline = null;
+                        due.Add(pending);
+                    }
+                    _pending.Clear();
+                    _targets.Clear();
+                }
+            }
         }
 
-        internal void ClearExpiryConfirmations()
+        internal void Cancel(ZLinkStreamSessionRuntime.LivenessTimer timer)
         {
             lock (_expiryGate)
-                _expiryConfirmations.Clear();
+            {
+                _deferred.Remove(timer);
+                if (timer.PendingDeadline is null)
+                    return;
+                _targets.Remove(timer.Target);
+                _pending.Remove(timer.Target.Id);
+                timer.PendingDeadline = null;
+            }
         }
 
-        private sealed class ExpiryConfirmation(long deadline, long frameLimit)
+        internal void Stop()
         {
-            internal long Deadline { get; } = deadline;
-            internal long FrameLimit { get; } = frameLimit;
-            internal long FramesRead { get; set; }
-            internal bool Confirmed { get; set; }
+            lock (_expiryGate)
+            {
+                _stopped = true;
+                _pending.Clear();
+                _targets.Clear();
+                _deferred.Clear();
+                _ready.Clear();
+                _history.Clear();
+            }
         }
 
         internal long PermitResumedAt => Volatile.Read(ref _permitResumedAt);
-
-        internal bool IsWaitingForPermit => PermitResumedAt == WaitingForPermit;
 
         internal async ValueTask<ZLinkApplicationJobQueueReservation> WaitForPermitAsync(
             ValueTask<ZLinkApplicationJobQueueReservation> permit
@@ -157,6 +259,8 @@ internal sealed class ZLinkStreamSessionLiveness
         _lastApplicationInbound = _createdAt;
     }
 
+    internal void Cancel(ZLinkStreamSessionRuntime.LivenessTimer timer) => _reader?.Cancel(timer);
+
     public void RecordApplicationInbound()
     {
         Interlocked.Exchange(ref _lastApplicationInbound, _time.GetTimestamp());
@@ -178,28 +282,49 @@ internal sealed class ZLinkStreamSessionLiveness
     public (ZLinkStreamLivenessDecision Decision, TimeSpan Delay) Evaluate(
         long? connectedAt = null,
         long? timestamp = null,
-        bool confirmExpiry = true
+        bool confirmExpiry = true,
+        ZLinkStreamSessionRuntime.LivenessTimer? timer = null
     )
     {
         var now = timestamp ?? _time.GetTimestamp();
         var established = connectedAt ?? _createdAt;
-        var heartbeatTimeout = InboundRemaining(
-            Math.Max(Volatile.Read(ref _lastInbound), established),
-            _options.HeartbeatTimeout,
-            now,
-            confirmExpiry
-        );
-        if (heartbeatTimeout <= TimeSpan.Zero)
-            return (ZLinkStreamLivenessDecision.HeartbeatTimeout, Timeout.InfiniteTimeSpan);
+        var resumedAt = _reader?.PermitResumedAt ?? long.MinValue;
+        long Deadline(long activity, TimeSpan timeout)
+        {
+            if (timeout <= TimeSpan.Zero || resumedAt == WaitingForPermit)
+                return long.MaxValue;
+            var baseline = Math.Max(activity, resumedAt);
+            var ticks = Math.Ceiling(timeout.TotalSeconds * _time.TimestampFrequency);
+            return ticks >= long.MaxValue || baseline > long.MaxValue - (long)ticks
+                ? long.MaxValue
+                : baseline + (long)ticks;
+        }
 
-        var idleTimeout = InboundRemaining(
-            Volatile.Read(ref _lastApplicationInbound),
-            _options.IdleTimeout,
-            now,
-            confirmExpiry
+        var heartbeat = Deadline(
+            Math.Max(Volatile.Read(ref _lastInbound), established),
+            _options.HeartbeatTimeout
         );
-        if (idleTimeout <= TimeSpan.Zero)
-            return (ZLinkStreamLivenessDecision.IdleTimeout, Timeout.InfiniteTimeSpan);
+        var idle = Deadline(Volatile.Read(ref _lastApplicationInbound), _options.IdleTimeout);
+        var expiry = Math.Min(heartbeat, idle);
+        var remaining = TimeSpan.MaxValue;
+        if (resumedAt == WaitingForPermit && timer is not null)
+            _reader!.Defer(timer);
+        else if (expiry > now || expiry == long.MaxValue)
+        {
+            if (timer is not null)
+                _reader!.Cancel(timer);
+            if (expiry != long.MaxValue)
+                remaining = _time.GetElapsedTime(now, expiry);
+        }
+        else if (confirmExpiry && (timer is null || _reader!.Confirm(timer, expiry)))
+        {
+            return (
+                heartbeat <= now
+                    ? ZLinkStreamLivenessDecision.HeartbeatTimeout
+                    : ZLinkStreamLivenessDecision.IdleTimeout,
+                Timeout.InfiniteTimeSpan
+            );
+        }
 
         var age = _time.GetElapsedTime(established, now);
         var interval = _options.HeartbeatInterval;
@@ -211,92 +336,7 @@ internal sealed class ZLinkStreamSessionLiveness
             _lastHeartbeatPhase = age - sinceLastPhase;
             decision = ZLinkStreamLivenessDecision.SendHeartbeat;
         }
-        return (
-            decision,
-            TimeSpan.FromTicks(
-                Math.Min(
-                    (interval - sinceLastPhase).Ticks,
-                    Math.Min(heartbeatTimeout.Ticks, idleTimeout.Ticks)
-                )
-            )
-        );
+        var ping = interval - sinceLastPhase;
+        return (decision, remaining <= ping ? remaining : ping);
     }
-
-    internal bool ExpiryDeadlineIsNext(long connectedAt, long timestamp)
-    {
-        if (_reader?.PermitResumedAt == WaitingForPermit)
-            return false;
-
-        var now = timestamp;
-        var established = connectedAt;
-        var heartbeatTimeout = InboundRemaining(
-            Math.Max(Volatile.Read(ref _lastInbound), established),
-            _options.HeartbeatTimeout,
-            now,
-            confirmExpiry: true
-        );
-        var idleTimeout = InboundRemaining(
-            Volatile.Read(ref _lastApplicationInbound),
-            _options.IdleTimeout,
-            now,
-            confirmExpiry: true
-        );
-        var expiryRemaining = heartbeatTimeout <= idleTimeout ? heartbeatTimeout : idleTimeout;
-        if (expiryRemaining == TimeSpan.MaxValue)
-            return false;
-
-        var age = _time.GetElapsedTime(established, now);
-        var interval = _options.HeartbeatInterval;
-        var sinceLastPhase = age - _lastHeartbeatPhase;
-        if (sinceLastPhase >= interval)
-            sinceLastPhase = TimeSpan.FromTicks(sinceLastPhase.Ticks % interval.Ticks);
-        var heartbeatRemaining = interval - sinceLastPhase;
-        return expiryRemaining <= heartbeatRemaining;
-    }
-
-    internal long ExpiryDeadlineTimestamp(long connectedAt, long timestamp) =>
-        Math.Min(
-            InboundDeadlineTimestamp(
-            Math.Max(Volatile.Read(ref _lastInbound), connectedAt),
-            _options.HeartbeatTimeout,
-                timestamp,
-                confirmExpiry: true
-            ),
-            InboundDeadlineTimestamp(
-            Volatile.Read(ref _lastApplicationInbound),
-            _options.IdleTimeout,
-                timestamp,
-                confirmExpiry: true
-            )
-        );
-
-    private TimeSpan InboundRemaining(
-        long lastActivity,
-        TimeSpan timeout,
-        long now,
-        bool confirmExpiry
-    )
-    {
-        var deadline = InboundDeadlineTimestamp(lastActivity, timeout, now, confirmExpiry);
-        return deadline == long.MaxValue ? TimeSpan.MaxValue : _time.GetElapsedTime(now, deadline);
-    }
-
-    private long InboundDeadlineTimestamp(
-        long lastActivity,
-        TimeSpan timeout,
-        long now,
-        bool confirmExpiry
-    )
-    {
-        var resumedAt = _reader?.PermitResumedAt ?? long.MinValue;
-        if (!confirmExpiry || timeout <= TimeSpan.Zero || resumedAt == WaitingForPermit)
-            return long.MaxValue;
-
-        var baseline = Math.Min(now, Math.Max(lastActivity, resumedAt));
-        var delta = Math.Ceiling(timeout.TotalSeconds * _time.TimestampFrequency);
-        return delta >= long.MaxValue || baseline > long.MaxValue - (long)delta
-            ? long.MaxValue
-            : baseline + (long)delta;
-    }
-
 }

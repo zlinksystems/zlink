@@ -359,10 +359,9 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     return;
                 if (stop.IsCancellationRequested)
                     return;
-                if (permitResumedAt != _readerLiveness.PermitResumedAt)
-                    await RestartLivenessAsync().ConfigureAwait(false);
-                else if (_readerLiveness.WakeRequested)
-                    await AdvanceDueLivenessAsync(confirmExpiry: true).ConfigureAwait(false);
+                var resumed = permitResumedAt != _readerLiveness.PermitResumedAt;
+                if (resumed || _readerLiveness.WakeRequested)
+                    await AdvanceDueLivenessAsync(resumed).ConfigureAwait(false);
             }
         }
         catch (Exception) when (stop.IsCancellationRequested) { }
@@ -382,30 +381,14 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             )
         ) != 0;
 
-    private async ValueTask AdvanceDueLivenessAsync(bool confirmExpiry)
+    private async ValueTask AdvanceDueLivenessAsync(bool resumed = false)
     {
-        var timers = await _sessions.TakeDueLivenessWakeAsync(confirmExpiry).ConfigureAwait(false);
-        var timestamp = _timeProvider.GetTimestamp();
-        foreach (var (timer, confirmTimerExpiry) in timers)
-        {
-            await AdvanceLivenessAsync(timer.Session, timestamp, confirmTimerExpiry, timer)
-                .ConfigureAwait(false);
-            _readerLiveness.ClearExpiryConfirmation(timer);
-        }
-        if (confirmExpiry && _readerLiveness.HasPendingExpiry)
-            _readerLiveness.Wake();
-    }
-
-    private async ValueTask RestartLivenessAsync()
-    {
-        var timers = await _sessions.TakeDueLivenessAfterPermitAsync().ConfigureAwait(false);
-        var timestamp = _timeProvider.GetTimestamp();
+        var timers = await _sessions.TakeDueLivenessAsync(resumed).ConfigureAwait(false);
         foreach (var timer in timers)
-        {
-            _readerLiveness.ClearExpiryConfirmation(timer);
-            await AdvanceLivenessAsync(timer.Session, timestamp, confirmExpiry: true, timer)
+            await AdvanceLivenessAsync(timer.Session, _timeProvider.GetTimestamp(), true, timer)
                 .ConfigureAwait(false);
-        }
+        if (_readerLiveness.HasPendingExpiry)
+            _readerLiveness.Wake();
     }
 
     private async ValueTask AdvanceLivenessAsync(
@@ -445,7 +428,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             while (!pending.IsCompleted && !stopToken.IsCancellationRequested)
             {
                 if (_readerLiveness.WakeRequested)
-                    await AdvanceDueLivenessAsync(confirmExpiry: false).ConfigureAwait(false);
+                    await AdvanceDueLivenessAsync().ConfigureAwait(false);
                 if (!pending.IsCompleted)
                     await poller.WaitForWakeAsync(stopToken).ConfigureAwait(false);
             }
@@ -510,7 +493,10 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         var receiveStartedAt = _timeProvider.GetTimestamp();
                         if (!Socket.RecvPacket(out received, RecvFlags.DontWait))
                         {
-                            _readerLiveness.RecordReceiveAttempt(receiveStartedAt, receivedFrame: false);
+                            _readerLiveness.RecordReceiveAttempt(
+                                receiveStartedAt,
+                                receivedFrame: false
+                            );
                             break;
                         }
                         routingId = received?.SourceRoutingId;
@@ -673,7 +659,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             {
                 // An Unreliable (kind 6) packet goes to the Send handlers with the same unreliable
                 // metadata a UDP packet carries in its Core prefix, so the binding generation check
-                // in the session dispatch applies to it (stream-connector spec §5.1, §5.6).
+                // in the session dispatch applies to it (stream-connector spec 짠5.1, 짠5.6).
                 unreliable = new ZLinkStreamUnreliableMetadata(
                     decoded.Channel,
                     decoded.BindingGeneration,

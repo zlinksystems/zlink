@@ -25,7 +25,7 @@ internal sealed class ZLinkStreamSessionTable(
     private const int RejectedCreationLimit = 4096;
     private readonly ZLinkStateLane _lane = new();
     private readonly Dictionary<RoutingId, ZLinkStreamSessionRuntime> _sessions = [];
-    private readonly Queue<ZLinkStreamSessionRuntime.LivenessTimer> _dueLiveness = [];
+    private readonly HashSet<ZLinkStreamSessionRuntime.LivenessTimer> _dueLiveness = [];
     private readonly Dictionary<
         RoutingId,
         TaskCompletionSource<ZLinkStreamSessionRuntime?>
@@ -298,63 +298,22 @@ internal sealed class ZLinkStreamSessionTable(
             {
                 if (_stopping)
                     return;
-                var expiryDeadline = due.Session.ExpiryDeadlineTimestamp;
-                if (
-                    due.RequiresExpiryConfirmation
-                    && !readerLiveness!.IsWaitingForPermit
-                    && expiryDeadline <= timeProvider.GetTimestamp()
-                )
-                    readerLiveness.MarkExpiryDue(
-                        due,
-                        expiryDeadline,
-                        _sessions.Count
-                    );
-                _dueLiveness.Enqueue(due);
+                _dueLiveness.Add(due);
                 readerLiveness!.Wake();
             },
             timer
         );
 
-    public ValueTask<(ZLinkStreamSessionRuntime.LivenessTimer Timer, bool ConfirmExpiry)[]> TakeDueLivenessWakeAsync(
-        bool confirmExpiry
+    public ValueTask<ZLinkStreamSessionRuntime.LivenessTimer[]> TakeDueLivenessAsync(
+        bool resumed
     ) =>
         _lane.RunAsync(() =>
         {
-            var woke = readerLiveness!.TakeWake();
-            if (!woke && !confirmExpiry)
-                return [];
-
-            var ready = new List<(
-                ZLinkStreamSessionRuntime.LivenessTimer Timer,
-                bool ConfirmExpiry
-            )>(_dueLiveness.Count);
-            var remaining = _dueLiveness.Count;
-            for (var index = 0; index < remaining; index++)
-            {
-                var timer = _dueLiveness.Dequeue();
-                if (!confirmExpiry)
-                    ready.Add((timer, false));
-                else if (readerLiveness.IsWaitingForPermit)
-                    ready.Add((timer, false));
-                else if (!timer.RequiresExpiryConfirmation)
-                    ready.Add((timer, true));
-                else if (timer.Session.ExpiryDeadlineTimestamp > timeProvider.GetTimestamp())
-                    ready.Add((timer, true));
-                else if (readerLiveness.IsExpiryConfirmed(timer))
-                    ready.Add((timer, true));
-                else
-                    _dueLiveness.Enqueue(timer);
-            }
-            return ready.ToArray();
-        });
-
-    public ValueTask<ZLinkStreamSessionRuntime.LivenessTimer[]> TakeDueLivenessAfterPermitAsync() =>
-        _lane.RunAsync(() =>
-        {
             readerLiveness!.TakeWake();
-            var pending = _dueLiveness.ToArray();
+            readerLiveness.Collect(_dueLiveness, resumed);
+            var due = _dueLiveness.ToArray();
             _dueLiveness.Clear();
-            return pending;
+            return due;
         });
 
     public async ValueTask<bool> DrainSessionsAsync(CancellationToken cancellationToken)
@@ -423,13 +382,20 @@ internal sealed class ZLinkStreamSessionTable(
     private void Remove(string sessionId)
     {
         var routingId = RoutingId.FromHex(sessionId);
-        AwaitStateLane(_lane.RunAsync(() => _sessions.Remove(routingId)));
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+            {
+                if (_sessions.Remove(routingId))
+                    readerLiveness?.ConnectionsChanged(_sessions.Count);
+            })
+        );
     }
 
     private ZLinkStreamSessionRuntime[] StopCore()
     {
         _stopping = true;
         _dueLiveness.Clear();
+        readerLiveness?.Stop();
         var sessions = _sessions.Values.ToArray();
         _sessions.Clear();
         return sessions;
@@ -483,6 +449,7 @@ internal sealed class ZLinkStreamSessionTable(
             return new(null, true, true, _rejectionCancellationToken ?? cancellationToken);
 
         _sessions.Add(routingId, created);
+        readerLiveness?.ConnectionsChanged(_sessions.Count);
         return new(created, false, false, CancellationToken.None);
     }
 
