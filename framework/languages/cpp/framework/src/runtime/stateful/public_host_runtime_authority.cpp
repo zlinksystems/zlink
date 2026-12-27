@@ -853,18 +853,32 @@ public_host_runtime_t::create_reserved_actor_async (std::string actor_type,
         if (committed != stateful::stateful_error_t::none)
             throw std::runtime_error ("reserved framework Actor Ready commit failed");
     }
-    auto object = co_await _objects.find_async (stateful::object_kind_t::actor, reserved.key);
-    if (!object)
+    co_await publish_reserved_actor_async (actor_type, reserved, previous, created.factory_owner);
+    co_return actor_handle_t (host, framework_actor_ref (reserved, actor_type), reserved);
+}
+
+task_t<void> public_host_runtime_t::publish_reserved_actor_async (
+  std::string actor_type,
+  stateful::object_ref_t reserved,
+  std::optional<std::pair<std::string, stateful::object_ref_t>> previous,
+  bool factory_owner)
+{
+    const auto object = co_await _objects.find_async (stateful::object_kind_t::actor, reserved.key);
+    if (!object || *object != reserved)
         throw std::runtime_error ("reserved framework Actor authority is unavailable");
-    co_await _spot_actor_index_lane.run_task ([&] {
+    const bool published = co_await _spot_actor_index_lane.run_task ([&] {
         const auto found = _actors.find (reserved.key);
-        if (found != _actors.end () && found->second.second != *object
+        if (found != _actors.end () && found->second.second != reserved
             && (!previous || found->second != *previous))
-            throw std::runtime_error ("reserved Actor reference changed during creation");
-        _actors.insert_or_assign (reserved.key, std::make_pair (actor_type, *object));
+            return false;
+        _actors.insert_or_assign (reserved.key, std::make_pair (actor_type, reserved));
+        return true;
     });
-    co_return actor_handle_t (shared_from_this (), framework_actor_ref (*object, actor_type),
-                              *object);
+    if (!published) {
+        if (factory_owner)
+            co_await _objects.destroy_actor_async (reserved);
+        throw std::runtime_error ("reserved Actor reference changed during creation");
+    }
 }
 
 task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (

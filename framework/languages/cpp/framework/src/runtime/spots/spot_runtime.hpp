@@ -1058,6 +1058,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
         };
         std::shared_ptr<service::spot_t> native;
         std::vector<member_t> members;
+        task_t<bool> retire (std::function<task_t<result_t<void>> (actor_ref_t)> cleanup);
     };
     std::unique_ptr<discarded_membership_t> discarded_membership;
     spot_timer_registry_t timers;

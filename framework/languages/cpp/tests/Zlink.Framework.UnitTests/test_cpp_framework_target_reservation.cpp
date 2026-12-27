@@ -2628,6 +2628,56 @@ TEST (TargetReservationTest, LocationRuntimeSettleUnsubscribesBeforeTeardown)
     EXPECT_EQ (owns_live_calls.load (), 0);
 }
 
+TEST (TargetReservationTest, MembershipFollowsHostRelocationSectionFourteen)
+{
+    zlink::framework::detail::spot_context_state_t::discarded_membership_t retired;
+    for (const auto *id : {"first", "second", "third"})
+        retired.members.push_back ({zlink::framework::detail::actor_ref_access_t::make (
+                                      node_rid_t::from_string ("node-1"), "player", id, 1),
+                                    {},
+                                    {}});
+    std::vector<std::string> calls;
+    const auto result =
+      retired
+        .retire ([&] (actor_ref_t actor) -> task_t<result_t<void>> {
+            calls.emplace_back (actor.actor_id ().value ());
+            if (calls.size () == 1)
+                co_return result_t<void>::failure (framework_error_kind_t::unavailable, "first");
+            if (calls.size () == 2)
+                co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
+                                                   "second");
+            co_return result_t<void>::success ();
+        })
+        .result ();
+    EXPECT_EQ (calls, (std::vector<std::string>{"first", "second", "third"}));
+    ASSERT_FALSE (result);
+    EXPECT_EQ (result.error_kind (), framework_error_kind_t::unavailable);
+    EXPECT_TRUE (retired.members.empty ());
+}
+
+TEST (TargetReservationTest, ActorPublicationFollowsLocationSectionSeven)
+{
+    using access_t = runtime::host::public_host_runtime_test_access_t;
+    auto host = make_test_host ("publication-host");
+    host->start ();
+    const stateful::object_ref_t reserved{
+      stateful::object_kind_t::actor, "actor-1", 1, 1, "reg-mesh", "publication-host"};
+    auto next = reserved;
+    ++next.object_generation;
+    ++next.authority_owner_generation;
+    ASSERT_TRUE (host->create_reserved_actor_async ("player", reserved).result ());
+    access_t::erase_actor_reference (*host, reserved.key);
+    EXPECT_FALSE (access_t::publish_reserved (*host, reserved, next).result ());
+    EXPECT_FALSE (host->objects ().find_async (reserved.kind, reserved.key).result ().value ());
+    EXPECT_EQ (next, access_t::published_actor (*host, reserved.key));
+    access_t::erase_actor_reference (*host, reserved.key);
+    ASSERT_TRUE (host->create_reserved_actor_async ("player", next).result ());
+    EXPECT_FALSE (access_t::publish_reserved (*host, reserved, next).result ());
+    EXPECT_EQ (next, host->objects ().find_async (reserved.kind, reserved.key).result ().value ());
+    EXPECT_EQ (next, access_t::published_actor (*host, reserved.key));
+    host->close ();
+}
+
 TEST (TargetReservationTest, StaleUserSpotCreateObserverDoesNotEraseSubsequentAttemptOrWaiters)
 {
     auto host = make_test_host ("attempt-guard-host");

@@ -1087,6 +1087,11 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     friend class actor_handle_t;
     friend class actor_transfer_token_t;
     friend struct public_host_runtime_test_access_t;
+    task_t<void> publish_reserved_actor_async (
+      std::string actor_type,
+      stateful::object_ref_t reserved,
+      std::optional<std::pair<std::string, stateful::object_ref_t>> previous,
+      bool factory_owner);
     friend class ::zlink::framework::detail::spot_node_runtime_t;
 
     task_t<spot_close_commit_t> begin_user_spot_close (protocol::user_spot_close_fence_t target);
