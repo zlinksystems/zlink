@@ -22,27 +22,13 @@ using mesh_node_host_service_detail::next_mesh_operation;
 
 actor_manager_t mesh_node_host_service_t::actor_manager ()
 {
-    if (_nodes.empty ())
-        return actor_manager_t{};
     return detail::actor_manager_access_t::create (
       [this] (bool exclusive, actor_id_t actor_id, std::string stable_type,
               std::optional<std::string> mesh_name, std::optional<message_t> request,
               std::chrono::milliseconds timeout, creation_operation_id_t operation_id) {
-          const auto source_node =
-            mesh_name ? std::find_if (_nodes.begin (), _nodes.end (),
-                                      [&] (const auto &node) {
-                                          return node && node->mesh_name () == *mesh_name;
-                                      })
-                      : _nodes.begin ();
-          if (source_node == _nodes.end ())
-              return task_t<actor_create_result_t> (result_t<actor_create_result_t>::failure (
-                framework_error_kind_t::not_found, "The selected Actor Mesh is not registered"));
-          const auto source = (*source_node)->status ();
           return create_actor (exclusive, std::move (actor_id), std::move (stable_type),
                                std::move (mesh_name), std::move (request), timeout,
-                               creation_operation_identity_t{
-                                 node_rid_t::from_string (source.routing_id ().to_string ()),
-                                 source.lifecycle_generation (), operation_id});
+                               creation_operation_identity_t{{}, 0, operation_id});
       },
       [this] (actor_id_t actor_id) { return find_actor (std::move (actor_id)); },
       [this] (actor_id_t actor_id) { return find_actor_spot (std::move (actor_id)); },

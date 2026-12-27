@@ -65,6 +65,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     void request_stop () noexcept override;
     void stop () noexcept override;
     std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> nodes () const;
+    result_t<std::shared_ptr<detail::mesh_node_runtime_t>>
+    select_object_mesh (const std::optional<std::string> &mesh_name) const;
     actor_manager_t actor_manager ();
     task_t<mesh_node_descriptor_t>
     select_actor_entry_spot (actor_ref_t actor, std::chrono::steady_clock::time_point deadline);
@@ -84,18 +86,17 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
 
   private:
     friend struct mesh_node_host_service_test_access_t;
+    friend struct object_creation_mesh_error_test_access_t;
     struct actor_destroy_callback_gate_t;
     struct node_receive_role_t;
     struct target_lease_lifetime_t;
 
-    task_t<spot_create_result_t>
-    create_user_spot (std::shared_ptr<detail::mesh_node_runtime_t> source,
-                      bool exclusive,
-                      std::optional<spot_id_t> spot_id,
-                      std::string stable_type,
-                      std::optional<std::string> mesh_name,
-                      std::optional<message_t> request,
-                      std::chrono::milliseconds timeout);
+    task_t<spot_create_result_t> create_user_spot (bool exclusive,
+                                                   std::optional<spot_id_t> spot_id,
+                                                   std::string stable_type,
+                                                   std::optional<std::string> mesh_name,
+                                                   std::optional<message_t> request,
+                                                   std::chrono::milliseconds timeout);
     task_t<std::optional<spot_ref_t>> find_user_spot (spot_id_t spot_id);
     task_t<bool> close_user_spot (std::shared_ptr<detail::mesh_node_runtime_t> source,
                                   spot_ref_t spot,

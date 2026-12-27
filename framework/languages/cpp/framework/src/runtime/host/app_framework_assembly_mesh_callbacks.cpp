@@ -129,18 +129,20 @@ void app_state_t::framework_assembly_t::register_route_mesh_services (
     }
 }
 
-void app_state_t::framework_assembly_t::configure_instance_spot (const mesh_assembly_t &assembly,
-                                                                 const mesh_nodes_t &mesh_nodes,
-                                                                 weak_mesh_nodes_t &weak_mesh_nodes)
+void app_state_t::framework_assembly_t::configure_instance_spot (
+  const mesh_assembly_t &assembly,
+  runtime::mesh_node_host_service_t *mesh_node_service,
+  weak_mesh_nodes_t &weak_mesh_nodes)
 {
     auto &options = _options;
     const auto &_state = _app_state;
     const auto location_runtime = assembly.location_runtime;
     auto &channel_runtime = assembly.channel_runtime;
     auto &mesh_node_registrations = assembly.mesh_node_registrations;
-    if (location_runtime && !mesh_nodes.empty ()) {
+    if (location_runtime && mesh_node_service) {
         detail::configure_app_instance_spot (_state.get (), options, channel_runtime,
-                                             mesh_node_registrations, weak_mesh_nodes);
+                                             mesh_node_registrations, *mesh_node_service,
+                                             weak_mesh_nodes);
     }
 }
 

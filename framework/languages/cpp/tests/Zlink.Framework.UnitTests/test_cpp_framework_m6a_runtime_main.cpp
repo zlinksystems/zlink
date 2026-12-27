@@ -13,6 +13,10 @@ int main (int argc, char **argv)
         verify_authority_generation_request (argv[2], std::string_view (argv[3]) == "invalidated");
         return 0;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--object-creation-mesh-errors") {
+        verify_object_creation_mesh_configuration_errors ();
+        return 0;
+    }
     if (argc == 3 && std::string_view (argv[1]) == "--bound-session-descriptor-case") {
         verify_bound_session_bind_missing_descriptor (argv[2]);
         return 0;
@@ -123,6 +127,7 @@ int main (int argc, char **argv)
     verify_durable_attempt_waits_for_admit (protocol::service_command_t::kActorCreate);
     verify_durable_attempt_waits_for_admit (protocol::service_command_t::kActorJoin);
     verify_actor_create_command_49_roundtrip ();
+    verify_object_creation_mesh_configuration_errors ();
     verify_bound_session_close_reply_grammar ();
     for (const auto outcome : {"late", "timeout", "invalidated", "other-generation",
                                "invalidated-other-generation", "late-endpoint-failure"})
