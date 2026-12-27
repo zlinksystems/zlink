@@ -392,8 +392,9 @@ and the suffix transfer below apply to Actor records. After the required lifecyc
 and Join completion order is met, the target finishes taking over the previous move's work before the first taken-over
 handler starts, and this completion does not wait for the handler terminals of the taken-over
 records. The completion signal that allows the next
-capture follows [§9](#9-timeout-failure-and-cancellation), and a Store error that delays cleanup of the authority
-record does not delay the start of the first handler. When a taken-over record registers a new Deferred Join, the payload ownership and order
+capture follows [§9](#9-timeout-failure-and-cancellation), and retrying cleanup of the authority
+record does not delay the start of the first handler. [Location runtime §8.3](01-location-runtime.en.md#83-storage-format-of-aggregate-records-and-the-participant-inventory)
+defines the order of the first cleanup attempt, the callbacks, and dispatch. When a taken-over record registers a new Deferred Join, the payload ownership and order
 of the suffix that has not started are transferred atomically to the next handoff at that
 barrier's boundary. A running or finished record is not part of the suffix, and the next handoff
 does not wait for the handler terminals of the whole earlier prefix.
