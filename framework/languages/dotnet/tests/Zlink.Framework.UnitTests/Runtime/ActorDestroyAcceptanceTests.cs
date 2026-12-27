@@ -274,6 +274,7 @@ public sealed class ActorDestroyAcceptanceTests
         try
         {
             await Bounded(closing.Task);
+            await Bounded(delete.Started.Task);
             var laterRead = host.Store.LaterReads = new StoreStep();
             var create = host.CreateOnlyAsync();
             var first = await Task.WhenAny(create, laterRead.Started.Task)
