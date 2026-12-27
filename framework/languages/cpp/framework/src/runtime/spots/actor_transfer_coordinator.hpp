@@ -263,6 +263,7 @@ class actor_transfer_coordinator_t
     // backlog when no packet was retained. A local Join keeps its sealed prefix.
     task_t<backlog_result_t> seal_failed_join_completion (std::string actor_key,
                                                           std::string committed_handoff_id = {});
+    backlog_result_t seal_committed_target (const std::string &actor_key);
     task_t<void> retire_remote_join_seal_async (std::string actor_key);
     result_t<void> try_begin_source_remote (const std::string &actor_key,
                                             std::string transfer_id = {},
@@ -442,8 +443,6 @@ class actor_transfer_coordinator_t
     commit_session_relocation_route_authority (const std::string &transfer_id,
                                                std::uint64_t previous_authority_owner_generation,
                                                std::uint64_t target_authority_owner_generation);
-    std::optional<pending_actor_admission_t>
-    session_relocation_admission (const std::string &transfer_id);
     std::vector<handoff_packet_t> fail_commit (const std::string &transfer_id, bool reconcile);
     void complete_commit (const std::string &transfer_id);
     using pending_restore_t =
@@ -496,6 +495,8 @@ class actor_transfer_coordinator_t
     backlog_result_t complete_commit_and_take_backlog_on_lane (const std::string &transfer_id,
                                                                const actor_ref_t &source_actor,
                                                                const spot_id_t &target_spot_id);
+    backlog_result_t seal_remote_join_on_lane (const std::string &actor_key,
+                                               const std::string &handoff_id);
     backlog_result_t fail_commit_on_lane (const std::string &transfer_id, bool reconcile);
 
     struct move_state_t

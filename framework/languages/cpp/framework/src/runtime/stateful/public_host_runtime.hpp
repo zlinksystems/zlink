@@ -685,6 +685,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<bool> has_finishing_relocation_target ();
     task_t<void>
     await_finishing_relocation_targets (std::chrono::steady_clock::time_point deadline_at);
+    void fail_pending_actor_ingress (const actor_ref_t &actor);
     bool has_pending_relocation_requests (const actor_ref_t &actor);
     void set_channel_weight (const std::string &channel_name, std::uint32_t weight);
     task_t<void> register_actor_request (pending_operation_t &operation,
@@ -850,6 +851,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                             protocol::relocation_cutover_t cutover);
     task_t<bool> route_session_remote (const zlink::routing_id_t &session_owner_node,
                                        protocol::session_relocation_route_t route);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::function<task_t<bool> (const protocol::session_relocation_route_t &)>
+      session_route_submit_probe;
+#endif
+    void submit_session_route_commit (const protocol::session_relocation_route_t &route,
+                                      std::function<void (bool)> settled = {});
     task_t<void> clear_session_journal_terminal (protocol::relocation_id_t relocation,
                                                  std::string actor_id);
     // Host start: releases what ended hosts left Creating and finishes this host's Closing.
@@ -1317,16 +1324,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         cutover_received,
         dispatch_open
     };
-    /* 28/52: command 44 (session_relocation_route) is submitted one-way
-     * exactly once per route after the target CAS commits (S2) -- there is
-     * no application reply and no retry loop; a late duplicate could cross
-     * with a newer relocation and corrupt routing. This may be invoked
-     * more than once for the same key (poll after S2, and a duplicate
-     * cutover/relocationData delivery that re-enters an already-finalized
-     * attempt); each route is only ever dispatched once, guarded by
-     * `send_attempted`. */
-    task_t<void> submit_relocation_session_routes (relocation_attempt_key_t key);
-    void start_relocation_session_route_submission (relocation_attempt_key_t key);
+    void submit_relocation_session_routes (relocation_attempt_key_t key);
     void flush_pending_session_relocation_seals ();
     /* Target authority settlement (01 §10): the original NewOwner CAS commits,
      * is resubmitted (retry) while the Store names the source at the expected

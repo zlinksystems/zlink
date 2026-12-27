@@ -136,7 +136,12 @@ class aggregate_materialized_spot_t final
     {
         co_return zlink::framework::spot_create_response_t::accept ();
     }
-    zlink::framework::task_t<void> on_initialize () override { co_return; }
+    zlink::framework::task_t<void> on_initialize () override
+    {
+        if (!application_signaled && aggregate_materialized_actor_factory_t::record_target.load ())
+            co_await observe_publication (true);
+        co_return;
+    }
     zlink::framework::task_t<zlink::framework::spot_actor_join_result_t>
     on_actor_join (std::string_view, const zlink::framework::message_t &) override
     {
@@ -156,10 +161,15 @@ class aggregate_materialized_spot_t final
     zlink::framework::task_t<void> on_relocation_ready_completed (
       const zlink::framework::spot_relocation_ready_completion_t &completion) override
     {
-        ready_after_cas.store (completion.outcome
-                                   == zlink::framework::spot_relocation_ready_outcome_t::relocated
-                                 && authority_commit_count && authority_commit_count () == 1,
+        co_await observe_publication (
+          completion.outcome == zlink::framework::spot_relocation_ready_outcome_t::relocated);
+    }
+    zlink::framework::task_t<void> observe_publication (bool relocated)
+    {
+        ready_after_cas.store (relocated && authority_commit_count
+                                 && authority_commit_count () == 1,
                                std::memory_order_release);
+        routes_at_callback = route_submissions.load ();
         const bool visible = membership_visible && co_await membership_visible ();
         ready_saw_membership_state.store (visible, std::memory_order_release);
         ready_before_dispatch.store (
@@ -184,6 +194,9 @@ class aggregate_materialized_spot_t final
     static inline std::atomic_bool ready_before_dispatch{false};
     static inline std::atomic_int restore_order{0};
     static inline std::atomic_int membership_callbacks{0};
+    static inline bool application_signaled = true;
+    static inline std::atomic_int route_submissions{0};
+    static inline std::atomic_int routes_at_callback{0};
     static inline std::atomic_int ready_order{0};
 
   private:
@@ -233,7 +246,7 @@ class aggregate_materialized_spot_adapter_t final
 namespace m6c_test
 {
 
-void test_application_user_spot_aggregate_remote_production_path (test_context_t &test)
+static void verify_aggregate_session_publication (test_context_t &test, bool signaled)
 {
     using namespace std::chrono_literals;
     namespace detail = zlink::framework::detail;
@@ -241,7 +254,7 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
 
     framework::serializer_registry_t source_serializers;
     const auto core_context = std::make_shared<zlink::context_t> ();
-    const auto make_state = [core_context] (const std::string &rid) {
+    const auto make_state = [core_context, signaled] (const std::string &rid) {
         auto state = zlink::framework::test::runtime_failure_fixture<
           zlink::framework::detail::mesh_node_builder_state_t> ("production-aggregate-mesh");
         state->core_context = core_context;
@@ -252,10 +265,11 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
           [] (framework::spot_context_t context) {
               return std::make_shared<aggregate_materialized_spot_t> (std::move (context));
           },
-          [] (auto &factory) {
+          [signaled] (auto &factory) {
               factory.set_execution_mode (framework::user_spot_execution_mode_t::spot_wide);
               factory.set_relocation_coordination_mode (
-                framework::spot_relocation_coordination_mode_t::application_signaled);
+                signaled ? framework::spot_relocation_coordination_mode_t::application_signaled
+                         : framework::spot_relocation_coordination_mode_t::framework_managed);
               factory.template preserve_state_with<aggregate_materialized_spot_adapter_t> ();
           });
         state->spot_builder.add_actor_factory<aggregate_materialized_actor_t> (
@@ -265,6 +279,9 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
           });
         return state;
     };
+    aggregate_materialized_spot_t::application_signaled = signaled;
+    aggregate_materialized_spot_t::route_submissions = 0;
+    aggregate_materialized_spot_t::routes_at_callback = 0;
     aggregate_materialized_actor_factory_t::record_target.store (false);
     aggregate_materialized_actor_factory_t::sequence.store (0);
     aggregate_materialized_actor_factory_t::factory_order.store (0);
@@ -298,8 +315,24 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
       [] { return std::optional<framework::location_owner_token_t>{{"source-owner", 1}}; });
     target.configure_session_route_owner (
       [] { return std::optional<framework::location_owner_token_t>{{"target-owner", 9}}; });
+    std::optional<detail::bound_session_relocation_route_t> binding;
+    source.configure_bound_session_relocation_resolver (
+      [&binding] (const auto &actor)
+        -> framework::task_t<std::optional<detail::bound_session_relocation_route_t>> {
+          if (actor.kind == object_kind_t::actor)
+              co_return binding;
+          co_return std::nullopt;
+      });
+    configure_aggregate_session_target (target);
     source.start ().result ().value ();
     target.start ().result ().value ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    target.native_node ().session_route_submit_probe = [&target] (const auto &route) {
+        ++aggregate_materialized_spot_t::route_submissions;
+        return target.native_node ().route_session_remote (
+          zlink::routing_id_t::from (route.session_owner_node_routing_id), route);
+    };
+#endif
     const auto configure_materialization =
       [authority] (detail::mesh_node_runtime_t &node,
                    const std::shared_ptr<detail::spot_node_builder_state_t> &spot_state) {
@@ -423,6 +456,16 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
     test.require (join_error == stateful_error_t::none && commit_error == stateful_error_t::none,
                   "production aggregate Actor must join its User Spot");
 
+    const auto session = zlink::routing_id_t::from ("aggregate-session");
+    auto &registry = source.native_node ().sessions ();
+    const auto [bound, attached] = registry.bind (registry.open (session.to_hex ()), joined_actor,
+                                                  source.status ().lifecycle_generation (), 1);
+    test.require (bound == stateful_error_t::none, "aggregate Session must bind to its member");
+    binding = detail::bound_session_relocation_route_t{source.status ().routing_id (),
+                                                       source.status ().lifecycle_generation (),
+                                                       {"source-owner", 1},
+                                                       session,
+                                                       attached.binding_generation};
     const auto application_actor_ref = ::zlink::framework::detail::actor_ref_access_t::make (
       framework::node_rid_t::from_string (joined_actor.node_id), "production.aggregate.actor",
       joined_actor.key, joined_actor.object_generation);
@@ -499,36 +542,38 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
                         == expected_actor.authority_owner_generation;
         });
     };
-    // The Spot is application-signaled, so its capture needs the registration the host waits
-    // for: open the readiness boundary and register through the application path.
-    source_spots.begin_relocation_readiness ();
-    std::shared_ptr<detail::spot_context_state_t> source_spot_context;
-    source_state->spot_state->lane
-      .run_checked ([&] {
-          const auto found =
-            source_state->spot_state->spot_contexts_by_id.find ("production-aggregate-spot");
-          if (found != source_state->spot_state->spot_contexts_by_id.end ())
-              source_spot_context = detail::spot_context_access_t::state (found->second);
-      })
-      .get ();
-    test.require (source_spot_context && source_spot_context->serial_queue,
-                  "production aggregate source Spot context must resolve");
-    if (source_spot_context && source_spot_context->serial_queue) {
-        std::promise<void> registered;
-        source_spot_context->serial_queue->post ("aggregate-relocation-ready", [&] {
+    if (signaled) {
+        // The Spot is application-signaled, so its capture needs the registration the host waits
+        // for: open the readiness boundary and register through the application path.
+        source_spots.begin_relocation_readiness ();
+        std::shared_ptr<detail::spot_context_state_t> source_spot_context;
+        source_state->spot_state->lane
+          .run_checked ([&] {
+              const auto found =
+                source_state->spot_state->spot_contexts_by_id.find ("production-aggregate-spot");
+              if (found != source_state->spot_state->spot_contexts_by_id.end ())
+                  source_spot_context = detail::spot_context_access_t::state (found->second);
+          })
+          .get ();
+        test.require (source_spot_context && source_spot_context->serial_queue,
+                      "production aggregate source Spot context must resolve");
+        if (source_spot_context && source_spot_context->serial_queue) {
+            std::promise<void> registered;
+            source_spot_context->serial_queue->post ("aggregate-relocation-ready", [&] {
+                try {
+                    source_spot_context->defer_relocation_ready ();
+                    registered.set_value ();
+                }
+                catch (...) {
+                    registered.set_exception (std::current_exception ());
+                }
+            });
             try {
-                source_spot_context->defer_relocation_ready ();
-                registered.set_value ();
+                registered.get_future ().get ();
             }
-            catch (...) {
-                registered.set_exception (std::current_exception ());
+            catch (const std::exception &error) {
+                test.require (false, "production aggregate source Spot must register readiness");
             }
-        });
-        try {
-            registered.get_future ().get ();
-        }
-        catch (const std::exception &error) {
-            test.require (false, "production aggregate source Spot must register readiness");
         }
     }
     try {
@@ -708,7 +753,13 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
       "membership and target-only CAS before ready completion, and open saved ingress last");
     // Release the registration the way the host does when the attempt ends. Its Continued
     // callback shares the static readiness flags, so it runs after they were checked above.
-    source_spots.end_relocation_readiness ({});
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    test.require (aggregate_materialized_spot_t::route_submissions == 1
+                    && aggregate_materialized_spot_t::routes_at_callback == 1,
+                  "aggregate Session route must submit once before application lifecycle");
+#endif
+    if (signaled)
+        source_spots.end_relocation_readiness ({});
     aggregate_materialized_spot_t::membership_visible = {};
     aggregate_materialized_spot_t::authority_commit_count = {};
     aggregate_materialized_spot_t::target_objects = nullptr;
@@ -717,4 +768,9 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
     target.stop ();
 }
 
+void test_application_user_spot_aggregate_remote_production_path (test_context_t &test)
+{
+    verify_aggregate_session_publication (test, true);
+    verify_aggregate_session_publication (test, false);
+}
 } // namespace m6c_test

@@ -4,6 +4,8 @@
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
 #include "../support/scope_exit.hpp"
+#include "../support/host_lifecycle_wait.hpp"
+#include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -11,6 +13,7 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -36,16 +39,8 @@ TEST (ActorMaintenanceJoin, LateRequestRequiresSuccessfulJoinCompletion)
         configure (host, evidence, fail_completion ? second_rid : first_rid,
                    std::make_shared<fw::runtime::in_memory_location_store_t> (),
                    std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
-        host.app.advanced ().services ().add_factory<relay_session_t> (
-          [evidence] (fw::service_provider_t &provider) {
-              return std::make_unique<relay_session_t> (
-                provider.get_required<fw::actor_manager_t> (), evidence);
-          },
-          fw::service_lifetime_t::scoped);
+        add_relay_session (host, evidence);
         auto &options = host.app.add_zlink_framework ();
-        options.add_stream_node (stream_name)
-          .bind ("tcp://127.0.0.1:0")
-          .register_session<relay_session_t> ();
         fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
           options.configure_dispatch (), [evidence, dropped_one_way, completion_errors] (
                                            const fw::message_dispatch_error_event_t &event) {
@@ -136,7 +131,8 @@ TEST (ActorMaintenanceJoin, LateRequestRequiresSuccessfulJoinCompletion)
                              .result ();
         const auto elapsed = std::chrono::steady_clock::now () - started;
         if (fail_completion) {
-            EXPECT_EQ (reply.error_kind (), fw::framework_error_kind_t::unavailable);
+            EXPECT_EQ (reply.error_kind (), fw::framework_error_kind_t::unavailable)
+              << (reply.error () ? reply.error ()->what () : "unexpected success");
             EXPECT_LT (elapsed, std::chrono::seconds (1));
             RecordProperty (
               "failed_completion_request_ms",
@@ -204,12 +200,12 @@ TEST (ActorMaintenanceJoin, LateRequestRequiresSuccessfulJoinCompletion)
     }
 }
 
-TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
+static void verify_remote_join_seal (bool authority_loss)
 {
     constexpr int late_payload = 17;
     auto source_evidence = std::make_shared<observations_t> ();
     auto target_evidence = std::make_shared<observations_t> ();
-    target_evidence->fail_completion = true;
+    target_evidence->fail_completion = !authority_loss;
     target_evidence->completion_to_hold = 1;
     target_evidence->joined_payloads = {late_payload};
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
@@ -217,6 +213,7 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
     host_t source, target;
     release_callbacks_t release{*target_evidence};
     configure (source, source_evidence, first_rid, store, relocations);
+    add_relay_session (source, source_evidence);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -227,7 +224,31 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
                    .async ()
                    .result ());
 
+    view_client_t connection (source_services.get_required<fw::framework_runtime_t> ()
+                                .listener_status (fw::listener_kind_t::stream, stream_name)
+                                .endpoint);
+    ASSERT_TRUE (connection.connect ());
+    ASSERT_EQ (connection.probe (11), 11);
+    const auto source_node =
+      fw::detail::spot_node_runtime_t (
+        fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
+          .front ()
+          ->spot_state)
+        .native_node ();
+    const auto original = source_node->sessions ().current_binding (actor_id);
+    ASSERT_TRUE (original);
     configure (target, target_evidence, second_rid, store, relocations);
+    auto transfers = std::make_shared<std::vector<fw::message_flow_event_t>> ();
+    auto &dispatch = target.app.add_zlink_framework ().configure_dispatch ();
+    dispatch.message_flow (fw::message_flow_log_mode_t::detailed);
+    fw::detail::dispatch_options_access_t::set_observer_for_tests (
+      dispatch, [target_evidence, transfers] (const fw::message_flow_event_t &event) {
+          if (event.packet_name == probe_t::packet_name
+              && event.message_kind == fw::dispatch_message_kind_t::actor_send) {
+              std::lock_guard lock (target_evidence->mutex);
+              transfers->push_back (event);
+          }
+      });
     auto completion_errors = std::make_shared<std::vector<fw::message_dispatch_error_event_t>> ();
     fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
       target.app.add_zlink_framework ().configure_dispatch (),
@@ -272,8 +293,58 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
                             })
                             .get ();
     ASSERT_TRUE (delivery);
-    target_evidence->release_completion.complete (fw::result_t<void>::success ());
-    ASSERT_TRUE (delivery->terminal.task ().result_for (wait_budget));
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] {
+          const auto current = source_node->sessions ().current_binding (actor_id);
+          return current && current->actor.node_id == second_rid;
+      },
+      wait_budget));
+    auto native = fw::detail::spot_node_runtime_t (state).native_node ();
+    const auto before = kernel_accepted (*native).result ().value ();
+    auto pending = target_services.get_required<fw::actor_client_t> ()
+                     .request (id, probe_t{late_payload})
+                     .timeout (wait_budget)
+                     .async<probe_t> ();
+    ASSERT_TRUE (wait_kernel_accepted (*native, before + 1));
+    EXPECT_FALSE (pending.await_ready ());
+    connection.send_probe (18);
+    ASSERT_TRUE (wait_kernel_accepted (*native, before + 2));
+    if (authority_loss) {
+        fw::detail::spot_node_runtime_t runtime (state);
+        const auto queue = runtime.actor_application_queue (actor_id).result ().value ();
+        ASSERT_TRUE (queue);
+        using status_t = fw::runtime::serial_execution_queue_t::execution_status_t;
+        runtime
+          .request_location_execution_discard ([queue] (const auto &gate) {
+              return &gate == queue.get () ? status_t::ownership_lost : status_t::allowed;
+          })
+          .result ()
+          .value ();
+    } else {
+        target_evidence->release_completion.complete (fw::result_t<void>::success ());
+        ASSERT_TRUE (delivery->terminal.task ().result_for (wait_budget));
+    }
+    const auto rejected = pending.result_for (1s);
+    ASSERT_TRUE (rejected);
+    EXPECT_EQ (rejected->error_kind (), fw::framework_error_kind_t::unavailable);
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] {
+          std::lock_guard lock (target_evidence->mutex);
+          return std::ranges::any_of (*transfers, [] (const auto &event) {
+              return event.outcome == fw::message_flow_outcome_t::dropped;
+          });
+      },
+      1s));
+    if (authority_loss) {
+        target_evidence->release_completion.complete (fw::result_t<void>::success ());
+        ASSERT_TRUE (delivery->terminal.task ().result_for (wait_budget));
+    }
+    const auto retained = source_node->sessions ().current_binding (actor_id);
+    ASSERT_TRUE (retained);
+    EXPECT_EQ (retained->connection, original->connection);
+    EXPECT_EQ (retained->binding_generation, original->binding_generation);
+    EXPECT_EQ (retained->actor.node_id, second_rid);
+    EXPECT_FALSE (connection.closed ());
     const auto closed =
       state->actor_transfer_coordinator->wait_for_source_completions ().result_for (wait_budget);
     EXPECT_TRUE (closed && *closed);
@@ -284,21 +355,46 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
                          .async<probe_t> ()
                          .result ();
     const auto elapsed = std::chrono::steady_clock::now () - started;
-    RecordProperty (
+    ::testing::Test::RecordProperty (
       "request_ms",
       static_cast<int> (std::chrono::duration_cast<std::chrono::milliseconds> (elapsed).count ()));
-    EXPECT_EQ (reply.error_kind (), fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (reply.error_kind (), fw::framework_error_kind_t::unavailable)
+      << (reply.error () ? reply.error ()->what () : "unexpected success");
     EXPECT_LT (elapsed, std::chrono::seconds (1));
+    const auto forwarded = source_services.get_required<fw::actor_client_t> ()
+                             .request (id, probe_t{late_payload})
+                             .timeout (wait_budget)
+                             .async<probe_t> ()
+                             .result_for (1s);
+    ASSERT_TRUE (forwarded);
+    EXPECT_EQ (forwarded->error_kind (), fw::framework_error_kind_t::unavailable)
+      << (forwarded->error () ? forwarded->error ()->what () : "unexpected success");
     {
         std::lock_guard lock (target_evidence->mutex);
-        ASSERT_EQ (completion_errors->size (), 1u);
-        const auto &error = completion_errors->front ();
-        EXPECT_EQ (error.surface, fw::dispatch_error_surface_t::actor_relocation);
-        EXPECT_EQ (error.message_kind, fw::dispatch_message_kind_t::control);
-        EXPECT_EQ (error.reason, fw::dispatch_error_reason_t::handler_exception);
-        EXPECT_EQ (error.action, fw::dispatch_error_action_t::drop);
-        EXPECT_EQ (error.actor_id, actor_id);
-        EXPECT_TRUE (error.exception);
+        const auto dropped = std::ranges::find_if (*transfers, [] (const auto &event) {
+            return event.outcome == fw::message_flow_outcome_t::dropped;
+        });
+        ASSERT_NE (dropped, transfers->end ());
+        ASSERT_FALSE (dropped->flow_id.value_or ("").empty ());
+        EXPECT_EQ (std::ranges::count_if (*transfers,
+                                          [] (const auto &event) {
+                                              return event.outcome
+                                                     == fw::message_flow_outcome_t::dropped;
+                                          }),
+                   1);
+        EXPECT_TRUE (std::any_of (transfers->begin (), dropped, [&] (const auto &event) {
+            return event.flow_id == dropped->flow_id;
+        }));
+        if (!authority_loss) {
+            ASSERT_EQ (completion_errors->size (), 1u);
+            const auto &error = completion_errors->front ();
+            EXPECT_EQ (error.surface, fw::dispatch_error_surface_t::actor_relocation);
+            EXPECT_EQ (error.message_kind, fw::dispatch_message_kind_t::control);
+            EXPECT_EQ (error.reason, fw::dispatch_error_reason_t::handler_exception);
+            EXPECT_EQ (error.action, fw::dispatch_error_action_t::drop);
+            EXPECT_EQ (error.actor_id, actor_id);
+            EXPECT_TRUE (error.exception);
+        }
         EXPECT_TRUE (target_evidence->handled_payloads.empty ());
     }
     const auto key = std::string (actor_type) + ":" + actor_id;
@@ -312,6 +408,16 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
         .result ();
     ASSERT_TRUE (discarded && discarded.value () && discarded.value ().value ());
     EXPECT_FALSE (state->actor_transfer_coordinator->phase (key));
+}
+
+TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
+{
+    verify_remote_join_seal (false);
+}
+
+TEST (ActorMaintenanceJoin, RemoteAcceptedAuthorityFence)
+{
+    verify_remote_join_seal (true);
 }
 
 TEST (ActorMaintenanceJoin, TargetRelayRetainsPacketsAcrossRestore)

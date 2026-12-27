@@ -372,8 +372,8 @@ stateful_error_t stateful_object_runtime_t::reconcile_relocation_restore_authori
               return stateful_error_t::not_found;
           auto &record = found->second;
           if (record.state != object_state_t::recovering
-              || record.restore_identity
-                   != std::optional<relocation_restore_identity_t>{identity}) {
+              || (record.restore_identity != identity
+                  && record.committed_restore_identity != identity)) {
               return stateful_error_t::conflict;
           }
           if (record.reference == committed)
@@ -437,6 +437,21 @@ task_t<void> stateful_object_runtime_t::confirm_location_ready (
     return _lane.run_task (std::move (confirm));
 }
 
+bool stateful_object_runtime_t::sealed_remote_actor (const object_record_t &object) const
+{
+    if (object.reference.kind != object_kind_t::actor)
+        return false;
+    // An open gate delivers to the coordinator normally. A closed gate can
+    // no longer run that turn, so reject a sealed Actor at mailbox admission.
+    if (object.state != object_state_t::recovering) {
+        const auto gate = object.execution_gate.lock ();
+        if (!gate || !gate->closed ())
+            return false;
+    }
+    return _actor_transfers->phase (object.stable_type + ":" + object.reference.key)
+           == detail::actor_move_phase_t::remote_join_completion_sealed;
+}
+
 task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
 stateful_object_runtime_t::discard_location_execution (
   runtime::serial_execution_queue_t::execution_admission_t lost)
@@ -456,7 +471,8 @@ stateful_object_runtime_t::discard_location_execution (
             // cancellation. It also works while admission is temporarily closed.
             gate->cancel_pending (
               runtime::serial_execution_queue_t::execution_status_t::ownership_lost);
-            if (object.location_fence) {
+            // A sealed target retains the committed route and its authority row.
+            if (object.location_fence && !sealed_remote_actor (object)) {
                 authorities.emplace_back (std::move (key), std::move (*object.location_fence));
                 object.location_fence.reset ();
             }
@@ -1305,7 +1321,9 @@ stateful_error_t stateful_object_runtime_t::enqueue_locked (object_record_t &obj
     const auto bytes = retained_bytes (record);
     const auto application = domain == turn_domain_t::application;
     if (application
-        && (object.state == object_state_t::moving || object.state == object_state_t::recovering)) {
+        && (object.state == object_state_t::moving
+            || (object.state == object_state_t::recovering
+                && !object.committed_restore_identity))) {
         queue.held_application.push_back (std::move (record));
         queue.application_bytes += bytes;
         queue.held_application_bytes += bytes;
@@ -1541,7 +1559,8 @@ std::size_t stateful_object_runtime_t::pending_bytes (const object_ref_t &owner,
 }
 
 stateful_error_t stateful_object_runtime_t::discard_application (const object_ref_t &owner,
-                                                                 std::uint64_t sequence)
+                                                                 std::uint64_t sequence,
+                                                                 turn_record_t *discarded)
 {
     return _lane
       .run ([&, this] () -> stateful_error_t {
@@ -1554,12 +1573,14 @@ stateful_error_t stateful_object_runtime_t::discard_application (const object_re
               const auto source =
                 std::find (seal->second.sources.begin (), seal->second.sources.end (), owner);
               const auto index = static_cast<std::size_t> (source - seal->second.sources.begin ());
-              const auto discard = [sequence] (std::vector<turn_record_t> &records) {
+              const auto discard = [sequence, discarded] (std::vector<turn_record_t> &records) {
                   const auto record = std::find_if (
                     records.begin (), records.end (),
                     [sequence] (const turn_record_t &entry) { return entry.sequence == sequence; });
                   if (record == records.end ())
                       return false;
+                  if (discarded)
+                      *discarded = std::move (*record);
                   records.erase (record);
                   return true;
               };
@@ -1590,6 +1611,8 @@ stateful_error_t stateful_object_runtime_t::discard_application (const object_re
               return stateful_error_t::conflict;
           }
           object->queue.application_bytes -= bytes;
+          if (discarded)
+              *discarded = std::move (in_held ? *held : *queued);
           if (in_held) {
               object->queue.held_application_bytes -= bytes;
               object->queue.held_application.erase (held);

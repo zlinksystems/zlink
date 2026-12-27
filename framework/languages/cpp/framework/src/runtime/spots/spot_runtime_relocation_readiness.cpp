@@ -601,12 +601,20 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                       if (executor
                           && allowed (*executor->queue ())
                                != runtime::serial_execution_queue_t::execution_status_t::allowed) {
-                          executor->queue ()->cancel_pending (allowed (*executor->queue ()));
+                          const auto actor = ::zlink::framework::detail::actor_ref_access_t::make (
+                            spot->node_rid, type, id, state->actor_generations.at (key));
+                          const auto status = allowed (*executor->queue ());
+                          if (status == status_t::ownership_lost) {
+                              if (auto sealed =
+                                    state->actor_transfer_coordinator->seal_committed_target (
+                                      key)) {
+                                  fail_handoff_backlog (state, std::move (*sealed), &actor);
+                                  continue;
+                              }
+                          }
+                          executor->queue ()->cancel_pending (status);
                           actors.push_back (
-                            {::zlink::framework::detail::actor_ref_access_t::make (
-                               spot->node_rid, type, id, state->actor_generations.at (key)),
-                             allowed (*executor->queue ()),
-                             settlement (runtime::actor_authority_key (id))});
+                            {actor, status, settlement (runtime::actor_authority_key (id))});
                       }
                   }
               }

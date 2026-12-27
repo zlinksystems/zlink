@@ -1728,7 +1728,7 @@ class spot_node_runtime_t
     bool adopt_committed_actor_relocation_authority (const runtime::stateful::object_ref_t &target,
                                                      std::uint64_t target_node_generation,
                                                      std::uint64_t target_owner_lease_generation);
-    task_t<bool> activate_session_relocation_route (const std::string &transfer_id);
+    void submit_session_relocation_route (const pending_actor_admission_t &admission);
     std::string next_actor_transfer_id ();
     // Transfer ID stamped on a still-reserved deferred join, so the remote
     // join reuses the correlation already carried by preserved handoff

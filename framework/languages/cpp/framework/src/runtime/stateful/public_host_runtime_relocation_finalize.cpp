@@ -153,6 +153,10 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             if (found == _relocation_target_attempts.end ()
                 || relocation_target_terminal (found->second))
                 return;
+            const auto &routes = found->second.session_routes;
+            if (std::any_of (routes.begin (), routes.end (),
+                             [] (const auto &route) { return route.send_attempted; }))
+                return;
             if (auto staging = take_relocation_target_discard (found->second))
                 discarded.push_back (std::move (*staging));
         });
@@ -200,9 +204,10 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         found->second.authority_fence = attempt.authority_fence;
         found->second.ready = attempt.ready;
         for (std::size_t index = 0; index != attempt.session_routes.size (); ++index) {
-            if (found->second.session_routes[index].send_attempted)
+            auto &state = found->second.session_routes[index];
+            if (state.send_attempted && state.route != attempt.session_routes[index].route)
                 return false;
-            found->second.session_routes[index].route = attempt.session_routes[index].route;
+            state.route = attempt.session_routes[index].route;
         }
         if (found->second.authority_committed_at == std::chrono::steady_clock::time_point{})
             found->second.authority_committed_at = std::chrono::steady_clock::now ();
@@ -234,13 +239,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
                       attempt.prepare.target.target_owner_lease_generation))))
             co_return false;
     }
-    for (const auto &route_state : attempt.session_routes) {
-        const auto &route = route_state.route;
-        if (!_bound_session_operations
-            || !_bound_session_operations->prepare_relocation_target_route (
-              route, attempt.prepare.target.target_owner_lease_generation))
-            co_return false;
-    }
+
 
     stateful::stateful_error_t committed = stateful::stateful_error_t::none;
     bool local_restore_completed = false;
@@ -249,11 +248,11 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     // Membership §4.2 step 7: normalize a request-free Join before its callback.
     // Location §9.3: accepted replies retain their own rows after dispatch opens.
     const bool normalize_before_join = canonical_application_join && attempt.replies->empty ();
-    std::function<void (bool)> before_actor_join_completion;
+
     std::function<void ()> actor_join_dispatch_open;
     bool fences_not_ready = false;
-    if (canonical_application_join) {
-        before_actor_join_completion = [&] (bool skip_normalization) {
+    const auto before_lifecycle = [&] (bool skip_normalization) {
+        if (canonical_application_join) {
             try {
                 // Bind the execution gate and record the location fence before
                 // commit_relocation_materialization delivers actor_join_accepted_t.
@@ -278,33 +277,45 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
                     commit_failure = std::current_exception ();
                 throw;
             }
-            if (!normalize_before_join || skip_normalization)
-                return;
-            bool normalized = false;
-            try {
-                normalized = normalize_relocation_target (attempt);
+        }
+        for (const auto &state : attempt.session_routes) {
+            if (state.send_attempted)
+                continue;
+            if (!_bound_session_operations
+                || !_bound_session_operations->prepare_relocation_target_route (
+                  state.route, attempt.prepare.target.target_owner_lease_generation)) {
+                fences_not_ready = true;
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Target Session route is not ready");
             }
-            catch (...) {
-                commit_failure = std::current_exception ();
-                // Store already committed this target (membership §4.2). Keep
-                // local restore completion running while the owner lease is
-                // live; only abort local activation after execution authority
-                // is lost.
-                if (!target_owner_lease_live (attempt))
-                    throw;
-                return;
-            }
-            if (!normalized) {
-                // Ownership or fence mismatch must never be swallowed even when
-                // this node's lease is still live; abort before Join callbacks
-                // or local dispatch open.
-                normalize_fence_lost = true;
-                throw framework_exception_t (
-                  framework_error_kind_t::invalid_operation,
-                  "Relocation target lost its authority publication fence");
-            }
-        };
-    }
+        }
+        if (!attempt.session_routes.empty ())
+            submit_relocation_session_routes (key);
+        if (!normalize_before_join || skip_normalization)
+            return;
+        bool normalized = false;
+        try {
+            normalized = normalize_relocation_target (attempt);
+        }
+        catch (...) {
+            commit_failure = std::current_exception ();
+            // Store already committed this target (membership §4.2). Keep
+            // local restore completion running while the owner lease is
+            // live; only abort local activation after execution authority
+            // is lost.
+            if (!target_owner_lease_live (attempt))
+                throw;
+            return;
+        }
+        if (!normalized) {
+            // Ownership or fence mismatch must never be swallowed even when
+            // this node's lease is still live; abort before Join callbacks
+            // or local dispatch open.
+            normalize_fence_lost = true;
+            throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                         "Relocation target lost its authority publication fence");
+        }
+    };
     if (!normalize_before_join && canonical_application_join) {
         // The Actor lifecycle opens dispatch asynchronously. Resume publication from that boundary.
         co_await _relocation_session_terminal_lane.run_task ([&] {
@@ -351,13 +362,13 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         };
     }
     try {
-        // Membership §4.2 steps 7-8: lifecycle and queue opening precede command 44.
+        // Membership §4.2 steps 7–8. The merged queue accepts Session traffic before lifecycle.
         committed = attempt.targets.size () == 1
                       ? _objects.commit_relocation_restore (
-                          attempt.targets.front (), attempt.restore_identity,
-                          before_actor_join_completion, actor_join_dispatch_open)
-                      : _objects.commit_relocation_restore_aggregate (attempt.targets,
-                                                                      attempt.restore_identity);
+                          attempt.targets.front (), attempt.restore_identity, before_lifecycle,
+                          actor_join_dispatch_open)
+                      : _objects.commit_relocation_restore_aggregate (
+                          attempt.targets, attempt.restore_identity, before_lifecycle);
         local_restore_completed = committed == stateful::stateful_error_t::none
                                   || committed == stateful::stateful_error_t::already_exists;
     }
@@ -444,9 +455,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             _options.mesh.runtime_failures->report_diagnostic (commit_failure);
             co_return false;
         }
-        if (normalize_fence_lost) {
-            // Authority was replaced before local activation; discard staged
-            // state so _objects does not remain stuck in recovering.
+        if (normalize_fence_lost && attempt.session_routes.empty ()) {
             co_await discard_attempt ();
             std::rethrow_exception (commit_failure);
         }

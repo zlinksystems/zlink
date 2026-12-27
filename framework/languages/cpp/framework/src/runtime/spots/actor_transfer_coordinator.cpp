@@ -306,21 +306,48 @@ actor_transfer_coordinator_t::seal_failed_join_completion (std::string actor_key
             }
             return {};
         }
-        const auto admission = _admissions.find (handoff_id);
-        if (!owns_target_slot (move, handoff_id) || admission == _admissions.end ()
-            || admission->second.admission.actor_key != actor_key)
-            return {};
-        auto terminal_backlog = std::make_shared<std::vector<handoff_packet_t>> ();
-        _completed_admissions.emplace (handoff_id, admission->second.admission);
-        complete_admission_on_lane (admission->second);
-        _admissions.erase (admission);
-        if (auto queued = _backlogs.extract (actor_key))
-            *terminal_backlog = std::move (queued.mapped ());
-        move.transfer_id.clear ();
-        move.phase = actor_move_phase_t::remote_join_completion_sealed;
-        wake_management_on_lane ();
-        return terminal_backlog;
+        return seal_remote_join_on_lane (actor_key, handoff_id);
     });
+}
+
+actor_transfer_coordinator_t::backlog_result_t
+actor_transfer_coordinator_t::seal_remote_join_on_lane (const std::string &actor_key,
+                                                        const std::string &handoff_id)
+{
+    assert (_lane.is_on_lane ());
+    auto &move = _moves.at (actor_key);
+    const auto admission = _admissions.find (handoff_id);
+    if (!owns_target_slot (move, handoff_id) || admission == _admissions.end ()
+        || admission->second.admission.actor_key != actor_key)
+        return {};
+    auto terminal_backlog = std::make_shared<std::vector<handoff_packet_t>> ();
+    _completed_admissions.emplace (handoff_id, admission->second.admission);
+    complete_admission_on_lane (admission->second);
+    _admissions.erase (admission);
+    if (auto queued = _backlogs.extract (actor_key))
+        *terminal_backlog = std::move (queued.mapped ());
+    move.transfer_id.clear ();
+    move.phase = actor_move_phase_t::remote_join_completion_sealed;
+    if (move.close_completion)
+        move.close_completion->complete ();
+    wake_management_on_lane ();
+    return terminal_backlog;
+}
+
+actor_transfer_coordinator_t::backlog_result_t
+actor_transfer_coordinator_t::seal_committed_target (const std::string &actor_key)
+{
+    return _lane
+      .run ([&] () -> backlog_result_t {
+          const auto found = _moves.find (actor_key);
+          if (found != _moves.end ()
+              && found->second.phase == actor_move_phase_t::remote_join_completion_sealed)
+              return std::make_shared<std::vector<handoff_packet_t>> ();
+          if (found == _moves.end () || found->second.phase != actor_move_phase_t::target_committed)
+              return {};
+          return seal_remote_join_on_lane (actor_key, found->second.transfer_id);
+      })
+      .get ();
 }
 
 task_t<void> actor_transfer_coordinator_t::retire_remote_join_seal_async (std::string actor_key)
@@ -571,7 +598,9 @@ bool actor_transfer_coordinator_t::stage_commit_backlog (const std::string &tran
           if (admission == _admissions.end ())
               return false;
           const auto moving = _moves.find (admission->second.admission.actor_key);
-          if (moving == _moves.end () || !owns_target_slot (moving->second, transfer_id)) {
+          if (moving == _moves.end ()
+              || moving->second.phase != actor_move_phase_t::target_committing
+              || moving->second.transfer_id != transfer_id) {
               return false;
           }
 
@@ -1477,9 +1506,7 @@ bool actor_transfer_coordinator_t::mark_target_committed (const std::string &tra
           if (admission == _admissions.end ())
               return false;
           const auto moving = _moves.find (admission->second.admission.actor_key);
-          if (moving == _moves.end ()
-              || moving->second.phase != actor_move_phase_t::target_committing
-              || moving->second.transfer_id != transfer_id
+          if (moving == _moves.end () || !owns_target_slot (moving->second, transfer_id)
               || !matches_target (admission->second.admission, source_actor, target_spot_id)) {
               return false;
           }
@@ -1575,18 +1602,6 @@ bool actor_transfer_coordinator_t::commit_session_relocation_route_authority (
       .get ();
 }
 
-std::optional<pending_actor_admission_t>
-actor_transfer_coordinator_t::session_relocation_admission (const std::string &transfer_id)
-{
-    return _lane
-      .run ([&, this] () -> std::optional<pending_actor_admission_t> {
-          if (const auto *found = session_relocation_admission_on_lane (transfer_id))
-              return *found;
-          return std::nullopt;
-      })
-      .get ();
-}
-
 pending_actor_admission_t *
 actor_transfer_coordinator_t::session_relocation_admission_on_lane (const std::string &transfer_id)
 {
@@ -1631,6 +1646,8 @@ actor_transfer_coordinator_t::fail_commit_on_lane (const std::string &transfer_i
     std::vector<handoff_packet_t> discarded;
     if (moving == _moves.end () || !owns_target_slot (moving->second, transfer_id)) {
         discarded = std::move (found->second.backlog);
+    } else if (moving->second.phase == actor_move_phase_t::target_committed) {
+        return seal_remote_join_on_lane (actor_key, transfer_id);
     } else if (reconcile) {
         moving->second.phase = actor_move_phase_t::reconcile;
     } else {

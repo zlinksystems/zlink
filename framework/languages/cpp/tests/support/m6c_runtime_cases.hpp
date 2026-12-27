@@ -9,6 +9,11 @@ namespace zlink::framework::runtime::stateful
 class authority_relocation_port_t;
 }
 
+namespace zlink::framework::detail
+{
+class mesh_node_runtime_t;
+}
+
 namespace m6c_test
 {
 
@@ -51,6 +56,7 @@ void test_source_relocation_failure_stops_state_chunks_and_unseals (test_context
 void test_source_relocation_metric_outcomes (test_context_t &test);
 void test_relocation_metric_starts_only_after_unit_admission (test_context_t &test);
 void test_spot_restore_stages_before_publication (test_context_t &test);
+void configure_aggregate_session_target (zlink::framework::detail::mesh_node_runtime_t &target);
 void test_application_user_spot_aggregate_remote_production_path (test_context_t &test);
 void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t mode);
 void test_boundary_application_preserves_original_reply (test_context_t &test,
