@@ -854,9 +854,6 @@ return result
 #endif
 };
 
-
-;
-
 } // namespace
 
 redis_location_store_t::redis_location_store_t (redis_location_options_t options) :
