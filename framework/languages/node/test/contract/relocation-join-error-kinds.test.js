@@ -35,13 +35,20 @@ const {
 } = require('../../packages/framework/dist/runtime/host/service-relocation-control');
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
 
-async function waitUntil(predicate, timeoutMs = 1000) {
-  const deadline = performance.now() + timeoutMs;
-  while (performance.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  assert.fail('Condition did not become true before timeout.');
+function createDeferred() {
+  let resolve;
+  const promise = new Promise((resolvePromise) => { resolve = resolvePromise; });
+  return { promise, resolve };
+}
+
+function waitForReply(promise, timeoutMs) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Timed out waiting for relocation reply after ${timeoutMs} ms.`));
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 function makePrepare(low = 201n) {
@@ -120,7 +127,7 @@ function createTargetRuntime(options = {}) {
   });
 }
 
-function dispatchPrepare(runtime, prepare, sent, signal) {
+function dispatchPrepare(runtime, prepare, sent, signal, onSent) {
   const bytes = encodeServiceRelocationControlRequest(prepare);
   const record = relocationControlIngress({
     kind: ReceiveKind.NodeRequest,
@@ -128,6 +135,7 @@ function dispatchPrepare(runtime, prepare, sent, signal) {
     parts: [{ data: () => bytes, close() {} }],
     reply: (reply) => {
       sent.push(Buffer.from(Array.isArray(reply) ? reply[0] : reply));
+      onSent?.();
       return SubmitResult.Ok;
     }
   });
@@ -253,10 +261,12 @@ test('remote Join receiver classifies shutdown and store loss as routeNotConnect
 test('shutdown-sealed target replies routeNotConnected and caller maps it to Unavailable', async () => {
   const runtime = createTargetRuntime({ shutdownRequested: AbortSignal.abort });
   const sent = [];
+  const replySent = createDeferred();
   const prepare = makePrepare(203n);
   try {
-    await dispatchPrepare(runtime, prepare, sent);
-    await waitUntil(() => sent.length === 1);
+    await dispatchPrepare(runtime, prepare, sent, undefined, replySent.resolve);
+    await waitForReply(replySent.promise, 1_000);
+    assert.equal(sent.length, 1);
     const response = decodeServiceRelocationControlResponse(sent[0]);
     assert.equal(response.kind, 'failed');
     assert.equal(response.failureCode, code.routeNotConnected);
@@ -273,9 +283,10 @@ test('shutdown-sealed target replies routeNotConnected and caller maps it to Una
 test('drainTargetAttempts fails pending assembly with ShuttingDown and replies routeNotConnected', async () => {
   const runtime = createTargetRuntime();
   const sent = [];
+  const replySent = createDeferred();
   const prepare = makePrepare(204n);
   try {
-    await dispatchPrepare(runtime, prepare, sent);
+    await dispatchPrepare(runtime, prepare, sent, undefined, replySent.resolve);
     const pending = runtime.targetAssemblies.get(prepareKey(prepare));
     assert.ok(pending, 'expected pending payload assembly');
     const payloadPromise = pending.assembly.payload();
@@ -293,7 +304,8 @@ test('drainTargetAttempts fails pending assembly with ShuttingDown and replies r
         return true;
       }
     );
-    await waitUntil(() => sent.length === 1);
+    await waitForReply(replySent.promise, 1_000);
+    assert.equal(sent.length, 1);
     const response = decodeServiceRelocationControlResponse(sent[0]);
     assert.equal(response.kind, 'failed');
     assert.equal(response.failureCode, code.routeNotConnected);
@@ -309,10 +321,11 @@ test('drainTargetAttempts fails pending assembly with ShuttingDown and replies r
 test('dispose fails pending assembly directly with ShuttingDown', async (t) => {
   const runtime = createTargetRuntime();
   const sent = [];
+  const replySent = createDeferred();
   const prepare = makePrepare(205n);
   const drainError = new Error('forced drain rejection');
   try {
-    await dispatchPrepare(runtime, prepare, sent);
+    await dispatchPrepare(runtime, prepare, sent, undefined, replySent.resolve);
     const pending = runtime.targetAssemblies.get(prepareKey(prepare));
     assert.ok(pending, 'expected pending payload assembly');
     const payloadPromise = pending.assembly.payload();
@@ -333,7 +346,8 @@ test('dispose fails pending assembly directly with ShuttingDown', async (t) => {
         return true;
       }
     );
-    await waitUntil(() => sent.length === 1);
+    await waitForReply(replySent.promise, 1_000);
+    assert.equal(sent.length, 1);
     const response = decodeServiceRelocationControlResponse(sent[0]);
     assert.equal(response.kind, 'failed');
     assert.equal(response.failureCode, code.routeNotConnected);
@@ -370,14 +384,16 @@ test('relocationFailedFailureCode maps AbortError and runtime-stop errors to rou
 test('external AbortError during pending assembly replies routeNotConnected -> Unavailable', async () => {
   const runtime = createTargetRuntime();
   const sent = [];
+  const replySent = createDeferred();
   const prepare = makePrepare(206n);
   const controller = new AbortController();
   try {
-    await dispatchPrepare(runtime, prepare, sent, controller.signal);
+    await dispatchPrepare(runtime, prepare, sent, controller.signal, replySent.resolve);
     const pending = runtime.targetAssemblies.get(prepareKey(prepare));
     assert.ok(pending, 'expected pending payload assembly');
     controller.abort();
-    await waitUntil(() => sent.length === 1);
+    await waitForReply(replySent.promise, 1_000);
+    assert.equal(sent.length, 1);
     const response = decodeServiceRelocationControlResponse(sent[0]);
     assert.equal(response.kind, 'failed');
     assert.equal(response.failureCode, code.routeNotConnected);
