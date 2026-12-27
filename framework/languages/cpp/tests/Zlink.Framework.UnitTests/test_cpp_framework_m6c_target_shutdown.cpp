@@ -70,7 +70,7 @@ void test_relocation_target_shutdown (test_context_t &test, int mode)
           co_return true;
       });
     target.configure_maintenance (
-      {authority, std::make_shared<memory_aggregate_authority_t> (authority), roots});
+      {authority, std::make_shared<memory_aggregate_authority_t> (authority)});
     target.configure_stateful_dispatch (
       [] (accepted_record_authority_query_t query)
         -> zlink::framework::task_t<std::optional<accepted_record_authority_t>> {
