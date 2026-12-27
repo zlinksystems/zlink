@@ -1893,11 +1893,17 @@ test('STREAM reader sends scheduled heartbeat pings between batches', async (t) 
 });
 
 test('STREAM heartbeat at frame 66 renews the deadline across receive batches', async (t) => {
-  const { socket, busy, pong, drain } = await expiryReader(t);
+  const { socket, clock, busy, pong, drain } = await expiryReader(t);
   busy(65);
   pong('target');
   await drain();
   assert.deepEqual(socket.disconnects, []);
+  await clock.advance(4999);
+  assert.deepEqual(socket.disconnects, []);
+  busy(1);
+  await drain(0);
+  await clock.advance(1);
+  assert.deepEqual(socket.disconnects, ['target']);
 });
 
 test('STREAM heartbeat expiry is confirmed on frame 128 with two connections', async (t) => {
