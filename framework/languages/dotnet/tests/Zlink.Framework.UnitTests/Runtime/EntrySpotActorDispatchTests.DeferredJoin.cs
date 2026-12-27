@@ -6,6 +6,7 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
@@ -85,6 +86,48 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             await runtime.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task DeferredJoin_CancelledDrainFinalizesAcceptedJoin()
+    {
+        const string actorId = "deferred-join-finalization";
+        using var shutdown = new CancellationTokenSource();
+        var session = ZLinkBoundSessionDispatchScope.Enter(actorId);
+        var completions = 0;
+        var attempts = 0;
+        Assert.True(
+            ZLinkBoundSessionDispatchScope.TryDeferJoin(actorId, () =>
+                Interlocked.Increment(ref completions)
+            )
+        );
+        Assert.True(
+            ZLinkBoundSessionDispatchScope.TryDefer(
+                actorId,
+                _ =>
+                {
+                    if (Interlocked.Increment(ref attempts) == 1)
+                    {
+                        shutdown.Cancel();
+                        throw new InvalidOperationException("deferred operation");
+                    }
+                    return ValueTask.CompletedTask;
+                }
+            )
+        );
+        var disposed = ZLinkBoundSessionDispatchScope.CurrentEnd(actorId);
+        Assert.NotNull(disposed);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ZLinkReconciliationRunner.RunAsync(session.DrainAsync, static _ => { }, shutdown.Token)
+                .AsTask()
+        );
+        Assert.Equal(1, Volatile.Read(ref completions));
+
+        await session.DisposeAsync();
+        Assert.Equal(2, Volatile.Read(ref attempts));
+        Assert.Equal(1, Volatile.Read(ref completions));
+        Assert.True(disposed.IsCompleted);
     }
 
     [Theory]
@@ -245,6 +288,12 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             var actor = RegisterProbeActor(runtime, actorRef);
             var state = runtime.GetOrCreateActorState(actor.ActorId);
+            var completionCalls = 0;
+            actor.JoinCompletionCallback = () =>
+            {
+                Interlocked.Increment(ref completionCalls);
+                return ValueTask.CompletedTask;
+            };
             await using var session = ZLinkBoundSessionDispatchScope.Enter(actor.ActorId);
             using var services = new ServiceCollection()
                 .AddSingleton<IZLinkActor>(actor)
@@ -315,6 +364,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 .AsTask()
                 .WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(encode, actor.JoinCompletion.Task.IsCompleted);
+            Assert.Equal(encode ? 1 : 0, Volatile.Read(ref completionCalls));
         }
         finally
         {

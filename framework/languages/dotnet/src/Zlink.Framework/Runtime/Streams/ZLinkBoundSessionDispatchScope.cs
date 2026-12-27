@@ -36,11 +36,24 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
         }
         finally
         {
-            var activate = await _lane.RunAsync(TakeJoin).ConfigureAwait(false);
-            CurrentScope.Value = _previous;
-            _disposed.TrySetResult();
-            activate?.Invoke();
-            await _lane.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                Action? activate = null;
+                try
+                {
+                    activate = await _lane.RunAsync(TakeJoin).ConfigureAwait(false);
+                }
+                finally
+                {
+                    CurrentScope.Value = _previous;
+                    _disposed.TrySetResult();
+                }
+                activate?.Invoke();
+            }
+            finally
+            {
+                await _lane.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -119,15 +132,17 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     public async ValueTask DrainAsync(CancellationToken cancellationToken)
     {
         await _drainGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var joinTaken = false;
         try
         {
             while (true)
             {
-                var operation = await _lane.RunAsync(PrepareDrain).ConfigureAwait(false);
+                var step = await _lane.RunAsync(PrepareDrain).ConfigureAwait(false);
+                var operation = step.Operation;
                 if (operation is null)
                 {
-                    var activate = await _lane.RunAsync(TakeJoin).ConfigureAwait(false);
-                    activate?.Invoke();
+                    joinTaken = true;
+                    step.ActivateJoin?.Invoke();
                     return;
                 }
 
@@ -137,7 +152,18 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
         }
         finally
         {
-            _drainGate.Release();
+            try
+            {
+                if (!joinTaken)
+                {
+                    var activate = await _lane.RunAsync(TakeJoin).ConfigureAwait(false);
+                    activate?.Invoke();
+                }
+            }
+            finally
+            {
+                _drainGate.Release();
+            }
         }
     }
 
@@ -151,14 +177,11 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
         return ZLinkOneWaySubmitStatus.Submitted;
     }
 
-    private Func<CancellationToken, ValueTask>? PrepareDrain()
+    private DrainStep PrepareDrain()
     {
-        if (_drained)
-            return null;
         if (_deferredOperations.TryPeek(out var operation))
-            return operation;
-        _drained = true;
-        return null;
+            return new DrainStep(operation, null);
+        return new DrainStep(null, TakeJoin());
     }
 
     private void CompleteDrain(Func<CancellationToken, ValueTask> operation)
@@ -171,4 +194,9 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
                 "Bound-session deferred operation order changed while draining."
             );
     }
+
+    private readonly record struct DrainStep(
+        Func<CancellationToken, ValueTask>? Operation,
+        Action? ActivateJoin
+    );
 }
