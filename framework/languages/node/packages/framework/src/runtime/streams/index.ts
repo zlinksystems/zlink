@@ -277,6 +277,7 @@ export class ZLinkStreamRuntimeManager {
         ? undefined
         : new AdmissionQueueNode(runtime.tickets, first.admissionGlobalLimit !== undefined, {
             signal: this.admissionQueueStop.signal,
+            requestTimeoutMs: this.options.registration.requestTimeoutMs,
             local: () => runtime.local(route.meshName),
             owner: runtime.owner,
             limit: () => first.maxConcurrentAuthentications!,
@@ -443,11 +444,11 @@ export class ZLinkStreamRuntimeManager {
             ? undefined
             : async (connection) => {
                 const { delivery } = await queue.enqueue(
-                  () =>
+                  (timeoutMs, signal) =>
                     runtime!.transport.requestToSpotAddress(
                       route!.spotId,
                       new AdmissionEnqueue({ connection }),
-                      { ...call!, signal: this.admissionQueueStop.signal }
+                      { ...call!, timeoutMs, signal }
                     ),
                   { connection }
                 );
