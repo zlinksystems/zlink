@@ -36,6 +36,7 @@ internal sealed class ZLinkStreamSessionLiveness
             ZLinkReceiveBatchBudget.MaximumRecords
         ];
         private long _written;
+        private long _evictedLimit;
         private long _nextDeadline = long.MaxValue;
         private long _nextTarget = long.MaxValue;
 
@@ -89,7 +90,13 @@ internal sealed class ZLinkStreamSessionLiveness
                 point.End = FrameLimit;
             }
             else
-                _history[_written++ % _history.Length] = (at, FrameLimit, FrameLimit);
+            {
+                ref var slot = ref _history[_written++ % _history.Length];
+                // An unscheduled deadline can precede the retained batch. Preserve
+                // the largest possible limit even if connections have since left.
+                _evictedLimit = Math.Max(_evictedLimit, Math.Max(slot.Start, slot.End));
+                slot = (at, FrameLimit, FrameLimit);
+            }
         }
 
         private long LimitAt(long deadline)
@@ -100,7 +107,7 @@ internal sealed class ZLinkStreamSessionLiveness
                 if (point.At <= deadline)
                     return point.At == deadline ? point.Start : point.End;
             }
-            return 0;
+            return _evictedLimit;
         }
 
         internal void Schedule(ZLinkStreamSessionRuntime.LivenessTimer timer, long deadline)

@@ -1452,6 +1452,56 @@ public sealed partial class StreamSessionForcedCleanupTests
         AssertHeartbeatTimeoutFrame(socket.SentFrames.Last());
     }
 
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(2, 1)]
+    [InlineData(1, 1)]
+    public async Task Stream_reader_confirms_unscheduled_deadline_after_history_wrap(
+        int connections,
+        int remaining
+    )
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var time = new ControllableTimeProvider();
+        await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
+            provider,
+            new TestStreamSocket(),
+            RoutingId.From("late"),
+            typeof(DrainRaceSession),
+            static _ => { },
+            "test",
+            time,
+            requireConnectionReady: true
+        );
+        var reader = new ZLinkStreamSessionLiveness.Reader(time, static () => { });
+        using var timer = new ZLinkStreamSessionRuntime.LivenessTimer(session);
+        reader.ConnectionsChanged(connections);
+        var deadline = time.GetTimestamp();
+        for (int frame = 1; frame <= 65; frame++)
+        {
+            time.Advance(TimeSpan.FromTicks(1));
+            reader.RecordReceiveAttempt(time.GetTimestamp(), true);
+            if (frame == 2 && remaining != connections)
+                reader.ConnectionsChanged(remaining);
+        }
+        if (connections == 1)
+        {
+            Assert.True(reader.Confirm(timer, deadline));
+            return;
+        }
+        Assert.False(reader.Confirm(timer, deadline));
+        for (int frame = 66; frame < 129; frame++)
+            Assert.False(reader.RecordReceiveAttempt(time.GetTimestamp(), true));
+        Assert.True(reader.RecordReceiveAttempt(time.GetTimestamp(), true));
+        Assert.True(reader.Confirm(timer, deadline));
+    }
+
     [Fact]
     public void Stream_reader_bounds_history_on_continuous_input()
     {
