@@ -368,13 +368,24 @@ public sealed class EtcdConnectionTests
         Assert.InRange(clock.Elapsed.TotalSeconds, 0.8, 2);
     }
 
-    internal sealed class Attempts(IPEndPoint endpoint) : EventListener
+    internal sealed class Attempts(IPEndPoint endpoint, Stopwatch? clock = null) : EventListener
     {
         private readonly string address = endpoint.Serialize().ToString();
         private readonly string mapped = new IPEndPoint(endpoint.Address.MapToIPv6(), endpoint.Port)
             .Serialize()
             .ToString();
         private readonly ConcurrentQueue<long> times = new();
+        private readonly Dictionary<Guid, int> active = new();
+        private readonly List<(TimeSpan Start, TimeSpan? Stop)> attempts = new();
+
+        internal (TimeSpan Start, TimeSpan? Stop)[] Snapshot(out TimeSpan observedAt)
+        {
+            lock (attempts)
+            {
+                observedAt = clock!.Elapsed;
+                return attempts.ToArray();
+            }
+        }
 
         protected override void OnEventSourceCreated(EventSource source)
         {
@@ -389,7 +400,26 @@ public sealed class EtcdConnectionTests
                 && e.Payload?[0] is string target
                 && (target == address || target == mapped)
             )
-                times.Enqueue(Stopwatch.GetTimestamp());
+            {
+                if (clock is null)
+                    times.Enqueue(Stopwatch.GetTimestamp());
+                else
+                {
+                    lock (attempts)
+                    {
+                        active.Add(e.ActivityId, attempts.Count);
+                        attempts.Add((clock.Elapsed, null));
+                    }
+                }
+            }
+            else if (e.EventName == "ConnectStop" && clock is not null)
+            {
+                lock (attempts)
+                {
+                    if (active.Remove(e.ActivityId, out var index))
+                        attempts[index] = (attempts[index].Start, clock.Elapsed);
+                }
+            }
         }
 
         internal double[] Intervals()

@@ -199,12 +199,17 @@ internal sealed class EtcdProxy : IAsyncDisposable
                     Interlocked.Increment(ref Pings);
                     Ping.TrySetResult(Clock.Elapsed);
                 }
-                if (header[3] == 0)
+                if (header[3] == 0 && size > 0)
                 {
                     if (!bodies.TryGetValue(stream, out var data))
                         bodies[stream] = data = new();
                     data.Write(body);
-                    if ((header[4] & 1) != 0)
+                    // A unary gRPC message can finish before an empty END_STREAM frame.
+                    if (
+                        data.Length >= 5
+                        && data.Length - 5
+                            == BinaryPrimitives.ReadUInt32BigEndian(data.GetBuffer().AsSpan(1))
+                    )
                     {
                         var txn = TxnRequest.Parser.ParseFrom(
                             data.GetBuffer(),

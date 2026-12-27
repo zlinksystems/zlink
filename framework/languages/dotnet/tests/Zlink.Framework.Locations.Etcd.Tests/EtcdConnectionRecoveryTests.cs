@@ -269,38 +269,26 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 await store.ReadAsync(Key);
                 using var filler = new TcpClient();
                 await filler.ConnectAsync(proxy.Address);
+                using var attempts = new EtcdConnectionTests.Attempts(proxy.Address, proxy.Clock);
                 proxy.Hold = true;
                 var until = proxy.Clock.Elapsed + TimeSpan.FromSeconds(60);
                 await using var reads = new Reads(store, proxy.Clock);
                 var closed = await FirstClose(proxy, proxy.LastDelivery);
                 var durations = new List<double>();
                 var gaps = new List<double>();
-                TimeSpan? pending = null;
-                while (proxy.Clock.Elapsed < until)
-                {
-                    var ports = EtcdConnectionTests.Connecting(proxy.Address.Port);
-                    var now = proxy.Clock.Elapsed;
-                    if (ports.Length != 0)
-                    {
-                        Assert.Single(ports);
-                        if (pending is null)
-                        {
-                            gaps.Add((now - closed).TotalSeconds);
-                            pending = now;
-                        }
-                        Assert.True((now - pending.Value).TotalSeconds <= 4);
-                    }
-                    else if (pending is TimeSpan begin)
-                    {
-                        durations.Add((now - begin).TotalSeconds);
-                        closed = now;
-                        pending = null;
-                    }
-                    await Task.Delay(25);
-                }
-                var start = proxy.Clock.Elapsed;
+                await Task.Delay(until - proxy.Clock.Elapsed);
+                var snapshot = attempts.Snapshot(out var start);
                 await proxy.ReleaseAsync();
                 await Success(proxy, reads, start, 6);
+                foreach (var attempt in snapshot)
+                {
+                    gaps.Add((attempt.Start - closed).TotalSeconds);
+                    if (attempt.Stop is { } stop)
+                        durations.Add((stop - attempt.Start).TotalSeconds);
+                    else
+                        Assert.InRange((start - attempt.Start).TotalSeconds, 0, 4);
+                    closed = attempt.Stop ?? start;
+                }
                 Assert.True(durations.Count >= 10);
                 output.WriteLine(
                     $"attempts={durations.Count} duration={durations.Min():F3}..{durations.Max():F3}s gap={gaps.Min():F3}..{gaps.Max():F3}s"
