@@ -1845,7 +1845,8 @@ key 상한 때문에 여러 batch로 나눌 수 있다. 읽는 쪽은 aggregate 
 record로 처리한다.
 
 **Commit된 aggregate의 participant record는 target이 정리가 확인될 때까지 맡는다.** Owner 변경 commit을 확인한 target은
-participant마다 marker를 먼저 지우고, dispatch를 연 뒤 `aggregate.relocation`을 지운다(§8.1의 진행 정보 제거). Store 오류, 받지 못한
+participant마다 marker를 먼저 지우고, 그다음 `aggregate.relocation`을 지운다(§8.1의 진행 정보 제거). Dispatch를 여는 때와의 순서는
+아래에서 이동의 종류별로 정한다. Store 오류, 받지 못한
 응답이나 조건 불일치로 끝내지 못하면 이미 있는 주기(owner lease renew interval 또는 relocation polling)마다 그 authority record를
 다시 읽고 남은 것만 지운다. 횟수 제한, 별도 deadline과 새 timer를 두지 않는다. Runtime은 정리가 남은 record만 기억한다.
 
@@ -2395,7 +2396,7 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - Commit된 `SpotWide` User Spot 이동에서 participant의 marker 제거와 `aggregate.relocation` 제거가 각각 Store 오류나 반복된 조건 불일치로
   실패해도, Store가 돌아온 뒤 target이 둘을 모두 지우고 그 participant의 다음 이동, `Join`, `Leave`와 `Destroy`가 성공한다.
   Owner가 바뀌지 않은 participant와 commit 뒤 `payload`가 바뀐 participant에서도 같고, 바뀐 `payload`는 남는다. 정리하는 동안 시작한
-  Join은 정리가 끝나면 이어진다. 첫 시도가 실패하거나 Store가 답하지 않아도 그 기다림은 renew timeout
+  Join은 정리가 끝나면 이어진다. 첫 시도가 실패하거나 Store가 답하지 않아도 첫 시도를 기다리는 것은 renew timeout
   안에 끝나고 dispatch가 열린다. Deferred Join이면 Join completion callback이 끝난 뒤에 열린다. 첫 시도가 성공하면 첫 handler가 부른
   User Spot `Close`가 이 이동의 marker 때문에 실패하지 않는다. Owner lease 갱신은 멈추지 않는다. 다른 owner나 다른 이동의 것으로 바뀐 record는 바꾸지
   않는다. 정리가 남은 record가 없으면 이 정리를 위한 Store 요청도 없다. 정리가 남은 채 owner lease가 끝나거나 host가

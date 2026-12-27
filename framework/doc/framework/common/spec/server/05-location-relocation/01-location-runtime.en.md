@@ -2155,8 +2155,8 @@ finds the aggregate record `preparing` or `prepared` without its root or a page 
 corrupt.
 
 **The target is responsible for the participant records of a committed aggregate until their cleanup is confirmed.** After
-confirming the owner-change commit, the target first removes the marker of each participant, and removes `aggregate.relocation`
-after it opens dispatch (the progress-information removal of §8.1). If a Store error, a lost response, or a condition
+confirming the owner-change commit, the target first removes the marker of each participant and then `aggregate.relocation`
+(the progress-information removal of §8.1). The order relative to opening dispatch is defined below for each kind of relocation. If a Store error, a lost response, or a condition
 mismatch keeps it from finishing, it re-reads that authority record on an existing cycle (the owner lease renew interval or
 relocation polling) and removes only what remains. There is no retry limit, separate deadline, or new timer. The runtime
 remembers only the records whose cleanup remains.
@@ -2826,8 +2826,8 @@ store record golden fixture. Each item maps to one test.
   each fail because of a Store error or repeated condition mismatches, the target removes both after the Store returns, and that
   participant's next relocation, `Join`, `Leave`, and `Destroy` succeed. The same holds for a participant whose owner didn't
   change and for one whose `payload` changed after the commit, and the changed `payload` stays. A Join started during cleanup
-  continues once cleanup finishes. Even if the first attempt fails or the Store doesn't respond, that wait ends
-  within the renew timeout and dispatch opens. For a Deferred Join, dispatch opens after the Join completion callback ends. If the
+  continues once cleanup finishes. Even if the first attempt fails or the Store doesn't respond, the wait for the first
+  attempt ends within the renew timeout and dispatch opens. For a Deferred Join, dispatch opens after the Join completion callback ends. If the
   first attempt succeeds, a User Spot `Close` called by the first handler doesn't fail because of this relocation's marker. Owner
   lease renewal doesn't stop. A record that now belongs to another owner or
   another relocation is left unchanged. When no record has cleanup remaining, no Store request is made for this cleanup. If the
