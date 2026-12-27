@@ -2427,8 +2427,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     private final Set<CompletionStage<Void>> relocationReplies = ConcurrentHashMap.newKeySet();
 
     void observeRelocationReply(CompletionStage<Void> delivery) {
-        relocationReplies.add(delivery);
-        delivery.whenComplete((ignored, failure) -> relocationReplies.remove(delivery));
+        CompletionStage<Void> observed = delivery.handle((ignored, failure) -> null);
+        relocationReplies.add(observed);
+        observed.whenComplete((ignored, failure) -> relocationReplies.remove(observed));
     }
 
     public CompletionStage<Void> awaitDrainBarrier() {

@@ -120,6 +120,9 @@ final class ZLinkRelocatedWorkOwnershipTest {
     private static volatile InitializationFailure initializationFailure;
     private static volatile CompletableFuture<Void> initializationEntered;
     private static volatile CompletableFuture<Void> initializationGate;
+    private static volatile CompletableFuture<Void> handlerEntered;
+    private static volatile CompletableFuture<Void> handlerFailureGate;
+    private static volatile boolean failRelocatedHandler;
     private static volatile CompletableFuture<Void> stateRestored;
     private static final AtomicInteger stateRestorations = new AtomicInteger();
     private static final AtomicInteger targetInitializations = new AtomicInteger();
@@ -132,6 +135,9 @@ final class ZLinkRelocatedWorkOwnershipTest {
         initializationFailure = null;
         initializationEntered = new CompletableFuture<>();
         initializationGate = new CompletableFuture<>();
+        handlerEntered = new CompletableFuture<>();
+        handlerFailureGate = new CompletableFuture<>();
+        failRelocatedHandler = false;
         stateRestored = new CompletableFuture<>();
         stateRestorations.set(0);
         targetInitializations.set(0);
@@ -383,6 +389,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
         BEFORE_COMMIT,
         SUCCESS,
         APPLICATION_FAILURE,
+        HANDLER_FAILURE,
         DEADLINE
     }
 
@@ -564,6 +571,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
     void targetShutdownWaitsForVerifiedRelocationUntilDeadline(Moved moved, ShutdownCase scenario)
             throws Exception {
         initializationFailure = InitializationFailure.PENDING;
+        failRelocatedHandler = scenario == ShutdownCase.HANDLER_FAILURE;
         restoreState = () -> CompletableFuture.completedFuture(null);
         var locations = new ZLinkInMemoryLocationStore();
         var sourceStore = new SourceStore(locations, OBJECT);
@@ -623,18 +631,30 @@ final class ZLinkRelocatedWorkOwnershipTest {
             boolean expires = scenario == ShutdownCase.DEADLINE;
             var budget = expires ? Duration.ofSeconds(1) : WAIT;
             long started = System.nanoTime();
+            if (scenario == ShutdownCase.HANDLER_FAILURE) {
+                initializationGate.complete(null);
+                await(handlerEntered);
+            }
             var shutdown = target.shutdown(budget);
+            if (scenario == ShutdownCase.HANDLER_FAILURE) {
+                assertFalse(shutdown.toCompletableFuture().isDone());
+                assertFalse(accepted.toCompletableFuture().isDone());
+                handlerFailureGate.completeExceptionally(
+                        new IllegalStateException("relocated request handler failed"));
+            }
             if (scenario == ShutdownCase.BEFORE_COMMIT) {
                 targetCommit.release.complete(null);
                 awaitInitializationWait();
             }
             if (!expires) {
-                assertFalse(shutdown.toCompletableFuture().isDone());
+                if (scenario != ShutdownCase.HANDLER_FAILURE) {
+                    assertFalse(shutdown.toCompletableFuture().isDone());
+                }
                 boolean fails = scenario == ShutdownCase.APPLICATION_FAILURE;
-                if (fails) {
+                if (scenario != ShutdownCase.HANDLER_FAILURE && fails) {
                     initializationGate.completeExceptionally(
                             new IllegalStateException("initialization failed during shutdown"));
-                } else {
+                } else if (scenario != ShutdownCase.HANDLER_FAILURE) {
                     initializationGate.complete(null);
                 }
                 await(targetCommit.progressRemoved);
@@ -643,7 +663,22 @@ final class ZLinkRelocatedWorkOwnershipTest {
                 var result =
                         await(accepted.handle((reply, error) -> error == null ? reply : error));
                 int requestErrors = 0;
-                if (result instanceof Throwable failure) {
+                if (scenario == ShutdownCase.HANDLER_FAILURE) {
+                    var cause =
+                            SpotActivationBase.unwrapCompletion(
+                                    assertInstanceOf(Throwable.class, result));
+                    var failure = assertInstanceOf(ZLinkFrameworkException.class, cause);
+                    assertEquals(ZLinkFrameworkErrorKind.INTERNAL_FAILURE, failure.kind());
+                    assertEquals(
+                            moved == Moved.USER_SPOT
+                                    ? "SPOT route request failed: INTERNAL_ERROR"
+                                    : "remote Instance Spot request failed: terminal=INTERNAL_ERROR "
+                                            + "failureCode=FRAMEWORK_ERROR_CODE_REQUEST_FAILED",
+                            failure.getMessage());
+                    requestErrors =
+                            Math.toIntExact(targetErrors.reportedCount() - errorsBeforeShutdown);
+                    assertTrue(requestErrors >= 1);
+                } else if (result instanceof Throwable failure) {
                     var cause = SpotActivationBase.unwrapCompletion(failure);
                     var error = assertInstanceOf(ZLinkFrameworkException.class, cause);
                     assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, error.kind());
@@ -1296,6 +1331,13 @@ final class ZLinkRelocatedWorkOwnershipTest {
                 RoutingId node, Work request, Supplier<CompletionStage<ZLinkTimer>> addTimer) {
             if (request.item().equals("start")) {
                 value = 41;
+            } else if (name(node).equals(TARGET)
+                    && request.item().equals("held")
+                    && failRelocatedHandler) {
+                ORDER.add(request.item());
+                ran(node, request.item());
+                handlerEntered.complete(null);
+                return handlerFailureGate.thenApply(ignored -> name(node));
             } else if (initializationFailure != null) {
                 ORDER.add(request.item());
                 ran(node, request.item());
