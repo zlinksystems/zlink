@@ -2069,8 +2069,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             openRelocationPlacement();
         }
         publishRelocationState(state);
-        operation.completion().complete(result);
         activeRelocation.compareAndSet(operation, null);
+        operation.completion().complete(result);
     }
 
     record RelocationOperation(
