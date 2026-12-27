@@ -454,7 +454,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, RepeatedOperationDuringActivationRun
     auto activation = access_t::activate (*host.target, std::move (first),
                                           [&] (auto result) { terminal = std::move (result); });
     ASSERT_TRUE (host.store->started.task ().result_for (2s));
-    ASSERT_TRUE (access_t::activate (*host.target, std::move (repeated), [] (auto) {}).result ());
+    ASSERT_TRUE (
+      access_t::activate (*host.target, std::move (repeated), [] (auto) {}).result_for (2s));
     host.store->release.complete (fw::result_t<void>::success ());
     ASSERT_TRUE (activation.result ());
     ASSERT_TRUE (terminal);
@@ -493,10 +494,72 @@ TEST (ZLinkFrameworkInstanceSpotActivation, RepeatedJoinedOperationDuringActivat
     auto joined = access_t::activate (*host.target, make_operation (72, 2), [] (auto) {});
     host.store->release.complete (fw::result_t<void>::success ());
     ASSERT_TRUE (host.store->reserve_started.task ().result_for (2s));
-    ASSERT_TRUE (access_t::activate (*host.target, make_operation (72, 2), [] (auto) {}).result ());
+    ASSERT_TRUE (
+      access_t::activate (*host.target, make_operation (72, 2), [] (auto) {}).result_for (2s));
     host.store->reserve_release.complete (fw::result_t<void>::success ());
     ASSERT_TRUE (first.result ());
     ASSERT_TRUE (joined.result ());
+    ASSERT_TRUE (host.dispatched.task ().result_for (2s));
+    const auto until = std::chrono::steady_clock::now () + 2s;
+    while (host.dispatches < 2 && std::chrono::steady_clock::now () < until)
+        std::this_thread::yield ();
+    EXPECT_EQ (host.items (), (std::vector<int>{1, 2}));
+    EXPECT_EQ (host.dispatches.load (), 2);
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, ExpiredTailKeepsJoinedOperationDeduplication)
+{
+    using namespace std::chrono_literals;
+    using access_t = rt::host::public_host_runtime_test_access_t;
+    cold_route_deadline_harness_t host ("activation-expired-tail-dedupe", false);
+    host.store->pause = true;
+    host.store->pause_reserve = true;
+    const auto make_operation = [&] (std::uint64_t operation_id, int item,
+                                     std::chrono::system_clock::time_point deadline) {
+        auto command = host.make_cold_command (true);
+        command.activation.target.deadline_unix_ms = static_cast<std::uint64_t> (
+          std::chrono::duration_cast<std::chrono::milliseconds> (deadline.time_since_epoch ())
+            .count ());
+        command.activation.operation = {1, operation_id};
+        command.activation.reply_route_id = 1;
+        command.application_payload = rt::messaging::encode_instance_spot_application (
+          {.kind = rt::messaging::message_kind_t::request,
+           .message_name = "probe",
+           .deadline = rt::messaging::format_utc_deadline (deadline)},
+          zlink::message_t::from (std::vector<std::uint8_t>{static_cast<std::uint8_t> (item)}));
+        command.metadata = std::map<std::string, std::string>{{"item", std::to_string (item)}};
+        return command;
+    };
+    const auto long_deadline = std::chrono::system_clock::now () + 30s;
+    auto first =
+      access_t::activate (*host.target, make_operation (71, 1, long_deadline), [] (auto) {});
+    ASSERT_TRUE (host.store->started.task ().result_for (2s));
+    auto joined =
+      access_t::activate (*host.target, make_operation (72, 2, long_deadline), [] (auto) {});
+    const auto short_deadline = std::chrono::system_clock::now () + 1s;
+    fw::task_completion_source_t<rt::host::instance_spot_activation_result_t> expired_terminal;
+    auto expired_tail = access_t::activate (
+      *host.target, make_operation (73, 3, short_deadline), [&expired_terminal] (auto result) {
+          expired_terminal.complete (
+            fw::result_t<rt::host::instance_spot_activation_result_t>::success (
+              std::move (result)));
+      });
+
+    fw::detail::deadline_scheduler_test_access_t::advance_to (std::chrono::steady_clock::now ()
+                                                              + 2s);
+    ASSERT_TRUE (expired_terminal.task ().result_for (2s));
+    EXPECT_EQ (expired_terminal.task ().result ().value ().failure_code,
+               wire::pb::FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT);
+    EXPECT_FALSE (expired_tail.result_for (0ms));
+    ASSERT_TRUE (
+      access_t::activate (*host.target, make_operation (72, 2, long_deadline), [] (auto) {
+      }).result_for (2s));
+
+    host.store->release.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (host.store->reserve_started.task ().result_for (2s));
+    host.store->reserve_release.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (first.result_for (2s));
+    ASSERT_TRUE (joined.result_for (2s));
     ASSERT_TRUE (host.dispatched.task ().result_for (2s));
     const auto until = std::chrono::steady_clock::now () + 2s;
     while (host.dispatches < 2 && std::chrono::steady_clock::now () < until)

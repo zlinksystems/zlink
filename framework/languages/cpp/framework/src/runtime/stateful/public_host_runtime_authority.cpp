@@ -1036,20 +1036,22 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
                                              "Instance Spot activation target stopped");
             const auto found = _instance_spot_activation_admissions.find (spot_id);
             std::shared_ptr<instance_activation_operation_t> tail;
+            bool creator_settled = false;
             if (found != _instance_spot_activation_admissions.end ()) {
                 tail = found->second;
                 creator = tail->creator.lock ();
                 if (creator && creator->admission.task ().await_ready ()) {
                     creator->received->clear ();
                     creator.reset ();
+                    creator_settled = true;
                 }
             }
             // Location runtime §7.1: until the creator opens the queue, an operation that
             // arrives again is dropped by its identity alone. Its first copy owns the reply.
             // A message placed again after a Close is still the same accepted copy.
-            auto received = creator                                           ? creator->received
-                            : tail && !tail->admission.task ().await_ready () ? tail->received
-                                                                              : nullptr;
+            auto received = creator                      ? creator->received
+                            : (tail && !creator_settled) ? tail->received
+                                                         : nullptr;
             if (received) {
                 for (auto item = received->begin (); item != received->end ();) {
                     const auto admitted = item->second.lock ();
