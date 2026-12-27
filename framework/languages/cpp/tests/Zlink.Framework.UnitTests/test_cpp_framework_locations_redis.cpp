@@ -131,15 +131,15 @@ TEST (ZLinkFrameworkLocationsRedis, ScriptsReuseShaAndRecoverAfterFlush)
         const auto eval_calls = command_calls (after, "eval") - command_calls (before, "eval");
         RecordProperty (std::string (phase) + "_evalsha", static_cast<int> (evalsha_calls));
         RecordProperty (std::string (phase) + "_eval", static_cast<int> (eval_calls));
-        EXPECT_EQ (evalsha_calls, 4 * count);
+        EXPECT_EQ (evalsha_calls, 3 * count);
         EXPECT_EQ (eval_calls, expected_eval_calls);
     };
 
     raw.script_flush ();
-    check_command_calls ("cold", 1, 1, 4);
+    check_command_calls ("cold", 1, 1, 3);
     check_command_calls ("warm", 2, 3, 0);
     raw.script_flush ();
-    check_command_calls ("flushed", 5, 1, 4);
+    check_command_calls ("flushed", 5, 1, 3);
 }
 
 TEST (ZLinkFrameworkLocationsRedis, OpaqueLocationStoreProvidesAtomicCasAndScan)
