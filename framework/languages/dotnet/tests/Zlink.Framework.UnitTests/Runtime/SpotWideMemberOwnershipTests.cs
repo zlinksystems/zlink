@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Configuration;
@@ -12,16 +13,19 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class RelocationBehaviorConformanceTests
 {
     [Theory]
-    [InlineData(true, false, false, false)]
-    [InlineData(false, false, false, false)]
-    [InlineData(true, true, false, false)]
-    [InlineData(true, false, true, false)]
-    [InlineData(true, false, false, true)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, false, true, false, false)]
+    [InlineData(true, false, false, true, false)]
+    [InlineData(true, true, false, true, false)]
+    [InlineData(true, false, false, true, true)]
     public async Task SpotWide_dispatch_opens_after_one_marker_attempt_and_join_waits_for_cleanup(
         bool failMarker,
         bool drain,
         bool loseLease,
-        bool stallFirst
+        bool stallFirst,
+        bool prepareRelocation
     )
     {
         var trace = new RelocationBehaviorTrace
@@ -133,7 +137,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             .Locations.Options;
         var pollingInterval = options.PollingInterval;
         var renewTimeout = options.OwnerLeaseRenewTimeout;
-        if (stallFirst)
+        if (stallFirst && !drain)
             options.OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(250);
         using var stopRelocation = new CancellationTokenSource();
         var relocation = source
@@ -149,9 +153,31 @@ public sealed partial class RelocationBehaviorConformanceTests
             .AsTask();
         var client = target.Services.GetRequiredService<IZLinkActorClient>();
         var spots = target.Services.GetRequiredService<IZLinkSpotManager>();
+        var stages = target.Services.GetRequiredService<ZLinkSpotRetireTargetRuntime>();
         try
         {
             await failed.Task.WaitAsync(timeout);
+            if (stallFirst && (drain || prepareRelocation))
+            {
+                var stage = Assert.Single(stages.ActiveStages);
+                var gate = target.Runtime.DrainAdmission;
+                Assert.Equal(0, Volatile.Read(ref stage.AdmissionOpened));
+                if (drain)
+                {
+                    Assert.True(gate.BeginDrain(ZLinkDrainOwner.Shutdown));
+                    await WaitUntilAsync(() => Volatile.Read(ref stage.AdmissionOpened) == 1);
+                    Assert.True(stage.Terminal.Task.IsCanceled);
+                    Assert.Empty(stages.ActiveStages);
+                    return;
+                }
+                Assert.True(gate.TryBeginRelocationAdmission(out _));
+                Assert.True(gate.TryReopenRelocationAdmission());
+                Assert.False(gate.IsDraining);
+                var host = target.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+                Assert.Equal(ZLinkFrameworkRuntimeState.Serving, host.Status.State);
+                Assert.False(stage.Terminal.Task.IsCompleted);
+                await WaitUntilAsync(() => Volatile.Read(ref stage.AdmissionOpened) == 1);
+            }
             if (failMarker && !stallFirst)
                 await WaitUntilAsync(() => Volatile.Read(ref attempts) >= 2);
             var first = await client
@@ -191,7 +217,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .RequestToActor(actorId, new NextBehaviorJoin(next.Spot.SpotId, timeout))
                 .Timeout(timeout)
                 .Async<BehaviorAck>();
-            var stages = target.Services.GetRequiredService<ZLinkSpotRetireTargetRuntime>();
             if (drain || loseLease)
                 options.PollingInterval = TimeSpan.FromMinutes(1);
             var beforeJoin = Volatile.Read(ref attempts);
@@ -199,7 +224,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             await WaitUntilAsync(() => Volatile.Read(ref attempts) > beforeJoin);
             Assert.Single(trace.JoinCompletions);
             if (drain)
-                Assert.True(target.Runtime.DrainAdmission.BeginDrain());
+                Assert.True(target.Runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Shutdown));
             else if (loseLease)
             {
                 // Lease loss discards the Actor (§5.1). Observe the Join barrier before
@@ -263,6 +288,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             }
 
             Assert.IsType<ZLinkActorJoinCompletion.Accepted>(result);
+            var member = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await repository.ReadAuthorityAsync(key)
+            );
+            Assert.Null(member.Snapshot.Relocation);
             var completed = await relocation.WaitAsync(timeout);
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, completed.Outcome);
             var left = await finalTarget

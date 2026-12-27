@@ -1313,7 +1313,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             await WaitForTargetCleanupAsync(
                     terminal,
                     () =>
-                        runtime.DrainAdmission.IsDraining
+                        runtime.DrainAdmission.IsShuttingDown
                         || runtime.ShutdownToken.IsCancellationRequested,
                     cancellationToken
                 )

@@ -2259,7 +2259,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         var owner = stage.TargetOwner;
         bool Active() =>
             !cancellationToken.IsCancellationRequested
-            && !runtime.DrainAdmission.IsDraining
+            && !runtime.DrainAdmission.IsShuttingDown
             && locations.IsOwnerLeaseValid(owner);
 
         var fence = new ZLinkAggregateFence(
@@ -2283,7 +2283,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             {
                 await Task.WhenAll(writes).WaitAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 stage.WarnIncomplete();
             }
@@ -2561,7 +2561,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
 
     private bool ShouldStopNormalization(TargetStage stage) =>
         stage.Terminal.Task.IsCanceled
-        || runtime.DrainAdmission.IsDraining
+        || runtime.DrainAdmission.IsShuttingDown
         || runtime.ShutdownToken.IsCancellationRequested
         || !IsStageOwnerLeaseValid(stage);
 
@@ -2573,7 +2573,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             stage.NormalizationStop.Cancel();
             CompleteActorReplay(
                 stage,
-                runtime.DrainAdmission.IsDraining || runtime.ShutdownToken.IsCancellationRequested
+                runtime.DrainAdmission.IsShuttingDown
+                || runtime.ShutdownToken.IsCancellationRequested
                     ? ZLinkFrameworkErrorKind.ShuttingDown
                     : ZLinkFrameworkErrorKind.Unavailable
             );
@@ -2597,7 +2598,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             Volatile.Read(ref _reconciliationWake).TrySetResult();
         }
 
-        runtime.DrainAdmission.DrainStarted += StopPendingNormalizations;
+        runtime.DrainAdmission.ShutdownDraining += StopPendingNormalizations;
         if (locations is not null)
             locations.OwnerTermChanged += OnOwnerTermChanged;
         using var shutdown = runtime.DrainAdmission.ShutdownStartedToken.Register(
@@ -2651,7 +2652,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         finally
         {
-            runtime.DrainAdmission.DrainStarted -= StopPendingNormalizations;
+            runtime.DrainAdmission.ShutdownDraining -= StopPendingNormalizations;
             if (locations is not null)
                 locations.OwnerTermChanged -= OnOwnerTermChanged;
             if (cancellationToken.IsCancellationRequested)

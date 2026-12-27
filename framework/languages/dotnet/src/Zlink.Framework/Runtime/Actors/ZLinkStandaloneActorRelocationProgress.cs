@@ -168,6 +168,27 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
         ZLinkLocationOwnerToken targetOwner,
         CancellationToken cancellationToken,
         TimeSpan? pollingInterval = null
+    ) =>
+        await AdvanceCurrentPhaseAsync(
+                identity,
+                expected,
+                next,
+                targetOwner,
+                cancellationToken,
+                pollingInterval
+            )
+            .ConfigureAwait(false)
+        ?? throw new ZLinkRelocationDataLostException(
+            "Standalone Actor relocation authority changed during activation."
+        );
+
+    internal async ValueTask<ZLinkStandaloneActorRelocationProgress?> AdvanceCurrentPhaseAsync(
+        ZLinkRelocationEnvelope identity,
+        Pb.RelocationPhase expected,
+        Pb.RelocationPhase next,
+        ZLinkLocationOwnerToken targetOwner,
+        CancellationToken cancellationToken,
+        TimeSpan? pollingInterval = null
     )
     {
         if (
@@ -188,13 +209,15 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
         var conflictRetries = 0;
         while (true)
         {
-            var current = await ReadWithRetryAsync(
+            var read = await ReadOrNormalizedAsync(
                     identity,
                     targetOwner,
                     cancellationToken,
                     pollingInterval
                 )
                 .ConfigureAwait(false);
+            if (read.Progress is not { } current)
+                return null;
             var canonical =
                 current.Canonical
                 ?? throw new ZLinkRelocationDataLostException(
@@ -266,7 +289,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
         }
     }
 
-    internal async ValueTask<ZLinkAuthoritySnapshot> NormalizeSteadyAsync(
+    internal async ValueTask<ZLinkAuthoritySnapshot?> NormalizeSteadyAsync(
         ZLinkRelocationEnvelope identity,
         ZLinkLocationOwnerToken targetOwner,
         CancellationToken cancellationToken,
@@ -296,7 +319,9 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                     .ConfigureAwait(false);
                 if (read.Normalized is { } normalized)
                     return normalized;
-                current = read.Progress!;
+                if (read.Progress is null)
+                    return null;
+                current = read.Progress;
             }
             catch (Exception error)
                 when (retryTransient
@@ -513,14 +538,18 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             read is not ZLinkAuthorityReadResult.Found found
             || found.Snapshot.OwnerId != targetOwner.OwnerId
             || found.Snapshot.OwnerLeaseGeneration != targetOwner.LeaseGeneration
+            || found.Snapshot.ObjectGeneration != participant.ObjectGeneration
         )
+        {
+            if (allowNormalized)
+                return default;
             throw new ZLinkRelocationDataLostException(
                 "Standalone Actor relocation authority changed during replay."
             );
+        }
         if (
             allowNormalized
             && found.Snapshot.Relocation is null
-            && found.Snapshot.ObjectGeneration == participant.ObjectGeneration
             && found.Snapshot.AuthorityOwnerGeneration >= participant.AuthorityOwnerGeneration
             && !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(found.Snapshot, out _)
             && !ZLinkRelocationAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out _)

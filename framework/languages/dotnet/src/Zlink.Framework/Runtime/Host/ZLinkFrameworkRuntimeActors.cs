@@ -1385,12 +1385,12 @@ internal sealed partial class ZLinkFrameworkRuntime
                 Stop();
         }
 
-        drain.DrainStarted += Stop;
+        drain.ShutdownDraining += Stop;
         if (locations is not null)
             locations.OwnerTermChanged += CheckOwner;
         try
         {
-            if (drain.IsDraining)
+            if (drain.IsShuttingDown)
                 Stop();
             CheckOwner();
             while (true)
@@ -1413,7 +1413,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
         finally
         {
-            drain.DrainStarted -= Stop;
+            drain.ShutdownDraining -= Stop;
             if (locations is not null)
                 locations.OwnerTermChanged -= CheckOwner;
             lock (gate)

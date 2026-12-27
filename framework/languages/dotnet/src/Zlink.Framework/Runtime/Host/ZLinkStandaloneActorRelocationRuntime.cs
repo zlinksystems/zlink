@@ -2577,10 +2577,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     throw DataLost("Standalone Actor target completion lost its authority.");
                 return;
             }
-            var progress = observed.Progress!;
+            if (observed.Progress is not { } progress)
+                return;
             if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Committed)
-                progress = await coordinator
-                    .AdvanceCanonicalPhaseAsync(
+            {
+                var activating = await coordinator
+                    .AdvanceCurrentPhaseAsync(
                         stage.Envelope,
                         Pb.RelocationPhase.Committed,
                         Pb.RelocationPhase.Activating,
@@ -2588,9 +2590,14 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         cleanupToken
                     )
                     .ConfigureAwait(false);
+                if (activating is null)
+                    return;
+                progress = activating;
+            }
             if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Activating)
-                _ = await coordinator
-                    .AdvanceCanonicalPhaseAsync(
+            {
+                var activated = await coordinator
+                    .AdvanceCurrentPhaseAsync(
                         stage.Envelope,
                         Pb.RelocationPhase.Activating,
                         Pb.RelocationPhase.Activated,
@@ -2598,6 +2605,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         cleanupToken
                     )
                     .ConfigureAwait(false);
+                if (activated is null)
+                    return;
+            }
             await coordinator
                 .NormalizeSteadyAsync(stage.Envelope, owner, cleanupToken)
                 .ConfigureAwait(false);

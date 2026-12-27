@@ -22,6 +22,75 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class StandaloneActorRelocationRuntimeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StandaloneCleanupSurvivesRelocationAdmissionUntilShutdown(bool shutdown)
+    {
+        var drain = new ZLinkDrainAdmissionGate();
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var terminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        async ValueTask NormalizeAsync(CancellationToken token)
+        {
+            if (++attempts == 1)
+            {
+                await first.Task.WaitAsync(token);
+                throw new IOException("Location Store cleanup unavailable.");
+            }
+        }
+
+        var cleanup = ZLinkFrameworkRuntime
+            .RetryPostCommitNormalizationAsync(
+                null,
+                null,
+                drain,
+                TimeSpan.FromMilliseconds(1),
+                NormalizeAsync,
+                terminal,
+                CancellationToken.None,
+                static error => Assert.IsType<IOException>(error)
+            )
+            .AsTask();
+        var join = ZLinkActorRemoteJoiner
+            .WaitForTargetCleanupAsync(
+                terminal.Task,
+                () => drain.IsShuttingDown,
+                CancellationToken.None
+            )
+            .AsTask();
+        var timeout = TimeSpan.FromSeconds(5);
+        try
+        {
+            Assert.True(drain.TryBeginRelocationAdmission(out _));
+            Assert.False(terminal.Task.IsCompleted);
+            Assert.True(drain.TryReopenRelocationAdmission());
+            Assert.False(join.IsCompleted);
+            if (shutdown)
+            {
+                Assert.True(drain.BeginDrain(ZLinkDrainOwner.Shutdown));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    cleanup.WaitAsync(timeout)
+                );
+                var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    join.WaitAsync(timeout)
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+                return;
+            }
+            first.SetResult();
+            await cleanup.WaitAsync(timeout);
+            Assert.Equal(2, attempts);
+            terminal.SetResult();
+            await join.WaitAsync(timeout);
+        }
+        finally
+        {
+            first.TrySetResult();
+            terminal.TrySetResult();
+        }
+    }
+
     [Fact]
     public async Task DrainCanInvokeCapturedCallbackAfterNormalizationEnds()
     {
@@ -30,7 +99,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
         var timeout = TimeSpan.FromSeconds(5);
         using var release = new ManualResetEventSlim();
         // Drain snapshots both handlers before the first one lets normalization finish.
-        drain.DrainStarted += () =>
+        drain.ShutdownDraining += () =>
         {
             store.SetResult();
             Assert.True(release.Wait(timeout));
@@ -47,7 +116,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
                 static error => Assert.Fail(error.Message)
             )
             .AsTask();
-        var draining = Task.Run(() => drain.BeginDrain());
+        var draining = Task.Run(() => drain.BeginDrain(ZLinkDrainOwner.Shutdown));
         try
         {
             await cleanup.WaitAsync(timeout);
@@ -99,7 +168,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
         var join = ZLinkActorRemoteJoiner
             .WaitForTargetCleanupAsync(
                 terminal.Task,
-                () => drain.IsDraining,
+                () => drain.IsShuttingDown,
                 CancellationToken.None
             )
             .AsTask();
@@ -108,7 +177,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
             Assert.True(storeToken.CanBeCanceled);
             Assert.False(join.IsCompleted);
             if (draining)
-                Assert.True(drain.BeginDrain());
+                Assert.True(drain.BeginDrain(ZLinkDrainOwner.Shutdown));
             else
                 locations.ExecutionRight.LeaseLost(owner);
 
@@ -1289,6 +1358,63 @@ public sealed class StandaloneActorRelocationRuntimeTests
         // The persisted reply is a big-endian u64 route followed by the raw reply frame.
         byte[] expected = [0, 0, 0, 0, 0, 0, 0, 91, 3, 5, 8];
         Assert.Equal(expected, ZLinkFrameworkRuntime.EncodeDurableActorReply(91, [3, 5, 8]));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StandaloneCleanupCompletesWhenAuthorityIsMissingOrReowned(bool missing)
+    {
+        var target = TargetDescriptor();
+        var owner = new ZLinkLocationOwnerToken(target.OwnerId, target.LeaseGeneration);
+        var relocationId = Guid.NewGuid();
+        var identity = ZLinkCanonicalActorRelocationWriter.CreateInitial(
+            ZLinkStandaloneActorRelocationRuntime.CreateImmutableRoot(
+                SourceAuthority(),
+                SourceActorAuthority(),
+                target,
+                relocationId,
+                ReadOnlyMemory<byte>.Empty,
+                [],
+                default
+            ),
+            applicationVersion: 7
+        );
+        var key = Assert.Single(identity.Participants).AuthorityKey;
+        var store = new ProgressAuthorityStore(
+            missing ? new ZLinkAuthorityKey("another-actor") : key,
+            SourceAuthority() with
+            {
+                StoreVersion = "9",
+            }
+        );
+        var coordinator = new ZLinkStandaloneActorRelocationProgressCoordinator(
+            store,
+            new ZLinkStandaloneActorRelocationTargetFence(
+                relocationId,
+                1,
+                target.Rid,
+                target.LifecycleGeneration,
+                owner
+            )
+        );
+
+        var observed = await coordinator.ReadOrNormalizedAsync(
+            identity,
+            owner,
+            CancellationToken.None
+        );
+        Assert.Null(observed.Progress);
+        Assert.Null(observed.Normalized);
+        var normalized = await coordinator.NormalizeSteadyAsync(
+            identity,
+            owner,
+            CancellationToken.None
+        );
+        Assert.Null(normalized);
+        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
+            coordinator.ReadAsync(identity, owner, CancellationToken.None).AsTask()
+        );
     }
 
     [Fact]
