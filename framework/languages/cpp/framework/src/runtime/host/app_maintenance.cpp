@@ -26,6 +26,7 @@
 #include <set>
 #include <stdexcept>
 #include <system_error>
+#include <tuple>
 #include <typeindex>
 #include <variant>
 
@@ -231,8 +232,9 @@ task_t<relocation_preflight_t> relocation_topology_preflight_once (
                 found_units != inventory.end ()) {
                 const auto &units = found_units->second;
                 std::vector<authority_key_t> keys;
-                for (const auto &actor : units.standalone_actors)
-                    keys.push_back (runtime::actor_authority_key (actor.actor_id ().value ()));
+                for (const auto &actor_unit : units.actors)
+                    keys.push_back (
+                      runtime::actor_authority_key (actor_unit.actor.actor_id ().value ()));
                 for (const auto &unit : units.spots) {
                     keys.push_back (runtime::spot_authority_key (unit.spot_id));
                     for (const auto &actor : unit.actors)
@@ -586,6 +588,31 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
     co_return co_await runtime::await_result (std::move (task));
 }
 
+namespace
+{
+
+using per_actor_shell_key_t = std::tuple<std::string, spot_id_t, std::uint64_t>;
+using per_actor_shell_sources_t = std::map<per_actor_shell_key_t, runtime::stateful::object_ref_t>;
+using failed_per_actor_shells_t = std::set<per_actor_shell_key_t>;
+
+template <typename BuilderT>
+task_t<void> retire_per_actor_shell_sources (BuilderT &builder,
+                                             const per_actor_shell_sources_t &sources,
+                                             const failed_per_actor_shells_t &failed_shells)
+{
+    for (const auto &entry : sources) {
+        if (failed_shells.contains (entry.first))
+            continue;
+        auto spot_runtime = detail::spot_node_runtime_t::from (builder, std::get<0> (entry.first));
+        if (!spot_runtime)
+            continue;
+        const std::vector<runtime::stateful::object_ref_t> source_unit{entry.second};
+        co_await spot_runtime->retire_relocation_source (source_unit);
+    }
+}
+
+} // namespace
+
 task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
 {
     auto &operation = state.relocation_operation;
@@ -605,6 +632,9 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         meshes.clear ();
     };
     std::map<std::string, std::vector<spot_id_t>> relocated_ready_spots;
+    std::map<per_actor_shell_key_t, mesh_node_descriptor_t> per_actor_shell_targets;
+    per_actor_shell_sources_t per_actor_shell_sources;
+    failed_per_actor_shells_t failed_per_actor_shells;
     std::size_t committed_units = 0;
 
     auto shutdown_requested = [&] {
@@ -661,7 +691,8 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         for (auto &waiter : waiters)
             waiter->complete (result);
     };
-    const auto record_settlement = [&] (const auto &unit) {
+    const auto record_settlement = [&] (const auto &unit,
+                                        bool defer_source_preserved_failure = false) {
         using unit_state = runtime::stateful::relocation_terminal_t;
         if (unit.terminal == unit_state::completed) {
             // Source retirement can fail after the target has acquired authority.
@@ -673,6 +704,10 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
           unit.terminal == unit_state::data_lost || unit.terminal == unit_state::recovery_required
           || unit.reason == runtime::stateful::relocation_reason_t::authority_unsettled_at_stop;
         terminal.reason = relocation_reason_t::relocation_failed;
+        if (defer_source_preserved_failure
+            && unit.settlement.outcome
+                 == runtime::stateful::relocation_authority_t::source_preserved)
+            return false;
         complete (terminal, authority_lost);
         return false;
     };
@@ -914,14 +949,23 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 }
                 if (!record_settlement (moved))
                     co_return;
-                co_await spot_runtime.retire_relocation_source (sources);
+                if (unit.per_actor_shell) {
+                    const per_actor_shell_key_t key{node_mesh, unit.spot_id,
+                                                    unit.object_generation};
+                    per_actor_shell_targets.emplace (key, *target);
+                    per_actor_shell_sources.emplace (key, *source);
+                } else {
+                    co_await spot_runtime.retire_relocation_source (sources);
+                }
                 relocated_ready_spots[node_mesh].push_back (unit.spot_id);
             }
         }
 
         // Host relocation §7: all Actor units settle after PerActor shells.
+        bool per_actor_member_failed = false;
         for (auto &[node, node_mesh, local_rid, spot_runtime, source_descriptor, units] : plans) {
-            for (const auto &actor : units.standalone_actors) {
+            for (const auto &actor_unit : units.actors) {
+                const auto &actor = actor_unit.actor;
                 if (shutdown_requested ()) {
                     terminal.reason = relocation_reason_t::shutdown_requested;
                     complete (terminal);
@@ -935,11 +979,27 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 }
                 const std::vector<std::string> actor_types{
                   std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor))};
-                const auto target = co_await wait_for_relocation_target (
-                  peers->get (), state.delays, node_mesh, deadline_at, topology_poll_interval,
-                  shutdown_requested, *node, source_descriptor,
-                  terminal.effective_target_application_version, std::nullopt, actor_types,
-                  terminal.reason);
+                std::optional<mesh_node_descriptor_t> target;
+                std::optional<per_actor_shell_key_t> shell_key;
+                if (actor_unit.per_actor_spot_membership) {
+                    shell_key =
+                      per_actor_shell_key_t{node_mesh, actor_unit.per_actor_spot_membership->first,
+                                            actor_unit.per_actor_spot_membership->second};
+                    const auto shell_target = per_actor_shell_targets.find (*shell_key);
+                    if (shell_target != per_actor_shell_targets.end ())
+                        target = shell_target->second;
+                    else {
+                        terminal.reason = relocation_reason_t::state_incompatible;
+                        complete (terminal);
+                        co_return;
+                    }
+                } else {
+                    target = co_await wait_for_relocation_target (
+                      peers->get (), state.delays, node_mesh, deadline_at, topology_poll_interval,
+                      shutdown_requested, *node, source_descriptor,
+                      terminal.effective_target_application_version, std::nullopt, actor_types,
+                      terminal.reason);
+                }
                 if (!target) {
                     complete (terminal);
                     co_return;
@@ -974,11 +1034,28 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 if (runtime::actor_settlement_probe)
                     runtime::actor_settlement_probe (moved);
 #endif
-                if (!record_settlement (moved))
-                    co_return;
+                if (!record_settlement (moved, shell_key.has_value ())) {
+                    // Continue only when the source still owns this member. An unsettled row
+                    // cannot establish which copy is authoritative, so stop the relocation.
+                    if (!shell_key
+                        || moved.settlement.outcome
+                             != runtime::stateful::relocation_authority_t::source_preserved)
+                        co_return;
+                    failed_per_actor_shells.insert (*shell_key);
+                    per_actor_member_failed = true;
+                    continue;
+                }
                 const std::vector<runtime::stateful::object_ref_t> source_unit{source.value ()};
                 co_await spot_runtime.retire_relocation_source (source_unit);
             }
+        }
+
+        co_await retire_per_actor_shell_sources (state.zlink, per_actor_shell_sources,
+                                                 failed_per_actor_shells);
+        if (per_actor_member_failed) {
+            terminal.reason = relocation_reason_t::relocation_failed;
+            complete (terminal);
+            co_return;
         }
 
         for (auto &[node, node_mesh, local_rid, spot_runtime, source_descriptor, units] : plans) {

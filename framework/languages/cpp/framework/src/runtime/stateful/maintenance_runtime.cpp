@@ -1086,6 +1086,8 @@ maintenance_runtime_t::relocate_prepare_target (std::shared_ptr<relocation_termi
           state, prepared.value ().failure_code.has_value ());
         auto result =
           finish ({source_abort_terminal (resumed), prepared.value ().reason, std::nullopt});
+        if (resumed == stateful_error_t::none)
+            result.settlement.outcome = relocation_authority_t::source_preserved;
         result.target_failure_code = prepared.value ().failure_code;
         state->result.emplace (std::move (result));
         co_return false;

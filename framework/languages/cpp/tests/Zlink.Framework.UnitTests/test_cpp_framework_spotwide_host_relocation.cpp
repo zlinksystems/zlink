@@ -20,6 +20,7 @@
 #include <chrono>
 #include <atomic>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -92,6 +93,8 @@ constexpr auto room_type = "room";
 constexpr auto room_id = "relocated-room";
 constexpr auto source_rid = "spotwide-source";
 constexpr auto target_rid = "spotwide-target";
+constexpr auto second_target_rid = "spotwide-target-c";
+inline std::function<void (std::string_view)> member_capture_probe;
 
 struct joins_t
 {
@@ -155,6 +158,8 @@ class member_state_adapter_t final : public fw::actor_relocation_adapter_t<membe
   public:
     fw::task_t<std::vector<std::byte>> capture (member_t &actor, std::stop_token) override
     {
+        if (member_capture_probe)
+            member_capture_probe (actor.context ().actor_ref ().actor_id ().value ());
         co_return std::vector<std::byte>{static_cast<std::byte> (actor.turns)};
     }
     fw::task_t<void>
@@ -1371,7 +1376,7 @@ TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
                 factory.recreate_on_relocation ();
             });
     };
-    host_t source, target;
+    host_t source, target, second_target;
     configure (source, source_rid);
     ASSERT_TRUE (source.start (mesh_name));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -1400,11 +1405,13 @@ TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
     }
     configure (target, target_rid);
     ASSERT_TRUE (target.start (mesh_name));
+    configure (second_target, second_target_rid);
+    ASSERT_TRUE (second_target.start (mesh_name));
     ASSERT_TRUE (observe ([&] {
         return services.get_required<fw::route_mesh_runtime_t> ()
                  .snapshot (mesh_name)
                  ->ready_peer_count
-               == 1;
+               == 2;
     }));
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::mutex probe_mutex;
@@ -1442,7 +1449,9 @@ TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
         .read_authority (fw::runtime::spot_authority_key (room_id))
         .result ()
         .value ());
-    ASSERT_EQ (spot_in_flight.allocation.target.node_rid.value (), target_rid);
+    const auto shell_target_in_flight = spot_in_flight.allocation.target.node_rid.value ();
+    ASSERT_TRUE (shell_target_in_flight == target_rid
+                 || shell_target_in_flight == second_target_rid);
     const auto actor_owner = [&] (const char *id) {
         return std::get<fw::authority_snapshot_t> (
                  services.get_required<fw::location_repository_t> ()
@@ -1451,9 +1460,10 @@ TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
                    .value ())
           .allocation.target.node_rid.value ();
     };
-    const char *target_actor = actor_owner ("per-actor-a") == target_rid   ? "per-actor-a"
-                               : actor_owner ("per-actor-b") == target_rid ? "per-actor-b"
-                                                                           : nullptr;
+    const char *target_actor = actor_owner ("per-actor-a") == shell_target_in_flight ? "per-actor-a"
+                               : actor_owner ("per-actor-b") == shell_target_in_flight
+                                 ? "per-actor-b"
+                                 : nullptr;
     ASSERT_NE (target_actor, nullptr);
     const char *source_actor =
       std::string_view (target_actor) == "per-actor-a" ? "per-actor-b" : "per-actor-a";
@@ -1467,7 +1477,7 @@ TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
                                   .result ();
     ASSERT_TRUE (target_request);
     ASSERT_TRUE (source_request);
-    EXPECT_EQ (target_request.value ().node, target_rid);
+    EXPECT_EQ (target_request.value ().node, shell_target_in_flight);
     EXPECT_EQ (source_request.value ().node, source_rid);
     EXPECT_EQ (target_request.value ().turns, 2u);
     EXPECT_EQ (source_request.value ().turns, 2u);
@@ -1487,6 +1497,13 @@ TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
 #endif
     ASSERT_TRUE (moved);
     ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+    const std::string shell_target (std::get<fw::authority_snapshot_t> (
+                                      services.get_required<fw::location_repository_t> ()
+                                        .read_authority (fw::runtime::spot_authority_key (room_id))
+                                        .result ()
+                                        .value ())
+                                      .allocation.target.node_rid.value ());
+    ASSERT_TRUE (shell_target == target_rid || shell_target == second_target_rid);
     auto target_services = target.app.advanced ().services ().build_provider ();
     auto &target_client = target_services.get_required<fw::actor_client_t> ();
     for (const auto *id : {"per-actor-a", "per-actor-b"}) {
@@ -1495,7 +1512,7 @@ TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
                              .async<where_t> ()
                              .result ();
         ASSERT_TRUE (after);
-        EXPECT_EQ (after.value ().node, target_rid);
+        EXPECT_EQ (after.value ().node, shell_target);
         EXPECT_EQ (after.value ().spot, room_id);
         EXPECT_EQ (after.value ().handler, room_type);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
@@ -1508,6 +1525,120 @@ TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
     EXPECT_EQ (joins.spot_admissions, 2u);
     EXPECT_EQ (joins.spot_joins, 2u);
     EXPECT_EQ (joins.spot_leaves, 0u);
+}
+
+TEST (PerActorHostRelocation, InFlightRequestBeforeCutoverCompletesOnTarget)
+{
+    joins_t joins;
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    const auto configure = [&] (host_t &host, const char *rid) {
+        auto &options = host.app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
+        options.add_location_store (locations);
+        options.add_relocation_store (relocations);
+        options.add_route_mesh (mesh_name)
+          .set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from (rid))
+          .listen ("tcp://127.0.0.1:0")
+          .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
+              return std::make_shared<entry_t> (std::move (context));
+          })
+          .add_actor_factory<member_t, member_factory_t> (
+            actor_type, std::make_shared<member_factory_t> (joins),
+            [] (auto &factory) { factory.template preserve_state_with<member_state_adapter_t> (); })
+          .add_spot_factory<room_t> (
+            room_type,
+            [&] (fw::spot_context_t context) {
+                return std::make_shared<room_t> (std::move (context), &joins);
+            },
+            [] (auto &factory) {
+                factory.set_execution_mode (fw::user_spot_execution_mode_t::per_actor);
+                factory.recreate_on_relocation ();
+            });
+    };
+    host_t source, target;
+    configure (source, source_rid);
+    ASSERT_TRUE (source.start (mesh_name));
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto &spots = services.get_required<fw::spot_manager_t> ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    auto &client = services.get_required<fw::actor_client_t> ();
+    auto &repository = services.get_required<fw::location_repository_t> ();
+    ASSERT_TRUE (spots.get_or_create (fw::spot_id_t (room_id), room_type).async ().result ());
+    constexpr auto actor_id = "in-flight-member";
+    ASSERT_TRUE (actors.get_or_create (fw::actor_id_t (actor_id), actor_type).async ().result ());
+    ASSERT_TRUE (client.send (fw::actor_id_t (actor_id), enter_t{room_id}).async ().result ());
+    {
+        std::unique_lock lock (joins.mutex);
+        ASSERT_TRUE (
+          joins.changed.wait_for (lock, wait_budget, [&] { return joins.accepted == 1; }));
+    }
+    configure (target, target_rid);
+    ASSERT_TRUE (target.start (mesh_name));
+    ASSERT_TRUE (observe ([&] {
+        return services.get_required<fw::route_mesh_runtime_t> ()
+                 .snapshot (mesh_name)
+                 ->ready_peer_count
+               == 1;
+    }));
+
+    std::mutex capture_mutex;
+    std::condition_variable capture_changed;
+    bool capture_started = false;
+    bool continue_capture = false;
+    member_capture_probe = [&] (std::string_view captured_actor) {
+        std::unique_lock lock (capture_mutex);
+        if (captured_actor != actor_id)
+            return;
+        capture_started = true;
+        capture_changed.notify_all ();
+        capture_changed.wait (lock, [&] { return continue_capture; });
+    };
+    auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    std::optional<fw::result_t<fw::relocation_result_t>> relocation_result;
+    std::thread relocation_thread ([&] { relocation_result.emplace (moving.result ()); });
+    fw::test::scope_exit_t release_relocation ([&] {
+        {
+            std::lock_guard lock (capture_mutex);
+            continue_capture = true;
+        }
+        capture_changed.notify_all ();
+        member_capture_probe = {};
+        if (relocation_thread.joinable ())
+            relocation_thread.join ();
+    });
+    {
+        std::unique_lock lock (capture_mutex);
+        ASSERT_TRUE (capture_changed.wait_for (lock, wait_budget, [&] { return capture_started; }));
+    }
+    const auto actor_before_cutover = std::get<fw::authority_snapshot_t> (
+      repository.read_authority (fw::runtime::actor_authority_key (actor_id)).result ().value ());
+    ASSERT_EQ (actor_before_cutover.allocation.target.node_rid.value (), source_rid);
+    auto in_flight_request = std::async (std::launch::async, [&] {
+        return client.request (fw::actor_id_t (actor_id), where_t{})
+          .timeout (wait_budget)
+          .async<where_t> ()
+          .result ();
+    });
+    EXPECT_EQ (in_flight_request.wait_for (std::chrono::milliseconds (100)),
+               std::future_status::timeout);
+    {
+        std::lock_guard lock (capture_mutex);
+        continue_capture = true;
+    }
+    capture_changed.notify_all ();
+    ASSERT_EQ (in_flight_request.wait_for (wait_budget), std::future_status::ready);
+    const auto in_flight_reply = in_flight_request.get ();
+    ASSERT_TRUE (in_flight_reply);
+    EXPECT_EQ (in_flight_reply.value ().node, target_rid);
+    EXPECT_EQ (in_flight_reply.value ().spot, room_id);
+    relocation_thread.join ();
+    ASSERT_TRUE (relocation_result && *relocation_result);
+    EXPECT_EQ (relocation_result->value ().outcome, fw::relocation_outcome_t::relocated);
 }
 
 TEST (PerActorHostRelocation, HostRelocationSettlesEachMemberIndependently)
@@ -1551,7 +1682,7 @@ TEST (PerActorHostRelocation, HostRelocationSettlesEachMemberIndependently)
     auto &client = services.get_required<fw::actor_client_t> ();
     auto &repository = services.get_required<fw::location_repository_t> ();
     ASSERT_TRUE (spots.get_or_create (fw::spot_id_t (room_id), room_type).async ().result ());
-    for (const auto *id : {"moves-member", "reject-member"}) {
+    for (const auto *id : {"a-reject-member", "z-moves-member"}) {
         ASSERT_TRUE (actors.get_or_create (fw::actor_id_t (id), actor_type).async ().result ());
         ASSERT_TRUE (client.send (fw::actor_id_t (id), enter_t{room_id}).async ().result ());
     }
@@ -1593,42 +1724,82 @@ TEST (PerActorHostRelocation, HostRelocationSettlesEachMemberIndependently)
                  ->ready_peer_count
                == 1;
     }));
+    for (const auto *id : {"a-reject-member", "z-moves-member"}) {
+        const auto ready = client.request (fw::actor_id_t (id), where_t{})
+                             .timeout (wait_budget)
+                             .async<where_t> ()
+                             .result ();
+        ASSERT_TRUE (ready);
+        EXPECT_EQ (ready.value ().node, source_rid);
+        EXPECT_EQ (ready.value ().spot, room_id);
+    }
     {
         std::lock_guard lock (joins.mutex);
-        joins.reject_restore_actor_ids.insert ("reject-member");
+        joins.reject_restore_actor_ids.insert ("a-reject-member");
     }
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::atomic<std::size_t> source_retirements{0};
+    std::vector<fw::runtime::stateful::relocation_result_t> actor_settlements;
+    fw::runtime::actor_settlement_probe = [&] (auto &settlement) {
+        actor_settlements.push_back (settlement);
+    };
+    fw::test::scope_exit_t clear_actor_settlement_probe (
+      [&] { fw::runtime::actor_settlement_probe = {}; });
+    fw::runtime::source_retirement_probe = [&] { source_retirements.fetch_add (1); };
+    fw::test::scope_exit_t clear_source_retirement_probe (
+      [&] { fw::runtime::source_retirement_probe = {}; });
+#endif
     const auto moved =
       source.app
         .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
         .result ();
     ASSERT_TRUE (moved);
     EXPECT_NE (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    ASSERT_EQ (actor_settlements.size (), 2u);
+    EXPECT_EQ (actor_settlements[0].settlement.outcome,
+               fw::runtime::stateful::relocation_authority_t::source_preserved);
+    EXPECT_EQ (actor_settlements[0].terminal,
+               fw::runtime::stateful::relocation_terminal_t::blocked);
+    EXPECT_EQ (actor_settlements[0].reason,
+               fw::runtime::stateful::relocation_reason_t::restore_failed);
+    EXPECT_EQ (actor_settlements[1].settlement.outcome,
+               fw::runtime::stateful::relocation_authority_t::target_committed);
+#endif
     const auto spot = std::get<fw::authority_snapshot_t> (
       repository.read_authority (fw::runtime::spot_authority_key (room_id)).result ().value ());
     const auto moved_actor = std::get<fw::authority_snapshot_t> (
-      repository.read_authority (fw::runtime::actor_authority_key ("moves-member"))
+      repository.read_authority (fw::runtime::actor_authority_key ("z-moves-member"))
         .result ()
         .value ());
     const auto rejected_actor = std::get<fw::authority_snapshot_t> (
-      repository.read_authority (fw::runtime::actor_authority_key ("reject-member"))
+      repository.read_authority (fw::runtime::actor_authority_key ("a-reject-member"))
         .result ()
         .value ());
     EXPECT_EQ (spot.allocation.target.node_rid.value (), target_rid);
-    EXPECT_EQ (moved_actor.allocation.target.node_rid.value (), target_rid);
+    EXPECT_EQ (std::string (moved_actor.allocation.target.node_rid.value ()),
+               std::string (spot.allocation.target.node_rid.value ()));
     EXPECT_EQ (rejected_actor.allocation.target.node_rid.value (), source_rid);
-    for (const auto &[id, expected_node] :
-         {std::pair{"moves-member", target_rid}, std::pair{"reject-member", source_rid}}) {
-        const auto reply = client.request (fw::actor_id_t (id), where_t{})
-                             .timeout (wait_budget)
-                             .async<where_t> ()
-                             .result ();
-        ASSERT_TRUE (reply);
-        EXPECT_EQ (reply.value ().node, expected_node);
-        EXPECT_EQ (reply.value ().spot, room_id);
-    }
+    const auto moved_reply = client.request (fw::actor_id_t ("z-moves-member"), where_t{})
+                               .timeout (wait_budget)
+                               .async<where_t> ()
+                               .result ();
+    ASSERT_TRUE (moved_reply);
+    EXPECT_EQ (moved_reply.value ().node, moved_actor.allocation.target.node_rid.value ());
+    EXPECT_EQ (moved_reply.value ().spot, room_id);
+    const auto rejected_reply = client.request (fw::actor_id_t ("a-reject-member"), where_t{})
+                                  .timeout (wait_budget)
+                                  .async<where_t> ()
+                                  .result ();
+    ASSERT_TRUE (rejected_reply);
+    EXPECT_EQ (rejected_reply.value ().node, source_rid);
+    EXPECT_EQ (rejected_reply.value ().spot, room_id);
     std::lock_guard lock (joins.mutex);
     EXPECT_EQ (joins.spot_joins, 2u);
     EXPECT_EQ (joins.spot_leaves, 0u);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    EXPECT_EQ (source_retirements.load (), 1u);
+#endif
 }
 
 TEST (PerActorHostRelocation, HostRelocationPreservesTheSourceWhenShellPreparationFails)

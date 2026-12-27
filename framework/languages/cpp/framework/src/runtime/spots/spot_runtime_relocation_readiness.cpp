@@ -814,15 +814,15 @@ spot_node_runtime_t::relocation_units_t spot_node_runtime_t::collect_relocation_
           node_rid_t::from_string (actor.owner.node_id), actor.stable_type, actor.owner.key,
           actor.owner.object_generation);
         const auto spot =
-          std::find_if (units.spots.begin (), units.spots.end (), [&] (const auto &unit) {
-              if (unit.spot_id != actor.membership)
-                  return false;
-              return !unit.per_actor_shell;
-          });
-        if (spot != units.spots.end ())
+          std::find_if (units.spots.begin (), units.spots.end (),
+                        [&] (const auto &unit) { return unit.spot_id == actor.membership; });
+        if (spot != units.spots.end () && spot->per_actor_shell)
+            units.actors.push_back (
+              {std::move (ref), std::pair{spot->spot_id, spot->object_generation}});
+        else if (spot != units.spots.end ())
             spot->actors.push_back (std::move (ref));
         else
-            units.standalone_actors.push_back (std::move (ref));
+            units.actors.push_back ({std::move (ref), std::nullopt});
     }
     return units;
 }

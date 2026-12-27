@@ -1323,10 +1323,16 @@ class spot_node_runtime_t
     };
     struct relocation_units_t
     {
-        std::vector<spot_relocation_unit_t> spots;
-        std::vector<actor_ref_t> standalone_actors;
+        struct actor_unit_t
+        {
+            actor_ref_t actor;
+            std::optional<std::pair<spot_id_t, std::uint64_t>> per_actor_spot_membership;
+        };
 
-        bool empty () const noexcept { return spots.empty () && standalone_actors.empty (); }
+        std::vector<spot_relocation_unit_t> spots;
+        std::vector<actor_unit_t> actors;
+
+        bool empty () const noexcept { return spots.empty () && actors.empty (); }
     };
     explicit spot_node_runtime_t (std::shared_ptr<spot_node_builder_state_t> state);
 

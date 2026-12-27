@@ -138,7 +138,7 @@ void public_host_runtime_t::complete_relocation_assembly (
             }
         }
         const auto registered_execution_mode =
-          principal_kind == stateful::object_kind_t::user_spot
+          principal_kind == stateful::object_kind_t::user_spot && _options.user_spot_execution_mode
             ? _options.user_spot_execution_mode (principal_identity.stable_type)
             : std::optional<user_spot_execution_mode_t>{};
         if (principal_kind == stateful::object_kind_t::user_spot && !registered_execution_mode) {
@@ -187,8 +187,11 @@ void public_host_runtime_t::complete_relocation_assembly (
                                           == row.spot_membership->second
                                      && candidate.owner.node_id == target_node_id;
                           });
-                        if (target_spot != rows->end ())
-                            principal_identity.spot_membership = row.spot_membership;
+                        if (target_spot == rows->end ()) {
+                            reply_failure (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
+                            return;
+                        }
+                        principal_identity.spot_membership = row.spot_membership;
                     }
                     if (!row.owner.mesh_name.empty ())
                         principal_identity.owner.mesh_name = row.owner.mesh_name;
