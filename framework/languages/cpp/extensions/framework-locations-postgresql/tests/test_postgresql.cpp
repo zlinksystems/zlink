@@ -128,7 +128,6 @@ TEST_F (PostgreSqlProvider, PutExpiryUpperBoundRejectsWholeBatch)
       std::holds_alternative<store_missing_t> (store.read ({"too-late"}).result ().value ()));
 }
 
-// 08 §3.2: Relocation Put and Renew reject expiry beyond the stored-time bound.
 // 08 §9: AlreadyStored changes the expiry using this Put's retention.
 TEST_F (PostgreSqlProvider, ExpiryBetweenConditionAndCommitRechecksVersion)
 {
@@ -493,5 +492,4 @@ INSTANTIATE_TEST_SUITE_P (PostgreSQL,
 INSTANTIATE_TEST_SUITE_P (PostgreSQL,
                           LocationUnknownCommitContract,
                           testing::Values (&pg_location));
-INSTANTIATE_TEST_SUITE_P (PostgreSQL, RelocationSpiContract, testing::Values (&pg_relocation));
 } // namespace zlink::framework::test

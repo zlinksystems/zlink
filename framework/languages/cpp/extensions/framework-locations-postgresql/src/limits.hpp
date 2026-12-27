@@ -33,13 +33,6 @@ inline void validate_key (std::string_view key)
         throw std::invalid_argument ("Invalid Location Store key.");
 }
 
-inline void validate_relocation_reference (std::string_view reference)
-{
-    if (reference.empty () || reference.size () > relocation_reference_bytes
-        || !zlink::framework::detail::is_valid_utf8 (reference))
-        throw std::invalid_argument ("Invalid Relocation Store reference.");
-}
-
 inline void validate_scan_request (const store_scan_request_t &request)
 {
     if (request.prefix.size () > key_bytes
