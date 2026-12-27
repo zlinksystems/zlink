@@ -1692,10 +1692,12 @@ public sealed class UserSpotStagingIngressTests
             var requestFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 requestTask.WaitAsync(deadline.Token)
             );
-            if (drainBeforeInitialize)
-                Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, requestFailure.Kind);
-            else
-                Assert.NotEqual(ZLinkFrameworkErrorKind.DeadlineExceeded, requestFailure.Kind);
+            Assert.Equal(
+                drainBeforeInitialize
+                    ? ZLinkFrameworkErrorKind.Unavailable
+                    : ZLinkFrameworkErrorKind.InvalidOperation,
+                requestFailure.Kind
+            );
             Assert.Empty(backend.Pump.RegisterSpot(spotId).Routes);
 
             var reRegisteredExecuted = new ConcurrentQueue<string>();
@@ -1812,12 +1814,11 @@ public sealed class UserSpotStagingIngressTests
         if (reregisterBeforeConfirm)
             (replacement, replacementState) = RegisterReplacementSpot();
 
-        // Resolve the stale confirmation as true.
         decision.TrySetResult(true);
 
         var completion = await WaitForCompletionAsync(source, requestOp);
-        Assert.Equal((int)RequestResult.Conflict, completion.TerminalResult);
-        Assert.Equal((int)Pb.FrameworkErrorCode.SpotGenerationStale, completion.FailureErrno);
+        Assert.Equal((int)RequestResult.InternalError, completion.TerminalResult);
+        Assert.Equal((int)Pb.FrameworkErrorCode.RouteNotConnected, completion.FailureErrno);
         Assert.Equal(string.Empty, completion.Payload);
         await drops.AssertDroppedAsync(1);
         Assert.Equal(0, harness.QueuedCount);
@@ -1862,6 +1863,65 @@ public sealed class UserSpotStagingIngressTests
             var nextState = harness.RegisterReplacement(next, replacementExecuted);
             return (next, nextState);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Local_confirmed_request_completes_when_registration_changes(bool replace)
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        var (nodeRid, spot, staging) = StartLocalStagedNode(node);
+        await using var harness = await SpotDispatchHarness.CreateAsync(node, spot);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var decision = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        staging.OnConfirmLookup = _ =>
+            () =>
+            {
+                entered.TrySetResult();
+                return decision.Task;
+            };
+        using var payload = Message.From("local-request");
+        var admission = new ZLinkRequestAdmission();
+        var request = node.RequestToSpotDirectAsync(
+                nodeRid.ToHex(),
+                nodeRid,
+                spot.SpotId,
+                SpotGeneration,
+                [payload],
+                SendFlags.None,
+                metadata: default,
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None,
+                requestAdmission: admission
+            )
+            .AsTask();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        spot.Dispose();
+        await harness.UnregisterAsync(spot.SpotId);
+        ZLinkManagedSpot? replacement = null;
+        if (replace)
+        {
+            replacement = (ZLinkManagedSpot)
+                node.GetOrCreateReservedSpot(
+                    spot.SpotId,
+                    SpotGeneration,
+                    CommittedAuthorityGeneration,
+                    out var created
+                );
+            Assert.True(created);
+            harness.RegisterReplacement(replacement);
+        }
+        decision.TrySetResult(true);
+        var error = await Assert.ThrowsAsync<ZLinkRequestTerminalException>(() => request);
+        Assert.Equal(RequestResult.InternalError, error.Result);
+        Assert.Equal((int)Pb.FrameworkErrorCode.RouteNotConnected, error.FailureErrno);
+        Assert.False(admission.IsAdmitted);
+        Assert.Equal(0, harness.ExecutedCount);
+        replacement?.Dispose();
     }
 
     [Fact]
@@ -1990,8 +2050,10 @@ public sealed class UserSpotStagingIngressTests
         }
     }
 
-    [Fact]
-    public async Task Pump_late_confirm_after_unregister_rejects_once_and_disposes_payload()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Pump_settles_unregistered_spot_by_confirmation(bool confirmed)
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var target = new ZLinkManagedMeshNode(context, MeshName);
@@ -2009,6 +2071,7 @@ public sealed class UserSpotStagingIngressTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var rejectCount = 0;
+        var replies = new ConcurrentQueue<(RequestResult, uint)>();
         var payloadDisposed = 0;
         var admission = new ZLinkRequestAdmission();
         node.SpotId = spot.SpotId;
@@ -2037,7 +2100,13 @@ public sealed class UserSpotStagingIngressTests
                 _ => Interlocked.Increment(ref rejectCount),
                 admission
             ),
-            targetSpot: spot
+            targetSpot: spot,
+            reply: _ => SubmitResult.Ok,
+            terminalReply: (result, code) =>
+            {
+                replies.Enqueue((result, code));
+                return SubmitResult.Ok;
+            }
         );
         node.PayloadOwner = new TrackingDisposable(() =>
             Interlocked.Increment(ref payloadDisposed)
@@ -2049,11 +2118,17 @@ public sealed class UserSpotStagingIngressTests
 
         spot.Dispose();
         await pump.UnregisterSpotAsync(spot.SpotId, state);
-        decision.TrySetResult(true);
+        decision.TrySetResult(confirmed);
 
-        await WaitUntilAsync(() => Volatile.Read(ref rejectCount) > 0);
         await WaitUntilAsync(() => Volatile.Read(ref payloadDisposed) > 0);
-        Assert.Equal(1, Volatile.Read(ref rejectCount));
+        Assert.Equal(confirmed ? 0 : 1, Volatile.Read(ref rejectCount));
+        if (confirmed)
+            Assert.Equal(
+                (RequestResult.InternalError, (uint)Pb.FrameworkErrorCode.RouteNotConnected),
+                Assert.Single(replies)
+            );
+        else
+            Assert.Empty(replies);
         Assert.Equal(1, Volatile.Read(ref payloadDisposed));
         Assert.False(admission.IsAdmitted);
 
@@ -2062,6 +2137,72 @@ public sealed class UserSpotStagingIngressTests
         await pump.DisposeAsync();
         await runner.StopAsync();
         errors.Dispose();
+    }
+
+    [Fact]
+    public async Task Pump_settles_each_confirmed_request_in_one_claim()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var target = new ZLinkManagedMeshNode(context, MeshName);
+        var (_, spot, _) = StartLocalStagedNode(target);
+        var proxy = System.Reflection.DispatchProxy.Create<IMeshNode, SingleClaimProxy>();
+        var node = (SingleClaimProxy)(object)proxy;
+        using var errors = new ZLinkRuntimeErrorSink();
+        var runner = new ZLinkRuntimeTaskRunner(errors, CancellationToken.None);
+        await using var pump = new ZLinkMeshDispatchPump(proxy, new ZLinkMeshCompletionTable());
+        pump.SetNodeRouteHandler(static (_, _) => ValueTask.CompletedTask, runner);
+        var replies = new ConcurrentQueue<(int, RequestResult, uint)>();
+        var firstReleased = 0;
+        var secondReleased = 0;
+        node.SpotId = spot.SpotId;
+        node.Record = Request(1, SubmitResult.NotConnected);
+        node.PayloadOwner = new TrackingDisposable(() => Interlocked.Increment(ref firstReleased));
+        node.SecondRecord = Request(2, SubmitResult.Ok);
+        node.SecondOwner = new TrackingDisposable(() => Interlocked.Increment(ref secondReleased));
+        spot.Dispose();
+        pump.EnsureStarted();
+        node.SignalReady();
+        await WaitUntilAsync(() => Volatile.Read(ref secondReleased) > 0);
+        await pump.DisposeAsync();
+        await runner.StopAsync();
+        Assert.Equal(1, Volatile.Read(ref firstReleased));
+        Assert.Equal(1, Volatile.Read(ref secondReleased));
+        var code = (uint)Pb.FrameworkErrorCode.RouteNotConnected;
+        Assert.Equal(
+            new[]
+            {
+                (1, RequestResult.InternalError, code),
+                (2, RequestResult.InternalError, code),
+            },
+            replies.ToArray()
+        );
+
+        MeshReceiveRecord Request(int id, SubmitResult submission) =>
+            new(
+                MeshRecordKind.SpotRequest,
+                MeshReadyDomains.Application,
+                RoutingId.From("remote-source"),
+                "sender",
+                1,
+                default,
+                new MeshOperationId(48, (ulong)id),
+                MeshOperationKind.SpotRequest,
+                null,
+                null,
+                null,
+                0,
+                0,
+                0,
+                0,
+                new SpotTargetAdmission(() => Task.FromResult(true), null),
+                targetSpot: spot,
+                reply: _ => SubmitResult.Ok,
+                terminalReply: (result, failure) =>
+                {
+                    replies.Enqueue((id, result, failure));
+                    return submission;
+                }
+            );
     }
 
     [Theory]
@@ -2103,7 +2244,7 @@ public sealed class UserSpotStagingIngressTests
         var decisionA = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var rejectA = 0;
+        var repliesA = new ConcurrentQueue<(RequestResult, uint)>();
         var disposedA = 0;
         var admissionA = new ZLinkRequestAdmission();
         node.EnqueueClaim(
@@ -2130,10 +2271,16 @@ public sealed class UserSpotStagingIngressTests
                         enteredA.TrySetResult();
                         return decisionA.Task;
                     },
-                    _ => Interlocked.Increment(ref rejectA),
+                    _ => Assert.Fail("Expected a confirmed request."),
                     admissionA
                 ),
-                targetSpot: spotA
+                targetSpot: spotA,
+                reply: _ => SubmitResult.Ok,
+                terminalReply: (result, code) =>
+                {
+                    repliesA.Enqueue((result, code));
+                    return SubmitResult.Ok;
+                }
             ),
             Array.Empty<Message>(),
             new TrackingDisposable(() => Interlocked.Increment(ref disposedA))
@@ -2190,9 +2337,11 @@ public sealed class UserSpotStagingIngressTests
             AttachHandlerB();
 
         decisionA.TrySetResult(true);
-        await WaitUntilAsync(() => Volatile.Read(ref rejectA) > 0);
         await WaitUntilAsync(() => Volatile.Read(ref disposedA) > 0);
-        Assert.Equal(1, Volatile.Read(ref rejectA));
+        Assert.Equal(
+            (RequestResult.InternalError, (uint)Pb.FrameworkErrorCode.RouteNotConnected),
+            Assert.Single(repliesA)
+        );
         Assert.Equal(1, Volatile.Read(ref disposedA));
         Assert.False(admissionA.IsAdmitted);
 
@@ -2349,6 +2498,8 @@ public sealed class UserSpotStagingIngressTests
         internal string SpotId { get; set; } = string.Empty;
         internal MeshReceiveRecord? Record { get; set; }
         internal IDisposable? PayloadOwner { get; set; }
+        internal MeshReceiveRecord? SecondRecord { get; set; }
+        internal IDisposable? SecondOwner { get; set; }
 
         internal void SignalReady() => _onReady?.Invoke(MeshReadyDomains.Application);
 
@@ -2376,6 +2527,8 @@ public sealed class UserSpotStagingIngressTests
                                 Receiver = (batch, _) =>
                                 {
                                     batch.Add(record, Array.Empty<Message>(), owner);
+                                    if (SecondRecord is { } second)
+                                        batch.Add(second, Array.Empty<Message>(), SecondOwner);
                                     return ValueTask.FromResult(true);
                                 },
                             }

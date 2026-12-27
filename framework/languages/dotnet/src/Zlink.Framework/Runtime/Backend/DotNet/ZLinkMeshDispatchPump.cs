@@ -784,7 +784,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 var spotId = string.IsNullOrEmpty(ownerSpotId) ? record.SourceSpotId : ownerSpotId;
                 var key = ZLinkSpotId.FromBoundary(spotId, nameof(ownerSpotId));
                 if (record.Kind is MeshRecordKind.SpotSend or MeshRecordKind.SpotRequest)
-                    return DispatchSpotRouteAsync(key, batch, index, requestSource);
+                    return DispatchSpotRouteAsync(key, batch, index, requestSource, pending);
                 return DispatchSpotRecordAsync(
                     key,
                     batch,
@@ -802,7 +802,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         ZLinkSpotId key,
         MeshReceiveBatch batch,
         int index,
-        ZLinkServiceWireCodec.RequestSourceFence? requestSource
+        ZLinkServiceWireCodec.RequestSourceFence? requestSource,
+        List<Task> pending
     )
     {
         // Ownership moves to the admitted Spot in the same turn that checks its registration.
@@ -830,9 +831,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         {
             try
             {
-                if (record.SpotTargetAdmission?.Reject is { } reject)
-                    reject(null);
-                else if (record.Kind == MeshRecordKind.SpotRequest)
+                if (record.Kind == MeshRecordKind.SpotRequest)
                 {
                     var failure = UnavailableSpot();
                     ZLinkSpotReplySubmitter.EnsureSubmitted(
@@ -841,6 +840,10 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 }
                 else
                     record.TargetSpot?.ReportDiscardedSend(record.SourceNodeRid);
+            }
+            catch (Exception error)
+            {
+                pending.Add(Task.FromException(error));
             }
             finally
             {
