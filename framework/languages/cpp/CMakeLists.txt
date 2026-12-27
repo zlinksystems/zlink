@@ -21,6 +21,9 @@ if(ZLINK_FRAMEWORK_CPP_BATCH_KB GREATER 0 AND ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEW
     "ZLINK_FRAMEWORK_CPP_BATCH_KB requires ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF")
 endif()
 include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-project-defaults.cmake")
+if(ZLINK_FRAMEWORK_CPP_SHARED)
+  add_compile_definitions(ZLINK_FRAMEWORK_CPP_SHARED)
+endif()
 
 # IDE project trees (Visual Studio, Xcode): group targets into solution
 # folders via the FOLDER target property instead of leaving them flat.
@@ -2246,6 +2249,30 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     COMMAND test_cpp_framework_host_lifecycle
     LABELS "framework-unit;framework-m6-runtime;maintenance;relocation;termination"
     TIMEOUT 30)
+
+  zlink_framework_cpp_add_test_program(test_cpp_framework_dispatch_executor_lifecycle
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_dispatch_executor_lifecycle.cpp)
+  target_compile_features(test_cpp_framework_dispatch_executor_lifecycle PRIVATE cxx_std_20)
+  target_include_directories(test_cpp_framework_dispatch_executor_lifecycle PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
+  target_link_libraries(test_cpp_framework_dispatch_executor_lifecycle PRIVATE
+    zlink_framework
+    Threads::Threads)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_dispatch_executor_lifecycle
+    COMMAND test_cpp_framework_dispatch_executor_lifecycle
+    LABELS "framework-unit;framework-m6-runtime;termination"
+    TIMEOUT 20)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_dispatch_executor_process_exit
+    COMMAND test_cpp_framework_dispatch_executor_lifecycle process-exit
+    LABELS "framework-unit;framework-m6-runtime;termination"
+    TIMEOUT 2)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_dispatch_executor_process_exit_after_host
+    COMMAND test_cpp_framework_dispatch_executor_lifecycle process-exit-after-host
+    LABELS "framework-unit;framework-m6-runtime;termination"
+    TIMEOUT 2)
 
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_relocated_actor_shutdown

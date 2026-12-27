@@ -16,6 +16,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/dispatch/process_lifetime_storage.hpp"
 #include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/transport/endpoint_notation.hpp"
 #include "runtime/streams/session_serial_executor.hpp"
@@ -130,16 +131,17 @@ stream_codec_t stream_codec_from_content_type (std::string_view content_type) no
     return stream_codec_t::raw;
 }
 
+struct stream_dispatch_storage_tag_t;
+
 std::mutex &stream_dispatch_executor_mutex ()
 {
-    static std::mutex mutex;
-    return mutex;
+    return runtime::process_lifetime_storage<std::mutex, stream_dispatch_storage_tag_t> ();
 }
 
 std::shared_ptr<runtime::offload_executor_t> &stream_dispatch_executor_ref ()
 {
-    static std::shared_ptr<runtime::offload_executor_t> executor;
-    return executor;
+    return runtime::process_lifetime_storage<std::shared_ptr<runtime::offload_executor_t>,
+                                             stream_dispatch_storage_tag_t> ();
 }
 
 std::size_t &stream_dispatch_executor_host_owners ()

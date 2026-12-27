@@ -3,6 +3,7 @@
 #include "../utils/available_processor_count.hpp"
 
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/dispatch/process_lifetime_storage.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 
 #include <algorithm>
@@ -20,6 +21,11 @@
 namespace zlink::framework::runtime
 {
 
+namespace
+{
+struct infrastructure_executor_storage_tag_t;
+}
+
 thread_local offload_executor_t *offload_executor_t::_publishing_executor = nullptr;
 
 std::shared_ptr<shared_worker_budget_t> default_application_worker_budget ()
@@ -31,8 +37,9 @@ std::shared_ptr<shared_worker_budget_t> default_application_worker_budget ()
 
 std::shared_ptr<offload_executor_t> infrastructure_executor ()
 {
-    static std::mutex mutex;
-    static std::weak_ptr<offload_executor_t> shared;
+    auto &mutex = process_lifetime_storage<std::mutex, infrastructure_executor_storage_tag_t> ();
+    auto &shared = process_lifetime_storage<std::weak_ptr<offload_executor_t>,
+                                            infrastructure_executor_storage_tag_t> ();
     std::lock_guard lock (mutex);
     auto executor = shared.lock ();
     if (!executor) {

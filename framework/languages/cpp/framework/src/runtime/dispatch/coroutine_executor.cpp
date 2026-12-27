@@ -3,6 +3,7 @@
 #include "../utils/available_processor_count.hpp"
 
 #include "runtime/dispatch/coroutine_executor.hpp"
+#include "runtime/dispatch/process_lifetime_storage.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/execution/state_lane.hpp"
 
@@ -20,12 +21,21 @@ namespace zlink::framework::runtime
 namespace
 {
 
+struct coroutine_executor_storage_tag_t;
+struct coroutine_executor_worker_count_tag_t;
+struct coroutine_executor_shutdown_tag_t;
+struct coroutine_executor_owner_count_tag_t;
+
+struct coroutine_executor_fast_path_t
+{
+    std::atomic<coroutine_executor_t *> value{nullptr};
+};
+
 // Configuration, creation and shutdown only. Per-message paths read the
 // published host state below and take no lock.
 std::mutex &executor_mutex ()
 {
-    static std::mutex mutex;
-    return mutex;
+    return process_lifetime_storage<std::mutex, coroutine_executor_storage_tag_t> ();
 }
 
 // What continuation capture, scheduling and dispatcher borrow need. A state is
@@ -60,32 +70,28 @@ std::vector<std::unique_ptr<coroutine_executor_t>> &retired_executors ()
 
 std::unique_ptr<coroutine_executor_t> &executor_instance ()
 {
-    static std::unique_ptr<coroutine_executor_t> executor;
-    return executor;
+    return process_lifetime_storage<std::unique_ptr<coroutine_executor_t>,
+                                    coroutine_executor_storage_tag_t> ();
 }
 
 std::atomic<coroutine_executor_t *> &executor_fast_path ()
 {
-    static std::atomic<coroutine_executor_t *> executor{nullptr};
-    return executor;
+    return process_lifetime_storage<coroutine_executor_fast_path_t> ().value;
 }
 
 std::size_t &configured_worker_count ()
 {
-    static std::size_t worker_count = 0;
-    return worker_count;
+    return process_lifetime_storage<std::size_t, coroutine_executor_worker_count_tag_t> ();
 }
 
 bool &executor_shutdown_requested ()
 {
-    static bool requested = false;
-    return requested;
+    return process_lifetime_storage<bool, coroutine_executor_shutdown_tag_t> ();
 }
 
 std::size_t &executor_owner_count ()
 {
-    static std::size_t count = 0;
-    return count;
+    return process_lifetime_storage<std::size_t, coroutine_executor_owner_count_tag_t> ();
 }
 
 std::size_t default_worker_count ()

@@ -32,6 +32,17 @@ namespace zlink::framework::detail
 {
 
 void shutdown_handler_invocation_executor () noexcept;
+void release_blocking_call_executor_host () noexcept;
+
+} // namespace zlink::framework::detail
+
+namespace zlink::framework::observation_detail
+{
+void release_runtime_observation_executor_host () noexcept;
+}
+
+namespace zlink::framework::detail
+{
 
 runtime::hosted_service_lifecycle_t *lifecycle_of (hosted_service_t *service) noexcept
 {
@@ -73,6 +84,11 @@ app_state_t::~app_state_t ()
     hosted_services.clear ();
     if (std::exchange (stream_dispatch_executor_configured, false)) {
         monitoring->runtime_failures->capture ([&] { release_stream_dispatch_executor (); });
+    }
+    if (std::exchange (shared_dispatch_executors_configured, false)) {
+        monitoring->runtime_failures->capture ([&] { release_blocking_call_executor_host (); });
+        monitoring->runtime_failures->capture (
+          [&] { observation_detail::release_runtime_observation_executor_host (); });
     }
     {
         std::unique_lock lock (status_access->mutex);
@@ -133,6 +149,11 @@ void app_state_t::close_framework_resources (service_provider_t &provider,
     }
     if (std::exchange (stream_dispatch_executor_configured, false)) {
         failures->capture ([&] { release_stream_dispatch_executor (); });
+    }
+    if (std::exchange (shared_dispatch_executors_configured, false)) {
+        failures->capture ([&] { release_blocking_call_executor_host (); });
+        failures->capture (
+          [&] { observation_detail::release_runtime_observation_executor_host (); });
     }
     failures->capture ([&] { shutdown_handler_invocation_executor (); });
     failures->capture ([&] { provider.close (); });

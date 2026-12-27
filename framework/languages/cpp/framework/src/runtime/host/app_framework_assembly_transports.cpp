@@ -24,7 +24,18 @@
 namespace zlink::framework::detail
 {
 
-void configure_handler_invocation_executor ();
+void acquire_handler_invocation_executor_host ();
+void acquire_blocking_call_executor_host ();
+
+} // namespace zlink::framework::detail
+
+namespace zlink::framework::observation_detail
+{
+void acquire_runtime_observation_executor_host ();
+}
+
+namespace zlink::framework::detail
+{
 
 namespace
 {
@@ -59,6 +70,12 @@ void app_state_t::framework_assembly_t::register_transport_services (
 {
     auto &options = _options;
     const auto &_state = _app_state;
+    if (!_state->shared_dispatch_executors_configured) {
+        acquire_handler_invocation_executor_host ();
+        acquire_blocking_call_executor_host ();
+        observation_detail::acquire_runtime_observation_executor_host ();
+        _state->shared_dispatch_executors_configured = true;
+    }
     const auto read_framework_state = [state = _state.get ()] {
         return state->runtime_state.load (std::memory_order_acquire);
     };
@@ -193,7 +210,12 @@ void app_state_t::framework_assembly_t::finalize_framework_assembly (
           })
           .get ();
     }
-    detail::configure_handler_invocation_executor ();
+    if (!_state->shared_dispatch_executors_configured) {
+        detail::acquire_handler_invocation_executor_host ();
+        detail::acquire_blocking_call_executor_host ();
+        observation_detail::acquire_runtime_observation_executor_host ();
+        _state->shared_dispatch_executors_configured = true;
+    }
     if (_state->framework_hosted_service_position) {
         const auto position = *_state->framework_hosted_service_position;
         std::rotate (_state->hosted_services.begin () + static_cast<std::ptrdiff_t> (position),

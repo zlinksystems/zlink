@@ -7,6 +7,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/dispatch/process_lifetime_storage.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
 
@@ -30,16 +31,22 @@ namespace zlink::framework
 namespace
 {
 
+struct handler_executor_storage_tag_t;
+
 std::mutex &handler_invocation_executor_mutex ()
 {
-    static std::mutex mutex;
-    return mutex;
+    return runtime::process_lifetime_storage<std::mutex, handler_executor_storage_tag_t> ();
 }
 
 std::shared_ptr<runtime::offload_executor_t> &handler_invocation_executor_ref ()
 {
-    static std::shared_ptr<runtime::offload_executor_t> executor;
-    return executor;
+    return runtime::process_lifetime_storage<std::shared_ptr<runtime::offload_executor_t>,
+                                             handler_executor_storage_tag_t> ();
+}
+
+std::size_t &handler_invocation_executor_host_owners ()
+{
+    return runtime::process_lifetime_storage<std::size_t, handler_executor_storage_tag_t> ();
 }
 
 handler_dispatch_kind_t dispatch_kind_for (handler_kind_t kind)
@@ -313,9 +320,11 @@ void cancel_handler_waits (handler_registry_t &registry) noexcept
     registry._state->wait_stop.request_stop ();
 }
 
-void configure_handler_invocation_executor ()
+void acquire_handler_invocation_executor_host ()
 {
     (void) handler_invocation_executor ();
+    std::lock_guard lock (handler_invocation_executor_mutex ());
+    ++handler_invocation_executor_host_owners ();
 }
 
 std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor ()
@@ -347,6 +356,9 @@ void shutdown_handler_invocation_executor () noexcept
     std::shared_ptr<runtime::offload_executor_t> executor;
     {
         std::lock_guard lock (handler_invocation_executor_mutex ());
+        auto &owners = handler_invocation_executor_host_owners ();
+        if (owners == 0 || --owners != 0)
+            return;
         executor = std::move (handler_invocation_executor_ref ());
     }
     if (executor) {
