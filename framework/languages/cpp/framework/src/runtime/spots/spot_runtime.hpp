@@ -1048,6 +1048,19 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     std::vector<spot_handler_registry_t::invoker_t> handler_invokers;
     std::map<std::type_index, spot_actor_admission_callbacks_t> actor_admissions;
     std::weak_ptr<service::spot_t> native_spot;
+    struct discarded_membership_t
+    {
+        struct member_t
+        {
+            actor_ref_t actor;
+            std::shared_ptr<void> instance;
+            std::shared_ptr<runtime::serial_execution_queue_t> queue;
+        };
+        std::shared_ptr<service::spot_t> native;
+        std::vector<member_t> members;
+        task_t<bool> retire (std::function<task_t<result_t<void>> (actor_ref_t)> cleanup);
+    };
+    std::unique_ptr<discarded_membership_t> discarded_membership;
     spot_timer_registry_t timers;
     std::shared_ptr<service_scope_t> activation_scope;
     std::map<std::type_index, std::shared_ptr<void>> timer_handler_instances;
@@ -2205,6 +2218,7 @@ task_t<void> await_actor_relocation_publication (location_repository_t &reposito
 
 task_t<result_t<void>> cleanup_local_actor_resources (std::shared_ptr<service::mesh_node_t> native,
                                                       std::optional<service_provider_t> services,
-                                                      actor_ref_t actor);
+                                                      actor_ref_t actor,
+                                                      bool discarded_member = false);
 
 } // namespace zlink::framework::detail

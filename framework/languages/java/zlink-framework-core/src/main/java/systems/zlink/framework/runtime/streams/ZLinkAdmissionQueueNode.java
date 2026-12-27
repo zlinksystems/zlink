@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.streams;
 
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.AdmitPermit;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.AdmitPermitReply;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.Connection;
@@ -11,14 +13,22 @@ import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.NodeR
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.NodeReportReply;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.ReleasePermit;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
@@ -28,17 +38,18 @@ import java.util.function.Supplier;
  * The STREAM node side of the login admission queue (Authentication Admission §3.4-§3.5.3): ticket
  * check before the authentication handler, the AdmitPermit/ReleasePermit calls of the global limit
  * and the NodeReport the queue Spot budgets from. The report cadence belongs to the STREAM
- * runtime's existing timer owner; this class starts no timer and no retry loop.
+ * runtime's existing timer owner; it also schedules the earliest enqueue deadline.
  */
 final class ZLinkAdmissionQueueNode {
     static final String QUEUE_REQUIRED_METADATA = "$zlink.admission.queueRequired";
+    private static final int MAX_ENQUEUES = 16;
     private static final Base64.Encoder ENCODER = Base64.getUrlEncoder().withoutPadding();
 
     /** The Spot calls of §3.5.3; the runtime binds them to the queue Instance Spot. */
     interface SpotLink {
         CompletionStage<NodeReportReply> report(NodeReport report);
 
-        CompletionStage<EnqueueReply> enqueue(Enqueue enqueue);
+        CompletionStage<EnqueueReply> enqueue(Enqueue enqueue, Duration timeout);
 
         CompletionStage<AdmitPermitReply> admitPermit(AdmitPermit request);
 
@@ -79,6 +90,46 @@ final class ZLinkAdmissionQueueNode {
     private final Set<ConnectionRef> ended = new LinkedHashSet<>();
     private boolean reporting;
 
+    interface Scheduler {
+        /** Schedule a callback and return its cancellation action. */
+        Runnable schedule(Runnable callback, long delayNanos);
+    }
+
+    // One FIFO position per session, including while its Spot request is outstanding.
+    private static final class Submission {
+        final ConnectionRef session;
+        final BooleanSupplier disconnected;
+        final TreeSet<Caller> callers = new TreeSet<>(CALLER_ORDER);
+
+        Submission(ConnectionRef session, BooleanSupplier disconnected) {
+            this.session = session;
+            this.disconnected = disconnected;
+        }
+    }
+
+    private record Caller(
+            Submission submission,
+            long deadline,
+            long sequence,
+            CompletableFuture<EnqueueReply> result) {}
+
+    private static final Comparator<Caller> CALLER_ORDER =
+            Comparator.comparingLong(Caller::deadline).thenComparingLong(Caller::sequence);
+
+    private final long timeoutNanos;
+    private final LongSupplier nanoTime;
+    private final Scheduler scheduler;
+    private final Object enqueueLock = new Object();
+    private final Map<ConnectionRef, Submission> bySession = new HashMap<>();
+    private final TreeSet<Caller> deadlines = new TreeSet<>(CALLER_ORDER);
+    private final Set<Submission> waiting = new LinkedHashSet<>();
+    private final Set<Submission> inFlight = new LinkedHashSet<>();
+    private Caller watched;
+    private Runnable cancelTimer;
+    private volatile Submission submitting;
+    private volatile boolean closed;
+    private long nextCallerSequence;
+
     ZLinkAdmissionQueueNode(
             ZLinkAdmissionTickets tickets,
             Integer globalLimit,
@@ -88,7 +139,10 @@ final class ZLinkAdmissionQueueNode {
             IntSupplier stageOneInFlight,
             Consumer<Delivery> pushSink,
             SpotLink link,
-            LongSupplier wallClockMs) {
+            LongSupplier wallClockMs,
+            Duration timeout,
+            LongSupplier nanoTime,
+            Scheduler scheduler) {
         this.tickets = tickets;
         this.globalLimit = globalLimit;
         this.identity = identity;
@@ -99,6 +153,9 @@ final class ZLinkAdmissionQueueNode {
         this.pushSink = pushSink;
         this.link = link;
         this.wallClockMs = wallClockMs;
+        this.timeoutNanos = timeout.toNanos();
+        this.nanoTime = nanoTime;
+        this.scheduler = scheduler;
     }
 
     boolean hasGlobalLimit() {
@@ -206,31 +263,307 @@ final class ZLinkAdmissionQueueNode {
 
     /** A connection ended: the next report names it so the Spot drops its waiter (§3.5.3). */
     void sessionEnded(String streamName, byte[] sessionRid) {
+        ConnectionRef session = new ConnectionRef(streamName, ENCODER.encodeToString(sessionRid));
+        List<Caller> cancelled;
+        synchronized (enqueueLock) {
+            cancelled = detach(bySession.get(session));
+        }
         synchronized (lock) {
-            ended.add(new ConnectionRef(streamName, ENCODER.encodeToString(sessionRid)));
+            ended.add(session);
+        }
+        cancel(cancelled);
+    }
+
+    CompletionStage<EnqueueReply> enqueue(
+            String streamName, byte[] sessionRid, BooleanSupplier disconnected) {
+        long arrival = nanoTime.getAsLong();
+        var session = new ConnectionRef(streamName, ENCODER.encodeToString(sessionRid));
+        var result = new CompletableFuture<EnqueueReply>();
+        synchronized (enqueueLock) {
+            if (closed || disconnected.getAsBoolean()) {
+                result.cancel(false);
+                return result;
+            }
+            var submission = bySession.get(session);
+            if (submission == null) {
+                submission = new Submission(session, disconnected);
+                bySession.put(session, submission);
+                waiting.add(submission);
+            }
+            var caller =
+                    new Caller(submission, arrival + timeoutNanos, ++nextCallerSequence, result);
+            submission.callers.add(caller);
+            deadlines.add(caller);
+            watchFirst();
+            result.whenComplete(
+                    (reply, failure) -> {
+                        if (result.isCancelled()) {
+                            synchronized (enqueueLock) {
+                                remove(caller);
+                                watchFirst();
+                            }
+                        }
+                    });
+        }
+        submitWaiting();
+        return result;
+    }
+
+    private void remove(Caller caller) {
+        if (deadlines.remove(caller)) {
+            var submission = caller.submission();
+            submission.callers.remove(caller);
+            if (submission.callers.isEmpty()) {
+                waiting.remove(submission);
+                bySession.remove(submission.session, submission);
+            }
         }
     }
 
-    CompletionStage<EnqueueReply> enqueue(String streamName, byte[] sessionRid) {
-        return link.enqueue(
-                new Enqueue(
-                        new Connection(
-                                nodeRid,
-                                identity.nodeLifecycleGeneration(),
-                                streamName,
-                                ENCODER.encodeToString(sessionRid))));
+    private List<Caller> detach(Submission submission) {
+        if (submission == null) {
+            return List.of();
+        }
+        var callers = new ArrayList<>(submission.callers);
+        callers.forEach(this::remove);
+        watchFirst();
+        return callers;
+    }
+
+    private void watchFirst() {
+        var first = deadlines.isEmpty() ? null : deadlines.iterator().next();
+        if (first == watched) {
+            return;
+        }
+        if (cancelTimer != null) {
+            cancelTimer.run();
+            cancelTimer = null;
+        }
+        watched = first;
+        if (first != null) {
+            long delay = Math.max(0, first.deadline() - nanoTime.getAsLong());
+            cancelTimer = scheduler.schedule(() -> expire(first), delay);
+        }
+    }
+
+    private void expire(Caller first) {
+        List<Caller> expired = new ArrayList<>();
+        synchronized (enqueueLock) {
+            if (first != watched) {
+                return;
+            }
+            watched = null;
+            cancelTimer = null;
+            long now = nanoTime.getAsLong();
+            while (!deadlines.isEmpty()) {
+                var caller = deadlines.iterator().next();
+                if (caller.deadline() - now > 0) {
+                    break;
+                }
+                remove(caller);
+                expired.add(caller);
+            }
+            watchFirst();
+        }
+        expired.forEach(ZLinkAdmissionQueueNode::timeout);
+    }
+
+    private static void timeout(Caller caller) {
+        caller.result()
+                .completeExceptionally(
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                "Admission enqueue deadline expired.",
+                                new TimeoutException("Admission enqueue deadline expired.")));
+    }
+
+    private static void cancel(List<Caller> callers) {
+        callers.forEach(caller -> caller.result().cancel(false));
+    }
+
+    // One caller submits in FIFO order. Inline completions leave the loop to that caller.
+    private void submitWaiting() {
+        while (true) {
+            Submission submission;
+            synchronized (enqueueLock) {
+                if (submitting != null || waiting.isEmpty() || inFlight.size() >= MAX_ENQUEUES) {
+                    return;
+                }
+                submission = waiting.iterator().next();
+                submitting = submission;
+            }
+
+            boolean disconnected = submission.disconnected.getAsBoolean();
+            long remaining;
+            List<Caller> cancelled = null;
+            List<Caller> expired = null;
+            synchronized (enqueueLock) {
+                if (closed || !waiting.contains(submission)) {
+                    submitting = null;
+                    continue;
+                }
+                remaining = submission.callers.last().deadline() - nanoTime.getAsLong();
+                if (disconnected) {
+                    cancelled = detach(submission);
+                    submitting = null;
+                } else if (remaining <= 0) {
+                    expired = new ArrayList<>(submission.callers);
+                    expired.forEach(this::remove);
+                    watchFirst();
+                    submitting = null;
+                } else {
+                    waiting.remove(submission);
+                    inFlight.add(submission);
+                }
+            }
+            if (cancelled != null) {
+                cancel(cancelled);
+                continue;
+            }
+            if (remaining <= 0) {
+                expired.forEach(ZLinkAdmissionQueueNode::timeout);
+                continue;
+            }
+            boolean disconnectedBeforeSubmit = submission.disconnected.getAsBoolean();
+            synchronized (enqueueLock) {
+                if (closed || !inFlight.contains(submission) || submission.callers.isEmpty()) {
+                    inFlight.remove(submission);
+                    submitting = null;
+                    continue;
+                }
+                if (disconnectedBeforeSubmit) {
+                    cancelled = detach(submission);
+                    inFlight.remove(submission);
+                    submitting = null;
+                } else {
+                    remaining = submission.callers.last().deadline() - nanoTime.getAsLong();
+                    if (remaining <= 0) {
+                        expired = new ArrayList<>(submission.callers);
+                        expired.forEach(this::remove);
+                        inFlight.remove(submission);
+                        watchFirst();
+                        submitting = null;
+                    }
+                }
+            }
+            if (cancelled != null) {
+                cancel(cancelled);
+                continue;
+            }
+            if (remaining <= 0) {
+                if (expired != null) {
+                    expired.forEach(ZLinkAdmissionQueueNode::timeout);
+                }
+                continue;
+            }
+            CompletionStage<EnqueueReply> call;
+            try {
+                call =
+                        link.enqueue(
+                                new Enqueue(connection(submission.session)),
+                                Duration.ofNanos(remaining));
+            } catch (RuntimeException failure) {
+                call = CompletableFuture.failedFuture(failure);
+            }
+            call.whenComplete((reply, failure) -> finish(submission, reply, failure));
+            submitting = null;
+        }
+    }
+
+    private void finish(Submission submission, EnqueueReply reply, Throwable failure) {
+        List<Caller> callers;
+        List<Caller> expired = new ArrayList<>();
+        long now;
+        boolean retry;
+        synchronized (enqueueLock) {
+            now = nanoTime.getAsLong();
+            inFlight.remove(submission);
+            while (!submission.callers.isEmpty()
+                    && submission.callers.first().deadline() - now <= 0) {
+                var caller = submission.callers.first();
+                remove(caller);
+                expired.add(caller);
+            }
+            retry = isDeadlineExceeded(failure) && !closed && !submission.callers.isEmpty();
+            if (retry) {
+                addFirst(waiting, submission);
+                callers = List.of();
+            } else {
+                callers = detach(submission);
+            }
+        }
+        expired.forEach(ZLinkAdmissionQueueNode::timeout);
+        if (retry) {
+            submitWaiting();
+            return;
+        }
+        for (var caller : callers) {
+            if (caller.deadline() - now <= 0) {
+                timeout(caller);
+            } else if (failure != null) {
+                caller.result().completeExceptionally(failure);
+            } else {
+                caller.result().complete(reply);
+            }
+        }
+        submitWaiting();
+    }
+
+    private static void addFirst(Set<Submission> submissions, Submission submission) {
+        var ordered = new LinkedHashSet<Submission>();
+        ordered.add(submission);
+        ordered.addAll(submissions);
+        submissions.clear();
+        submissions.addAll(ordered);
+    }
+
+    private static boolean isDeadlineExceeded(Throwable failure) {
+        while (failure instanceof CompletionException || failure instanceof ExecutionException) {
+            failure = failure.getCause();
+        }
+        return failure instanceof ZLinkFrameworkException frameworkFailure
+                && frameworkFailure.kind() == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED;
+    }
+
+    private Connection connection(ConnectionRef session) {
+        return new Connection(
+                nodeRid,
+                identity.nodeLifecycleGeneration(),
+                session.streamName(),
+                session.sessionRid());
+    }
+
+    void close() {
+        List<Caller> cancelled;
+        synchronized (enqueueLock) {
+            closed = true;
+            cancelled = new ArrayList<>(deadlines);
+            bySession.values().forEach(submission -> submission.callers.clear());
+            deadlines.clear();
+            watchFirst();
+            waiting.clear();
+            bySession.clear();
+            inFlight.clear();
+        }
+        cancel(cancelled);
     }
 
     /** The NodeReport for the current state, without sending it. */
     NodeReport buildReport() {
         synchronized (lock) {
+            // A disconnect during a synchronous submission belongs to the next report.
+            var current = submitting;
+            var sessions =
+                    current == null
+                            ? List.copyOf(ended)
+                            : ended.stream().filter(ref -> !ref.equals(current.session)).toList();
             return new NodeReport(
                     nodeRid,
                     identity.nodeLifecycleGeneration(),
                     stageOneLimit.getAsInt(),
                     stageOneInFlight.getAsInt(),
                     List.copyOf(used),
-                    List.copyOf(ended),
+                    sessions,
                     List.copyOf(heldPermits),
                     pendingRequests.isEmpty() ? nextRequestSeq - 1 : pendingRequests.first() - 1);
         }

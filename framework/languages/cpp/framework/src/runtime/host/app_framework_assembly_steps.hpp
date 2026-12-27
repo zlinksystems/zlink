@@ -89,7 +89,7 @@ class app_state_t::framework_assembly_t
                               weak_mesh_nodes_t &weak_mesh_nodes);
     void register_route_mesh_services (const mesh_nodes_t &mesh_nodes);
     void configure_instance_spot (const mesh_assembly_t &assembly,
-                                  const mesh_nodes_t &mesh_nodes,
+                                  runtime::mesh_node_host_service_t *mesh_node_service,
                                   weak_mesh_nodes_t &weak_mesh_nodes);
     void bind_mesh_transport (channel_runtime_t &channel_runtime,
                               const mesh_nodes_t &mesh_nodes,

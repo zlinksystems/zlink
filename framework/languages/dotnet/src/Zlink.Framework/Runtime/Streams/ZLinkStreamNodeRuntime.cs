@@ -353,16 +353,15 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 }
                 var permitResumedAt = _readerLiveness.PermitResumedAt;
                 if (
-                    CanReceive(readiness)
+                    (CanReceive(readiness) || _readerLiveness.WakeRequested)
                     && !await ReceivePacketsAsync(stop.Token, failureBackoff).ConfigureAwait(false)
                 )
                     return;
                 if (stop.IsCancellationRequested)
                     return;
-                if (permitResumedAt != _readerLiveness.PermitResumedAt)
-                    await RestartLivenessAsync().ConfigureAwait(false);
-                else if (_readerLiveness.WakeRequested)
-                    await AdvanceDueLivenessAsync(confirmExpiry: true).ConfigureAwait(false);
+                var resumed = permitResumedAt != _readerLiveness.PermitResumedAt;
+                if (resumed || _readerLiveness.WakeRequested)
+                    await AdvanceDueLivenessAsync(resumed).ConfigureAwait(false);
             }
         }
         catch (Exception) when (stop.IsCancellationRequested) { }
@@ -382,34 +381,21 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             )
         ) != 0;
 
-    private async ValueTask AdvanceDueLivenessAsync(bool confirmExpiry)
+    private async ValueTask AdvanceDueLivenessAsync(bool resumed = false)
     {
-        var count = await _sessions.TakeDueLivenessWakeAsync().ConfigureAwait(false);
-        var timestamp = _timeProvider.GetTimestamp();
-        for (var index = 0; index < count; index++)
-        {
-            var timer = await _sessions.DequeueDueLivenessAsync().ConfigureAwait(false);
-            if (timer is null)
-                break; // The session table stopped while the reader was processing the wake.
-            await AdvanceLivenessAsync(timer.Session, timestamp, confirmExpiry, timer)
+        var timers = await _sessions.TakeDueLivenessAsync(resumed).ConfigureAwait(false);
+        foreach (var timer in timers)
+            await AdvanceLivenessAsync(timer.Session, _timeProvider.GetTimestamp(), true, timer)
                 .ConfigureAwait(false);
-        }
-    }
-
-    private async ValueTask RestartLivenessAsync()
-    {
-        var sessions = await _sessions.RestartLivenessAsync().ConfigureAwait(false);
-        var timestamp = _timeProvider.GetTimestamp();
-        foreach (var session in sessions)
-            await AdvanceLivenessAsync(session, timestamp, confirmExpiry: true)
-                .ConfigureAwait(false);
+        if (_readerLiveness.HasPendingExpiry)
+            _readerLiveness.Wake();
     }
 
     private async ValueTask AdvanceLivenessAsync(
         ZLinkStreamSessionRuntime session,
         long timestamp,
         bool confirmExpiry,
-        ZLinkStreamSessionRuntime.LivenessTimer? dueTimer = null
+        ZLinkStreamSessionRuntime.LivenessTimer dueTimer
     )
     {
         try
@@ -442,7 +428,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             while (!pending.IsCompleted && !stopToken.IsCancellationRequested)
             {
                 if (_readerLiveness.WakeRequested)
-                    await AdvanceDueLivenessAsync(confirmExpiry: false).ConfigureAwait(false);
+                    await AdvanceDueLivenessAsync().ConfigureAwait(false);
                 if (!pending.IsCompleted)
                     await poller.WaitForWakeAsync(stopToken).ConfigureAwait(false);
             }
@@ -496,6 +482,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 permit = WaitForPermitAsync(permit, stopToken);
             var reservation = await permit.ConfigureAwait(false);
             ZLinkApplicationJobQueueLease? admission = null;
+            var expiryConfirmed = false;
             try
             {
                 await _receivePoller!.ResumeAsync().ConfigureAwait(false);
@@ -503,9 +490,15 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 {
                     try
                     {
+                        var receiveStartedAt = _timeProvider.GetTimestamp();
                         if (!Socket.RecvPacket(out received, RecvFlags.DontWait))
+                        {
+                            _readerLiveness.RecordReceiveAttempt(
+                                receiveStartedAt,
+                                receivedFrame: false
+                            );
                             break;
-
+                        }
                         routingId = received?.SourceRoutingId;
                         if (
                             routingId is not { } sourceRoutingId
@@ -524,6 +517,10 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                             );
                             continue;
                         }
+                        expiryConfirmed = _readerLiveness.RecordReceiveAttempt(
+                            receiveStartedAt,
+                            receivedFrame: true
+                        );
                         var receivedBytes = received.ByteLength;
                         if (_maxMessageSize > 0 && receivedBytes > _maxMessageSize)
                             throw new InvalidDataException(
@@ -594,6 +591,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 admission?.Dispose();
                 reservation.Dispose();
             }
+            if (expiryConfirmed)
+                break;
         }
         failureBackoff.Reset();
         return true;

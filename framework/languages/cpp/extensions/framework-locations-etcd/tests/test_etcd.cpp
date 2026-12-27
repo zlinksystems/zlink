@@ -4,6 +4,13 @@
 #include "../../../tests/support/cpp_source_root.hpp"
 
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/post.hpp>
+#ifdef __linux__
+#include <cerrno>
+#include <poll.h>
+#include <sys/socket.h>
+#endif
+#include <boost/asio/write.hpp>
 #include <google/protobuf/unknown_field_set.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -216,6 +223,338 @@ TEST (EtcdGolden, EveryCorruptRecordFailsThroughPublicRead)
                               : 2);
         EXPECT_THROW (await (store.read ({"k"})), framework_exception_t);
     }
+}
+
+using tcp = boost::asio::ip::tcp;
+using steady = std::chrono::steady_clock;
+
+class etcd_proxy_t
+{
+    boost::asio::io_context _io;
+    tcp::acceptor _listener{_io, {boost::asio::ip::address_v4::loopback (), 0}};
+    boost::asio::executor_work_guard<boost::asio::io_context::executor_type> _work{
+      _io.get_executor ()};
+    std::thread _worker;
+    std::optional<tcp::endpoint> _paused;
+
+    struct connection_t : std::enable_shared_from_this<connection_t>
+    {
+        etcd_proxy_t &proxy;
+        tcp::socket client;
+        tcp::socket server;
+        bool first;
+        std::string frames;
+        size_t skip = 24; // HTTP/2 client preface
+        char upstream[8192];
+        char downstream[8192];
+
+        connection_t (etcd_proxy_t &owner, tcp::socket socket, bool initial) :
+            proxy (owner), client (std::move (socket)), server (proxy._io), first (initial)
+        {
+        }
+
+        void observe (size_t count)
+        {
+            frames.append (upstream, count);
+            while (frames.size () >= skip + 9) {
+                frames.erase (0, skip);
+                const auto *header = reinterpret_cast<const unsigned char *> (frames.data ());
+                skip = 9 + (header[0] << 16) + (header[1] << 8) + header[2];
+                if (header[3] == 6 && !(header[4] & 1)) {
+                    proxy.ping_time = steady::now ();
+                    ++proxy.pings;
+                }
+                if (header[3] == 1)
+                    ++proxy.requests;
+            }
+        }
+
+        void relay (bool outgoing)
+        {
+            auto &source = outgoing ? client : server;
+            auto &target = outgoing ? server : client;
+            auto buffer =
+              outgoing ? boost::asio::buffer (upstream) : boost::asio::buffer (downstream);
+            source.async_read_some (buffer, [self = shared_from_this (), outgoing, buffer,
+                                             &target] (boost::system::error_code error,
+                                                       size_t count) {
+                if (error) {
+                    if (outgoing && self->first)
+                        self->proxy.closed = steady::now ();
+                    boost::system::error_code ignored;
+                    target.close (ignored);
+                    return;
+                }
+                if (outgoing)
+                    self->observe (count);
+                if (self->first
+                    && (self->proxy.stall
+                        || (self->proxy.drop && (!outgoing || self->proxy.both)))) {
+                    self->relay (outgoing);
+                    return;
+                }
+                if (!outgoing)
+                    self->proxy.received = steady::now ();
+                boost::asio::async_write (target, boost::asio::buffer (buffer, count),
+                                          [self, outgoing] (boost::system::error_code ec, size_t) {
+                                              if (!ec)
+                                                  self->relay (outgoing);
+                                          });
+            });
+        }
+    };
+
+    void accept (tcp::endpoint backend)
+    {
+        _listener.async_accept (
+          [this, backend] (boost::system::error_code error, tcp::socket socket) {
+              if (error)
+                  return;
+              auto link = std::make_shared<connection_t> (*this, std::move (socket), !accepted++);
+              if (!_paused)
+                  accept (backend);
+              if (link->first && stall) {
+                  started = steady::now ();
+                  if (partial) {
+                      static constexpr char prefix[] = {0, 0, 0, 4};
+                      boost::asio::write (link->client, boost::asio::buffer (prefix), error);
+                  }
+                  link->relay (true);
+                  return;
+              }
+              link->server.async_connect (backend, [link] (boost::system::error_code ec) {
+                  if (!ec) {
+                      link->relay (true);
+                      link->relay (false);
+                  }
+              });
+          });
+    }
+
+  public:
+    std::atomic<bool> drop{false};
+    bool both = true;
+    bool stall = false;
+    bool partial = false;
+    std::atomic<int> accepted{0}, pings{0}, requests{0};
+    std::atomic<steady::time_point> started{}, received{}, ping_time{}, closed{};
+
+    tcp::endpoint address () const { return _listener.local_endpoint (); }
+
+    void resume ()
+    {
+        boost::asio::post (_io, [this] {
+            const auto target = *_paused;
+            _paused.reset ();
+            accept (target);
+        });
+    }
+
+    auto options (fake_etcd_t &backend, bool pause = false)
+    {
+        auto options = backend.options ();
+        auto &url = options.endpoints.front ();
+        const auto port = std::stoi (url.substr (url.rfind (':') + 1));
+        url = "http://127.0.0.1:" + std::to_string (_listener.local_endpoint ().port ());
+        const tcp::endpoint target{boost::asio::ip::address_v4::loopback (),
+                                   static_cast<unsigned short> (port)};
+        if (pause) {
+            _listener.listen (1);
+            _paused = target;
+        }
+        accept (target);
+        _worker = std::thread ([this] { _io.run (); });
+        return options;
+    }
+
+    ~etcd_proxy_t ()
+    {
+        _io.stop ();
+        if (_worker.joinable ())
+            _worker.join ();
+    }
+};
+
+bool read_ok (etcd_location_store_t &store)
+{
+    try {
+        await (store.read ({"k"}));
+        return true;
+    }
+    catch (const framework_exception_t &) {
+        return false;
+    }
+}
+
+bool recover (etcd_location_store_t &store, steady::time_point limit)
+{
+    std::vector<std::future<bool>> reads;
+    auto attempt = [&store, limit] { return read_ok (store) && steady::now () <= limit; };
+    auto next_start = steady::now ();
+    while (steady::now () < limit) {
+        const auto now = steady::now ();
+        if (now >= next_start) {
+            reads.push_back (std::async (std::launch::async, attempt));
+            next_start += 1s;
+        }
+        for (auto &read : reads)
+            if (read.valid () && read.wait_for (0s) == std::future_status::ready && read.get ())
+                return true;
+        std::this_thread::sleep_until (std::min (next_start, steady::now () + 100ms));
+    }
+    for (auto &read : reads)
+        if (read.valid () && read.get ())
+            return true;
+    return false;
+}
+
+bool recover_serial (etcd_location_store_t &store, steady::time_point limit)
+{
+    while (steady::now () < limit)
+        if (read_ok (store))
+            return steady::now () <= limit;
+    return false;
+}
+
+TEST (EtcdProvider, SilentEstablishedConnection)
+{
+    fake_etcd_t backend;
+    etcd_proxy_t proxy;
+    etcd_location_store_t store (proxy.options (backend));
+    ASSERT_TRUE (read_ok (store));
+    proxy.drop = true;
+    const auto last = proxy.received.load ();
+    EXPECT_TRUE (recover (store, last + 16s));
+    EXPECT_GT (proxy.closed.load (), last);
+    EXPECT_LE (proxy.closed.load (), last + 14s);
+    EXPECT_EQ (proxy.pings.load (), 1);
+}
+
+TEST (EtcdProvider, SerialReadsRecoverAfterSilentConnection)
+{
+    fake_etcd_t backend;
+    etcd_proxy_t proxy;
+    etcd_location_store_t store (proxy.options (backend));
+    ASSERT_TRUE (read_ok (store));
+    proxy.drop = true;
+    const auto last = proxy.received.load ();
+    EXPECT_TRUE (recover_serial (store, last + 16s));
+    EXPECT_GT (proxy.closed.load (), last);
+    EXPECT_LE (proxy.closed.load (), last + 14s);
+    EXPECT_GE (proxy.accepted.load (), 2);
+}
+
+TEST (EtcdProvider, HealthyIdleConnectionIsReused)
+{
+    fake_etcd_t backend;
+    etcd_proxy_t proxy;
+    etcd_location_store_t store (proxy.options (backend));
+    ASSERT_TRUE (read_ok (store));
+    for (int i = 0; i != 2; ++i) {
+        std::this_thread::sleep_for (11s);
+        EXPECT_TRUE (read_ok (store));
+        EXPECT_EQ (proxy.accepted.load (), 1);
+    }
+}
+
+TEST (EtcdProvider, IdleConnectionProbesOnlyWhenCallStarts)
+{
+    fake_etcd_t backend;
+    etcd_proxy_t proxy;
+    etcd_location_store_t store (proxy.options (backend));
+    ASSERT_TRUE (read_ok (store));
+    proxy.drop = true;
+    std::this_thread::sleep_for (11s);
+    EXPECT_EQ (proxy.pings.load (), 0);
+    auto read = std::async (std::launch::async, read_ok, std::ref (store));
+    const auto ping_deadline = steady::now () + 3s;
+    while (proxy.pings.load () == 0 && steady::now () < ping_deadline)
+        std::this_thread::sleep_for (10ms);
+    EXPECT_EQ (proxy.pings.load (), 1);
+    EXPECT_FALSE (read.get ());
+    EXPECT_TRUE (recover (store, proxy.received.load () + 17s));
+    EXPECT_GE (proxy.closed.load (), proxy.ping_time.load () + 2500ms);
+    EXPECT_LE (proxy.closed.load (), proxy.ping_time.load () + 3500ms);
+    EXPECT_EQ (proxy.pings.load (), 1);
+}
+
+TEST (EtcdProvider, IncompleteSettings)
+{
+    for (bool partial : {false, true}) {
+        fake_etcd_t backend;
+        etcd_proxy_t proxy;
+        proxy.stall = true;
+        proxy.partial = partial;
+        etcd_location_store_t store (proxy.options (backend));
+        const auto begin = steady::now ();
+        EXPECT_TRUE (recover (store, begin + 16s));
+        ASSERT_GE (proxy.started.load (), begin);
+        EXPECT_GT (proxy.closed.load (), proxy.started.load ());
+        EXPECT_LE (proxy.closed.load (), proxy.started.load () + 13s);
+    }
+}
+
+#ifdef __linux__
+TEST (EtcdProvider, RecoversAfterSilentTcpConnect)
+{
+    fake_etcd_t backend;
+    etcd_proxy_t proxy;
+    etcd_location_store_t store (proxy.options (backend, true));
+    ASSERT_TRUE (read_ok (store));
+    proxy.drop = true;
+
+    // Linux admits backlog + 1 completed connections before dropping SYNs.
+    boost::asio::io_context io;
+    tcp::socket first (io), second (io), pending (io, tcp::v4 ());
+    first.connect (proxy.address ());
+    second.connect (proxy.address ());
+    pending.non_blocking (true);
+    const auto address = proxy.address ();
+    ASSERT_EQ (::connect (pending.native_handle (), address.data (), address.size ()), -1);
+    ASSERT_EQ (errno, EINPROGRESS);
+    pollfd attempt{pending.native_handle (), POLLOUT, 0};
+    ASSERT_EQ (::poll (&attempt, 1, 100), 0);
+
+    const auto last = proxy.received.load ();
+    const auto until = steady::now () + 60s;
+    auto reads = std::async (std::launch::async, recover, std::ref (store), until);
+    std::this_thread::sleep_until (until);
+    EXPECT_EQ (::poll (&attempt, 1, 0), 0);
+    EXPECT_EQ (proxy.accepted.load (), 1);
+    const auto release = steady::now ();
+    proxy.resume ();
+    EXPECT_TRUE (recover (store, release + 6s));
+    EXPECT_FALSE (reads.get ());
+    EXPECT_GT (proxy.closed.load (), last);
+    EXPECT_LE (proxy.closed.load (), last + 14s);
+}
+#endif
+
+TEST (EtcdProvider, LostWriteResponse)
+{
+    fake_etcd_t backend;
+    etcd_proxy_t proxy;
+    proxy.both = false;
+    auto options = proxy.options (backend);
+    options.operation_timeout = 16s;
+    etcd_location_store_t store (options);
+    ASSERT_TRUE (read_ok (store));
+    const int before = proxy.requests;
+    backend.txn_fault = [&] (auto *, const auto &request, auto *response) {
+        const auto status = backend.transact (request, response);
+        if (applying (request))
+            proxy.drop = true;
+        return status;
+    };
+    EXPECT_EQ (backend.write_calls.load (), 0);
+    auto write = store.write (put ("k", "value", 1ms, {store_missing_condition_t{{"k"}}}));
+    const auto result = write.result_for (17s);
+    ASSERT_TRUE (result);
+    EXPECT_THROW (result->value (), framework_exception_t);
+    EXPECT_EQ (backend.write_calls.load (), 1);
+    EXPECT_EQ (proxy.requests.load (), before + 2);
+    ASSERT_TRUE (recover (store, proxy.received.load () + 16s));
+    EXPECT_EQ (backend.write_calls.load (), 1);
 }
 
 TEST (EtcdProvider, PublicContractAndStoreClockConditions)

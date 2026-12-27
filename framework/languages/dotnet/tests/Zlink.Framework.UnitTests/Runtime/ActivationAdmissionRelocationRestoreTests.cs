@@ -107,14 +107,12 @@ public sealed class ActivationAdmissionRelocationRestoreTests
                     ]);
                 else
                     await activation.RestoreLogicalTimersAsync([]);
+                var failures = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+                runtime.ErrorSink.UnhandledCallbackException += failures.Enqueue;
+                await activation.InitializeRelocatedSpotAsync(seal, CancellationToken.None);
                 if (mismatchedHandler)
                 {
-                    var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                        await activation.InitializeRelocatedUserSpotAsync(
-                            seal,
-                            CancellationToken.None
-                        )
-                    );
+                    var failure = Assert.IsType<ZLinkFrameworkException>(Assert.Single(failures));
                     Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
                     Assert.Contains("handler type", failure.Message, StringComparison.Ordinal);
                     Assert.False(((InitializingTimerSpot)activation.Spot).Initialized);
@@ -126,7 +124,7 @@ public sealed class ActivationAdmissionRelocationRestoreTests
                     );
                     return;
                 }
-                await activation.InitializeRelocatedUserSpotAsync(seal, CancellationToken.None);
+                Assert.Empty(failures);
                 var spot = (InitializingTimerSpot)activation.Spot;
                 Assert.True(spot.Initialized);
                 Assert.False(spot.FirstTick.Task.IsCompleted);

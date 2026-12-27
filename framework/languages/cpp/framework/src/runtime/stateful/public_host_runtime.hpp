@@ -609,14 +609,14 @@ class actor_handle_t
     task_t<zlink::submit_result_t> join_entry_spot (const zlink::routing_id_t &target_node_rid,
                                                     const std::vector<zlink::message_t> &parts,
                                                     pending_operation_t &operation,
-                                                    std::chrono::milliseconds timeout,
+                                                    std::chrono::steady_clock::time_point deadline,
                                                     std::string content_type = {});
     task_t<zlink::submit_result_t> join_spot (const zlink::routing_id_t &target_node_rid,
                                               const std::string &target_spot_id,
                                               std::uint64_t target_spot_generation,
                                               const std::vector<zlink::message_t> &parts,
                                               pending_operation_t &operation,
-                                              std::chrono::milliseconds timeout,
+                                              std::chrono::steady_clock::time_point deadline,
                                               std::string content_type = {});
     task_t<zlink::submit_result_t> send_to (const actor_ref_t &target,
                                             const std::vector<zlink::message_t> &parts,
@@ -830,11 +830,13 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     void configure_bound_session_operations (bound_session_operations_t operations);
     void configure_late_session_route_update (
       std::function<void (const protocol::session_relocation_route_t &)> reporter);
-    task_t<bool> seal_session_remote (zlink::routing_id_t session_owner_node,
-                                      protocol::session_relocation_seal_t seal,
-                                      std::chrono::milliseconds timeout,
-                                      std::chrono::steady_clock::time_point operation_deadline,
-                                      session_relocation_seal_completion_t completion);
+    task_t<bool> seal_session_remote (
+      zlink::routing_id_t session_owner_node,
+      protocol::session_relocation_seal_t seal,
+      std::chrono::milliseconds timeout,
+      std::chrono::steady_clock::time_point operation_deadline,
+      session_relocation_seal_completion_t completion,
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<bool>
     activate_instance_spot_remote (const zlink::routing_id_t &target_node,
                                    protocol::instance_spot_activation_header_t request,
@@ -853,10 +855,11 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     // timeout, transport failure, or malformed/mismatched reply, so a
     // caller that wants to distinguish "target explicitly rejected this"
     // from "no usable reply arrived" can.
-    task_t<stateful::relocation_prepare_result_t>
-    prepare_relocation_remote (const zlink::routing_id_t &target_node,
-                               protocol::relocation_prepare_t prepare,
-                               std::chrono::milliseconds timeout);
+    task_t<stateful::relocation_prepare_result_t> prepare_relocation_remote (
+      const zlink::routing_id_t &target_node,
+      protocol::relocation_prepare_t prepare,
+      std::chrono::milliseconds timeout,
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<bool> cutover_relocation_remote (const zlink::routing_id_t &target_node,
                                             protocol::relocation_cutover_t cutover);
     task_t<bool> route_session_remote (const zlink::routing_id_t &session_owner_node,
@@ -937,7 +940,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source =
         std::nullopt,
       std::uint64_t node_generation = 0,
-      bool blocks_drain = true);
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<zlink::submit_result_t> send_to_node (const zlink::routing_id_t &target,
                                                  const std::vector<zlink::message_t> &parts);
     task_t<zlink::submit_result_t> send_to_node (const zlink::routing_id_t &target,
@@ -1086,6 +1089,11 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     friend class actor_handle_t;
     friend class actor_transfer_token_t;
     friend struct public_host_runtime_test_access_t;
+    task_t<void> publish_reserved_actor_async (
+      std::string actor_type,
+      stateful::object_ref_t reserved,
+      std::optional<std::pair<std::string, stateful::object_ref_t>> previous,
+      bool factory_owner);
     friend class ::zlink::framework::detail::spot_node_runtime_t;
 
     task_t<spot_close_commit_t> begin_user_spot_close (protocol::user_spot_close_fence_t target);
@@ -1109,7 +1117,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::chrono::steady_clock::time_point register_local_completion (
       pending_operation_t &operation,
       const mesh::raw_mesh_node_owner_t::local_operation_reservation_t &reservation,
-      std::chrono::milliseconds timeout,
+      std::chrono::steady_clock::time_point deadline,
       spot_request_completion_t completion = {},
       std::function<task_t<void> ()> incomplete = {},
       mesh_request_surface_t request_surface = mesh_request_surface_t::none);
@@ -1122,7 +1130,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                             std::uint64_t target_spot_generation,
                             const std::vector<zlink::message_t> &parts,
                             pending_operation_t &operation,
-                            std::chrono::milliseconds timeout,
+                            std::chrono::steady_clock::time_point deadline,
                             std::string content_type = {});
     bool complete_local_actor_join (pending_operation_t operation,
                                     std::string actor_type,

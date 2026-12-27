@@ -32,43 +32,28 @@ using mesh_node_host_service_detail::choose_placement_target;
 using mesh_node_host_service_detail::next_mesh_operation;
 using mesh_node_host_service_detail::placement_candidates;
 
-task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
-  std::shared_ptr<detail::mesh_node_runtime_t> request_source,
-  bool exclusive,
-  std::optional<spot_id_t> spot_id,
-  std::string stable_type,
-  std::optional<std::string> mesh_name,
-  std::optional<message_t> request,
-  std::chrono::milliseconds timeout)
+task_t<spot_create_result_t>
+mesh_node_host_service_t::create_user_spot (bool exclusive,
+                                            std::optional<spot_id_t> spot_id,
+                                            std::string stable_type,
+                                            std::optional<std::string> mesh_name,
+                                            std::optional<message_t> request,
+                                            std::chrono::milliseconds timeout)
 {
     const auto cancellation = detail::current_wait_owner ();
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     const auto operation_deadline = std::chrono::system_clock::now () + timeout;
-    if (!_location_store || stable_type.empty ())
+    if (!_location_store)
         co_return result_t<spot_create_result_t>::failure (
-          framework_error_kind_t::not_configured,
-          "User Spot creation requires a Location Store and stable type");
-    std::shared_ptr<detail::mesh_node_runtime_t> source;
-    if (mesh_name) {
-        const auto found = std::find_if (_nodes.begin (), _nodes.end (), [&] (const auto &node) {
-            return node && node->mesh_name () == *mesh_name;
-        });
-        if (found == _nodes.end ())
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::not_found,
-              "The selected Mesh is not registered in this process");
-        source = *found;
-    } else {
-        if (_nodes.empty ())
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::not_configured,
-              "No object Client or Server Mesh is registered");
-        if (_nodes.size () != 1)
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::invalid_operation,
-              "More than one object Mesh is registered; select one with in_mesh");
-        source = request_source;
-    }
+          framework_error_kind_t::not_configured, "User Spot creation requires a Location Store");
+    if (stable_type.empty ())
+        co_return result_t<spot_create_result_t>::failure (
+          framework_error_kind_t::not_configured, "User Spot creation requires a stable type");
+    auto selected = select_object_mesh (mesh_name);
+    if (!selected)
+        co_return result_t<spot_create_result_t>::failure (selected.error_kind (),
+                                                           selected.error ()->what ());
+    const auto source = selected.value ();
     if (!spot_id) {
         spot_id = detail::new_user_spot_id ();
     } else {
@@ -201,11 +186,16 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
            std::move (decoded_reply)});
     };
 
+    const auto source_attempt =
+      _location_runtime ? _location_runtime->begin_creation () : object_creation_t{};
     while (true) {
         if (std::chrono::steady_clock::now () >= deadline)
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::deadline_exceeded,
               "Timed out waiting for User Spot authority");
+        if (source_attempt.discarded ())
+            co_return result_t<spot_create_result_t>::failure (
+              framework_error_kind_t::unavailable, "User Spot creation source is no longer active");
         auto read = co_await _location_store->read_authority (spot_authority_key (*spot_id));
         if (auto *current = std::get_if<authority_snapshot_t> (&read)) {
             if (exclusive)

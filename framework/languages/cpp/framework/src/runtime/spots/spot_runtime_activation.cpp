@@ -298,6 +298,8 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
     // Host relocation §15: Draining finishes accepted operations. A Join stays
     // moving until its completion ordering ends (Spot-Actor membership §4), so
     // the shutdown Close retires its Actor only after that move closes.
+    // The Join barrier releases its reservation when the operation settles.
+    _state->actor_transfer_coordinator->seal_source_admission ();
     const auto moves_closed =
       _state->actor_transfer_coordinator->wait_for_source_completions ().result_for (remaining ());
     if (!moves_closed || !*moves_closed)

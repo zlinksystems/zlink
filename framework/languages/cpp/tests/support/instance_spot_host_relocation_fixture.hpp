@@ -160,6 +160,14 @@ class instance_t final : public fw::instance_spot_t
             co_await closing ();
     }
 
+    fw::task_t<void> on_initialize () override
+    {
+        if (initialize)
+            initialize ();
+        co_return;
+    }
+
+    std::function<void ()> initialize;
     std::function<fw::task_t<void> ()> closing;
     std::function<fw::task_t<void> ()> restoring;
 
@@ -278,6 +286,7 @@ class InstanceSpotHostRelocation : public ::testing::Test
                     source_spot = spot;
                 } else {
                     ++target_activations;
+                    spot->initialize = initialize;
                     spot->restoring = restoring;
                     target_spot = spot;
                 }
@@ -326,6 +335,7 @@ class InstanceSpotHostRelocation : public ::testing::Test
           .value ();
     }
 
+    std::function<void ()> initialize;
     void check_ready_command_during_restore (bool commit, bool relay_send, bool reject_request);
 
     void relocate ()

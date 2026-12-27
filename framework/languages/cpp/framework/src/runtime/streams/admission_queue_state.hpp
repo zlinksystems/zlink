@@ -83,11 +83,6 @@ class queue_state_t
         std::set<order_t> without_ticket;
     };
 
-    struct connection_hash_t
-    {
-        std::size_t operator() (const connection_t &connection) const noexcept;
-    };
-
     struct report_state_t
     {
         steady_time_t received;

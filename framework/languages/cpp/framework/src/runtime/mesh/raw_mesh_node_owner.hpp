@@ -117,6 +117,7 @@ struct relocation_prepare_response_t
 {
     std::optional<protocol::relocation_ready_t> ready;
     std::optional<protocol::relocation_failed_t> failed;
+    bool shutting_down = false;
 };
 
 /* actorJoin(28) originate outcome. Spec 32 §5 requires the semantic owner
@@ -131,7 +132,8 @@ enum class actor_join_wire_failure_t
 {
     unavailable,
     deadline_exceeded,
-    protocol_error
+    protocol_error,
+    shutting_down
 };
 
 struct actor_join_wire_outcome_t
@@ -178,6 +180,8 @@ class raw_mesh_node_owner_t
     // turn (wire-protocol §4 DescriptorRevision ordering).
     service_node_descriptor_t
     publish_descriptor_update (const std::function<void (service_node_descriptor_t &)> &change);
+    std::size_t cancel_unsent_operations (std::chrono::steady_clock::time_point deadline =
+                                            std::chrono::steady_clock::time_point::min ()) noexcept;
     task_t<void> publish_draining ();
     service_liveness_registry_t &liveness () noexcept;
     service_mailbox_t &mailbox () noexcept;
@@ -284,12 +288,14 @@ class raw_mesh_node_owner_t
       const local_operation_reservation_t &reservation,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t &&callback,
-      mesh_request_surface_t request_surface = mesh_request_surface_t::none);
+      mesh_request_surface_t request_surface = mesh_request_surface_t::none,
+      bool submitted = false);
     task_t<std::optional<foundation::call_id_t>> register_local_operation_async (
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t callback,
       std::optional<foundation::call_id_t> requested = std::nullopt,
-      mesh_request_surface_t request_surface = mesh_request_surface_t::none);
+      mesh_request_surface_t request_surface = mesh_request_surface_t::none,
+      bool submitted = false);
     bool complete_local_operation (
       const foundation::call_id_t &operation,
       foundation::operation_registry_t::before_dispatch_t before_dispatch = {});
@@ -387,19 +393,19 @@ class raw_mesh_node_owner_t
       physical_receiver_t receiver = {},
       std::shared_ptr<foundation::operation_registry_t> registered = {},
       std::optional<foundation::operation_registry_t::clock_t::time_point> deadline = {},
-      bool blocks_drain = true);
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<zlink::submit_result_t>
     send_bound_session_result (const std::vector<std::uint8_t> &session_owner_routing_id,
                                protocol::bound_session_send_t record,
                                protocol::application_payload_t application_payload,
                                detail::backend::raw_send_stage_trace_t trace = {});
-    task_t<bool>
-    request_bound_session_bind (const std::vector<std::uint8_t> &actor_owner_routing_id,
-                                protocol::bound_session_bind_t record,
-                                std::chrono::milliseconds timeout,
-                                foundation::operation_registry_t::callback_t callback,
-                                std::shared_ptr<task_completion_source_t<void>> admitted = {},
-                                bool blocks_drain = true);
+    task_t<bool> request_bound_session_bind (
+      const std::vector<std::uint8_t> &actor_owner_routing_id,
+      protocol::bound_session_bind_t record,
+      std::chrono::milliseconds timeout,
+      foundation::operation_registry_t::callback_t callback,
+      std::shared_ptr<task_completion_source_t<void>> admitted = {},
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<bool>
     send_bound_session_replaced (const std::vector<std::uint8_t> &retired_session_owner_routing_id,
                                  const protocol::bound_session_replaced_t &record);
@@ -479,11 +485,12 @@ class raw_mesh_node_owner_t
                                                 const protocol::session_relocation_route_t &route);
     task_t<bool> send_session_relocation_seal (const std::vector<std::uint8_t> &target_routing_id,
                                                const protocol::session_relocation_seal_t &seal);
-    task_t<bool>
-    request_session_relocation_seal (const std::vector<std::uint8_t> &target_routing_id,
-                                     const protocol::session_relocation_seal_t &seal,
-                                     std::chrono::milliseconds timeout,
-                                     foundation::operation_registry_t::callback_t callback);
+    task_t<bool> request_session_relocation_seal (
+      const std::vector<std::uint8_t> &target_routing_id,
+      const protocol::session_relocation_seal_t &seal,
+      std::chrono::milliseconds timeout,
+      foundation::operation_registry_t::callback_t callback,
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<bool>
     send_session_relocation_sealed (const std::vector<std::uint8_t> &target_routing_id,
                                     const protocol::session_relocation_sealed_t &sealed);
@@ -502,10 +509,11 @@ class raw_mesh_node_owner_t
                                       const protocol::message_follow_notice_t &notice);
     task_t<bool> send_relocation_control (const std::vector<std::uint8_t> &target_routing_id,
                                           const protocol::relocation_control_t &control);
-    task_t<relocation_prepare_response_t>
-    request_relocation_prepare (const std::vector<std::uint8_t> &target_routing_id,
-                                const protocol::relocation_prepare_t &prepare,
-                                std::chrono::milliseconds timeout);
+    task_t<relocation_prepare_response_t> request_relocation_prepare (
+      const std::vector<std::uint8_t> &target_routing_id,
+      const protocol::relocation_prepare_t &prepare,
+      std::chrono::milliseconds timeout,
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<std::function<bool ()>>
     prepare_relocation_ready_reply (service_mailbox_reply_view_t request,
                                     const protocol::relocation_ready_t &ready);
@@ -725,7 +733,7 @@ class raw_mesh_node_owner_t
       std::uint64_t target_lifecycle_generation = 0,
       std::shared_ptr<foundation::operation_registry_t> registered = {},
       std::optional<foundation::call_id_t> registered_operation = {},
-      bool blocks_drain = true);
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     std::shared_ptr<task_completion_source_t<void>> start_request_with_header (
       std::span<const std::uint8_t> target_routing_id,
       const std::function<zlink::message_t (std::uint64_t, std::size_t)> &header,
@@ -742,7 +750,7 @@ class raw_mesh_node_owner_t
       std::uint64_t target_lifecycle_generation = 0,
       std::shared_ptr<foundation::operation_registry_t> registered = {},
       std::optional<foundation::call_id_t> registered_operation = {},
-      bool blocks_drain = true);
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<bool> request_infrastructure (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::function<std::vector<std::uint8_t> (std::uint64_t)> &header,

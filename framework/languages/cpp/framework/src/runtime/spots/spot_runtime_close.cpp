@@ -205,6 +205,28 @@ void spot_context_state_t::close_now (
       });
 }
 
+task_t<bool> spot_context_state_t::discarded_membership_t::retire (
+  std::function<task_t<result_t<void>> (actor_ref_t)> cleanup)
+{
+    std::exception_ptr first;
+    for (const auto &member : members) {
+        try {
+            // Discard closed all queues before OnClosing (Host relocation §14).
+            const auto cleaned = co_await cleanup (member.actor);
+            if (!cleaned && !first)
+                first = cleaned.exception ();
+        }
+        catch (const std::exception &) {
+            if (!first)
+                first = std::current_exception ();
+        }
+    }
+    members.clear ();
+    if (first)
+        std::rethrow_exception (first);
+    co_return true;
+}
+
 void spot_context_state_t::run_local_close_steps (
   const std::shared_ptr<spot_node_builder_state_t> &owner,
   std::uint64_t token,
@@ -459,6 +481,12 @@ void spot_context_state_t::run_local_close_steps (
                 const auto node = owner;
                 const auto context = self;
                 const auto disposal = member_disposal;
+                if (context->discarded_membership)
+                    co_return co_await context->discarded_membership->retire ([&] (
+                                                                                actor_ref_t actor) {
+                        return cleanup_local_actor_resources (
+                          node->native_node.lock (), node->root_services, std::move (actor), true);
+                    });
                 auto members = co_await node->lane.run_task ([node, context] {
                     std::vector<actor_ref_t> result;
                     for (const auto &[id, type] : node->actor_types_by_id) {

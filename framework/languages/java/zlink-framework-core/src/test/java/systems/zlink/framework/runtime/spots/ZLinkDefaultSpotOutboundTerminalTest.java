@@ -22,6 +22,7 @@ import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Function;
 
 final class ZLinkDefaultSpotOutboundTerminalTest {
     @ParameterizedTest
@@ -190,6 +191,7 @@ final class ZLinkDefaultSpotOutboundTerminalTest {
                                             java.util.List.of(payload),
                                             registry,
                                             operation,
+                                            Function.identity(),
                                             null)
                                     .thenApply(received -> received.parts())
                                     .whenComplete((ignored, failure) -> payload.close());

@@ -246,7 +246,20 @@ task_t<create_result_t> stateful_object_runtime_t::begin_reserved_object_async (
             return {create_status_t::failed, stateful_error_t::moving, 0, {}, false};
         }
         const object_key_t key{reserved.kind, reserved.key};
-        const auto existing = _objects.find (key);
+        auto existing = _objects.find (key);
+        if (existing != _objects.end ()
+            && existing->second.reference.object_generation < reserved.object_generation
+            && state_on_lane (existing->second) == object_state_t::ready) {
+            const auto gate = existing->second.execution_gate.lock ();
+            if (existing->second.ownership_lost
+                || (gate
+                    && gate->execution_status ()
+                         == runtime::serial_execution_queue_t::execution_status_t::
+                           ownership_lost)) {
+                erase_object_on_lane (existing);
+                existing = _objects.end ();
+            }
+        }
         if (existing != _objects.end ()) {
             if (existing->second.stable_type != stable_type) {
                 return {create_status_t::failed, stateful_error_t::type_mismatch, 0, {}, false};
@@ -452,6 +465,7 @@ stateful_object_runtime_t::discard_location_execution (
                 || lost (*gate)
                      != runtime::serial_execution_queue_t::execution_status_t::ownership_lost)
                 continue;
+            object.ownership_lost = true;
             // cancel_pending installs the existing terminal before scheduling
             // cancellation. It also works while admission is temporarily closed.
             gate->cancel_pending (
@@ -487,6 +501,7 @@ stateful_object_runtime_t::isolate_location_execution (isolated_authorities_t is
             }
             const auto gate = object.execution_gate.lock ();
             if (gate) {
+                object.ownership_lost = true;
                 gate->cancel_pending (
                   runtime::serial_execution_queue_t::execution_status_t::ownership_lost);
                 // The isolation owns removal, so a later discard must not release this row.

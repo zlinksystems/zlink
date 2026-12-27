@@ -1009,6 +1009,80 @@ async function createPreflightLoopHost(
   };
 }
 
+test('Host relocation can be requested after a blocked operation', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialUnfinished: true
+  });
+
+  const first = harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 1_000
+  });
+  const second = first.then(async (result) => {
+    assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+    harness.setUnfinished(false);
+    return harness.host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 1_000
+    });
+  });
+
+  const retried = await second;
+  assert.equal(retried.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+  assert.equal(harness.unfinishedCalls, 3);
+  assert.equal(harness.relocateCalls, 1);
+});
+
+test('Host relocation can be requested after an operation error', async (t) => {
+  const harness = await createPreflightLoopHost(t);
+  let failPreflight = true;
+  harness.hooks.onUnfinishedCheck = async () => {
+    if (failPreflight) throw new Error('operation error');
+    return false;
+  };
+  harness.hooks.onRollback = async (call) => {
+    if (call === 1) throw new Error('recovery error');
+  };
+
+  const first = harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 1_000
+  });
+  const second = first.catch(async (error) => {
+    assert.equal(error.message, 'recovery error');
+    failPreflight = false;
+    harness.setTargetReady(true);
+    return harness.host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 1_000
+    });
+  });
+
+  const retried = await second;
+  assert.equal(retried.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+  assert.equal(harness.unfinishedCalls, 3);
+  assert.equal(harness.relocateCalls, 1);
+});
+
+test('Host relocation can be requested after startup', async (t) => {
+  const { host } = await createFakeRelocationHost({ spotNodes: {}, start: false });
+  t.after(() => host.stop());
+
+  const beforeStart = await host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 1_000
+  });
+  assert.equal(beforeStart.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(beforeStart.reason, ZLinkFrameworkRelocationReason.RuntimeNotReady);
+
+  await host.start();
+  const afterStart = await host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 1_000
+  });
+  assert.equal(afterStart.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
+});
+
 test(
   'target wait keeps admission open for create, Join, LeaveActor, and new stream sessions until target joins',
   { timeout: 60_000 },

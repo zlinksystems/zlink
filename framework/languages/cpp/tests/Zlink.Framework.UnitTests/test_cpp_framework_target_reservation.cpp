@@ -197,6 +197,40 @@ TEST (TargetReservationTest, PreCallbackAbortDoesNotWriteFailedTerminal)
     EXPECT_EQ (tracker->size (), 0u);
 }
 
+TEST (TargetReservationTest, MissingAuthorityAfterReserveFollowsLocationRuntimeSectionSeven)
+{
+    const auto tracker = unconfirmed_reservation_tracker_t::create ();
+    const auto owner = make_owner ();
+    auto handle = tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-7", owner);
+    auto first = handle.write_submitted ();
+    ASSERT_TRUE (first);
+    first->unanswered ();
+    auto second = handle.write_submitted ();
+    ASSERT_TRUE (second);
+    second->answered ();
+    ASSERT_TRUE (handle.try_continue ());
+
+    target_reservation_ops_t ops;
+    ops.abort = [] (const object_abort_request_t &) -> task_t<object_abort_result_t> {
+        co_return object_abort_result_t{object_abort_conflict_t{authority_missing_t{}}};
+    };
+    const auto fence = reservation_fence (make_creating_snapshot ("actor-1", "res-7"));
+    ASSERT_TRUE (fence);
+    EXPECT_TRUE (
+      abort_reservation_without_terminal (ops, handle, actor_key (), *fence).result ().value ());
+    ASSERT_EQ (tracker->size (), 1u);
+    tracker
+      ->settle_on_renewal_checked (
+        [] (const discarded_reservation_t &item) -> task_t<bool> {
+            EXPECT_EQ ("res-7", item.reservation_id);
+            co_return true;
+        },
+        [owner] { return std::optional{owner}; })
+      .result ()
+      .value ();
+    EXPECT_EQ (tracker->size (), 0u);
+}
+
 TEST (TargetReservationTest, ContinuedReservationIsRetriedAfterTokenLossAndCleanupConflict)
 {
     auto tracker = unconfirmed_reservation_tracker_t::create ();
@@ -1185,6 +1219,8 @@ class recording_location_store_t final : public location_store_t
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
         last_write_conditions = request.conditions;
+        if (auto hook = std::exchange (before_write, std::function<void ()>{}))
+            hook ();
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<store_put_t> (&mutation)) {
                 if (put->key.value.starts_with (std::string ("creation-request") + '\0'))
@@ -1202,6 +1238,7 @@ class recording_location_store_t final : public location_store_t
     }
 
     std::vector<std::string> read_keys;
+    std::function<void ()> before_write;
     std::vector<store_condition_t> last_write_conditions;
     bool saw_creation_request_write = false;
     bool saw_creation_terminal_write = false;
@@ -1254,6 +1291,130 @@ std::vector<std::byte> make_user_spot_payload (user_spot_authority_state_t state
        .node_generation = 1});
 }
 } // namespace
+
+class TargetReservationCleanup : public ::testing::Test
+{
+  protected:
+    void check_cleanup (bool before_abort, bool reply = false)
+    {
+        auto backing = std::make_shared<in_memory_location_store_t> ();
+        auto store = std::make_shared<recording_location_store_t> (backing);
+        provider_location_repository_t repo (*store);
+        const auto claim = [&] {
+            return std::get<owner_lease_claimed_t> (
+                     repo.claim_owner_lease ("owner", 30s).result ().value ())
+              .token;
+        };
+        const auto owner = claim ();
+        ASSERT_EQ (
+          repo.update_mesh_node (make_node_descriptor (owner), location_write_intent_t::new_claim)
+            .result ()
+            .value ()
+            .status,
+          location_write_status_t::stored);
+        object_reserve_request_t request;
+        request.key = {placement_object_kind_t::user_spot, "room-1"};
+        request.intent = {.stable_type = "room"};
+        request.target = {"mesh", node_rid_t::from_string ("node-1"), 1, owner};
+        request.creating_payload =
+          make_user_spot_payload (user_spot_authority_state_t::creating, "room-1", owner);
+        request.capacity_bundle = {
+          0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
+        request.operation = make_operation ();
+        const auto reserved =
+          std::get<object_reserved_t> (repo.reserve (request).result ().value ());
+        const auto key = spot_authority_key ("room-1");
+        const auto tracker = unconfirmed_reservation_tracker_t::create ();
+        auto tracked = tracker->track (request.key, key, reserved.fence.reservation_id, owner);
+        auto write = tracked.write_submitted ();
+        ASSERT_TRUE (write);
+        write->answered ();
+        ASSERT_TRUE (tracked.try_continue ());
+
+        bool live = true;
+        const auto end = [&] {
+            repo.release_owner_lease (owner).result ().value ();
+            live = false;
+        };
+        if (before_abort)
+            end ();
+        else
+            store->before_write = end;
+        target_reservation_ops_t ops;
+        ops.owns_live = [&] { return live; };
+        ops.abort = [&] (const object_abort_request_t &abort) {
+            EXPECT_FALSE (before_abort);
+            return repo.abort (abort);
+        };
+        EXPECT_FALSE (abort_reservation_without_terminal (ops, tracked, request.key, reserved.fence)
+                        .result ()
+                        .value ());
+        ASSERT_FALSE (live);
+        ASSERT_EQ (1u, tracker->size ());
+        ASSERT_TRUE (std::holds_alternative<authority_snapshot_t> (
+          repo.read_authority (key).result ().value ()));
+
+        const auto next = claim ();
+        ASSERT_NE (owner.lease_generation, next.lease_generation);
+        if (reply) {
+            std::vector<discarded_reservation_t> watched;
+            int reads = 0;
+            ops.cleanup_discarded_reservation = [&] (discarded_reservation_t item) {
+                watched.push_back (std::move (item));
+                return completed_void ();
+            };
+            ops.read_creation_terminal = [&] (const creation_operation_identity_t &operation)
+              -> task_t<std::optional<creation_terminal_record_t>> {
+                ++reads;
+                co_return make_terminal (operation);
+            };
+            auto pending =
+              confirm_remote_abort (ops, tracked, request.key, reserved.fence, make_operation (),
+                                    std::chrono::steady_clock::now () + 5s);
+            ASSERT_EQ (1u, watched.size ());
+            EXPECT_FALSE (pending.await_ready ());
+            EXPECT_EQ (0, reads);
+            const auto remaining = repo.cleanup_reservations (watched, next).result ().value ();
+            ASSERT_TRUE (remaining.empty ());
+            const auto answer = pending.result ().value ();
+            ASSERT_TRUE (answer);
+            ASSERT_TRUE (answer.value ());
+            EXPECT_EQ (make_terminal (make_operation ()).terminal_envelope,
+                       answer.value ()->terminal_envelope);
+            EXPECT_EQ (1, reads);
+            EXPECT_EQ (0u, tracker->size ());
+            return;
+        }
+        tracker
+          ->settle_on_renewal_checked (
+            [&] (const discarded_reservation_t &item) -> task_t<bool> {
+                std::vector<discarded_reservation_t> items{item};
+                const auto left = co_await repo.cleanup_reservations (std::move (items), next);
+                co_return left.empty ();
+            },
+            [&] { return std::optional{next}; })
+          .result ()
+          .value ();
+        EXPECT_EQ (0u, tracker->size ());
+        EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
+          repo.read_authority (key).result ().value ()));
+    }
+};
+
+TEST_F (TargetReservationCleanup, TargetFollowsLocationSectionSeven)
+{
+    check_cleanup (true, true);
+}
+
+TEST_F (TargetReservationCleanup, OwnerLeaseAtAbortAdmission)
+{
+    check_cleanup (true);
+}
+
+TEST_F (TargetReservationCleanup, OwnerLeaseAtAbortCommit)
+{
+    check_cleanup (false);
+}
 
 TEST (RepositoryCreationContractTest, InMemoryReserveChecksTerminalMissingAndOmitsCreationRequest)
 {
@@ -1480,6 +1641,49 @@ TEST (LocationRuntimeLeaseTest, OnOwnerLeaseEndedFiresOnStopAndUnsubscribeIsSafe
 
     // Unsubscribing after runtime teardown must be safe and idempotent.
     unsubscribe ();
+}
+
+TEST (UserSpotCreationContractTest, ReservedObjectsFollowLocationRuntimeSectionFive)
+{
+    using status_t = serial_execution_queue_t::execution_status_t;
+    using namespace runtime::stateful;
+    offload_executor_t executor (1);
+    for (const auto kind : {object_kind_t::user_spot, object_kind_t::actor}) {
+        for (const bool observed : {false, true}) {
+            stateful_object_runtime_t objects;
+            object_ref_t first{kind, "member", 1, 1, "mesh", "host"};
+            auto next = first;
+            ++next.object_generation;
+            const auto begin = [&] (object_ref_t ref) {
+                return objects.begin_reserved_object_async (std::move (ref), "type", {})
+                  .result ()
+                  .value ();
+            };
+            const auto original = begin (first);
+            ASSERT_TRUE (original.factory_owner);
+            ASSERT_EQ (stateful_error_t::none,
+                       objects.commit_create_async (original.attempt).result ().value ());
+            auto gate = std::make_shared<serial_execution_queue_t> (
+              executor, serial_execution_queue_options_t{});
+            ASSERT_TRUE (objects.bind_execution_gate (first, gate).result ());
+            EXPECT_EQ (stateful_error_t::generation_stale, begin (next).error);
+            if (observed) {
+                ASSERT_TRUE (objects
+                               .discard_location_execution (
+                                 [] (const auto &) { return status_t::ownership_lost; })
+                               .result ());
+                gate.reset ();
+            } else {
+                gate->cancel_pending (status_t::ownership_lost);
+            }
+            const auto replacement = begin (next);
+            ASSERT_TRUE (replacement.factory_owner);
+            EXPECT_EQ (stateful_error_t::generation_stale, begin (first).error);
+            ASSERT_EQ (stateful_error_t::none,
+                       objects.commit_create_async (replacement.attempt).result ().value ());
+            EXPECT_EQ (create_status_t::existing, begin (next).status);
+        }
+    }
 }
 
 TEST (UserSpotCreationContractTest, OnClosingNeverCalledOnFailedCreation)
@@ -2451,6 +2655,56 @@ TEST (TargetReservationTest, LocationRuntimeSettleUnsubscribesBeforeTeardown)
     owns_live_calls.store (0, std::memory_order_release);
     runtime.reset ();
     EXPECT_EQ (owns_live_calls.load (), 0);
+}
+
+TEST (TargetReservationTest, MembershipFollowsHostRelocationSectionFourteen)
+{
+    zlink::framework::detail::spot_context_state_t::discarded_membership_t retired;
+    for (const auto *id : {"first", "second", "third"})
+        retired.members.push_back ({zlink::framework::detail::actor_ref_access_t::make (
+                                      node_rid_t::from_string ("node-1"), "player", id, 1),
+                                    {},
+                                    {}});
+    std::vector<std::string> calls;
+    const auto result =
+      retired
+        .retire ([&] (actor_ref_t actor) -> task_t<result_t<void>> {
+            calls.emplace_back (actor.actor_id ().value ());
+            if (calls.size () == 1)
+                co_return result_t<void>::failure (framework_error_kind_t::unavailable, "first");
+            if (calls.size () == 2)
+                co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
+                                                   "second");
+            co_return result_t<void>::success ();
+        })
+        .result ();
+    EXPECT_EQ (calls, (std::vector<std::string>{"first", "second", "third"}));
+    ASSERT_FALSE (result);
+    EXPECT_EQ (result.error_kind (), framework_error_kind_t::unavailable);
+    EXPECT_TRUE (retired.members.empty ());
+}
+
+TEST (TargetReservationTest, ActorPublicationFollowsLocationSectionSeven)
+{
+    using access_t = runtime::host::public_host_runtime_test_access_t;
+    auto host = make_test_host ("publication-host");
+    host->start ();
+    const stateful::object_ref_t reserved{
+      stateful::object_kind_t::actor, "actor-1", 1, 1, "reg-mesh", "publication-host"};
+    auto next = reserved;
+    ++next.object_generation;
+    ++next.authority_owner_generation;
+    ASSERT_TRUE (host->create_reserved_actor_async ("player", reserved).result ());
+    access_t::erase_actor_reference (*host, reserved.key);
+    EXPECT_FALSE (access_t::publish_reserved (*host, reserved, next).result ());
+    EXPECT_FALSE (host->objects ().find_async (reserved.kind, reserved.key).result ().value ());
+    EXPECT_EQ (next, access_t::published_actor (*host, reserved.key));
+    access_t::erase_actor_reference (*host, reserved.key);
+    ASSERT_TRUE (host->create_reserved_actor_async ("player", next).result ());
+    EXPECT_FALSE (access_t::publish_reserved (*host, reserved, next).result ());
+    EXPECT_EQ (next, host->objects ().find_async (reserved.kind, reserved.key).result ().value ());
+    EXPECT_EQ (next, access_t::published_actor (*host, reserved.key));
+    host->close ();
 }
 
 TEST (TargetReservationTest, StaleUserSpotCreateObserverDoesNotEraseSubsequentAttemptOrWaiters)

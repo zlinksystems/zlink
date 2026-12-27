@@ -669,10 +669,21 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             );
         //  Spec 28 §4.3: the aggregate envelope arrived over relocationState
         //  chunks and was verified before this call — no store handoff read.
-        var actors = await ReadCanonicalActorInventoryAsync(prepare, cancellationToken)
-            .ConfigureAwait(false);
         var stableType = await ResolveCanonicalSpotStableTypeAsync(prepare, cancellationToken)
             .ConfigureAwait(false);
+        var isInstance = prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot;
+        var isShell =
+            isInstance
+            || registration.SpotNodes.Values.Any(node =>
+                node.EffectiveRoutingId == prepare.Target.NodeRid
+                && node.SpotRelocations.TryGetValue(stableType, out var spot)
+                && node.UserSpotFactoryOptions.TryGetValue(spot.InstanceType, out var options)
+                && options.ExecutionMode == ZLinkUserSpotExecutionMode.PerActor
+            );
+        ZLinkCanonicalSpotActorDescriptor[] actors = isShell
+            ? []
+            : await ReadCanonicalActorInventoryAsync(prepare, cancellationToken)
+                .ConfigureAwait(false);
         var context = new ZLinkCanonicalSpotStageContext(
             envelope.AggregateId,
             envelope.AggregateGeneration,
@@ -688,7 +699,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             prepare.Target.OwnerLeaseGeneration,
             prepare.Object.ObjectId,
             stableType,
-            prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot,
+            isInstance,
             string.Empty,
             prepare.PayloadChecksumCrc32c,
             actors,
@@ -919,36 +930,17 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
-        if (
-            stage.Spot.Existing
-            || Volatile.Read(ref stage.RelocatedInitializationCompleted) != 0
-            || stage.Spot.Activation is not ZLinkUserSpotActivation userSpot
-        )
+        if (stage.Spot.Existing)
             return;
-        try
-        {
-            await userSpot
-                .InitializeRelocatedUserSpotAsync(stage.TargetAdmissionSeal, cancellationToken)
-                .ConfigureAwait(false);
-            Volatile.Write(ref stage.RelocatedInitializationCompleted, 1);
-        }
-        catch (Exception initializationFailure)
-        {
-            var failures = new ZLinkFailureCollector(initializationFailure);
-            await failures
-                .CaptureAsync(async () =>
-                    _ = await AbortLocalTargetStageAsync(
-                            new ZLinkAggregateFence(
-                                stage.Envelope.AggregateId,
-                                stage.Envelope.AggregateGeneration
-                            ),
-                            stage
-                        )
-                        .ConfigureAwait(false)
-                )
-                .ConfigureAwait(false);
-            failures.ThrowIfAny();
-        }
+
+        // PublishGate serializes publication attempts. Only the wait belongs to the caller.
+        stage.RelocatedInitialization ??= stage
+            .Spot.Activation.InitializeRelocatedSpotAsync(
+                stage.TargetAdmissionSeal,
+                runtime.ForceStopToken
+            )
+            .AsTask();
+        await stage.RelocatedInitialization.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     internal async ValueTask DrainTargetAttemptsAsync(CancellationToken forceStopToken)
@@ -2868,7 +2860,7 @@ internal sealed record TargetStage(
     public int AdmittedSpotJobCount;
     public int LocalCatalogPublished;
     public int RelocationReadyDelivered;
-    public int RelocatedInitializationCompleted;
+    internal Task? RelocatedInitialization { get; set; }
     private readonly ZLinkStateLane _lane = new();
     private Lazy<Task>? _canonicalCutoverWarning;
     private int _sessionRouteConvergenceRunning;

@@ -582,34 +582,76 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                                          std::back_inserter (member_queues));
                       spot->spot_serial_executor->close (&completions, status);
                       const auto ended = settlement (runtime::spot_authority_key (spot->spot_id));
-                      for (const auto &[id, type] : state->actor_types_by_id) {
-                          const auto member = state->actor_spot_ids.find (actor_key (type, id));
-                          if (member != state->actor_spot_ids.end ()
-                              && member->second == spot->spot_id)
-                              settlements->insert_or_assign (
-                                runtime::actor_authority_key (id).value, ended);
-                      }
+                      if (status == status_t::ownership_lost)
+                          spot->discarded_membership =
+                            std::make_unique<spot_context_state_t::discarded_membership_t> ();
                       spots->push_back ({spot, std::move (completions), status, ended});
-                      continue;
-                  }
-                  for (const auto &[id, type] : state->actor_types_by_id) {
-                      const auto key = actor_key (type, id);
-                      const auto member = state->actor_spot_ids.find (key);
-                      if (member == state->actor_spot_ids.end () || member->second != spot->spot_id)
-                          continue;
-                      const auto executor = spot->spot_serial_executor->find_actor_executor (key);
-                      if (executor
-                          && allowed (*executor->queue ())
-                               != runtime::serial_execution_queue_t::execution_status_t::allowed) {
-                          executor->queue ()->cancel_pending (allowed (*executor->queue ()));
-                          actors.push_back (
-                            {::zlink::framework::detail::actor_ref_access_t::make (
-                               spot->node_rid, type, id, state->actor_generations.at (key)),
-                             allowed (*executor->queue ()),
-                             settlement (runtime::actor_authority_key (id))});
-                      }
                   }
               }
+              for (const auto &[id, type] : state->actor_types_by_id) {
+                  const auto key = actor_key (type, id);
+                  const auto member = state->actor_spot_ids.find (key);
+                  if (member == state->actor_spot_ids.end ())
+                      continue;
+                  const auto context =
+                    state->spot_contexts_by_id.find (std::string (member->second));
+                  if (context == state->spot_contexts_by_id.end ())
+                      continue;
+                  const auto &spot = context->second._state;
+                  if (!spot || !spot->spot_serial_executor)
+                      continue;
+                  const auto executor = spot->spot_serial_executor->find_actor_executor (key);
+                  const auto ended =
+                    settlements->find (runtime::spot_authority_key (spot->spot_id).value);
+                  if (ended != settlements->end ()) {
+                      settlements->insert_or_assign (runtime::actor_authority_key (id).value,
+                                                     ended->second);
+                      if (spot->discarded_membership) {
+                          const auto instance = state->actor_instances.find (key);
+                          spot->discarded_membership->members.push_back (
+                            {::zlink::framework::detail::actor_ref_access_t::make (
+                               spot->node_rid, type, id, state->actor_generations.at (key)),
+                             instance == state->actor_instances.end () ? nullptr : instance->second,
+                             executor ? executor->queue () : nullptr});
+                      }
+                      continue;
+                  }
+                  if (executor
+                      && allowed (*executor->queue ())
+                           != runtime::serial_execution_queue_t::execution_status_t::allowed) {
+                      executor->queue ()->cancel_pending (allowed (*executor->queue ()));
+                      actors.push_back (
+                        {::zlink::framework::detail::actor_ref_access_t::make (
+                           spot->node_rid, type, id, state->actor_generations.at (key)),
+                         allowed (*executor->queue ()),
+                         settlement (runtime::actor_authority_key (id))});
+                  }
+              }
+              // Location runtime §5.1. Retire the whole binding on its owner lane before
+              // scheduling Close. Its callbacks keep their own instances through OnClosing.
+              for (const auto &discarded : *spots) {
+                  if (discarded.status != status_t::ownership_lost)
+                      continue;
+                  auto &spot = *discarded.spot;
+                  auto &retired = spot.discarded_membership;
+                  const auto id = std::string (spot.spot_id);
+                  for (const auto &member : retired->members)
+                      spot_node_runtime_t (state).erase_local_actor_on_lane (
+                        member.actor, discard_disposal (discarded.status));
+                  retired->native = spot.native_spot.lock ();
+                  if (const auto binding = state->native_spots_by_id.find (id);
+                      binding != state->native_spots_by_id.end ()
+                      && binding->second == retired->native)
+                      state->native_spots_by_id.erase (binding);
+                  state->spot_contexts_by_id.erase (id);
+                  state->spot_names_by_id.erase (id);
+              }
+              std::erase_if (state->spot_ids_by_name, [&] (const auto &item) {
+                  const auto found =
+                    settlements->find (runtime::spot_authority_key (item.second).value);
+                  return found != settlements->end ()
+                         && !state->spot_contexts_by_id.contains (std::string (item.second));
+              });
               auto prepared = std::make_shared<task_t<void>> (cleanup_t::prepare (
                 state->native_node.lock (), allowed, state->discarded_authority_cleanup,
                 settlements, std::move (member_queues)));

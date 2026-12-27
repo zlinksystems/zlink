@@ -98,7 +98,7 @@ node scripts/etcd/check-conformance-coverage.mjs --language node node.json
 
 Golden은 namespace·Framework key bytes, metadata, clock, version과 손상 record를 고정한다.
 기존 store record fixture의 preimage bytes를 불투명 key 입력으로 재사용하며 의미를 해석하지 않는다.
-적합성 목록은 etcd §12의 28항목과 Location Store §9의 provider 공통 10항목을 등록한다. Provider를 실행해
+적합성 목록은 etcd §12의 34항목과 Location Store §9의 provider 공통 10항목을 등록한다. 이 가운데 공통 실행기 대상은 38항목이고, 나머지 6항목은 언어별 전용 프록시 시험에서 검증한다. Provider를 실행해
 관측하지 않는 3항목은 원문 절과 적용 제외 근거를 기록한다. 적합성 목록 JSON은 사람이 관리하며 생성기는 golden byte만 만든다.
 Validator는 `{ file, section }`과 bullet 원문을 대조하고 각 bullet의 등록이 정확히 하나인지 확인한다.
 `validate-fixtures.mjs --etcd-spec PATH --spi-spec PATH`로 spec 사본을 검사할 수 있다.

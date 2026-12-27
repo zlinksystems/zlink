@@ -16,6 +16,7 @@ import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 
 final class ZLinkSpotRouterNodeDispatcher {
     private ZLinkSpotRouterNodeDispatcher() {}
@@ -69,6 +70,7 @@ final class ZLinkSpotRouterNodeDispatcher {
             List<Message> spotParts,
             ZLinkServiceOperationRegistry operations,
             ZLinkServiceOperationRegistry.Operation<?> operation,
+            Function<List<Message>, ?> replyDecoder,
             CompletableFuture<Void> requestAdmission) {
         CompletableFuture<List<Message>> result = new CompletableFuture<>();
         var entrySpot = node.entrySpot();
@@ -89,13 +91,19 @@ final class ZLinkSpotRouterNodeDispatcher {
                         spotParts,
                         operations,
                         operation,
+                        reply -> replyDecoder.apply(decodeReply(reply)),
                         requestAdmission);
         systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
                 result, submitted);
         submitted.whenComplete(
                 (reply, failure) -> {
                     if (failure == null) {
-                        completeReply(reply, result);
+                        try {
+                            var parts = decodeReply(reply);
+                            if (!result.complete(parts)) parts.forEach(Message::close);
+                        } catch (RuntimeException invalid) {
+                            result.completeExceptionally(invalid);
+                        }
                     } else {
                         result.completeExceptionally(classifyTransportFailure(failure));
                     }
@@ -154,19 +162,16 @@ final class ZLinkSpotRouterNodeDispatcher {
         return failure;
     }
 
-    private static void completeReply(
-            ZLinkBackendReceived reply, CompletableFuture<List<Message>> result) {
+    private static List<Message> decodeReply(ZLinkBackendReceived reply) {
         try {
             if (reply.result() != ZLinkBackendRequestResult.OK) {
                 //  A backend request terminal is framework-generated; carry
                 //  the origin marker so a NotFound terminal stays usable as
                 //  the stale-route control signal.
-                result.completeExceptionally(
-                        ZLinkFrameworkErrorOrigin.framework(
-                                reply.result().toFrameworkErrorKind(reply.failureCode()),
-                                "SPOT route request failed: " + reply.result(),
-                                reply.failureCode()));
-                return;
+                throw ZLinkFrameworkErrorOrigin.framework(
+                        reply.result().toFrameworkErrorKind(reply.failureCode()),
+                        "SPOT route request failed: " + reply.result(),
+                        reply.failureCode());
             }
             List<Message> replyParts = ZLinkChannelRuntime.copyMessages(reply.parts());
             //  Preserve the public kind the framework-error reply carries
@@ -176,12 +181,9 @@ final class ZLinkSpotRouterNodeDispatcher {
                     ZLinkChannelRuntime.frameworkErrorReplyFailure(replyParts);
             if (errorReply != null) {
                 replyParts.forEach(Message::close);
-                result.completeExceptionally(errorReply);
-                return;
+                throw errorReply;
             }
-            if (!result.complete(replyParts)) {
-                replyParts.forEach(Message::close);
-            }
+            return replyParts;
         } finally {
             reply.close();
         }

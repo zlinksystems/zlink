@@ -221,6 +221,8 @@ class app_state_t
     };
 
     void wait_relocation_cleanup ();
+    bool signal_host_stop () noexcept;
+    std::exception_ptr finish_host_termination (bool shutdown_failed);
     std::exception_ptr release_termination_stores () noexcept;
     void complete_termination (termination_result_t terminal);
 
@@ -271,6 +273,7 @@ void configure_app_instance_spot (
   zlink_framework_options_t &options,
   channel_runtime_t &channel_runtime,
   std::vector<std::shared_ptr<mesh_node_builder_state_t>> &mesh_node_registrations,
+  runtime::mesh_node_host_service_t &mesh_node_service,
   std::vector<std::weak_ptr<mesh_node_runtime_t>> &weak_mesh_nodes);
 
 void configure_app_store_repositories (app_state_t *_state);

@@ -670,7 +670,9 @@ final class ZLinkUserSpotAggregateStagingOwner {
                 laneId,
                 () -> frozen,
                 frozen.size(),
-                terminal -> backlog.replayer.prepareReplay(laneId, record, terminal, ignored -> {}),
+                terminal ->
+                        backlog.replayer.prepareReplay(
+                                laneId, record, terminal, backend::observeReply),
                 null);
     }
 
@@ -1016,6 +1018,8 @@ final class ZLinkUserSpotAggregateStagingOwner {
     }
 
     interface StagingBackend {
+        default void observeReply(CompletionStage<Void> delivery) {}
+
         CompletionStage<PreparedSpot> prepareSpot(Request request);
 
         CompletionStage<Void> restoreSpot(
@@ -1321,6 +1325,11 @@ final class ZLinkUserSpotAggregateStagingOwner {
     }
 
     private static final class ProductionBackend implements StagingBackend {
+        @Override
+        public void observeReply(CompletionStage<Void> delivery) {
+            runtime.observeRelocationReply(delivery);
+        }
+
         private final ZLinkSpotLifecycle spots;
         private final ZLinkActorRuntime actors;
         private final ZLinkRelocationAdapterRegistry adapters;
@@ -1591,7 +1600,8 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
             @Override
             public CompletionStage<Void> completeRelocationReady() {
-                return activation.context.initializeRelocation(surface());
+                return activation.context.initializeRelocation(
+                        () -> activation.initializeRelocatedSpot(surface()::onInitialize));
             }
 
             @Override

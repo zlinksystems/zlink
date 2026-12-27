@@ -8,6 +8,7 @@
 #include "../support/owner_lease_options.hpp"
 #include "../support/aggregate_page_read_fixture.hpp"
 #include "../support/scope_exit.hpp"
+#include "../support/relocated_spot_initialization.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
 #include "../support/state_lane_test_access.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
@@ -196,6 +197,7 @@ struct scenario_t
     executions_t executions;
     std::atomic_int accepted_joins{0};
     std::atomic_bool source_closed_after_commit{false};
+    std::optional<fw::test::relocated_spot_initialization_t> initialization;
     signal_t ready_entered, ready_release;
     signal_t capturing, capture_release;
     // Runs in the source turn that declares readiness, just before it does.
@@ -283,18 +285,28 @@ class room_t final : public fw::spot_t<member_t>
         scenario.before_defer ();
         _context.relocation_ready ().defer ();
     }
-    void sent (const sent_t &message) { scenario.record (message.item, node); }
+    void sent (const sent_t &message)
+    {
+        if (scenario.initialization)
+            value = value * 10 + message.item;
+        scenario.record (message.item, node);
+    }
     asked_t asked (const asked_t &request)
     {
         scenario.record (request.item, node);
-        return request;
+        return scenario.initialization ? asked_t{value} : request;
     }
 
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
     {
         co_return fw::spot_create_response_t::accept ();
     }
-    fw::task_t<void> on_initialize () override { co_return; }
+    fw::task_t<void> on_initialize () override
+    {
+        if (node == node_t::target && scenario.initialization)
+            scenario.initialization->initialize ();
+        co_return;
+    }
     fw::task_t<void> on_closing (const fw::spot_closing_context_t &context,
                                  std::stop_token) override
     {
@@ -312,6 +324,7 @@ class room_t final : public fw::spot_t<member_t>
 
     scenario_t &scenario;
     const node_t node;
+    int value = 0;
 
   private:
     fw::spot_context_t _context;
@@ -325,10 +338,11 @@ class room_adapter_t final : public fw::spot_relocation_adapter_t<room_t>
     {
         scenario_t::raise (room.scenario.capturing);
         co_await room.scenario.capture_release.task ();
-        co_return std::vector<std::byte>{};
+        co_return std::vector<std::byte>{static_cast<std::byte> (room.value)};
     }
-    fw::task_t<void> restore (room_t &, std::vector<std::byte>, std::stop_token) override
+    fw::task_t<void> restore (room_t &room, std::vector<std::byte> state, std::stop_token) override
     {
+        room.value = std::to_integer<int> (state.at (0));
         co_return;
     }
 };
@@ -433,6 +447,13 @@ class two_hosts_t
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (_scenario.locations);
+        if (node == node_t::target && _scenario.initialization) {
+            fw::detail::dispatch_options_access_t::set_observer_for_tests (
+              options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal),
+              [&scenario = _scenario] (const auto &event) {
+                  scenario.initialization->observe (event, room_id);
+              });
+        }
         auto mesh = options.add_route_mesh (mesh_name);
         mesh.set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))
@@ -467,6 +488,46 @@ void release_steps_of (scenario_t &scenario)
     scenario_t::raise (scenario.ready_release);
     scenario_t::raise (scenario.capture_release);
     scenario_t::raise (scenario.locations->release);
+}
+
+TEST (UserSpotInitialization, PreservesStateAndAcceptedWork)
+{
+    scenario_t scenario;
+    auto &probe = scenario.initialization.emplace ();
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    const auto gate = hosts.gate.lock ();
+    ASSERT_TRUE (gate);
+    ASSERT_TRUE (hosts.send (7));
+    ASSERT_TRUE (observe ([&] { return scenario.executions.total (7) == 1; }));
+    hosts.start_items (false);
+    ASSERT_TRUE (hosts.send (1));
+    ASSERT_TRUE (hosts.send (2));
+    ASSERT_TRUE (
+      observe ([&] { return gate->pending_count (serial_work_lane_t::application) == 2; }));
+    auto moving = hosts.relocate ();
+    ASSERT_TRUE (observe ([&] { return scenario.capturing.task ().await_ready (); }));
+    hosts.start_items (true);
+    release_steps.run ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+    const auto read = hosts.route->request_to_spot (fw::spot_id_t (room_id), asked_t{8})
+                        .timeout (relocation_budget)
+                        .async<asked_t> ()
+                        .result ();
+    ASSERT_TRUE (read);
+    EXPECT_EQ (read.value ().item, 712);
+    EXPECT_EQ (scenario.executions.target_order (), (std::vector<int>{1, 2, 8}));
+    EXPECT_EQ (probe.calls.load (), 1);
+    ASSERT_TRUE (observe ([&] { return probe.diagnostics.load () == 1; }));
+    const auto runtime =
+      fw::detail::spot_node_runtime_t::from (hosts.target.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (runtime);
+    namespace sf = fw::runtime::stateful;
+    EXPECT_TRUE (runtime->native_node ()->objects ().find (sf::object_kind_t::user_spot, room_id,
+                                                           sf::object_state_t::ready));
 }
 
 class SpotRelocationSingleExecution

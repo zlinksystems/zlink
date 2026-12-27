@@ -5,6 +5,16 @@ import com.google.protobuf.MessageLite;
 import io.grpc.*;
 import io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.netty.shaded.io.netty.channel.ChannelHandlerContext;
+import io.grpc.netty.shaded.io.netty.channel.ChannelInboundHandlerAdapter;
+import io.grpc.netty.shaded.io.netty.channel.ChannelOption;
+import io.grpc.netty.shaded.io.netty.channel.nio.NioEventLoopGroup;
+import io.grpc.netty.shaded.io.netty.channel.socket.nio.NioSocketChannel;
+import io.grpc.netty.shaded.io.netty.handler.codec.http2.Http2ConnectionAdapter;
+import io.grpc.netty.shaded.io.netty.handler.codec.http2.Http2ConnectionHandler;
+import io.grpc.netty.shaded.io.netty.handler.codec.http2.Http2Exception;
+import io.grpc.netty.shaded.io.netty.handler.codec.http2.Http2FrameListenerDecorator;
+import io.grpc.netty.shaded.io.netty.handler.codec.http2.Http2Stream;
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext;
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContextBuilder;
 import io.grpc.stub.ClientCalls;
@@ -17,6 +27,7 @@ import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.KVGrpc
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.*;
 
 import java.io.ByteArrayInputStream;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -159,20 +170,6 @@ final class EtcdClient implements AutoCloseable {
             }
         }
 
-        synchronized boolean timerActive() {
-            return timer != null && !timer.isDone();
-        }
-
-        synchronized boolean timerQueued() {
-            return scheduler instanceof ScheduledThreadPoolExecutor executor
-                    && timer instanceof Runnable task
-                    && executor.getQueue().contains(task);
-        }
-
-        synchronized ScheduledFuture<?> timer() {
-            return timer;
-        }
-
         private void cancelLocked() {
             timerGen++;
             if (timer != null) {
@@ -191,22 +188,95 @@ final class EtcdClient implements AutoCloseable {
 
     private final List<Reconnect> reconnects = new ArrayList<>();
 
-    boolean reconnectTimerActive() {
-        for (Reconnect reconnect : reconnects) if (reconnect.timerActive()) return true;
-        return false;
+    private final NioEventLoopGroup transport;
+
+    private static NioSocketChannel socket() {
+        var socket = new NioSocketChannel();
+        socket.pipeline().addLast(new ConnectionDeadline());
+        return socket;
     }
 
-    boolean reconnectTimerQueued() {
-        for (Reconnect reconnect : reconnects) if (reconnect.timerQueued()) return true;
-        return false;
-    }
+    // All callbacks run on this socket's event loop. Only the matching ACK ends a probe.
+    private static final class ConnectionDeadline extends ChannelInboundHandlerAdapter {
+        private ScheduledFuture<?> deadline;
+        private long received;
+        private long probe;
+        private boolean waiting;
+        private ChannelHandlerContext http2;
 
-    ScheduledFuture<?> reconnectTimer() {
-        for (Reconnect reconnect : reconnects) {
-            ScheduledFuture<?> timer = reconnect.timer();
-            if (timer != null) return timer;
+        @Override
+        public void channelActive(ChannelHandlerContext context) {
+            deadline = context.executor().schedule(() -> context.close(), 13, TimeUnit.SECONDS);
+            context.channel().closeFuture().addListener(done -> cancel());
+            context.fireChannelActive();
         }
-        return null;
+
+        @Override
+        public void channelRead(ChannelHandlerContext context, Object message) {
+            received = System.nanoTime();
+            context.fireChannelRead(message);
+            if (http2 != null) return;
+            var handler = context.pipeline().get(Http2ConnectionHandler.class);
+            if (handler == null || !handler.decoder().prefaceReceived()) return;
+            cancel();
+            http2 = context.pipeline().context(handler);
+            var decoder = handler.decoder();
+            decoder.frameListener(
+                    new Http2FrameListenerDecorator(decoder.frameListener()) {
+                        @Override
+                        public void onPingAckRead(ChannelHandlerContext ctx, long data)
+                                throws Http2Exception {
+                            if (waiting && data == probe) {
+                                waiting = false;
+                                cancel();
+                                arm(handler, context);
+                            } else super.onPingAckRead(ctx, data);
+                        }
+                    });
+            handler.connection()
+                    .addListener(
+                            new Http2ConnectionAdapter() {
+                                @Override
+                                public void onStreamActive(Http2Stream stream) {
+                                    arm(handler, context);
+                                }
+
+                                @Override
+                                public void onStreamClosed(Http2Stream stream) {
+                                    if (!waiting && handler.connection().numActiveStreams() == 0)
+                                        cancel();
+                                }
+                            });
+            arm(handler, context);
+        }
+
+        private void arm(Http2ConnectionHandler handler, ChannelHandlerContext context) {
+            if (deadline != null || handler.connection().numActiveStreams() == 0) return;
+            long remaining = TimeUnit.SECONDS.toNanos(10) - (System.nanoTime() - received);
+            if (remaining > 0) {
+                deadline =
+                        http2.executor()
+                                .schedule(
+                                        () -> {
+                                            deadline = null;
+                                            arm(handler, context);
+                                        },
+                                        remaining,
+                                        TimeUnit.NANOSECONDS);
+                return;
+            }
+            waiting = true;
+            probe = System.nanoTime();
+            // Close below HTTP/2 so graceful shutdown cannot wait for outstanding streams.
+            deadline = context.executor().schedule(() -> context.close(), 3, TimeUnit.SECONDS);
+            handler.encoder().writePing(http2, false, probe, http2.newPromise());
+            http2.flush();
+        }
+
+        private void cancel() {
+            if (deadline != null) deadline.cancel(false);
+            deadline = null;
+        }
     }
 
     EtcdClient(ZLinkEtcdLocationOptions options, ScheduledExecutorService scheduler) {
@@ -271,6 +341,14 @@ final class EtcdClient implements AutoCloseable {
                 throw new IllegalArgumentException("Invalid Store TLS material.");
             }
         }
+        transport =
+                new NioEventLoopGroup(
+                        1,
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "zlink-etcd-event-loop");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
         try {
             for (URI uri : endpoints) {
                 String host = uri.getHost();
@@ -279,6 +357,9 @@ final class EtcdClient implements AutoCloseable {
                         NettyChannelBuilder.forAddress(
                                         host,
                                         uri.getPort() == -1 ? (secure ? 443 : 80) : uri.getPort())
+                                .eventLoopGroup(transport)
+                                .channelFactory(EtcdClient::socket, InetSocketAddress.class)
+                                .withOption(ChannelOption.CONNECT_TIMEOUT_MILLIS, 3000)
                                 .disableRetry()
                                 .disableServiceConfigLookUp()
                                 .maxInboundMessageSize(MAX_RECEIVE_MESSAGE_BYTES);
@@ -446,6 +527,7 @@ final class EtcdClient implements AutoCloseable {
                     interrupted = true;
                 }
         }
+        transport.shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
         if (interrupted) Thread.currentThread().interrupt();
     }
 }

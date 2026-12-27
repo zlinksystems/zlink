@@ -188,6 +188,37 @@ mesh_node_host_service_t::~mesh_node_host_service_t ()
     stop ();
 }
 
+result_t<std::shared_ptr<detail::mesh_node_runtime_t>>
+mesh_node_host_service_t::select_object_mesh (const std::optional<std::string> &mesh_name) const
+{
+    std::shared_ptr<detail::mesh_node_runtime_t> selected;
+    std::size_t object_mesh_count = 0;
+    for (std::size_t index = 0; index < _nodes.size (); ++index) {
+        const auto &node = _nodes[index];
+        if (!node || index >= _registrations.size () || !_registrations[index]
+            || _registrations[index]->object_role == object_role_t::none)
+            continue;
+        ++object_mesh_count;
+        if (!mesh_name || node->mesh_name () == *mesh_name)
+            selected = node;
+    }
+    if (mesh_name) {
+        if (selected)
+            return result_t<std::shared_ptr<detail::mesh_node_runtime_t>>::success (
+              std::move (selected));
+        return result_t<std::shared_ptr<detail::mesh_node_runtime_t>>::failure (
+          framework_error_kind_t::not_found, "The selected object Mesh is not registered");
+    }
+    if (object_mesh_count == 0)
+        return result_t<std::shared_ptr<detail::mesh_node_runtime_t>>::failure (
+          framework_error_kind_t::not_configured, "No object Client or Server Mesh is registered");
+    if (object_mesh_count > 1)
+        return result_t<std::shared_ptr<detail::mesh_node_runtime_t>>::failure (
+          framework_error_kind_t::invalid_operation,
+          "More than one object Mesh is registered; select one with in_mesh");
+    return result_t<std::shared_ptr<detail::mesh_node_runtime_t>>::success (std::move (selected));
+}
+
 void mesh_node_host_service_t::request_stop () noexcept
 {
     _descriptor_stop.request_stop ();
@@ -198,9 +229,15 @@ void mesh_node_host_service_t::request_stop () noexcept
 
 void mesh_node_host_service_t::begin_drain (std::chrono::steady_clock::time_point deadline) noexcept
 {
-    std::lock_guard lock (_dispatch_gate_mutex);
-    if (!_linger_disabled)
-        _shutdown_deadline = deadline;
+    {
+        std::lock_guard lock (_dispatch_gate_mutex);
+        if (!_linger_disabled)
+            _shutdown_deadline = deadline;
+    }
+    for (const auto &node : _nodes) {
+        if (node)
+            node->cancel_unsent_operations (deadline);
+    }
 }
 
 void mesh_node_host_service_t::force_close_sessions () noexcept

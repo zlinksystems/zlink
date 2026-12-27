@@ -1355,8 +1355,7 @@ TEST (ActorRequestOperationOwner, ConcurrentRegistryLookupReleasesStoppedMesh)
     runtime->configure_stateful_dispatch ([lease] { return lease; });
     runtime->start ().result ().value ();
     rt::host::pending_operation_t operation;
-    auto admitted = std::make_shared<fw::task_completion_source_t<void>> ();
-    runtime->register_actor_request (operation, 1h, admitted).result ().value ();
+    runtime->register_actor_request (operation, 1h).result ().value ();
     ASSERT_TRUE (runtime->local_operation_owner (operation.id, operation.id.low));
     std::promise<void> entered;
     auto started = entered.get_future ();

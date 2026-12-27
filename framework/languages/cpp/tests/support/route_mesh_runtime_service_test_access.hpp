@@ -40,5 +40,13 @@ struct route_mesh_runtime_service_test_access_t
         route_mesh_runtime_service_t::pump_management (std::move (now), std::move (refresh),
                                                        std::move (wait));
     }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    static std::shared_ptr<detail::mesh_node_runtime_t>
+    node (const route_mesh_runtime_service_t &runtime, const std::string &mesh_name)
+    {
+        return runtime.test_node (mesh_name);
+    }
+#endif
 };
 } // namespace zlink::framework::runtime

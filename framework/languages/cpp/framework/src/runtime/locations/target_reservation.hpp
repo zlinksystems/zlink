@@ -233,6 +233,14 @@ abort_reservation_without_terminal (target_reservation_ops_t ops,
                                     object_creation_key_t key,
                                     object_reservation_fence_t fence);
 
+task_t<result_t<std::optional<creation_terminal_record_t>>>
+confirm_remote_abort (target_reservation_ops_t ops,
+                      unconfirmed_reservation_tracker_t::handle_t tracked,
+                      object_creation_key_t key,
+                      object_reservation_fence_t fence,
+                      creation_operation_identity_t operation,
+                      std::chrono::steady_clock::time_point deadline);
+
 enum class settle_outcome_t
 {
     // The creation completion or abort batch was applied and owner lease remained live.

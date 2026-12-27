@@ -211,7 +211,8 @@ void spot_node_runtime_t::erase_local_actor_on_lane (const actor_ref_t &actor_re
 task_t<result_t<void>>
 cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> native,
                                std::optional<service_provider_t> services,
-                               actor_ref_t actor)
+                               actor_ref_t actor,
+                               bool discarded_member)
 {
     if (services) {
         if (auto gateway = services->get<actor_gateway_runtime_t> ()) {
@@ -224,7 +225,9 @@ cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> nativ
         const auto cleaned = co_await native->destroy_application_actor_async (
           std::string (actor.actor_id ().value ()), actor.object_generation ());
         if (cleaned != runtime::stateful::stateful_error_t::none
-            && cleaned != runtime::stateful::stateful_error_t::not_found)
+            && cleaned != runtime::stateful::stateful_error_t::not_found
+            && !(discarded_member
+                 && cleaned == runtime::stateful::stateful_error_t::generation_stale))
             co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
                                                "Local Actor native cleanup failed");
     }

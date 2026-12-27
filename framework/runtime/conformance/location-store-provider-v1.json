@@ -282,6 +282,96 @@
       "requiresStoreManager": false
     },
     {
+      "id": "etcd.refused-reconnect-recovery",
+      "spec": { "file": "framework/doc/framework/common/spec/server/05-location-relocation/07-location-store-etcd.ko.md", "section": "12" },
+      "expectedObservation": "Endpoint 하나만 쓰는 provider instance로 read를 계속 보내면서 그 endpoint가 60초 동안 연결을 거부하게 한다. Endpoint가 다시 연결을 받고 read를 처리할 수 있게 된 때부터 2초 안에, 그 instance로 계속 보내는 read가 성공한다.",
+      "level": "fault-injection",
+      "infrastructure": ["tcp-fault-proxy", "language-test-suite"],
+      "requiresStoreManager": false,
+      "sharedRunnerExclusionReason": "공통 4×4 adapter 프로토콜과 hold-proxy는 연결 거부·TCP SYN 무응답·HTTP/2 준비 중단·연결 종료 시각 관측 및 60초 복구 시한을 노출하지 않으므로 언어별 전용 프록시 시험에서 직접 검증한다.",
+      "verifiedBy": {
+        "cpp": { "file": "framework/languages/cpp/extensions/framework-locations-etcd/tests/test_etcd.cpp", "test": "RecoversWithinTwoSecondsAfterLongRefusal" },
+        "dotnet": { "file": "framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/EtcdConnectionRecoveryTests.cs", "test": "Endpoint_recovery" },
+        "jvm": { "file": "framework/languages/java/zlink-framework-locations-etcd/src/test/java/systems/zlink/framework/locations/etcd/ZLinkEtcdProviderTest.java", "test": "reconnectsWithinTwoSecondsAfterOneMinuteOfConnectionRefusals" },
+        "node": { "file": "framework/languages/node/test/contract/location-etcd-reconnect.test.js", "test": "etcd reconnect backoff stays capped through a 60 second outage" }
+      }
+    },
+    {
+      "id": "etcd.unresponsive-overlapping-reads",
+      "spec": { "file": "framework/doc/framework/common/spec/server/05-location-relocation/07-location-store-etcd.ko.md", "section": "12" },
+      "expectedObservation": "Endpoint 하나만 쓰는 provider instance로 1초마다 새 read를 보낸다. 앞의 read가 끝나기를 기다리지 않는다. 이미 맺은 연결만 닫지 않은 채 양방향 데이터를 모두 버리고 새 연결은 정상으로 처리한다. 그 연결로 마지막 데이터를 받은 때부터 16초 안에 read가 성공한다.",
+      "level": "fault-injection",
+      "infrastructure": ["tcp-fault-proxy", "language-test-suite"],
+      "requiresStoreManager": false,
+      "sharedRunnerExclusionReason": "공통 4×4 adapter 프로토콜과 hold-proxy는 연결 거부·TCP SYN 무응답·HTTP/2 준비 중단·연결 종료 시각 관측 및 60초 복구 시한을 노출하지 않으므로 언어별 전용 프록시 시험에서 직접 검증한다.",
+      "verifiedBy": {
+        "cpp": { "file": "framework/languages/cpp/extensions/framework-locations-etcd/tests/test_etcd.cpp", "test": "SilentEstablishedConnection" },
+        "dotnet": { "file": "framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/EtcdConnectionRecoveryTests.cs", "test": "Concurrent_operations" },
+        "jvm": { "file": "framework/languages/java/zlink-framework-locations-etcd/src/test/java/systems/zlink/framework/locations/etcd/EtcdConnectionTest.java", "test": "overlappingReadsRecoverOnANewConnection" },
+        "node": { "file": "framework/languages/node/test/contract/location-etcd-unresponsive.test.js", "test": "etcd detects lost traffic during ${serial ? 'serial' : 'overlapping'} reads" }
+      }
+    },
+    {
+      "id": "etcd.unresponsive-serial-reads",
+      "spec": { "file": "framework/doc/framework/common/spec/server/05-location-relocation/07-location-store-etcd.ko.md", "section": "12" },
+      "expectedObservation": "같은 방법으로 read를 하나씩, 앞의 read가 끝난 뒤에 이어서 보내도 옛 연결은 마지막 데이터를 받은 때부터 14초 안에 닫힌다.",
+      "level": "fault-injection",
+      "infrastructure": ["tcp-fault-proxy", "language-test-suite"],
+      "requiresStoreManager": false,
+      "sharedRunnerExclusionReason": "공통 4×4 adapter 프로토콜과 hold-proxy는 연결 거부·TCP SYN 무응답·HTTP/2 준비 중단·연결 종료 시각 관측 및 60초 복구 시한을 노출하지 않으므로 언어별 전용 프록시 시험에서 직접 검증한다.",
+      "verifiedBy": {
+        "cpp": { "file": "framework/languages/cpp/extensions/framework-locations-etcd/tests/test_etcd.cpp", "test": "SerialReadsRecoverAfterSilentConnection" },
+        "dotnet": { "file": "framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/EtcdConnectionRecoveryTests.cs", "test": "Sequential_operations" },
+        "jvm": { "file": "framework/languages/java/zlink-framework-locations-etcd/src/test/java/systems/zlink/framework/locations/etcd/EtcdConnectionTest.java", "test": "serialReadsKeepTheOriginalPingDeadline" },
+        "node": { "file": "framework/languages/node/test/contract/location-etcd-unresponsive.test.js", "test": "etcd detects lost traffic during ${serial ? 'serial' : 'overlapping'} reads" }
+      }
+    },
+    {
+      "id": "etcd.unresponsive-initial-connection",
+      "spec": { "file": "framework/doc/framework/common/spec/server/05-location-relocation/07-location-store-etcd.ko.md", "section": "12" },
+      "expectedObservation": "같은 방법으로 1초마다 새 read를 보내면서, 연결 하나를 받아들이기만 하고 아무것도 보내지 않으며 그다음 연결부터 정상으로 처리한다. 첫 연결이 맺어진 때부터 16초 안에 read가 성공한다.",
+      "level": "fault-injection",
+      "infrastructure": ["tcp-fault-proxy", "language-test-suite"],
+      "requiresStoreManager": false,
+      "sharedRunnerExclusionReason": "공통 4×4 adapter 프로토콜과 hold-proxy는 연결 거부·TCP SYN 무응답·HTTP/2 준비 중단·연결 종료 시각 관측 및 60초 복구 시한을 노출하지 않으므로 언어별 전용 프록시 시험에서 직접 검증한다.",
+      "verifiedBy": {
+        "cpp": { "file": "framework/languages/cpp/extensions/framework-locations-etcd/tests/test_etcd.cpp", "test": "IncompleteSettings" },
+        "dotnet": { "file": "framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/EtcdConnectionRecoveryTests.cs", "test": "Connection_setup" },
+        "jvm": { "file": "framework/languages/java/zlink-framework-locations-etcd/src/test/java/systems/zlink/framework/locations/etcd/EtcdConnectionTest.java", "test": "acceptsTcpButNeverCompletesHttp2Setup" },
+        "node": { "file": "framework/languages/node/test/contract/location-etcd-unresponsive.test.js", "test": "etcd limits HTTP/2 preparation with ${mode} input" }
+      }
+    },
+    {
+      "id": "etcd.unresponsive-connect-outage",
+      "spec": { "file": "framework/doc/framework/common/spec/server/05-location-relocation/07-location-store-etcd.ko.md", "section": "12" },
+      "expectedObservation": "같은 방법으로 1초마다 새 read를 보내면서, 60초 동안 이미 맺은 연결의 데이터를 모두 버리고 TCP 연결 요청에도 응답하지 않는다. 옛 연결은 끝까지 되살리지 않는다. 새 연결을 받고 read를 처리할 수 있게 된 때부터 6초 안에 read가 성공한다.",
+      "level": "fault-injection",
+      "infrastructure": ["tcp-fault-proxy", "language-test-suite"],
+      "requiresStoreManager": false,
+      "sharedRunnerExclusionReason": "공통 4×4 adapter 프로토콜과 hold-proxy는 연결 거부·TCP SYN 무응답·HTTP/2 준비 중단·연결 종료 시각 관측 및 60초 복구 시한을 노출하지 않으므로 언어별 전용 프록시 시험에서 직접 검증한다.",
+      "verifiedBy": {
+        "cpp": { "file": "framework/languages/cpp/extensions/framework-locations-etcd/tests/test_etcd.cpp", "test": "RecoversAfterSilentTcpConnect" },
+        "dotnet": { "file": "framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/EtcdConnectionRecoveryTests.cs", "test": "Endpoint_availability" },
+        "jvm": { "file": "framework/languages/java/zlink-framework-locations-etcd/src/test/java/systems/zlink/framework/locations/etcd/EtcdConnectionTest.java", "test": "unansweredConnectsRecoverWithinSixSeconds" },
+        "node": { "file": "framework/languages/node/test/contract/location-etcd-unresponsive.test.js", "test": "etcd recovers after 60 seconds of unanswered TCP attempts" }
+      }
+    },
+    {
+      "id": "etcd.lost-write-response-no-replay",
+      "spec": { "file": "framework/doc/framework/common/spec/server/05-location-relocation/07-location-store-etcd.ko.md", "section": "12" },
+      "expectedObservation": "쓰기 하나가 etcd에 도달한 뒤 그 응답부터 버린다. Provider가 그 연결을 닫고 새로 연결해 read가 다시 성공한 뒤에도, 프록시가 받은 그 쓰기 요청은 한 번이다.",
+      "level": "fault-injection",
+      "infrastructure": ["tcp-fault-proxy", "language-test-suite"],
+      "requiresStoreManager": false,
+      "sharedRunnerExclusionReason": "공통 4×4 adapter 프로토콜과 hold-proxy는 연결 거부·TCP SYN 무응답·HTTP/2 준비 중단·연결 종료 시각 관측 및 60초 복구 시한을 노출하지 않으므로 언어별 전용 프록시 시험에서 직접 검증한다.",
+      "verifiedBy": {
+        "cpp": { "file": "framework/languages/cpp/extensions/framework-locations-etcd/tests/test_etcd.cpp", "test": "LostWriteResponse" },
+        "dotnet": { "file": "framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/EtcdConnectionRecoveryTests.cs", "test": "Write_count" },
+        "jvm": { "file": "framework/languages/java/zlink-framework-locations-etcd/src/test/java/systems/zlink/framework/locations/etcd/EtcdConnectionTest.java", "test": "droppedCommitResponseDoesNotReplayTheWrite" },
+        "node": { "file": "framework/languages/node/test/contract/location-etcd-unresponsive.test.js", "test": "etcd never replays a write after losing its reply" }
+      }
+    },
+    {
       "id": "etcd.snapshot-stability",
       "spec": {
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/07-location-store-etcd.ko.md",

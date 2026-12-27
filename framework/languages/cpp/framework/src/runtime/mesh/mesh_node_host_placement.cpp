@@ -98,6 +98,7 @@ placement_candidates (live_location_reader_t &discovery,
         const auto observation = discovery.mesh_observation (mesh_name);
         std::vector<mesh_node_descriptor_t> serving;
         bool wait_for_refresh = false;
+        bool refresh_local = false;
         if (observation) {
             const auto local = source->status ();
             for (const auto &row : observation->sources) {
@@ -105,8 +106,10 @@ placement_candidates (live_location_reader_t &discovery,
                 // §4.1: this node is selected by the owner lease that the host holds now.
                 if (local_owner && descriptor.rid == local.routing_id ()
                     && (descriptor.owner_id != local_owner->owner_id
-                        || descriptor.lease_generation != local_owner->lease_generation))
+                        || descriptor.lease_generation != local_owner->lease_generation)) {
+                    refresh_local = true;
                     continue;
+                }
                 if (!row.available () || !supports_placement (descriptor, kind, stable_type)
                     || excluded (descriptor))
                     continue;
@@ -126,7 +129,7 @@ placement_candidates (live_location_reader_t &discovery,
             break;
         if (!serving.empty ())
             co_return serving;
-        if (wait_for_refresh) {
+        if (wait_for_refresh && !(refresh_local && refresh_available)) {
             auto changed = co_await observe_until (observation->changed.task (), deadline);
             if (!changed)
                 co_return detail::propagate_failure<std::vector<mesh_node_descriptor_t>> (

@@ -512,7 +512,7 @@ task_t<zlink::submit_result_t>
 actor_handle_t::join_entry_spot (const zlink::routing_id_t &target_node_rid,
                                  const std::vector<zlink::message_t> &parts,
                                  pending_operation_t &operation,
-                                 std::chrono::milliseconds timeout,
+                                 std::chrono::steady_clock::time_point deadline,
                                  std::string content_type)
 {
     if (!_host) {
@@ -521,7 +521,7 @@ actor_handle_t::join_entry_spot (const zlink::routing_id_t &target_node_rid,
     const auto entry = co_await _host->get_or_create_spot_async (_host->_entry_spot_id);
     co_return co_await join_spot (target_node_rid, entry.spot_id (),
                                   entry.status ().lifecycle_generation (), parts, operation,
-                                  timeout, std::move (content_type));
+                                  deadline, std::move (content_type));
 }
 
 task_t<zlink::submit_result_t>
@@ -530,7 +530,7 @@ actor_handle_t::join_spot (const zlink::routing_id_t &target_node_rid,
                            std::uint64_t target_spot_generation,
                            const std::vector<zlink::message_t> &parts,
                            pending_operation_t &operation,
-                           std::chrono::milliseconds timeout,
+                           std::chrono::steady_clock::time_point deadline,
                            std::string content_type)
 {
     if (!_host) {
@@ -541,7 +541,7 @@ actor_handle_t::join_spot (const zlink::routing_id_t &target_node_rid,
     }
     co_return co_await _host->begin_local_actor_join (_actor, target_spot_id,
                                                       target_spot_generation, parts, operation,
-                                                      timeout, std::move (content_type));
+                                                      deadline, std::move (content_type));
 }
 
 task_t<zlink::submit_result_t> actor_handle_t::send_to (const actor_ref_t &target,
@@ -696,7 +696,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
   std::uint64_t owner_lease_generation,
   std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source,
   std::uint64_t node_generation,
-  bool blocks_drain)
+  foundation::operation_scope_t scope)
 {
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
     ::zlink::framework::detail::test_creation_probe::actor_request_submissions.fetch_add (
@@ -729,7 +729,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
     const auto deadline =
       operation.registry ? operation.registry->deadline (operation.id) : std::nullopt;
     if (operation.registry && !deadline)
-        co_return zlink::submit_result_t::not_connected;
+        co_return operation.registry->is_draining () ? zlink::submit_result_t::terminated
+                                                     : zlink::submit_result_t::not_connected;
     const auto host = shared_from_this ();
     auto public_operation = operation;
     public_operation.receiver = {};
@@ -777,7 +778,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
                                  claimed);
           }}
         : mesh::raw_mesh_node_owner_t::physical_receiver_t{},
-      operation.registry, deadline, blocks_drain);
+      operation.registry, deadline, scope);
     // C1 consumes the callback synchronously at publication. The binding/readiness
     // producer now owns physical delivery even if admission later fails.
     if (!complete_public)
@@ -993,7 +994,7 @@ public_host_runtime_t::prepare_local_completion (pending_operation_t &operation)
 std::chrono::steady_clock::time_point public_host_runtime_t::register_local_completion (
   pending_operation_t &operation,
   const mesh::raw_mesh_node_owner_t::local_operation_reservation_t &reservation,
-  std::chrono::milliseconds timeout,
+  std::chrono::steady_clock::time_point deadline,
   spot_request_completion_t completion,
   std::function<task_t<void> ()> incomplete,
   mesh_request_surface_t request_surface)
@@ -1005,10 +1006,9 @@ std::chrono::steady_clock::time_point public_host_runtime_t::register_local_comp
     result->record.operation_id = reservation.first;
     result->record.source_node_rid =
       zlink::routing_id_t::from (_options.mesh.descriptor.node_routing_id);
-    const auto deadline = operation.registry
-                            ? operation.registry->deadline (operation.id)
-                                .value_or (foundation::operation_registry_t::clock_t::time_point{})
-                            : foundation::operation_registry_t::clock_t::now () + timeout;
+    if (operation.registry)
+        deadline = operation.registry->deadline (operation.id)
+                     .value_or (foundation::operation_registry_t::clock_t::time_point{});
     foundation::operation_registry_t::callback_t complete;
     local_completion_sink_t *receiver_owner = nullptr;
     try {
@@ -1030,9 +1030,10 @@ std::chrono::steady_clock::time_point public_host_runtime_t::register_local_comp
         receiver_owner->receiver = std::exchange (operation.receiver, {});
         const auto registered =
           operation.registry
-            ? operation.registry->continue_operation (operation.id, std::move (complete))
-            : _transport->register_prepared_local_operation (reservation, deadline,
-                                                             std::move (complete), request_surface);
+            ? operation.registry->continue_operation (operation.id, std::move (complete), {},
+                                                      nullptr, true)
+            : _transport->register_prepared_local_operation (
+                reservation, deadline, std::move (complete), request_surface, true);
         if (!registered)
             throw framework_exception_t (framework_error_kind_t::shutting_down,
                                          "Operation completion registry is closed");
@@ -1076,7 +1077,7 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
                                                std::uint64_t target_spot_generation,
                                                const std::vector<zlink::message_t> &parts,
                                                pending_operation_t &operation,
-                                               std::chrono::milliseconds timeout,
+                                               std::chrono::steady_clock::time_point deadline,
                                                std::string content_type)
 {
     const auto current = co_await resolve_actor_async (actor);
@@ -1102,6 +1103,7 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
     task_t<zlink::submit_result_t> dispatch{
       result_t<zlink::submit_result_t>::success (zlink::submit_result_t::terminated)};
     std::exception_ptr failure;
+    auto submitted = zlink::submit_result_t::terminated;
     std::optional<std::chrono::steady_clock::time_point> operation_deadline;
     struct incomplete_join_t
     {
@@ -1120,8 +1122,11 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
             if (!_started || _closing)
                 return;
             try {
+                if (std::chrono::steady_clock::now () >= deadline)
+                    throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                                 "Actor Join deadline expired");
                 operation_deadline = register_local_completion (
-                  operation, *reservation, timeout, {},
+                  operation, *reservation, deadline, {},
                   [host = shared_from_this (), membership,
                    cleanup = local_request_wait_cleanup (waiter)] () -> task_t<void> {
                       return incomplete_join_t::run (host, membership, cleanup);
@@ -1190,21 +1195,20 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
                   return zlink::submit_result_t::ok;
               });
         });
-        const auto submitted = co_await dispatch;
-        if (submitted != zlink::submit_result_t::ok) {
-            _transport->unregister_local_operation (operation.id);
-            if (membership.value != 0)
-                (void) co_await _objects.abort_membership_move_async (membership);
-        }
-        co_return submitted;
+        submitted = co_await dispatch;
+        if (submitted == zlink::submit_result_t::ok)
+            co_return submitted;
     }
     catch (...) {
         failure = std::current_exception ();
     }
-    _transport->unregister_local_operation (operation.id);
+    if (operation_deadline)
+        _transport->unregister_local_operation (operation.id);
     if (membership.value != 0)
         (void) co_await _objects.abort_membership_move_async (membership);
-    std::rethrow_exception (failure);
+    if (failure)
+        std::rethrow_exception (failure);
+    co_return submitted;
 }
 
 bool public_host_runtime_t::complete_local_actor_join (
@@ -1346,10 +1350,14 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
           auto waiter = operation && _options.mesh.application_jobs
                           ? std::make_shared<application_job_queue_t::waiter_t> ()
                           : nullptr;
+          // Routing §2.6: carry the sender's incarnation and authority together to admission.
+          const auto requested_generation = !bound_session_source && authority_owner_generation != 0
+                                              ? target.object_generation ()
+                                              : current->object_generation;
           auto enqueue =
             [this, &parts, operation, kind, timeout, authority_owner_generation,
-             owner_lease_generation, current = std::move (*current), actor = std::move (actor),
-             source_node_rid = std::move (source_node_rid),
+             owner_lease_generation, requested_generation, current = std::move (*current),
+             actor = std::move (actor), source_node_rid = std::move (source_node_rid),
              source_session_rid = std::move (source_session_rid), source_binding_generation,
              source_session_sequence, waiter = std::move (waiter)] (
               std::optional<mesh::raw_mesh_node_owner_t::local_operation_reservation_t> reservation,
@@ -1360,7 +1368,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
               return finish_local_enqueue (*_transport, operation, [&] {
                   return _lifecycle_configuration_lane.run_task (
                     [this, &parts, operation, kind, reservation = std::move (reservation), timeout,
-                     authority_owner_generation, owner_lease_generation,
+                     authority_owner_generation, owner_lease_generation, requested_generation,
                      current = std::move (current), actor = std::move (actor),
                      source_node_rid = std::move (source_node_rid),
                      source_session_rid = std::move (source_session_rid), source_binding_generation,
@@ -1375,8 +1383,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                               reservation.value_or (
                                 mesh::raw_mesh_node_owner_t::local_operation_reservation_t{
                                   operation->id, {}}),
-                              timeout, {}, local_request_wait_cleanup (waiter),
-                              mesh_request_surface_t::actor);
+                              std::chrono::steady_clock::now () + timeout, {},
+                              local_request_wait_cleanup (waiter), mesh_request_surface_t::actor);
                             operation_id = operation->id;
                             std::weak_ptr<public_host_runtime_t> weak = shared_from_this ();
                             reply_token.host = weak;
@@ -1389,8 +1397,9 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                         }
                         return _local_dispatch_completion_lane.run_task (
                           [this, &parts, operation, kind, authority_owner_generation,
-                           owner_lease_generation, current = std::move (current),
-                           actor = std::move (actor), source_node_rid = std::move (source_node_rid),
+                           requested_generation, owner_lease_generation,
+                           current = std::move (current), actor = std::move (actor),
+                           source_node_rid = std::move (source_node_rid),
                            source_session_rid = std::move (source_session_rid),
                            source_binding_generation, source_session_sequence, operation_id,
                            reply_token = std::move (reply_token),
@@ -1410,7 +1419,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                               if (_stateful_dispatch) {
                                   record.actor_route = {
                                     current.key,
-                                    current.object_generation,
+                                    requested_generation,
                                     _options.mesh.descriptor.node_routing_id,
                                     _options.mesh.descriptor.lifecycle_generation,
                                     authority_owner_generation != 0
@@ -1560,8 +1569,9 @@ public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fe
                           if (!_started || _closing)
                               return local_enqueue_result (zlink::submit_result_t::terminated);
                           register_local_completion (
-                            operation, reservation, timeout, std::move (completion),
-                            local_request_wait_cleanup (waiter), mesh_request_surface_t::spot);
+                            operation, reservation, std::chrono::steady_clock::now () + timeout,
+                            std::move (completion), local_request_wait_cleanup (waiter),
+                            mesh_request_surface_t::spot);
                           const auto operation_id = operation.id;
                           const auto reply_route_id = operation.id.low;
                           reply_token_t reply_token;

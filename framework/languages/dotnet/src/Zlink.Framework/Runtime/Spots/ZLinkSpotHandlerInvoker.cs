@@ -23,12 +23,13 @@ internal sealed class ZLinkSpotHandlerInvoker(
     )
         : this(handlerInstances, spot, "test-mesh", codecs, compressionCodec) { }
 
-    public async ValueTask<object?> InvokeMessageAsync(
+    public async ValueTask<IReadOnlyList<Message>?> InvokeMessageAsync(
         ZLinkSpotDescriptor descriptor,
         object? message,
         ZLinkEnvelopeHeader header,
         ZLinkBackendRouteReceived received,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        string? replyChannel = null
     )
     {
         using var joins = ZLinkDeferredActorJoinHandlerScope.Open(spot is not IZLinkInstanceSpot);
@@ -63,9 +64,19 @@ internal sealed class ZLinkSpotHandlerInvoker(
                     cancellationToken
                 )
         ).ConfigureAwait(false);
+        var replyParts = replyChannel is null
+            ? null
+            : ZLinkSpotReplyEnvelope.EncodeResponseParts(
+                replyChannel,
+                descriptor.MessageName,
+                header.CorrelationId,
+                result,
+                descriptor.ReplyType,
+                codecs
+            );
         joins.Complete();
         relocationReady.Complete();
-        return result;
+        return replyParts;
     }
 
     public async ValueTask InvokeSubscriptionAsync(

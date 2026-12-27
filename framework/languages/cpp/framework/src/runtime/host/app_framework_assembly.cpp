@@ -141,7 +141,7 @@ void app_t::_apply_zlink_framework ()
                                                                              mesh_nodes.end ());
     assembly.bind_mesh_callbacks (mesh, mesh_nodes, callback_registrations, weak_mesh_nodes);
     assembly.register_route_mesh_services (mesh_nodes);
-    assembly.configure_instance_spot (mesh, mesh_nodes, weak_mesh_nodes);
+    assembly.configure_instance_spot (mesh, mesh_node_service, weak_mesh_nodes);
     const auto spot_router_channels = options.location_options ().spot_router_channels;
     assembly.bind_mesh_transport (channel_runtime, mesh_nodes, mesh_node_service,
                                   spot_router_channels);

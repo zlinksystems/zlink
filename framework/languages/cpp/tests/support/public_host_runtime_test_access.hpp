@@ -136,6 +136,21 @@ struct public_host_runtime_test_access_t
         return host.advance_local_actor_authority (std::move (committed), std::move (ready));
     }
 
+    static task_t<void> publish_reserved (public_host_runtime_t &host,
+                                          stateful::object_ref_t created,
+                                          stateful::object_ref_t next)
+    {
+        host._spot_actor_index_lane.run_sync (
+          [&] { host._actors.insert_or_assign (next.key, std::make_pair ("player", next)); });
+        return host.publish_reserved_actor_async ("player", created, std::nullopt, true);
+    }
+
+    static stateful::object_ref_t published_actor (public_host_runtime_t &host,
+                                                   const std::string &id)
+    {
+        return host._spot_actor_index_lane.run_sync ([&] { return host._actors.at (id).second; });
+    }
+
     static void erase_actor_reference (public_host_runtime_t &host, const std::string &id)
     {
         host._spot_actor_index_lane.run ([&] { host._actors.erase (id); }).get ();
@@ -163,8 +178,9 @@ struct public_host_runtime_test_access_t
       pending_operation_t &operation,
       const mesh::raw_mesh_node_owner_t::local_operation_reservation_t &reservation)
     {
-        (void) host.register_local_completion (operation, reservation, std::chrono::seconds (5), {},
-                                               {}, mesh_request_surface_t::actor);
+        (void) host.register_local_completion (
+          operation, reservation, std::chrono::steady_clock::now () + std::chrono::seconds (5), {},
+          {}, mesh_request_surface_t::actor);
     }
 
     static void complete (public_host_runtime_t &host,

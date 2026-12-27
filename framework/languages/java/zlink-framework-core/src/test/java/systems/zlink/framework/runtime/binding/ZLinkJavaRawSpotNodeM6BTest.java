@@ -98,6 +98,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -1703,6 +1704,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                         List.of(request),
                                                         node.operationRegistry(),
                                                         operation,
+                                                        Function.identity(),
                                                         null))
                                 .toCompletableFuture();
             }
@@ -1743,6 +1745,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                         List.of(request),
                                                         node.operationRegistry(),
                                                         operation,
+                                                        Function.identity(),
                                                         null))
                                 .toCompletableFuture();
             }
@@ -1877,6 +1880,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                         List.of(header, message),
                                         caller,
                                         operation,
+                                        Function.identity(),
                                         null)
                                 .whenComplete(
                                         (received, failure) -> {
@@ -1899,6 +1903,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                         List.of(header, message),
                                                         caller,
                                                         operation,
+                                                        Function.identity(),
                                                         null),
                                         ZLinkBackendReceived::close);
                     }
@@ -1943,6 +1948,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                         List.of(message),
                                                         right.operationRegistry(),
                                                         operation,
+                                                        Function.identity(),
                                                         null))
                                 .toCompletableFuture();
             }
@@ -1978,6 +1984,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                         List.of(message),
                                                         right.operationRegistry(),
                                                         operation,
+                                                        Function.identity(),
                                                         null))
                                 .toCompletableFuture();
             }
@@ -2103,6 +2110,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                         List.of(head, body),
                                                         right.operationRegistry(),
                                                         operation,
+                                                        Function.identity(),
                                                         null))
                                 .toCompletableFuture();
             }

@@ -161,6 +161,8 @@ class mesh_node_runtime_t
            host::public_host_runtime_t::native_spot_target_t native_spot_target = {},
            runtime::mesh::service_mailbox_t::application_dispatch_t relocation_resume = {});
     static void request_stop (const std::shared_ptr<mesh_node_runtime_t> &node);
+    void cancel_unsent_operations (std::chrono::steady_clock::time_point deadline =
+                                     std::chrono::steady_clock::time_point::min ()) noexcept;
     void disable_shutdown_linger () noexcept;
     void
     stop (std::optional<std::chrono::steady_clock::time_point> shutdown_deadline = std::nullopt);
@@ -270,8 +272,7 @@ class mesh_node_runtime_t
                   const std::vector<zlink::message_t> &parts,
                   const std::map<std::string, std::string> &metadata);
     task_t<void> register_actor_request (host::pending_operation_t &operation,
-                                         std::chrono::milliseconds timeout,
-                                         std::shared_ptr<task_completion_source_t<void>> admitted);
+                                         std::chrono::milliseconds timeout);
     void prepare_actor_request_reply (
       host::pending_operation_t &operation,
       request_receiver_t<result_t<runtime::messaging::message_parts_t>> receiver);
@@ -352,7 +353,8 @@ class mesh_node_runtime_t
       std::optional<runtime::protocol::actor_message_header_t::bound_session_source_t>
         bound_session_source = std::nullopt,
       std::uint64_t node_generation = 0,
-      bool blocks_drain = true);
+      runtime::foundation::operation_scope_t scope =
+        runtime::foundation::operation_scope_t::request);
     zlink::context_t &native_context ();
     host::public_host_runtime_t &native_node ();
     result_t<actor_ref_t>
@@ -364,12 +366,14 @@ class mesh_node_runtime_t
                                                         std::string actor_id,
                                                         std::uint64_t object_generation,
                                                         std::uint64_t authority_owner_generation);
+    task_t<actor_join_reply_t> fail_actor_join_start (
+      actor_ref_t actor, std::chrono::steady_clock::time_point deadline, std::exception_ptr error);
     task_t<actor_join_reply_t> join_application_actor_to_entry_spot (
       actor_ref_t actor,
       mesh_node_descriptor_t target,
       zlink::message_t request,
       std::string content_type,
-      std::chrono::milliseconds timeout,
+      std::chrono::steady_clock::time_point deadline,
       bool completion_requested,
       std::optional<zlink::routing_id_t> bound_session_node_rid = {},
       std::optional<zlink::routing_id_t> bound_session_rid = {});
@@ -377,7 +381,7 @@ class mesh_node_runtime_t
     submit_application_actor_entry_spot_join (actor_ref_t actor,
                                               node_rid_t target_node,
                                               zlink::message_t request,
-                                              std::chrono::milliseconds timeout,
+                                              std::chrono::steady_clock::time_point deadline,
                                               host::pending_operation_t &operation,
                                               actor_join_completion_t completion,
                                               std::string content_type = {});
@@ -389,7 +393,7 @@ class mesh_node_runtime_t
       spot_id_t target_spot,
       std::shared_ptr<runtime::spot_address_resolver_t> resolver,
       const zlink::message_t &request,
-      std::chrono::milliseconds timeout,
+      std::chrono::steady_clock::time_point deadline,
       std::optional<zlink::routing_id_t> bound_session_node_rid = std::nullopt,
       std::optional<zlink::routing_id_t> bound_session_rid = std::nullopt,
       std::string application_content_type = {});
@@ -403,7 +407,8 @@ class mesh_node_runtime_t
       bool await_remote_admission = false,
       std::optional<bound_session_relay_source_t> bound_session_source = std::nullopt,
       runtime::protocol::actor_route_fence_t stale_route = {},
-      bool blocks_drain = true);
+      runtime::foundation::operation_scope_t scope =
+        runtime::foundation::operation_scope_t::request);
     request_task_t<std::optional<zlink::message_t>>
     relay_application_actor (const actor_ref_t &actor,
                              const runtime::messaging::envelope_header_t &header,
@@ -421,7 +426,8 @@ class mesh_node_runtime_t
       std::uint64_t reply_route_id,
       bool await_remote_admission = false,
       std::optional<bound_session_relay_source_t> bound_session_source = std::nullopt,
-      bool blocks_drain = true);
+      runtime::foundation::operation_scope_t scope =
+        runtime::foundation::operation_scope_t::request);
     request_task_t<runtime::protocol::stream_bind_reply_tail_t>
     bind_application_actor_session (const actor_ref_t &actor,
                                     const zlink::routing_id_t &session_rid,
@@ -559,6 +565,7 @@ class mesh_node_runtime_t
                                            const std::string &endpoint);
 
     friend struct mesh_node_runtime_session_relocation_test_access_t;
+    friend struct mesh_node_runtime_actor_join_test_access_t;
 
     struct session_relocation_checkpoint_t
     {
@@ -571,6 +578,7 @@ class mesh_node_runtime_t
     {
         bool completed = false;
         bool recovery_required = false;
+        bool shutting_down = false;
         std::vector<session_relocation_checkpoint_t> checkpoints;
     };
 
@@ -579,7 +587,7 @@ class mesh_node_runtime_t
     // sealed transfer each have a separate named coroutine frame.
     struct remote_actor_join_state_t;
 
-    task_t<std::chrono::milliseconds>
+    task_t<void>
     await_actor_relocation_publication (const actor_ref_t &actor,
                                         std::chrono::steady_clock::time_point deadline);
     task_t<actor_join_reply_t>
@@ -633,7 +641,9 @@ class mesh_node_runtime_t
       zlink::routing_id_t target_node,
       std::uint64_t target_node_generation,
       std::chrono::milliseconds timeout,
-      std::chrono::steady_clock::time_point operation_deadline);
+      std::chrono::steady_clock::time_point operation_deadline,
+      runtime::foundation::operation_scope_t scope =
+        runtime::foundation::operation_scope_t::request);
     task_t<std::optional<std::vector<runtime::stateful::relocation_session_binding_t>>>
     capture_session_bindings (
       std::vector<std::pair<runtime::stateful::object_ref_t, authority_snapshot_t>> participants,

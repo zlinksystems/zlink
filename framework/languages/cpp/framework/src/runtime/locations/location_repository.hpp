@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <functional>
 #include <limits>
@@ -33,6 +34,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <set>
@@ -464,6 +466,7 @@ struct discarded_reservation_t
     location_owner_token_t owner;
     // The owner saw this reservation in the Store, so no write of it is still under way.
     bool stored = false;
+    std::shared_ptr<task_completion_source_t<void>> removed = {};
 };
 struct object_already_exists_t
 {
@@ -763,7 +766,7 @@ class location_repository_t
         std::function<void (
           authority_key_t, std::optional<std::string>, std::optional<std::uint64_t>)>
           observe_route;
-        // Closes the admission of each isolated ID, then returns the IDs whose cleanup has not ended.
+        // Close admission for each isolated ID and return the IDs still awaiting cleanup.
         std::function<task_t<std::set<std::string>> (isolated_authorities_t,
                                                      runtime::isolation_attempt_t)>
           isolate;
@@ -774,25 +777,120 @@ class location_repository_t
         // The Store returned an older counter value than it did before (Location Store §1).
         std::function<void ()> store_went_back;
     };
+
+  private:
+    // Independent lifetime slot so detached/replaced observers are never invoked after
+    // configure_access returns and suspended lookups do not retain old access objects.
+    // Waiting tracks only the previous registration's other-thread observers, so
+    // re-entrant updates from an active observer do not deadlock and newer registrations
+    // do not prolong retirement of older ones.
+    struct access_slot_t
+    {
+        struct registration_t
+        {
+            std::shared_ptr<const access_t> access;
+            std::uint64_t generation = 0;
+            std::size_t active_observers = 0;
+            std::map<std::thread::id, std::size_t> active_threads;
+        };
+
+        mutable std::mutex mutex;
+        std::condition_variable idle;
+        std::shared_ptr<registration_t> current;
+        std::uint64_t next_generation = 0;
+
+        std::shared_ptr<const access_t> load () const
+        {
+            const std::lock_guard lock (mutex);
+            return current ? current->access : nullptr;
+        }
+
+        std::uint64_t begin_access (bool check_admission) const
+        {
+            std::shared_ptr<const access_t> access;
+            std::uint64_t generation;
+            {
+                const std::lock_guard lock (mutex);
+                if (!current)
+                    return next_generation;
+                generation = current->generation;
+                access = current->access;
+            }
+            if (check_admission && access->admit && !access->admit ())
+                throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                             "Location admission is closed");
+            return generation;
+        }
+
+        void configure (std::shared_ptr<const access_t> access)
+        {
+            std::shared_ptr<registration_t> next;
+            if (access)
+                next = std::make_shared<registration_t> (registration_t{std::move (access), 0});
+            std::shared_ptr<registration_t> previous;
+            {
+                std::unique_lock lock (mutex);
+                ++next_generation;
+                if (next)
+                    next->generation = next_generation;
+                previous = std::exchange (current, std::move (next));
+                if (previous) {
+                    const auto self = std::this_thread::get_id ();
+                    idle.wait (lock, [&] {
+                        const auto it = previous->active_threads.find (self);
+                        const std::size_t self_depth =
+                          it == previous->active_threads.end () ? 0 : it->second;
+                        return previous->active_observers <= self_depth;
+                    });
+                }
+            }
+        }
+
+        template <typename Fn> void observe_if_active (std::uint64_t expected_generation, Fn &&fn)
+        {
+            std::shared_ptr<registration_t> reg;
+            const auto self = std::this_thread::get_id ();
+            {
+                const std::lock_guard lock (mutex);
+                if (!current || current->generation != expected_generation)
+                    return;
+                reg = current;
+                ++reg->active_threads[self];
+                ++reg->active_observers;
+            }
+            struct guard_t
+            {
+                access_slot_t *slot;
+                registration_t *reg;
+                std::thread::id self;
+                ~guard_t ()
+                {
+                    const std::lock_guard lock (slot->mutex);
+                    --reg->active_observers;
+                    const auto it = reg->active_threads.find (self);
+                    if (it != reg->active_threads.end () && --it->second == 0)
+                        reg->active_threads.erase (it);
+                    slot->idle.notify_all ();
+                }
+            } guard{this, reg.get (), self};
+            std::forward<Fn> (fn) (*reg->access);
+        }
+    };
+
+  public:
     virtual void configure_access (std::shared_ptr<const access_t> access)
     {
-        std::atomic_store (&_access, std::move (access));
+        _access_slot->configure (std::move (access));
     }
     virtual void set_peer_owner_observer (std::shared_ptr<runtime::peer_owner_observer_t>) {}
     virtual std::shared_ptr<runtime::peer_owner_observer_t> peer_owner_observer () const
     {
         return {};
     }
-    // Location runtime §5, §5.1: new work that needs the Store while admission is closed ends here,
-    // before the Store is read. The operational queries of §7.4 read the rows without this check.
-    void require_admission () const
-    {
-        const auto access = std::atomic_load (&_access);
-        if (access && access->admit && !access->admit ())
-            throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                         "Location admission is closed");
-    }
-    virtual ~location_repository_t () = default;
+    // Location runtime §5, §5.1: stop new work before it reads the Store if admission is closed.
+    // The operational queries of §7.4 read the rows without this check.
+    void require_admission () const { _access_slot->begin_access (true); }
+    virtual ~location_repository_t () { configure_access ({}); }
 
     task_t<std::optional<std::vector<std::byte>>>
     read_creation_request (const pending_object_creation_t &pending)
@@ -919,34 +1017,52 @@ class location_repository_t
                                                     location_store_cancellation_t cancellation = {},
                                                     std::uint64_t read_sequence = 0)
     {
-        try {
-            require_admission ();
-            return read_stored_authority (std::move (key), std::move (cancellation), read_sequence);
-        }
-        catch (...) {
-            return task_t<authority_read_result_t> (
-              detail::current_exception_result<authority_read_result_t> ());
-        }
+        return read_authority_with_access (std::move (key), std::move (cancellation), true,
+                                           read_sequence);
     }
     task_t<authority_read_result_t>
     read_stored_authority (authority_key_t key,
                            location_store_cancellation_t cancellation = {},
                            std::uint64_t read_sequence = 0)
     {
+        return read_authority_with_access (std::move (key), std::move (cancellation), false,
+                                           read_sequence);
+    }
+
+  private:
+    task_t<authority_read_result_t>
+    read_authority_with_access (authority_key_t key,
+                                location_store_cancellation_t cancellation,
+                                bool check_admission,
+                                std::uint64_t read_sequence)
+    {
+        const auto slot = _access_slot;
+        const auto started_generation = slot->begin_access (check_admission);
         const auto effective_sequence = read_sequence != 0
                                           ? read_sequence
                                           : runtime::owner_lease_read_order_t::begin (0).sequence;
         auto result = co_await read_authority_core (key, cancellation);
-        const auto access = std::atomic_load (&_access);
+        if (cancellation.stop_requested ()) {
+            co_return result_t<authority_read_result_t>::failure (
+              framework_error_kind_t::shutting_down, "location lookup cancelled");
+        }
         const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
-        if (access && access->observe_route)
-            access->observe_route (
-              key, snapshot ? std::make_optional (snapshot->store_version) : std::nullopt,
-              effective_sequence);
-        if (access && access->observe && snapshot)
-            access->observe (std::move (key), *snapshot);
+        slot->observe_if_active (started_generation, [&] (const access_t &access) {
+            if (access.observe_route)
+                access.observe_route (
+                  key, snapshot ? std::make_optional (snapshot->store_version) : std::nullopt,
+                  effective_sequence);
+        });
+        if (snapshot) {
+            slot->observe_if_active (started_generation, [&] (const access_t &access) {
+                if (access.observe)
+                    access.observe (std::move (key), *snapshot);
+            });
+        }
         co_return result;
     }
+
+  public:
     virtual task_t<authority_read_result_t>
     read_authority_core (authority_key_t key, location_store_cancellation_t cancellation = {}) = 0;
     task_t<authority_compare_exchange_result_t>
@@ -955,24 +1071,26 @@ class location_repository_t
                                 authority_mutation_t mutation,
                                 location_store_cancellation_t cancellation = {})
     {
-        if (!std::holds_alternative<authority_delete_t> (mutation))
-            require_admission ();
+        const auto slot = _access_slot;
+        const auto started_generation =
+          slot->begin_access (!std::holds_alternative<authority_delete_t> (mutation));
         const auto read_sequence = runtime::owner_lease_read_order_t::begin (0).sequence;
         auto result = co_await compare_exchange_authority_core (
           key, std::move (expected_store_version), std::move (mutation), cancellation);
-        const auto access = std::atomic_load (&_access);
-        if (access && access->observe_route) {
+        slot->observe_if_active (started_generation, [&] (const access_t &access) {
+            if (!access.observe_route)
+                return;
             if (const auto *stored = std::get_if<authority_stored_t> (&result))
-                access->observe_route (key, stored->snapshot.store_version, read_sequence);
+                access.observe_route (key, stored->snapshot.store_version, read_sequence);
             else if (std::holds_alternative<authority_deleted_t> (result))
-                access->observe_route (key, std::nullopt, read_sequence);
+                access.observe_route (key, std::nullopt, read_sequence);
             else if (const auto *conflict = std::get_if<authority_conflict_t> (&result)) {
                 const auto *current = std::get_if<authority_snapshot_t> (&conflict->current);
-                access->observe_route (
+                access.observe_route (
                   key, current ? std::make_optional (current->store_version) : std::nullopt,
                   read_sequence);
             }
-        }
+        });
         co_return result;
     }
     virtual task_t<authority_compare_exchange_result_t>
@@ -1112,9 +1230,13 @@ class location_repository_t
             deleted = std::holds_alternative<object_aborted_t> (result)
                       || std::holds_alternative<object_already_aborted_t> (result);
         }
-        std::erase_if (discarded, [&] (const auto &item) {
+        const auto released = [&] (const auto &item) {
             return item.reservation_id == stored ? deleted : item.stored || !same_lease (item);
-        });
+        };
+        for (const auto &item : discarded)
+            if (item.removed && released (item))
+                item.removed->complete (result_t<void>::success ());
+        std::erase_if (discarded, released);
         co_return discarded;
     }
     task_t<object_reserve_result_t> reserve (object_reserve_request_t request,
@@ -1219,7 +1341,7 @@ class location_repository_t
     }
 
   protected:
-    std::shared_ptr<const access_t> host_access () const { return std::atomic_load (&_access); }
+    std::shared_ptr<const access_t> host_access () const { return _access_slot->load (); }
 
     // Location runtime §6.1: a batch that creates a record without the version of a record it read
     // carries the writing host's own lease. A repository without a host has no lease to carry.
@@ -1238,10 +1360,10 @@ class location_repository_t
   private:
     virtual task_t<std::optional<std::vector<std::byte>>>
     read_creation_request_bytes (std::string reservation_id) = 0;
-    std::shared_ptr<const access_t> _access;
+    std::shared_ptr<access_slot_t> _access_slot = std::make_shared<access_slot_t> ();
 
   protected:
-    // Location runtime §6.1. The caller has just read `owner` as invalid at `store_now`. Each token
+    // Location runtime §6.1. The caller read `owner` as invalid at `store_now`. Each token
     // keeps the first such observation: an invalid token never becomes valid again, so a delayed
     // read can neither restart nor shorten the wait, and every record of the token shares it.
     bool release_wait_elapsed (const location_owner_token_t &owner,

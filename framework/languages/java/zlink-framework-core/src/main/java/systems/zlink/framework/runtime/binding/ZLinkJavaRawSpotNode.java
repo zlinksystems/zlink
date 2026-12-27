@@ -5011,6 +5011,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             List<Message> parts,
             ZLinkServiceOperationRegistry operations,
             ZLinkServiceOperationRegistry.Operation<?> operation,
+            Function<ZLinkBackendReceived, ?> replyDecoder,
             CompletableFuture<Void> requestAdmission) {
         if (!routingId().equals(targetNodeRid)) {
             return owner.requestSpot(
@@ -5023,6 +5024,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                     parts,
                     operations,
                     operation,
+                    replyDecoder,
                     requestAdmission);
         }
         var place = arriveLocally(targetSpotId);
@@ -5035,7 +5037,9 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                     targetNodeGeneration,
                     metadata,
                     parts,
+                    operations,
                     operation,
+                    replyDecoder,
                     requestAdmission);
         // The caller waits on this host, so the end of its operation ends the wait.
         operation
@@ -5070,7 +5074,9 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                     targetNodeGeneration,
                                     metadata,
                                     waiting,
+                                    operations,
                                     operation,
+                                    replyDecoder,
                                     requestAdmission);
                         })
                 .whenComplete(
@@ -5088,7 +5094,9 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long targetNodeGeneration,
             MetadataFrame metadata,
             List<Message> parts,
+            ZLinkServiceOperationRegistry operations,
             ZLinkServiceOperationRegistry.Operation<?> operation,
+            Function<ZLinkBackendReceived, ?> replyDecoder,
             CompletableFuture<Void> requestAdmission) {
         long sequence = nextRequestSequence.getAndIncrement();
         var header =
@@ -5143,12 +5151,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         var staging = relocationStagingIngressHandler;
         var local = owner.localAuthorityFence();
         if (header != null) {
-            owner.registerRelocationReply(
-                    owner.operationRegistry(),
-                    owner.castSpotRequestOperation(operation),
-                    sequence,
-                    reply ->
-                            owner.relocatedSpotReply(targetNodeRid, targetSpotId, sequence, reply));
+            owner.registerSpotRelocationReply(
+                    operations, operation, sequence, targetNodeRid, targetSpotId, replyDecoder);
         }
         if (staging != null
                 && header != null

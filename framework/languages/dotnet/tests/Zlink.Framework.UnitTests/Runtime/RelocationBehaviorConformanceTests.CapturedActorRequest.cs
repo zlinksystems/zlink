@@ -199,7 +199,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.Equal(first.Mutation.Relocation, retry.Mutation.Relocation);
                 Assert.Equal(first.Mutation.Payload.ToArray(), retry.Mutation.Payload.ToArray());
                 Assert.True(target.Runtime.TryGetActorState(actorId, out var targetActorState));
-                await WaitUntilAsync(() => targetActorState._deferredJoinPending == 1, timeout);
+                await WaitUntilAsync(
+                    () => targetActorState._membershipTransitionPending == 1,
+                    timeout
+                );
             }
 
             var moved = await moving.WaitAsync(timeout);
@@ -227,7 +230,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 await WaitUntilAsync(
                     () =>
                         target.Runtime.TryGetActorState(actorId, out var settledActorState)
-                        && settledActorState._deferredJoinPending == 0,
+                        && settledActorState._membershipTransitionPending == 0,
                     timeout
                 );
             var joins = trace.JoinCompletions.ToArray();
