@@ -41,6 +41,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 final class SpotManagerTest {
     @Test
@@ -95,6 +96,7 @@ final class SpotManagerTest {
                                                             java.util.List.of(request),
                                                             caller,
                                                             operation,
+                                                            Function.identity(),
                                                             null),
                                             ZLinkBackendReceived::close)
                                     .get(5, TimeUnit.SECONDS)) {

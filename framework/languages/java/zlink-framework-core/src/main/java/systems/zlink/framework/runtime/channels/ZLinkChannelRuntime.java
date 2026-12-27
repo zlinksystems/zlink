@@ -79,6 +79,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -1306,6 +1307,7 @@ public final class ZLinkChannelRuntime
             List<Message> spotParts,
             ZLinkServiceOperationRegistry operations,
             ZLinkServiceOperationRegistry.Operation<?> operation,
+            Function<List<Message>, ?> replyDecoder,
             CompletableFuture<Void> requestAdmission) {
         return sockets.submitToSpot(
                 routerChannelId,
@@ -1339,6 +1341,7 @@ public final class ZLinkChannelRuntime
                                 spotParts,
                                 operations,
                                 operation,
+                                replyDecoder,
                                 requestAdmission));
     }
 

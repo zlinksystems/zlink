@@ -6,6 +6,7 @@
 #include <zlink/json.hpp>
 
 #include <zlink/framework.hpp>
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_repository.hpp"
@@ -22,6 +23,7 @@
 #include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -34,8 +36,49 @@
 
 namespace zlink::framework::test::host_lifecycle
 {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+int verify_shutdown_worker_failure ()
+{
+    auto app = app_t::create ();
+    char program[] = "shutdown";
+    char *arguments[] = {program, nullptr};
+    int exit_code = -1;
+    auto &probe = runtime::before_shutdown_worker_start;
+    struct probe_guard_t
+    {
+        decltype (runtime::before_shutdown_worker_start) previous;
+        ~probe_guard_t () { runtime::before_shutdown_worker_start = previous; }
+    } guard{probe};
+    probe = [] {
+        throw std::system_error (std::make_error_code (std::errc::resource_unavailable_try_again));
+    };
+    auto unstarted = app_t::create ();
+    const auto early = unstarted.shutdown (std::chrono::seconds (2)).result ().value ();
+    probe = [] { throw std::bad_alloc (); };
+    std::thread host ([&] { exit_code = app.run (1, arguments); });
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
+    while (!app.is_ready () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    const bool ready = app.is_ready ();
+    auto waiter = app.shutdown (std::chrono::seconds (2));
+    host.join ();
+    const auto result = waiter.result ().value ();
+    if (!ready || exit_code != 0 || result.outcome != termination_outcome_t::force_stopped
+        || result.reason != termination_reason_t::teardown_failed || early.outcome != result.outcome
+        || early.reason != result.reason) {
+        std::cerr << "Shutdown must report forced termination when the worker cannot start\n";
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+#endif
+
 int verify_shutdown_termination ()
 {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (verify_shutdown_worker_failure () != EXIT_SUCCESS)
+        return EXIT_FAILURE;
+#endif
     auto app = zlink::framework::app_t::create ();
     if (app.runtime_state () != zlink::framework::framework_runtime_state_t::preparing) {
         std::cerr << "new app must begin in Preparing\n";

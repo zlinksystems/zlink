@@ -8,6 +8,7 @@
 #include <zlink/framework/contracts/locations/stores.hpp>
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -49,6 +50,7 @@ struct actor_client_test_access_t
 {
     static void cache (actor_client_t &client, const protocol::actor_route_fence_t &fence);
     static bool cached (actor_client_t &client, const std::string &actor_id);
+    static void set_after_authority_hook (actor_client_t &client, std::function<void ()> hook);
     static std::size_t in_flight_attempt_count (actor_client_t &client);
     static detail::request_receiver_t<result_t<messaging::message_parts_t>>
     prepare (actor_client_t &client,

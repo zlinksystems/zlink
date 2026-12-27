@@ -1273,6 +1273,10 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private void reportTargetPreparationFailure(
             TargetAttempt attempt, String stage, Throwable failure) {
+        // A forced host stop ends the owned wait; it is not a target preparation failure.
+        if (SpotActivationBase.isTargetShutdownCancellation(failure)) {
+            return;
+        }
         ZLinkDispatchErrorReporter reporter = dispatchErrors;
         if (reporter == null || !reporter.errorsEnabled()) {
             return;

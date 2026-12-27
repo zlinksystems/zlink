@@ -12,9 +12,11 @@ import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.Enque
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.NodeReport;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.NodeReportReply;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.ReleasePermit;
+import systems.zlink.framework.spots.ZLinkSpotRequestCall;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
+import java.time.Duration;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -40,17 +42,17 @@ final class ZLinkStreamAdmissionQueueSupport {
         return new ZLinkAdmissionQueueNode.SpotLink() {
             @Override
             public CompletionStage<NodeReportReply> report(NodeReport report) {
-                return request(report, NodeReportReply.class);
+                return request(report).submit(NodeReportReply.class);
             }
 
             @Override
-            public CompletionStage<EnqueueReply> enqueue(Enqueue enqueue) {
-                return request(enqueue, EnqueueReply.class);
+            public CompletionStage<EnqueueReply> enqueue(Enqueue enqueue, Duration timeout) {
+                return request(enqueue).timeout(timeout).submit(EnqueueReply.class);
             }
 
             @Override
             public CompletionStage<AdmitPermitReply> admitPermit(AdmitPermit request) {
-                return request(request, AdmitPermitReply.class);
+                return request(request).submit(AdmitPermitReply.class);
             }
 
             @Override
@@ -61,11 +63,10 @@ final class ZLinkStreamAdmissionQueueSupport {
                         .submit();
             }
 
-            private <T> CompletionStage<T> request(Object message, Class<T> replyType) {
+            private ZLinkSpotRequestCall request(Object message) {
                 return route.requestToSpot(spotId, message)
                         .instanceSpot(ZLinkAdmissionQueueMessages.SPOT_TYPE)
-                        .inMesh(meshName)
-                        .submit(replyType);
+                        .inMesh(meshName);
             }
         };
     }

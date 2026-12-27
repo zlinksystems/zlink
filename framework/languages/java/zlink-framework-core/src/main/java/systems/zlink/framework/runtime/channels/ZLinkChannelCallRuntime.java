@@ -34,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -64,6 +65,7 @@ final class ZLinkChannelCallRuntime {
                 List<Message> parts,
                 ZLinkServiceOperationRegistry operations,
                 ZLinkServiceOperationRegistry.Operation<?> operation,
+                Function<List<Message>, ?> replyDecoder,
                 CompletableFuture<Void> requestAdmission);
     }
 
@@ -347,6 +349,7 @@ final class ZLinkChannelCallRuntime {
                                                     ownerLeaseGeneration,
                                                     ownedParts,
                                                     operation,
+                                                    Function.identity(),
                                                     requestAdmission)
                                             .whenComplete(
                                                     (reply, failure) -> {
@@ -376,6 +379,7 @@ final class ZLinkChannelCallRuntime {
             long ownerLeaseGeneration,
             List<Message> parts,
             ZLinkServiceOperationRegistry.Operation<?> operation,
+            Function<List<Message>, ?> replyDecoder,
             CompletableFuture<Void> requestAdmission) {
         if (operations.isClosed()) {
             return CompletableFuture.failedFuture(closedFailure());
@@ -392,6 +396,7 @@ final class ZLinkChannelCallRuntime {
                     parts,
                     operations,
                     operation,
+                    replyDecoder,
                     requestAdmission);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);

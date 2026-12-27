@@ -88,7 +88,12 @@ internal sealed class EtcdClient : IDisposable
         )
             throw new ArgumentException("Invalid Store transport options.", nameof(options));
         credentials = options.Credentials;
-        var handler = new SocketsHttpHandler { EnableMultipleHttp2Connections = true };
+        var handler = new SocketsHttpHandler
+        {
+            EnableMultipleHttp2Connections = true,
+            ConnectCallback = connector.Connect,
+            PlaintextStreamFilter = EtcdConnector.Filter,
+        };
         try
         {
             if (options.Tls?.TrustedCaPem is { } ca)
@@ -152,20 +157,21 @@ internal sealed class EtcdClient : IDisposable
         catch (CryptographicException)
         {
             handler.Dispose();
+            connector.Dispose();
             foreach (var certificate in certificates)
                 certificate.Dispose();
             throw new ArgumentException("Invalid Store TLS material.", nameof(options));
         }
         // .NET 8 enables cleartext HTTP/2 for an http GrpcChannel without a global switch.
+        connector.InnerHandler = handler;
         channels = endpoints
-            .Select(uri => GrpcChannel.ForAddress(uri, ChannelOptions(handler)))
+            .Select(uri => GrpcChannel.ForAddress(uri, ChannelOptions(connector)))
             .ToArray();
-        transport = handler;
         kv = channels.Select(channel => new KV.KVClient(channel)).ToArray();
         auth = channels.Select(channel => new Auth.AuthClient(channel)).ToArray();
     }
 
-    private readonly SocketsHttpHandler transport;
+    private readonly EtcdConnector connector = new();
 
     // Spec 07 §9.2 client bounds: 16 MiB covers the largest batch transaction, 8 MiB a 1 MiB
     // read and a 4 MiB scan page.
@@ -180,6 +186,8 @@ internal sealed class EtcdClient : IDisposable
             HttpHandler = handler,
             DisposeHttpClient = false,
             DisableResolverServiceConfig = true,
+            InitialReconnectBackoff = EtcdConnector.Interval,
+            MaxReconnectBackoff = EtcdConnector.Interval,
             MaxSendMessageSize = MaxSendMessageBytes,
             MaxReceiveMessageSize = MaxReceiveMessageBytes,
         };
@@ -292,9 +300,9 @@ internal sealed class EtcdClient : IDisposable
 
     public void Dispose()
     {
+        connector.Dispose();
         foreach (var channel in channels)
             channel.Dispose();
-        transport.Dispose();
         foreach (var certificate in certificates)
             certificate.Dispose();
     }

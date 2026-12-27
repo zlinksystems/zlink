@@ -28,6 +28,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Function;
 
 /**
  * Framework-owned local Spot mailbox. Raw bindings provide transport only; Spot identity, lifecycle
@@ -203,6 +204,7 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
             List<Message> parts,
             ZLinkServiceOperationRegistry operations,
             ZLinkServiceOperationRegistry.Operation<?> operation,
+            Function<ZLinkBackendReceived, ?> replyDecoder,
             CompletableFuture<Void> requestAdmission) {
         return owner.requestToSpot(
                 this,
@@ -214,6 +216,7 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
                 parts,
                 operations,
                 operation,
+                replyDecoder,
                 requestAdmission);
     }
 

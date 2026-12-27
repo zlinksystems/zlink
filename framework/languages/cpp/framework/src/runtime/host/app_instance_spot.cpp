@@ -7,6 +7,7 @@
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -481,9 +482,8 @@ void configure_app_instance_spot (
                   std::optional<runtime::protocol::application_payload_t> application_reply) {
                     if (terminal != runtime::foundation::operation_terminal_t::completed) {
                         auto failure = result_t<zlink::message_t>::failure (
-                          terminal == runtime::foundation::operation_terminal_t::timed_out
-                            ? framework_error_kind_t::deadline_exceeded
-                            : framework_error_kind_t::unavailable,
+                          runtime::user_spot_terminal::map_user_spot_operation_failure (terminal,
+                                                                                        {}, true),
                           "Instance Spot activation transport did not complete");
                         const auto error = failure.exception ();
                         if (completion->complete (std::move (failure)) && trace_context) {

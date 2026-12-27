@@ -65,6 +65,8 @@ public sealed class EtcdTransportLimitTests
         var options = EtcdClient.ChannelOptions(handler);
         Assert.Null(options.ServiceConfig);
         Assert.True(options.DisableResolverServiceConfig);
+        Assert.Equal(TimeSpan.FromSeconds(1), options.InitialReconnectBackoff);
+        Assert.Equal(TimeSpan.FromSeconds(1), options.MaxReconnectBackoff);
         Assert.Equal(EtcdClient.MaxSendMessageBytes, options.MaxSendMessageSize);
         Assert.Equal(EtcdClient.MaxReceiveMessageBytes, options.MaxReceiveMessageSize);
     }

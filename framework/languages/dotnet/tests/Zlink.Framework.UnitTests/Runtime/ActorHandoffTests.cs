@@ -273,7 +273,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         Assert.NotNull(previousMove);
         state.Handoff.Complete("previous-completion");
         await previousMove;
-        var barrier = state.ReserveDeferredJoinBarrierAfterTarget(state.Actor!.Context.MeshName);
+        var barrier = state.ReserveDeferredJoinBarrierAfterTarget();
         using (await barrier.ClaimAsync())
         {
             order.Add("next-barrier");
@@ -287,6 +287,35 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         await terminal;
         Assert.Equal(new[] { "OnJoinCompleted", "next-barrier" }, order);
         _ = state.Handoff.AbortCapture();
+    }
+
+    [Fact]
+    public async Task DeferredJoin_TargetCompletionPreservesMembershipUntilRelease()
+    {
+        var state = _states.Track(new ZLinkActorRuntimeState("actor-1"));
+        Assert.True(state.Handoff.Import(CommitRequest("target", []), out _));
+        _ = state.Handoff.PrepareImportedReplay([]);
+        const string mesh = "target-mesh";
+        Assert.Null(state.ReserveDeferredJoinBarrier(mesh, out var target));
+        Assert.NotNull(target);
+        state.Handoff.Complete("target");
+        await target;
+        await state.BeginHandlerActivationCompletion(() => true).Completion;
+        try
+        {
+            var closed = Assert.Throws<ZLinkFrameworkException>(() =>
+                state.ReserveDeferredJoinBarrierAfterTarget()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, closed.Kind);
+            var pending = Assert.Throws<ZLinkFrameworkException>(state.ReserveMembershipTransition);
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, pending.Kind);
+        }
+        finally
+        {
+            state.ReleaseDeferredJoinBarrier(mesh);
+        }
+        state.ReserveMembershipTransition();
+        state.ReleaseMembershipTransition();
     }
 
     [Fact]

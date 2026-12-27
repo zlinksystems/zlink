@@ -427,7 +427,7 @@ internal sealed class ZLinkActorRuntimeState(
 
     private volatile ZLinkActorDestroyPhase _destroyPhase;
     private volatile bool _reservedCreationPending;
-    internal int _deferredJoinPending;
+    internal int _membershipTransitionPending;
     private JoinCompletionSeal? _joinCompletionSeal;
 
     internal void SealFailedJoinCompletion(Exception failure) =>
@@ -462,11 +462,7 @@ internal sealed class ZLinkActorRuntimeState(
     )
     {
         targetCompletion = null;
-        if (IsDispatchBlocked || Interlocked.CompareExchange(ref _deferredJoinPending, 1, 0) != 0)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"Actor '{ActorId}' already has an active lifecycle transition."
-            );
+        ReserveMembershipTransition();
 
         try
         {
@@ -482,20 +478,8 @@ internal sealed class ZLinkActorRuntimeState(
         }
     }
 
-    public ZLinkActorSerialExecutor.BarrierReservation ReserveDeferredJoinBarrierAfterTarget(
-        string receiverMeshName
-    )
-    {
-        try
-        {
-            return _dispatchMailbox.ReserveBarrier();
-        }
-        catch
-        {
-            ReleaseDeferredJoinBarrier(receiverMeshName);
-            throw;
-        }
-    }
+    public ZLinkActorSerialExecutor.BarrierReservation ReserveDeferredJoinBarrierAfterTarget() =>
+        _dispatchMailbox.ReserveBarrier();
 
     internal ZLinkActorSerialExecutor.BarrierReservation ReserveHandoffRestoreBarrier() =>
         _dispatchMailbox.ReserveBarrier();
@@ -531,10 +515,25 @@ internal sealed class ZLinkActorRuntimeState(
         }
         finally
         {
-            Volatile.Write(ref _deferredJoinPending, 0);
+            ReleaseMembershipTransition();
             _dispatchMailbox.NotifyReadiness();
         }
     }
+
+    internal void ReserveMembershipTransition()
+    {
+        if (
+            IsDispatchBlocked
+            || Interlocked.CompareExchange(ref _membershipTransitionPending, 1, 0) != 0
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"Actor '{ActorId}' already has an active lifecycle transition."
+            );
+    }
+
+    internal void ReleaseMembershipTransition() =>
+        Volatile.Write(ref _membershipTransitionPending, 0);
 
     public void BeginReservedCreation()
     {
@@ -2390,6 +2389,14 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal sealed class DispatchOwnership(ZLinkActorRuntimeState state)
     {
+        private ZLinkSerialTurn? _joinedTurn;
+
+        internal void BeginJoined() => _joinedTurn = ZLinkSerialTurn.Current;
+
+        internal bool TryUseJoinedTurn() =>
+            ZLinkSerialTurn.Current is { } turn
+            && ReferenceEquals(Interlocked.CompareExchange(ref _joinedTurn, null, turn), turn);
+
         private int _active = 1;
 
         public ZLinkActorRuntimeState State { get; } = state;

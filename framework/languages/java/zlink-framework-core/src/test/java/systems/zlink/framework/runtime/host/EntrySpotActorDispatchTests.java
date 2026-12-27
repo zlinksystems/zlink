@@ -98,6 +98,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 final class EntrySpotActorDispatchTests {
     @RepeatTest(40)
@@ -2408,6 +2409,7 @@ final class EntrySpotActorDispatchTests {
                 List<Message> parts,
                 ZLinkServiceOperationRegistry operations,
                 ZLinkServiceOperationRegistry.Operation<?> operation,
+                Function<ZLinkBackendReceived, ?> replyDecoder,
                 CompletableFuture<Void> requestAdmission) {
             CompletableFuture<ZLinkBackendReceived> result = new CompletableFuture<>();
             long requestSequence = routeRequestSequence.getAndIncrement();

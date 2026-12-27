@@ -1,11 +1,16 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "client.hpp"
 #include <charconv>
+#include <grpc/credentials.h>
 #include <grpc/impl/channel_arg_names.h>
 #include <limits>
 #include <stdexcept>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+
+// gRPC 1.84 declares this C++ entry point in src/core/lib/surface/channel.h.
+// Only the legacy channel implements it.
+void grpc_channel_ping (grpc_channel *, grpc_completion_queue *, void *, void *);
 
 namespace zlink::framework::etcd::detail
 {
@@ -132,6 +137,104 @@ address_t address (const std::string &endpoint)
 }
 }
 
+struct client_t::endpoint_t::event_t final : tag_t, grpc::internal::CompletionQueueTag
+{
+    std::weak_ptr<endpoint_t> endpoint;
+    grpc::CompletionQueue &queue;
+    grpc::Alarm alarm;
+
+    event_t (endpoint_t &owner, grpc::CompletionQueue &cq) :
+        endpoint (owner.weak_from_this ()), queue (cq)
+    {
+    }
+
+    bool FinalizeResult (void **tag, bool *) override
+    {
+        *tag = static_cast<tag_t *> (this);
+        return true;
+    }
+
+    void finish (bool ok) override
+    {
+        std::unique_ptr<event_t> self (this);
+        auto owner = endpoint.lock ();
+        if (!owner)
+            return;
+        std::lock_guard lock (owner->mutex);
+        if (owner->stopped)
+            return;
+        if (owner->probe == this) {
+            owner->probe = nullptr;
+            owner->timer->alarm.Cancel ();
+            owner->timer = nullptr;
+            owner->received = ok ? clock::now () : clock::time_point{};
+        } else if (owner->timer == this) {
+            owner->timer = nullptr;
+            if (owner->probe) {
+                for (auto *context : owner->calls)
+                    context->TryCancel ();
+                owner->calls.clear ();
+                owner->open ();
+            }
+        } else {
+            return;
+        }
+        owner->schedule (queue);
+    }
+};
+
+void client_t::endpoint_t::open ()
+{
+    transport = connect ();
+    channel = grpc::CreateChannelInternal ("", transport, {});
+    kv = etcdserverpb::KV::NewStub (channel);
+    auth = etcdserverpb::Auth::NewStub (channel);
+    received = {};
+    probe = nullptr;
+}
+
+void client_t::endpoint_t::schedule (grpc::CompletionQueue &queue)
+{
+    using namespace std::chrono_literals;
+    if (stopped || timer || calls.empty ())
+        return;
+    const auto now = clock::now ();
+    if (received == clock::time_point{})
+        received = now;
+    auto delay = received + 10s - now;
+    if (delay <= clock::duration::zero ()) {
+        probe = new event_t (*this, queue);
+        grpc_channel_ping (transport, queue.cq (),
+                           static_cast<grpc::internal::CompletionQueueTag *> (probe), nullptr);
+        delay = 3s;
+    }
+    timer = new event_t (*this, queue);
+    timer->alarm.Set (&queue, std::chrono::system_clock::now () + delay,
+                      static_cast<tag_t *> (timer));
+}
+
+void client_t::endpoint_t::completed (grpc::ClientContext &context, bool replied)
+{
+    std::lock_guard lock (mutex);
+    if (calls.erase (&context) && replied)
+        received = clock::now ();
+    if (calls.empty () && timer && !probe) {
+        timer->alarm.Cancel ();
+        timer = nullptr;
+    }
+}
+
+void client_t::endpoint_t::stop ()
+{
+    std::lock_guard lock (mutex);
+    stopped = true;
+    if (timer)
+        timer->alarm.Cancel ();
+    kv.reset ();
+    auth.reset ();
+    channel.reset ();
+}
+
 client_t::client_t (const etcd_location_options_t &options) : _credentials (options.credentials)
 {
     if (options.key_namespace.empty () || options.key_namespace.size () > 64
@@ -162,19 +265,36 @@ client_t::client_t (const etcd_location_options_t &options) : _credentials (opti
     }
     grpc::ChannelArguments arguments;
     arguments.SetInt ("grpc.enable_retries", 0);
+    arguments.SetInt (GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 1000);
     arguments.SetInt (GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 1000);
+    // gRPC uses the minimum backoff as the connection attempt deadline,
+    // including the TLS handshake and the initial HTTP/2 SETTINGS.
+    arguments.SetInt (GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 3000);
+    arguments.SetInt ("grpc.use_v3_stack", 0);
+    arguments.SetInt (GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
+    arguments.SetInt (GRPC_ARG_HTTP2_BDP_PROBE, 0);
+    arguments.SetInt (GRPC_ARG_HTTP2_MAX_PINGS_WITHOUT_DATA, 0);
     arguments.SetInt ("grpc.service_config_disable_resolution", 1);
     arguments.SetMaxSendMessageSize (16 * 1024 * 1024);
     arguments.SetMaxReceiveMessageSize (8 * 1024 * 1024);
-    for (const auto &endpoint : addresses) {
-        auto channel = grpc::CreateCustomChannel (
-          endpoint.target,
-          endpoint.secure ? grpc::SslCredentials (ssl) : grpc::InsecureChannelCredentials (),
-          arguments);
-        _endpoints.push_back (
-          {etcdserverpb::KV::NewStub (channel), etcdserverpb::Auth::NewStub (channel)});
-    }
     _queue = std::make_shared<queue_t> ();
+    grpc_ssl_pem_key_cert_pair identity{ssl.pem_private_key.c_str (), ssl.pem_cert_chain.c_str ()};
+    std::shared_ptr<grpc_channel_credentials> credentials (
+      addresses.front ().secure
+        ? grpc_ssl_credentials_create (
+            ssl.pem_root_certs.empty () ? nullptr : ssl.pem_root_certs.c_str (),
+            ssl.pem_private_key.empty () ? nullptr : &identity, nullptr, nullptr)
+        : grpc_insecure_credentials_create (),
+      grpc_channel_credentials_release);
+    for (const auto &address : addresses) {
+        auto endpoint = std::make_shared<endpoint_t> ();
+        endpoint->connect = [target = address.target, credentials, arguments] {
+            const auto args = arguments.c_channel_args ();
+            return grpc_channel_create (target.c_str (), credentials.get (), &args);
+        };
+        endpoint->open ();
+        _endpoints.push_back (std::move (endpoint));
+    }
     _queue->worker = std::thread ([queue = _queue] {
         void *tag;
         bool ok;
@@ -199,8 +319,11 @@ void client_t::finish ()
 {
     std::lock_guard lock (_queue->mutex);
     if (--_queue->active == 0) {
-        if (_queue->closing)
+        if (_queue->closing) {
+            for (auto &endpoint : _endpoints)
+                endpoint->stop ();
             _queue->queue.Shutdown ();
+        }
         _queue->idle.notify_all ();
     }
 }
@@ -211,8 +334,11 @@ void client_t::close ()
     std::unique_lock lock (_queue->mutex);
     if (!_queue->closing) {
         _queue->closing = true;
-        if (_queue->active == 0)
+        if (_queue->active == 0) {
+            for (auto &endpoint : _endpoints)
+                endpoint->stop ();
             _queue->queue.Shutdown ();
+        }
     }
     if (!_queue->worker.joinable ())
         return;

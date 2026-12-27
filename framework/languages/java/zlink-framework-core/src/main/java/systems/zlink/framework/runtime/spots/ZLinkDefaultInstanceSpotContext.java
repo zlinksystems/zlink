@@ -161,11 +161,9 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
                 dispatchQueue, () -> runLifecycleExecution(operation));
     }
 
-    CompletionStage<Void> initializeRelocation(ZLinkInstanceSpot spot) {
+    CompletionStage<Void> initializeRelocation(Supplier<CompletionStage<Void>> initialize) {
         return dispatchQueue.continueActivationPreparation(
-                () ->
-                        runLifecycleExecution(
-                                () -> timers.runRelocationInitialization(spot::onInitialize)));
+                () -> runLifecycleExecution(() -> timers.runRelocationInitialization(initialize)));
     }
 
     void stageTimerRelocationEnvelope(byte[] envelope) {

@@ -608,9 +608,17 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             this.meshNodes.nodesByName(),
                             construction);
             ZLinkSpotRuntime spots = spotSubsystem.spots();
-            if (spots != null) spots.setCallAdmission(() -> admitCall());
-            if (spots != null) pendingCalls.add(spots);
-            if (spots != null) spots.setCountChanged(routeMeshRuntime::signalAll);
+            if (spots != null) {
+                spots.setCallAdmission(() -> admitCall());
+                spots.bindRelocationShutdown(
+                        hostStop.forced(),
+                        () -> {
+                            var deadline = hostStop.deadline();
+                            return hostStop.forcing() || (deadline != null && deadline.expired());
+                        });
+                pendingCalls.add(spots);
+                spots.setCountChanged(routeMeshRuntime::signalAll);
+            }
 
             this.endedInstanceCreationCleanup =
                     this.locationStores != null
@@ -2069,8 +2077,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             openRelocationPlacement();
         }
         publishRelocationState(state);
-        operation.completion().complete(result);
         activeRelocation.compareAndSet(operation, null);
+        operation.completion().complete(result);
     }
 
     record RelocationOperation(

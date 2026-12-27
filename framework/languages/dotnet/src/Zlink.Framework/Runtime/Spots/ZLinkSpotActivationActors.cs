@@ -34,30 +34,39 @@ internal abstract partial class ZLinkSpotActivation
         var leaveLease = _runtime.DrainAdmission.EnterSpotAdmission();
         try
         {
-            var scopeEnd = ZLinkBoundSessionDispatchScope.CurrentEnd(actor.Context.ActorId);
-            if (
-                ZLinkBoundSessionDispatchScope.TryDefer(
-                    actor.Context.ActorId,
-                    async ct =>
-                    {
-                        using (leaveLease)
-                            await LeaveActorCoreAsync(actor, ct).ConfigureAwait(false);
-                    }
-                )
-            )
+            var state = _runtime.GetOrCreateActorState(actor.Context.ActorId);
+            var ownsTransition =
+                !ReferenceEquals(state.LiveActivation, this)
+                || state.CurrentDispatch?.TryUseJoinedTurn() != true;
+            if (ownsTransition)
+                state.ReserveMembershipTransition();
+
+            void Release()
             {
-                _ = scopeEnd?.ContinueWith(
-                    static (_, state) =>
-                        ((ZLinkDrainAdmissionGate.ActorAdmissionLease)state!).Dispose(),
-                    leaveLease,
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default
-                );
-                return ValueTask.CompletedTask;
+                if (ownsTransition)
+                    state.ReleaseMembershipTransition();
+                leaveLease.Dispose();
             }
 
-            return RunLeaveWithLeaseAsync(actor, leaveLease, cancellationToken);
+            try
+            {
+                if (
+                    ZLinkBoundSessionDispatchScope.TryDefer(
+                        actor.Context.ActorId,
+                        ct => LeaveActorCoreAsync(actor, ct),
+                        Release
+                    )
+                )
+                    return ValueTask.CompletedTask;
+            }
+            catch
+            {
+                if (ownsTransition)
+                    state.ReleaseMembershipTransition();
+                throw;
+            }
+
+            return RunLeaveWithLeaseAsync(actor, Release, cancellationToken);
         }
         catch
         {
@@ -68,11 +77,11 @@ internal abstract partial class ZLinkSpotActivation
 
     private async ValueTask RunLeaveWithLeaseAsync(
         IZLinkActor actor,
-        ZLinkDrainAdmissionGate.ActorAdmissionLease leaveLease,
+        Action release,
         CancellationToken cancellationToken
     )
     {
-        using (leaveLease)
+        try
         {
             if (ReferenceEquals(ZLinkSpotAmbientContext.CurrentOrDefault, this))
                 await LeaveActorCoreAsync(actor, cancellationToken).ConfigureAwait(false);
@@ -83,6 +92,10 @@ internal abstract partial class ZLinkSpotActivation
                         cancellationToken
                     )
                     .ConfigureAwait(false);
+        }
+        finally
+        {
+            release();
         }
     }
 
@@ -381,7 +394,11 @@ internal abstract partial class ZLinkSpotActivation
                     actor,
                     SpotId,
                     ZLinkDispatchErrorSurface.ActorRelocation,
-                    ct => NotifyJoinedActorCoreAsync(actor, ct),
+                    async ct =>
+                    {
+                        using var dispatch = actorState.EnterForwardedDispatchExecution();
+                        await NotifyJoinedActorCoreAsync(actor, ct).ConfigureAwait(false);
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -754,7 +771,13 @@ internal abstract partial class ZLinkSpotActivation
                     actor,
                     SpotId,
                     ZLinkDispatchErrorSurface.SpotActor,
-                    ct => NotifyJoinedActorCoreAsync(actor, ct),
+                    async ct =>
+                    {
+                        var state = _runtime.GetOrCreateActorState(actor.Context.ActorId);
+                        using var dispatch = state.EnterForwardedDispatchExecution();
+                        state.CurrentDispatch!.BeginJoined();
+                        await NotifyJoinedActorCoreAsync(actor, ct).ConfigureAwait(false);
+                    },
                     StopToken
                 )
                 .ConfigureAwait(false);
