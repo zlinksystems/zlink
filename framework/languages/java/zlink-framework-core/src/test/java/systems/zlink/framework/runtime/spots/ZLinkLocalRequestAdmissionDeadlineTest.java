@@ -49,6 +49,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -742,6 +743,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                                         java.util.List.of(part),
                                         operations,
                                         operation,
+                                        Function.identity(),
                                         null);
                             }
                         },

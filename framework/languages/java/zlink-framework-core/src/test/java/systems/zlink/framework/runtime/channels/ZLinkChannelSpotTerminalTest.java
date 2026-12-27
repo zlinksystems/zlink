@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Function;
 
 final class ZLinkChannelSpotTerminalTest {
     @ParameterizedTest
@@ -137,6 +138,7 @@ final class ZLinkChannelSpotTerminalTest {
                                 parts,
                                 registry,
                                 operationId,
+                                replyDecoder,
                                 requestAdmission) -> {
                             probe.submissions++;
                             probe.operationIds.add(operationId.id());
@@ -165,6 +167,7 @@ final class ZLinkChannelSpotTerminalTest {
                                 probe.address.ownerLeaseGeneration(),
                                 java.util.List.of(payload),
                                 operation,
+                                Function.identity(),
                                 null);
         try (var payload = ZLinkFrameworkMultipartView.owned(Message.from(new byte[] {1}))) {
             java.util.concurrent.CompletionStage<?> result;

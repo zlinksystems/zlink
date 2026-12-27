@@ -7,6 +7,7 @@ import systems.zlink.framework.channels.ZLinkPublishCall;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
@@ -29,6 +30,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 final class ZLinkSpotDirectOutbound {
     private Runnable callAdmission = () -> {};
@@ -208,6 +210,23 @@ final class ZLinkSpotDirectOutbound {
                 targetNodeRid,
                 spotId,
                 outboundFlow);
+        Function<ZLinkBackendReceived, TReply> decodeReply =
+                reply -> {
+                    try {
+                        if (reply.result() != ZLinkBackendRequestResult.OK) {
+                            //  A backend request terminal is framework-generated;
+                            //  carry the origin marker so a NotFound terminal
+                            //  stays usable as the stale-route control signal.
+                            throw ZLinkFrameworkErrorOrigin.framework(
+                                    reply.result().toFrameworkErrorKind(reply.failureCode()),
+                                    "SPOT direct request failed: " + reply.result(),
+                                    reply.failureCode());
+                        }
+                        return messages.decodeReply(reply.parts(), replyType, packetName);
+                    } finally {
+                        reply.close();
+                    }
+                };
         try {
             spot.requestToSpot(
                             targetNodeRid,
@@ -218,6 +237,7 @@ final class ZLinkSpotDirectOutbound {
                             requestParts,
                             operations,
                             operation,
+                            decodeReply,
                             requestAdmission)
                     .whenComplete(
                             (reply, failure) -> {
@@ -227,27 +247,10 @@ final class ZLinkSpotDirectOutbound {
                                     return;
                                 }
                                 try {
-                                    if (reply.result() != ZLinkBackendRequestResult.OK) {
-                                        //  A backend request terminal is framework-generated;
-                                        //  carry the origin marker so a NotFound terminal
-                                        //  stays usable as the stale-route control signal.
-                                        result.completeExceptionally(
-                                                ZLinkFrameworkErrorOrigin.framework(
-                                                        reply.result()
-                                                                .toFrameworkErrorKind(
-                                                                        reply.failureCode()),
-                                                        "SPOT direct request failed: "
-                                                                + reply.result(),
-                                                        reply.failureCode()));
-                                        return;
-                                    }
-                                    result.complete(
-                                            messages.decodeReply(
-                                                    reply.parts(), replyType, packetName));
+                                    result.complete(decodeReply.apply(reply));
                                 } catch (RuntimeException ex) {
                                     result.completeExceptionally(ex);
                                 } finally {
-                                    reply.close();
                                     closeRequestParts.run();
                                 }
                             });

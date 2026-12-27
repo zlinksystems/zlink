@@ -177,6 +177,7 @@ final class ZLinkChannelCallRuntimeTest {
                                 parts,
                                 owner,
                                 identity,
+                                replyDecoder,
                                 requestAdmission) -> {
                             fail("closed source must not enter Spot selection");
                             return null;
