@@ -357,7 +357,7 @@ after relocation commits is called
 | `zlink.relocation.target_resume` | histogram | `s` | `unit_kind` | Records the target-local time from the point the target confirmed one unit's Location Store CAS to the point it opened that unit's application dispatch. |
 | `zlink.relocation.route_convergence` | histogram | `s` | `unit_kind` | Records the source-local time from one unit's cutover submit terminal to the point that unit's Message Follow route can be removed (based on follow-duration expiry). It's the basis for how long the source must keep the Message Follow route. |
 | `zlink.relocation.cutover_timeout` | counter | `{warning}` | `unit_kind` | Counts `cutover_timeout` Warnings emitted when the `RelocationCutoverWaitTimeout` threshold is crossed. |
-| `zlink.relocation.publication_clear_failed` | counter | `{failure}` | `mesh_name` | Counts Warnings recorded when cleanup of the previous owner after commit does not finish within the required time. |
+| `zlink.relocation.publication_clear_failed` | counter | `{failure}` | `mesh_name` | Counts Warnings recorded because cleanup of the markers and records of a committed relocation ([Location runtime §8.3](../05-location-relocation/01-location-runtime.en.md#83-storage-format-of-aggregate-records-and-the-participant-inventory)) did not finish within the allowed time. |
 | `zlink.host.shutdown.duration` | histogram | `s` | `outcome` | Records the time from host `Shutdown` start to terminal result. |
 | `zlink.host.shutdown.forced` | counter | `{operation}` | `reason` | Accumulates the count of host `Shutdown`s that forcibly ended remaining work to finish cleanup within the time limit. |
 
