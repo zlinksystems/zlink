@@ -35,11 +35,16 @@ internal abstract partial class ZLinkSpotActivation
         try
         {
             var state = _runtime.GetOrCreateActorState(actor.Context.ActorId);
-            state.ReserveMembershipTransition();
+            var ownsTransition =
+                !ReferenceEquals(state.LiveActivation, this)
+                || state.CurrentDispatch?.TryUseJoinedTurn() != true;
+            if (ownsTransition)
+                state.ReserveMembershipTransition();
 
             void Release()
             {
-                state.ReleaseMembershipTransition();
+                if (ownsTransition)
+                    state.ReleaseMembershipTransition();
                 leaveLease.Dispose();
             }
 
@@ -56,7 +61,8 @@ internal abstract partial class ZLinkSpotActivation
             }
             catch
             {
-                state.ReleaseMembershipTransition();
+                if (ownsTransition)
+                    state.ReleaseMembershipTransition();
                 throw;
             }
 
@@ -388,7 +394,11 @@ internal abstract partial class ZLinkSpotActivation
                     actor,
                     SpotId,
                     ZLinkDispatchErrorSurface.ActorRelocation,
-                    ct => NotifyJoinedActorCoreAsync(actor, ct),
+                    async ct =>
+                    {
+                        using var dispatch = actorState.EnterForwardedDispatchExecution();
+                        await NotifyJoinedActorCoreAsync(actor, ct).ConfigureAwait(false);
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -761,7 +771,13 @@ internal abstract partial class ZLinkSpotActivation
                     actor,
                     SpotId,
                     ZLinkDispatchErrorSurface.SpotActor,
-                    ct => NotifyJoinedActorCoreAsync(actor, ct),
+                    async ct =>
+                    {
+                        var state = _runtime.GetOrCreateActorState(actor.Context.ActorId);
+                        using var dispatch = state.EnterForwardedDispatchExecution();
+                        state.CurrentDispatch!.BeginJoined();
+                        await NotifyJoinedActorCoreAsync(actor, ct).ConfigureAwait(false);
+                    },
                     StopToken
                 )
                 .ConfigureAwait(false);

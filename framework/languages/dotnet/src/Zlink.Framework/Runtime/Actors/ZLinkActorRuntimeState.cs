@@ -2389,6 +2389,14 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal sealed class DispatchOwnership(ZLinkActorRuntimeState state)
     {
+        private ZLinkSerialTurn? _joinedTurn;
+
+        internal void BeginJoined() => _joinedTurn = ZLinkSerialTurn.Current;
+
+        internal bool TryUseJoinedTurn() =>
+            ZLinkSerialTurn.Current is { } turn
+            && ReferenceEquals(Interlocked.CompareExchange(ref _joinedTurn, null, turn), turn);
+
         private int _active = 1;
 
         public ZLinkActorRuntimeState State { get; } = state;
