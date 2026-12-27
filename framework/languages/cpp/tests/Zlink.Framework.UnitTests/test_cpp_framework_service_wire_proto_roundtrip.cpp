@@ -408,6 +408,7 @@ int main (int, char **)
       {"actor-join-request-v2.json", {4, 2, 0}},
       {"bound-session-close-v2.json", {1, 4, 1}},
       {"bound-session-replaced-v2.json", {1, 4, 0}},
+      {"bound-session-reply-v2.json", {3, 10, 0}},
       {"bound-session-send-v2.json", {3, 3, 4}},
       {"canonical-wire-regressions-v2.json", {5, 2, 0}},
       {"creation-operation-terminal-v2.json", {4, 3, 0}},
@@ -508,7 +509,7 @@ int main (int, char **)
         }
     }
     const std::map<std::string, std::size_t> expected{
-      {"canonical", 75},           {"validator", 55}, {"parse", 22},   {"durable-envelope", 18},
+      {"canonical", 78},           {"validator", 65}, {"parse", 22},   {"durable-envelope", 18},
       {"relocation-stream", 6},    {"runtime", 2},    {"metadata", 6}, {"wireUtf8", 4},
       {"authority-aggregate", 19}, {"dropped", 17}};
     for (const auto &[category, count] : counts)

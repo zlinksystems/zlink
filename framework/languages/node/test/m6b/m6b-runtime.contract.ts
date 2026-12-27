@@ -360,11 +360,8 @@ test('Spot context Close returns completion results in both context contracts', 
 });
 
 test('M6B command constants match the generated service wire schema', async () => {
-  for (const name of Object.keys(M6bServiceWireCommand) as Array<
-    keyof typeof M6bServiceWireCommand
-  >) {
-    assert.equal(M6bServiceWireCommand[name], ServiceWireCommand[name]);
-  }
+  // The legacy constants stop at command 55. Wire v0.1.21 assigns 56 to BoundSessionReply.
+  assert.deepEqual(M6bServiceWireCommand, { ...ServiceWireCommand, boundSessionReply: 56 });
 });
 
 test('stale native bound-session binding falls through to the routed session target', async () => {
