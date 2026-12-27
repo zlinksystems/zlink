@@ -1371,7 +1371,8 @@ class spot_node_runtime_t
       std::optional<flow_origin_t> flow_origin = std::nullopt,
       std::function<void ()> *accepted_turn_terminal = nullptr,
       std::shared_ptr<const instance_spot_retained_message_t> retained_message = {},
-      std::optional<runtime::flow_value_t> *terminal_flow = nullptr);
+      std::optional<runtime::flow_value_t> *terminal_flow = nullptr,
+      std::function<void ()> after_application_admission = {});
     std::optional<spot_info_t> find_spot (spot_id_t spot_id) const;
     bool matches_instance_activation (const std::string &spot_id,
                                       const std::string &stable_type,

@@ -122,6 +122,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
   std::function<void (instance_spot_activation_result_t)> reply_terminal,
   std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> admission,
   std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission,
+  std::shared_ptr<instance_activation_operation_t> predecessor,
   std::optional<mesh::service_mailbox_t::claim_handle_t> slot,
   std::function<void ()> arm_activation_deadline,
   std::shared_ptr<std::atomic_bool> deadline_settled)
@@ -272,6 +273,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     {
         static task_t<void>
         dispatch_materialized (object_creation_t attempt,
+                               std::shared_ptr<instance_activation_operation_t> predecessor,
                                std::decay_t<decltype (instance_materializer)> instance_materializer,
                                std::decay_t<decltype (owned_command)> owned_command,
                                authority_snapshot_t snapshot,
@@ -318,6 +320,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                                  std::nullopt});
                 co_return;
             }
+            if (predecessor)
+                (void) co_await runtime::await_result (predecessor->creation_outcome ().task ());
             auto running = std::make_shared<task_t<instance_spot_activation_result_t>> (
               instance_materializer->dispatch (owned_command, resume_missing,
                                                std::move (accept_activation)));
@@ -351,6 +355,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         static task_t<bool>
         run (std::decay_t<decltype (lifetime)> self,
              object_creation_t attempt,
+             std::shared_ptr<instance_activation_operation_t> predecessor,
              std::decay_t<decltype (owned_command)> owned_command,
              std::decay_t<decltype (instance_metric)> instance_metric,
              std::decay_t<decltype (reply_terminal)> reply_terminal,
@@ -468,7 +473,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 }
                 const auto materialize = [&] {
                     return dispatch_materialized (
-                      attempt, instance_materializer, owned_command, *snapshot,
+                      attempt, predecessor, instance_materializer, owned_command, *snapshot,
                       ready_state->state == instance_spot_authority_state_t::closing,
                       resume_missing, accept_activation (*snapshot), accepted_activation,
                       reply_terminal);
@@ -505,9 +510,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
       [&] (const authority_read_result_t &current,
            std::optional<instance_spot_authority_payload_t> ready_state) -> task_t<bool> {
         return join_existing_instance_t::run (
-          lifetime, attempt, owned_command, instance_metric, reply_terminal, instance_materializer,
-          resume_missing, accept_activation, accepted_activation, reject_activation, slot,
-          mailbox_record, current, std::move (ready_state));
+          lifetime, attempt, predecessor, owned_command, instance_metric, reply_terminal,
+          instance_materializer, resume_missing, accept_activation, accepted_activation,
+          reject_activation, slot, mailbox_record, current, std::move (ready_state));
     };
     authority_read_result_t current;
     if (previous_admission) {
@@ -522,8 +527,21 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             reject_activation ();
         co_return;
     }
-    current = co_await run_blocking_step<authority_read_result_t> (
+    if (predecessor && request.target.authority_owner_generation == 0) {
+        (void) co_await runtime::await_result (predecessor->creation_outcome ().task ());
+        if (admission->task ().await_ready ())
+            co_return;
+    }
+    const auto read_deadline = std::chrono::steady_clock::now () + _options.default_request_timeout;
+    auto reading = run_blocking_step<authority_read_result_t> (
       [store, authority_key] { return store->read_authority (authority_key); });
+    if (request.target.authority_owner_generation != 0) {
+        const auto result =
+          co_await observe_until (std::move (reading), read_deadline, attempt.stop ());
+        current = result.value ();
+    } else {
+        current = co_await std::move (reading);
+    }
     auto current_ready = decode_current_authority (current);
     if (request.target.authority_owner_generation == 0) {
         if (const auto *snapshot = std::get_if<authority_snapshot_t> (&current)) {

@@ -5,6 +5,8 @@
 
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/session_binding_diagnostics.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
@@ -270,10 +272,11 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   {std::move (request), std::move (metadata), std::move (application)},
                   ready_input ? ready_input->reply : original->reply_source (), {},
                   ready_input ? std::make_optional (slot) : std::nullopt);
-                if (ready_input) {
+                if (ready_input || followed) {
                     // Admission must own the original before visiting the next claim slot.
                     co_await std::move (running);
-                    (void) _transport->mailbox ().take (slot);
+                    if (ready_input)
+                        (void) _transport->mailbox ().take (slot);
                 } else {
                     detail::observe_task_terminal (
                       running, [self = shared_from_this ()] (const result_t<void> &result) {
@@ -654,6 +657,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   std::tuple<stateful::object_ref_t, protocol::relocation_data_t, std::uint64_t>>>
                   verified;
                 std::optional<relocation_target_attempt_t> mismatched;
+                std::optional<task_t<void>> subscriptions;
+                std::optional<std::uint32_t> checksum;
                 co_await _relocation_session_terminal_lane.run_task ([&] {
                     const auto found = _relocation_target_attempts.find (key);
                     if (found == _relocation_target_attempts.end ()
@@ -678,19 +683,16 @@ public_host_runtime_t::dispatch_user_spot_batch (
                        * earlier copy (28 §4.4). */
                     auto &batch = found->second.boundary_batch;
                     const auto count = cutover->boundary_record_count;
-                    bool matches = count <= batch.size ();
-                    if (matches) {
+                    if (count <= batch.size ()) {
                         const auto records = std::ranges::subrange (
                           batch.end () - static_cast<std::ptrdiff_t> (count), batch.end ());
-                        matches = stateful::compute_relocation_boundary_checksum (
-                                    records,
-                                    [] (const auto &entry) {
-                                        return std::span<const std::uint8_t> (
-                                          std::get<1> (entry).frozen_wire_bytes);
-                                    })
-                                  == cutover->boundary_checksum_crc32c;
+                        checksum = stateful::compute_relocation_boundary_checksum (
+                          records, [] (const auto &entry) {
+                              return std::span<const std::uint8_t> (
+                                std::get<1> (entry).frozen_wire_bytes);
+                          });
                     }
-                    if (matches) {
+                    if (checksum == cutover->boundary_checksum_crc32c) {
                         found->second.phase = relocation_target_phase_t::cutover_received;
                         set_relocation_finalize_at_on_lane (
                           found->second, std::chrono::steady_clock::time_point::max ());
@@ -698,6 +700,13 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         const auto &target = found->second.prepare.target;
                         writer = {target.target_owner_id,
                                   static_cast<std::int64_t> (target.target_owner_lease_generation)};
+                        const auto &primary = stateful::relocation_primary (found->second.targets);
+                        if (primary.kind == stateful::object_kind_t::user_spot)
+                            subscriptions.emplace (_objects.open_relocation_subscriptions (
+                              primary,
+                              {found->second.restore_identity,
+                               {target.target_owner_id, target.target_owner_lease_generation,
+                                target.target_node_routing_id, target.target_node_generation}}));
                         verified.emplace (std::make_move_iterator (
                                             batch.end () - static_cast<std::ptrdiff_t> (count)),
                                           std::make_move_iterator (batch.end ()));
@@ -711,9 +720,26 @@ public_host_runtime_t::dispatch_user_spot_batch (
                        * incomplete batch; discard the staging. */
                     mismatched = take_relocation_target_discard (found->second);
                 });
+                if (mismatched) {
+                    const auto received = mismatched->boundary_batch.size ();
+                    const auto declared = cutover->boundary_record_count;
+                    detail::diagnostic_event_sink_t::log_if_configured (
+                      detail::dispatch_options_access_t::logger (_options.mesh.dispatch),
+                      log_level_t::error, "zlink.runtime.relocation.cutover_mismatch",
+                      {{"reason", checksum ? "crc32c" : "count"},
+                       {"object_id", cutover->object.object_id},
+                       {"boundary_record_count", std::to_string (declared)},
+                       {"received_record_count", std::to_string (received)},
+                       {"received_checksum_crc32c",
+                        checksum ? std::to_string (*checksum) : "unavailable"},
+                       {"boundary_checksum_crc32c",
+                        std::to_string (cutover->boundary_checksum_crc32c)}});
+                }
                 if (verified) {
                     bool staged = true;
                     try {
+                        if (subscriptions)
+                            co_await *subscriptions;
                         for (auto &[target, data, participant_id] : *verified) {
                             if (!co_await stage_relocation_record (target, data, participant_id,
                                                                    writer, *replies)) {

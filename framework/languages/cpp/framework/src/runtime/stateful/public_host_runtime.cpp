@@ -2469,7 +2469,7 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
 }
 
 task_t<void> public_host_runtime_t::enqueue_local_multicast (
-  task_t<std::vector<stateful::object_ref_t>> target_snapshot,
+  task_t<std::vector<stateful::multicast_target_t>> target_snapshot,
   std::string channel_name,
   std::string topic,
   std::vector<zlink::message_t> parts,
@@ -2485,7 +2485,28 @@ task_t<void> public_host_runtime_t::enqueue_local_multicast (
     bool first_target = true;
     const auto targets = co_await target_snapshot;
     const auto local = _transport->topology ().local_descriptor ();
-    for (const auto &target : targets) {
+    for (const auto &[target, staging] : targets) {
+        if (staging) {
+            // The snapshot follows this restore across the Store commit. The object queue keeps
+            // a staged publish behind the saved work and the complete boundary batch.
+            protocol::frozen_application_record_t publish;
+            publish.kind = protocol::frozen_record_kind_t::spot_multicast;
+            publish.source = staging->source;
+            if (metadata)
+                for (const auto &[key, value] : *metadata)
+                    publish.metadata.push_back ({key, value});
+            publish.body = protocol::frozen_spot_multicast_body_t{
+              channel_name, topic, protocol::application_payload_t::from_parts (parts)};
+            stateful::turn_record_t turn;
+            turn.application_record = std::move (publish);
+            auto accepted = target;
+            const auto result = co_await _stateful_dispatch->stage_relocated (
+              target, std::move (turn), {}, &staging->restore, &accepted);
+            if (result == stateful::stateful_error_t::none
+                && accepted.authority_owner_generation > target.authority_owner_generation)
+                (void) co_await notify_stateful_owner (accepted);
+            continue;
+        }
         if (!co_await _objects.contains_async (target))
             continue;
         ready_record_t owner;

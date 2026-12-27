@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/foundation/operation_registry.hpp"
+#include "runtime/configuration/request_defaults.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/instance_spot_metrics.hpp"
 #include "runtime/dispatch/application_record.hpp"
@@ -283,6 +284,7 @@ struct host_options_t
     std::chrono::milliseconds session_relocation_seal_timeout =
       zlink::framework::detail::default_session_relocation_seal_timeout;
     std::chrono::milliseconds user_spot_operation_replay_retention = std::chrono::minutes (5);
+    std::chrono::milliseconds default_request_timeout = configuration::default_request_timeout;
 };
 
 struct user_spot_materialize_result_t
@@ -1052,7 +1054,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         // The operation whose activation this one joined. Null for the creator itself.
         std::shared_ptr<instance_activation_operation_t> creator;
         // A creator keeps every operation received until its queue opens or it fails.
-        std::set<std::string> received;
+        std::optional<std::set<std::string>> received;
     };
     task_t<void> dispatch_instance_spot_activation (
       protocol::instance_activation_message_t command,
@@ -1066,6 +1068,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::function<void (instance_spot_activation_result_t)> done,
       std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> admission,
       std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission,
+      std::shared_ptr<instance_activation_operation_t> predecessor,
       std::optional<mesh::service_mailbox_t::claim_handle_t> slot,
       std::function<void ()> arm_activation_deadline = {},
       std::shared_ptr<std::atomic_bool> deadline_settled = {});
@@ -1604,7 +1607,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::function<task_t<void> ()>
     local_request_wait_cleanup (const std::shared_ptr<application_job_queue_t::waiter_t> &waiter);
     task_t<void>
-    enqueue_local_multicast (task_t<std::vector<stateful::object_ref_t>> target_snapshot,
+    enqueue_local_multicast (task_t<std::vector<stateful::multicast_target_t>> target_snapshot,
                              std::string channel_name,
                              std::string topic,
                              std::vector<zlink::message_t> parts,

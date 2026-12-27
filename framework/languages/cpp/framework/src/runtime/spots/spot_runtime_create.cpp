@@ -694,7 +694,8 @@ task_t<zlink::message_t> spot_node_runtime_t::dispatch_instance_activation (
   std::optional<flow_origin_t> flow_origin,
   std::function<void ()> *accepted_turn_terminal,
   std::shared_ptr<const instance_spot_retained_message_t> retained_message,
-  std::optional<runtime::flow_value_t> *terminal_flow)
+  std::optional<runtime::flow_value_t> *terminal_flow,
+  std::function<void ()> after_application_admission)
 {
     auto correlation_id = activation.operation == runtime::protocol::wire_operation_id_t{}
                             ? std::nullopt
@@ -800,8 +801,8 @@ task_t<zlink::message_t> spot_node_runtime_t::dispatch_instance_activation (
                 .source =
                   zlink::routing_id_t::from (activation.source_node_routing_id).to_string (),
                 .received_at = received_at},
-              true, {}, {}, {}, spot_handler_registry_t::actor_queue_dispatch_t::acquire, {}, {}, 0,
-              {}, {}, retained_message);
+              true, {}, {}, {}, spot_handler_registry_t::actor_queue_dispatch_t::acquire,
+              std::move (after_application_admission), {}, 0, {}, {}, retained_message);
         }
         catch (...) {
             if (release_accepted_turn)

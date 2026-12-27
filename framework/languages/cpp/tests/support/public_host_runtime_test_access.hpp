@@ -110,9 +110,10 @@ struct public_host_runtime_test_access_t
         host._local_dispatch_completion_lane.close ();
     }
 
-    static task_t<void> forward_multicast (public_host_runtime_t &host,
-                                           task_t<std::vector<stateful::object_ref_t>> targets,
-                                           runtime::application_job_queue_t::permit_t permit)
+    static task_t<void>
+    forward_multicast (public_host_runtime_t &host,
+                       task_t<std::vector<stateful::multicast_target_t>> targets,
+                       runtime::application_job_queue_t::permit_t permit)
     {
         return host.enqueue_local_multicast (std::move (targets), "c", "topic", {}, {},
                                              host.status ().routing_id (), {}, std::move (permit));
