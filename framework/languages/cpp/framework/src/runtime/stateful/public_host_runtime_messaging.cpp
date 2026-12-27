@@ -1348,10 +1348,14 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
           auto waiter = operation && _options.mesh.application_jobs
                           ? std::make_shared<application_job_queue_t::waiter_t> ()
                           : nullptr;
+          // Routing §2.6: carry the sender's incarnation and authority together to admission.
+          const auto requested_generation = !bound_session_source && authority_owner_generation != 0
+                                              ? target.object_generation ()
+                                              : current->object_generation;
           auto enqueue =
             [this, &parts, operation, kind, timeout, authority_owner_generation,
-             owner_lease_generation, current = std::move (*current), actor = std::move (actor),
-             source_node_rid = std::move (source_node_rid),
+             owner_lease_generation, requested_generation, current = std::move (*current),
+             actor = std::move (actor), source_node_rid = std::move (source_node_rid),
              source_session_rid = std::move (source_session_rid), source_binding_generation,
              source_session_sequence, waiter = std::move (waiter)] (
               std::optional<mesh::raw_mesh_node_owner_t::local_operation_reservation_t> reservation,
@@ -1362,7 +1366,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
               return finish_local_enqueue (*_transport, operation, [&] {
                   return _lifecycle_configuration_lane.run_task (
                     [this, &parts, operation, kind, reservation = std::move (reservation), timeout,
-                     authority_owner_generation, owner_lease_generation,
+                     authority_owner_generation, owner_lease_generation, requested_generation,
                      current = std::move (current), actor = std::move (actor),
                      source_node_rid = std::move (source_node_rid),
                      source_session_rid = std::move (source_session_rid), source_binding_generation,
@@ -1391,8 +1395,9 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                         }
                         return _local_dispatch_completion_lane.run_task (
                           [this, &parts, operation, kind, authority_owner_generation,
-                           owner_lease_generation, current = std::move (current),
-                           actor = std::move (actor), source_node_rid = std::move (source_node_rid),
+                           requested_generation, owner_lease_generation,
+                           current = std::move (current), actor = std::move (actor),
+                           source_node_rid = std::move (source_node_rid),
                            source_session_rid = std::move (source_session_rid),
                            source_binding_generation, source_session_sequence, operation_id,
                            reply_token = std::move (reply_token),
@@ -1412,7 +1417,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                               if (_stateful_dispatch) {
                                   record.actor_route = {
                                     current.key,
-                                    current.object_generation,
+                                    requested_generation,
                                     _options.mesh.descriptor.node_routing_id,
                                     _options.mesh.descriptor.lifecycle_generation,
                                     authority_owner_generation != 0

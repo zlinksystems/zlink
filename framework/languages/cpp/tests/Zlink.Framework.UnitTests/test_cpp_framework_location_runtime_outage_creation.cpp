@@ -14,6 +14,7 @@
 #include <zlink/framework.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <functional>
 #include <future>
@@ -69,6 +70,7 @@ struct creation_gate_t
     fw::task_completion_source_t<void> retired;
     fw::task_completion_source_t<void> first_join;
     fw::task_completion_source_t<void> second_join;
+    std::array<fw::task_completion_source_t<int>, 4> direct;
     std::atomic<bool> hold_close{false};
     std::atomic<int> closes{0};
     std::weak_ptr<void> first_member;
@@ -120,6 +122,11 @@ class lobby_t final : public fw::entry_spot_t<member_t>
     {
         _context.handlers ().add_actor_request<&lobby_t::probe> ();
         _context.handlers ().add_actor_send<&lobby_t::move> ();
+        _context.handlers ().add_actor_send<&lobby_t::acknowledge> ();
+    }
+    void acknowledge (member_t &actor, fw::message_context_t &, const ready_t &request)
+    {
+        _gate->direct.at (request.value).complete (fw::result_t<int>::success (actor.instance));
     }
     void move (member_t &actor, fw::message_context_t &, const move_t &request)
     {
@@ -650,6 +657,64 @@ TEST_F (LocalPlacementOwner, HostShutdownFollowsLocationRuntimeSectionFive)
     const auto closed = gate->closing.task ().result_for (wait_budget);
     ASSERT_TRUE (closed && *closed);
     EXPECT_EQ (1, gate->closes.load ());
+}
+
+TEST_F (LocalPlacementOwner, ActorDirectMessagesFollowRoutingSectionTwoSix)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (true));
+    const auto id = fw::actor_id_t (created_actor);
+    auto &manager = owner_services->get_required<fw::actor_manager_t> ();
+    const auto make = [&] {
+        return manager.get_or_create (id, actor_type).timeout (creation_timeout).async ().result ();
+    };
+    const auto send = [&] (fw::service_provider_t &source, int index, int instance) {
+        const auto result = source.get_required<fw::actor_client_t> ()
+                              .send (id, ready_t{index})
+                              .async ()
+                              .result_for (wait_budget);
+        ASSERT_TRUE (result && *result);
+        const auto handled = gate->direct[index].task ().result_for (wait_budget);
+        ASSERT_TRUE (handled && *handled);
+        EXPECT_EQ (instance, handled->value ());
+    };
+    const auto request = [&] (fw::service_provider_t &source, int instance) {
+        const auto response = ask (source, object_t::actor);
+        ASSERT_TRUE (response) << (response.error () ? response.error ()->what () : "");
+        EXPECT_EQ (instance, response.value ().value);
+    };
+    const auto original = make ();
+    ASSERT_TRUE (original
+                 && std::holds_alternative<fw::actor_create_created_t> (original.value ()));
+    const auto id_key = key_of (object_t::actor);
+    const auto prior = read (id_key);
+    ASSERT_TRUE (prior);
+    ASSERT_NO_FATAL_FAILURE (send (*owner_services, 0, 1));
+    ASSERT_NO_FATAL_FAILURE (send (*client_services, 1, 1));
+    const auto destroyed =
+      manager.destroy (std::get<fw::actor_create_created_t> (original.value ()).actor)
+        .result_for (wait_budget);
+    ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
+    const auto replacement = make ();
+    ASSERT_TRUE (replacement
+                 && std::holds_alternative<fw::actor_create_created_t> (replacement.value ()));
+    const auto current = read (id_key);
+    ASSERT_TRUE (current);
+    ASSERT_EQ (prior->owner.owner_id, current->owner.owner_id);
+    ASSERT_EQ (prior->owner.lease_generation, current->owner.lease_generation);
+    ASSERT_GT (current->object_generation, prior->object_generation);
+    ASSERT_GT (current->authority_owner_generation, prior->authority_owner_generation);
+    ASSERT_NO_FATAL_FAILURE (send (*client_services, 2, 2));
+    ASSERT_NO_FATAL_FAILURE (request (*client_services, 2));
+    const auto submitted = owner_services->get_required<fw::actor_client_t> ()
+                             .send (id, ready_t{3})
+                             .async ()
+                             .result_for (wait_budget);
+    ASSERT_TRUE (submitted && *submitted);
+    const auto handled = gate->direct[3].task ().result_for (wait_budget);
+    EXPECT_TRUE (handled && *handled);
+    if (handled && *handled)
+        EXPECT_EQ (2, handled->value ());
+    ASSERT_NO_FATAL_FAILURE (request (*owner_services, 2));
 }
 
 TEST_F (LocalPlacementOwner, EntryMembershipFollowsLocationRuntimeSectionFive)

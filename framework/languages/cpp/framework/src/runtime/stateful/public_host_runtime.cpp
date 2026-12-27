@@ -2417,11 +2417,13 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
       [&] (auto &value) {
           value.target.owner_lease_generation = authority->target_owner_lease_generation;
           if constexpr (std::is_same_v<std::decay_t<decltype (value)>,
-                                       protocol::actor_message_header_t>)
+                                       protocol::actor_message_header_t>) {
+              // The admitted record belongs to the Actor that is Ready on the object lane (§2.6).
+              value.target.object_generation = owner->object_generation;
               return stateful::accepted_actor_record (value, authority->source,
                                                       encode_application (application->parts),
                                                       is_request (dispatch.record.kind));
-          else
+          } else
               return stateful::accepted_spot_record (value, authority->source,
                                                      encode_application (application->parts),
                                                      is_request (dispatch.record.kind));
