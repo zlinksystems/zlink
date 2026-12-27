@@ -500,7 +500,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
        }});
     if (settled.outcome == settle_outcome_t::lease_ended || attempt.discarded ()) {
         co_await attempt.clean_up (reserve_key, fence);
-        if (settled.outcome == settle_outcome_t::lease_ended)
+        if (settled.outcome != settle_outcome_t::reservation_ended)
             co_return detail::result_access_t::failure<actor_create_result_t> (
               std::make_exception_ptr (target_outcome_unconfirmed_exception_t ()));
         co_return result_t<actor_create_result_t>::failure (framework_error_kind_t::unavailable,
@@ -524,8 +524,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
                 co_await confirm (settled.ready_snapshot ());
             if (attempt.discarded ()) {
                 co_await attempt.clean_up (reserve_key, fence);
-                co_return result_t<actor_create_result_t>::failure (
-                  framework_error_kind_t::unavailable, "Actor creation was discarded");
+                co_return detail::result_access_t::failure<actor_create_result_t> (
+                  std::make_exception_ptr (target_outcome_unconfirmed_exception_t ()));
             }
             local.ready = true;
         }
