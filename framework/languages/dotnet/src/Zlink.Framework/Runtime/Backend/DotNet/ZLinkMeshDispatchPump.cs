@@ -726,10 +726,11 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                         ownerSpotId,
                         readyRecord.Actor,
                         ref nodeRoutes,
-                        pending
+                        pending,
+                        ref routeDispatch
                     );
-                    if (await deferred.ConfigureAwait(false) is { } enqueued)
-                        routeDispatch = enqueued;
+                    if (!deferred.IsCompletedSuccessfully)
+                        await deferred.ConfigureAwait(false);
 
                     // A malformed or unsupported record may not transfer its
                     // owner. Return both the payload owner and its permit in
@@ -788,7 +789,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 or MeshRecordKind.ActorSend
                 or MeshRecordKind.ActorRequest;
 
-    private ValueTask<SpotDispatchState?> DispatchRecord(
+    private ValueTask DispatchRecord(
         MeshReceiveBatch batch,
         int index,
         in MeshReceiveRecord record,
@@ -796,7 +797,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         string ownerSpotId,
         ActorRef ownerActor,
         ref List<ZLinkBackendRouteReceived>? nodeRoutes,
-        List<Task> pending
+        List<Task> pending,
+        ref SpotDispatchState? routeDispatch
     )
     {
         switch (record.Kind)
@@ -819,9 +821,12 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 var spotId = string.IsNullOrEmpty(ownerSpotId) ? record.SourceSpotId : ownerSpotId;
                 var key = ZLinkSpotId.FromBoundary(spotId, nameof(ownerSpotId));
                 if (record.Kind is MeshRecordKind.SpotSend or MeshRecordKind.SpotRequest)
-                    return new ValueTask<SpotDispatchState?>(
+                {
+                    routeDispatch =
                         DispatchSpotRoute(key, batch, index, record, requestSource, pending)
-                    );
+                        ?? routeDispatch;
+                    return default;
+                }
                 return DispatchSpotRecordAsync(
                     key,
                     batch,
@@ -877,7 +882,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         return null;
     }
 
-    private async ValueTask<SpotDispatchState?> DispatchSpotRecordAsync(
+    private async ValueTask DispatchSpotRecordAsync(
         ZLinkSpotId key,
         MeshReceiveBatch batch,
         int index,
@@ -907,7 +912,6 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 EnqueueActor(batch, index, record, requestSource, state, ownerActor, pending);
                 break;
         }
-        return null;
     }
 
     private void ResolveCompletion(MeshReceiveBatch batch, int index, MeshReceiveRecord record)
