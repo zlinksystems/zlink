@@ -14,6 +14,10 @@
 #ifdef ZLINK_HAVE_WINDOWS
 #include <boost/asio/windows/overlapped_ptr.hpp>
 #include <mswsock.h>
+#else
+#include <cerrno>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 namespace zlink
@@ -43,9 +47,22 @@ inline fd_t create_asio_socket (const protocol_t &protocol_, boost::system::erro
     ec_.clear ();
     return fd;
 }
+#else
+//  Asio takes ownership only when assign succeeds.
+template <typename socket_t, typename protocol_t>
+inline void assign_asio_socket (socket_t &socket_, const protocol_t &protocol_, fd_t fd_,
+                                boost::system::error_code &ec_)
+{
+    if (fd_ == retired_fd) {
+        ec_.assign (errno, boost::system::system_category ());
+        return;
+    }
+    socket_.assign (protocol_, fd_, ec_);
+    if (ec_)
+        ::close (fd_);
+}
 #endif
 
-//  On other systems the socket stays as Asio opens it.
 template <typename socket_t, typename protocol_t>
 inline void
 open_asio_socket (socket_t &socket_, const protocol_t &protocol_, boost::system::error_code &ec_)
@@ -58,7 +75,8 @@ open_asio_socket (socket_t &socket_, const protocol_t &protocol_, boost::system:
     if (ec_)
         closesocket (fd);
 #else
-    socket_.open (protocol_, ec_);
+    const fd_t fd = open_socket (protocol_.family (), protocol_.type (), protocol_.protocol ());
+    assign_asio_socket (socket_, protocol_, fd, ec_);
 #endif
 }
 
@@ -136,6 +154,32 @@ inline void async_accept_asio_socket (boost::asio::io_context &io_context_,
         operation.release ();
     else
         operation.complete (ec, 0);
+#elif !defined(ZLINK_HAVE_WINDOWS) && defined(HAVE_ACCEPT4) && defined(ZLINK_HAVE_SOCK_CLOEXEC)
+    //  Asio makes the listener nonblocking for async_wait. Accept atomically
+    //  with close-on-exec before another thread can fork.
+    acceptor_.async_wait (
+      acceptor_t::wait_read,
+      [&io_context_, &acceptor_, socket_, accept_fn_] (boost::system::error_code ec_) {
+          if (!ec_ && !acceptor_.is_open ())
+              ec_ = boost::asio::error::operation_aborted;
+          if (ec_) {
+              accept_fn_ (socket_, ec_);
+              return;
+          }
+          const auto protocol = acceptor_.local_endpoint (ec_).protocol ();
+          if (!ec_) {
+              const fd_t fd = ::accept4 (acceptor_.native_handle (), NULL, NULL, SOCK_CLOEXEC);
+              //  Another pending accept may have consumed the ready peer.
+              if (fd == retired_fd
+                  && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR
+                      || errno == ECONNABORTED || errno == EPROTO)) {
+                  async_accept_asio_socket (io_context_, acceptor_, socket_, accept_fn_);
+                  return;
+              }
+              assign_asio_socket (*socket_, protocol, fd, ec_);
+          }
+          accept_fn_ (socket_, ec_);
+      });
 #else
     (void) io_context_;
     acceptor_.async_accept (*socket_, [socket_, accept_fn_] (const boost::system::error_code &ec_) {
