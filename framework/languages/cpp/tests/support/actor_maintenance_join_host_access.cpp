@@ -213,7 +213,8 @@ public_host_runtime_test_access_t::join (actor_handle_t &actor,
                                          pending_operation_t &operation,
                                          std::chrono::milliseconds timeout)
 {
-    co_return co_await actor.join_spot (rid, spot, generation, {}, operation, timeout);
+    co_return co_await actor.join_spot (rid, spot, generation, {}, operation,
+                                        std::chrono::steady_clock::now () + timeout);
 }
 
 task_t<bool> public_host_runtime_test_access_t::restore_accepted_spot (

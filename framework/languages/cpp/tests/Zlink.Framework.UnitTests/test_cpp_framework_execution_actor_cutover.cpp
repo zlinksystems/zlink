@@ -914,7 +914,7 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             return std::move (source.join_application_actor_to_spot (
                                 actor, spot_id_t (target_address.spot_id), target_resolver,
                                 zlink::message_t::from ("capture-source-operation-high"),
-                                join_timeout))
+                                std::chrono::steady_clock::now () + join_timeout))
               .result ();
         });
         const auto rejected_result = rejected_join.get ();
@@ -933,10 +933,11 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
     const auto [source_high, captured_completions] = capture_source_operation_high ();
     const auto source_low = source_state->next_join_completion_operation.load ();
     auto joined = std::async (std::launch::async, [&] {
-        auto result = std::move (source.join_application_actor_to_spot (
-                                   actor, spot_id_t (target_address.spot_id), target_resolver,
-                                   zlink::message_t{}, join_timeout))
-                        .result ();
+        auto result =
+          std::move (source.join_application_actor_to_spot (
+                       actor, spot_id_t (target_address.spot_id), target_resolver,
+                       zlink::message_t{}, std::chrono::steady_clock::now () + join_timeout))
+            .result ();
         if (result && result.value ().result_code == actor_join_reply_t::relayed) {
             const auto cleanup = result.value ().source_cleanup ().result ();
             if (!cleanup)
@@ -1170,7 +1171,8 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
         auto local_join = std::async (std::launch::async, [&] {
             return std::move (target.join_application_actor_to_spot (
                                 joined_result.value ().actor, spot_id_t (local_address.spot_id),
-                                local_resolver, zlink::message_t{}, 2s))
+                                local_resolver, zlink::message_t{},
+                                std::chrono::steady_clock::now () + 2s))
               .result ();
         });
         if (local_join.wait_for (2s) == std::future_status::ready) {

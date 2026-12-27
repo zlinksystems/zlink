@@ -140,21 +140,8 @@ internal sealed class ZLinkDeferredActorJoin(
 
     public void Activate()
     {
-        if (
-            ZLinkBoundSessionDispatchScope.TryDefer(
-                actorState.ActorId,
-                ScheduleAfterBoundSessionTerminalAsync
-            )
-        )
-            return;
-        Schedule();
-    }
-
-    private ValueTask ScheduleAfterBoundSessionTerminalAsync(CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        Schedule();
-        return ValueTask.CompletedTask;
+        if (!ZLinkBoundSessionDispatchScope.TryDeferJoin(actorState.ActorId, Schedule))
+            Schedule();
     }
 
     private void Schedule()
@@ -210,7 +197,7 @@ internal sealed class ZLinkDeferredActorJoin(
                         $"deferred_join_target_wait_failed kind={failure} {exception}"
                     );
                 }
-                barrier ??= actorState.ReserveDeferredJoinBarrierAfterTarget(receiverMeshName);
+                barrier ??= actorState.ReserveDeferredJoinBarrierAfterTarget();
             }
 
             if (barrier is not { } reservedBarrier)

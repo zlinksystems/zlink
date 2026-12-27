@@ -535,23 +535,18 @@ try {
         _state->close_framework_resources (*provider, coroutine_executor_configured);
     _state->teardown.end ();
     std::exception_ptr store_release_failure;
+    std::thread worker;
     if (shutdown_owns_teardown) {
-        std::thread worker;
-        {
-            std::lock_guard lock (termination.mutex);
-            worker = std::move (termination.worker);
-        }
+        std::lock_guard lock (termination.mutex);
+        worker = std::move (termination.worker);
+    }
+    if (worker.joinable ()) {
         worker.join ();
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
         runtime::probe_http_startup (runtime::http_startup_event_t::shutdown_worker_joined);
 #endif
     } else {
-        store_release_failure = _state->release_termination_stores ();
-        _state->complete_termination (
-          store_release_failure
-            ? termination_result_t{termination_outcome_t::force_stopped,
-                                   termination_reason_t::teardown_failed}
-            : termination_result_t{termination_outcome_t::stopped, termination_reason_t::none});
+        store_release_failure = _state->finish_host_termination (shutdown_owns_teardown);
     }
     _state->monitoring->runtime_failures->release_runtime_diagnostic_reporter ();
     if (store_release_failure)
@@ -581,6 +576,31 @@ framework_runtime_state_t app_t::runtime_state () const noexcept
     return _state->runtime_state.load (std::memory_order_acquire);
 }
 
+bool detail::app_state_t::signal_host_stop () noexcept
+{
+    bool running;
+    {
+        std::lock_guard lock (termination_teardown_mutex);
+        stop_requested.store (true, std::memory_order_release);
+        running = run_started->load (std::memory_order_acquire);
+    }
+    termination_teardown_changed.notify_all ();
+    return running;
+}
+
+std::exception_ptr detail::app_state_t::finish_host_termination (bool shutdown_failed)
+{
+    if (shutdown_failed)
+        delays.finish_shutdown_deadline ();
+    const auto failure = release_termination_stores ();
+    complete_termination (
+      shutdown_failed || failure
+        ? termination_result_t{termination_outcome_t::force_stopped,
+                               termination_reason_t::teardown_failed}
+        : termination_result_t{termination_outcome_t::stopped, termination_reason_t::none});
+    return failure;
+}
+
 void app_t::stop () noexcept
 {
     try {
@@ -588,7 +608,7 @@ void app_t::stop () noexcept
     }
     catch (...) {
         _state->delays.request_stop ();
-        _state->stop_requested.store (true, std::memory_order_release);
+        _state->signal_host_stop ();
     }
 }
 

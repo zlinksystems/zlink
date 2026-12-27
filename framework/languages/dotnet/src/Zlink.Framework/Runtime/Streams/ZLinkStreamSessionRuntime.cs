@@ -472,19 +472,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 var (next, delay) = _liveness.Evaluate(
                     _connectionReady.Task.Result.ConnectedAt,
                     timestamp,
-                    confirmExpiry
+                    confirmExpiry,
+                    dueTimer
                 );
-                if (_markLivenessDue is not null && delay != Timeout.InfiniteTimeSpan)
-                {
-                    if (dueTimer is null)
-                    {
-                        // A permit grant can replace an armed deadline with an earlier one.
-                        // A callback already queued for the replaced timer must be ignored.
-                        _livenessTimer?.Dispose();
-                        _livenessTimer = new LivenessTimer(this);
-                    }
-                    _livenessTimer!.Arm(timestamp, delay);
-                }
+                if (delay != Timeout.InfiniteTimeSpan)
+                    dueTimer?.Arm(timestamp, delay);
                 return next;
             })
             .ConfigureAwait(false);
@@ -556,6 +548,12 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
         internal void MarkDue() => Session._markLivenessDue!(this);
 
+        internal LinkedListNode<LivenessTimer>? DeferredNode { get; set; }
+        internal (long Deadline, long Id) ScheduleKey { get; set; }
+        internal (long Deadline, long Target)? ObservedExpiry { get; set; }
+        internal long? PendingDeadline { get; set; }
+        internal (long Target, long Id) Target { get; set; }
+
         internal void Arm(long timestamp, TimeSpan delay)
         {
             // System.Threading.Timer accepts millisecond deadlines up to uint.MaxValue - 1.
@@ -564,7 +562,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             _timer.Change(TimeSpan.FromMilliseconds(due), Timeout.InfiniteTimeSpan);
         }
 
-        public void Dispose() => _timer.Dispose();
+        public void Dispose()
+        {
+            Session._liveness.Cancel(this);
+            _timer.Dispose();
+        }
     }
 
     public void EnqueueDisconnected(ZLinkStreamError error)

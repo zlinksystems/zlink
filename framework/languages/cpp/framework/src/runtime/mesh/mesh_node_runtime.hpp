@@ -367,12 +367,14 @@ class mesh_node_runtime_t
                                                         std::string actor_id,
                                                         std::uint64_t object_generation,
                                                         std::uint64_t authority_owner_generation);
+    task_t<actor_join_reply_t> fail_actor_join_start (
+      actor_ref_t actor, std::chrono::steady_clock::time_point deadline, std::exception_ptr error);
     task_t<actor_join_reply_t> join_application_actor_to_entry_spot (
       actor_ref_t actor,
       mesh_node_descriptor_t target,
       zlink::message_t request,
       std::string content_type,
-      std::chrono::milliseconds timeout,
+      std::chrono::steady_clock::time_point deadline,
       bool completion_requested,
       std::optional<zlink::routing_id_t> bound_session_node_rid = {},
       std::optional<zlink::routing_id_t> bound_session_rid = {});
@@ -380,7 +382,7 @@ class mesh_node_runtime_t
     submit_application_actor_entry_spot_join (actor_ref_t actor,
                                               node_rid_t target_node,
                                               zlink::message_t request,
-                                              std::chrono::milliseconds timeout,
+                                              std::chrono::steady_clock::time_point deadline,
                                               host::pending_operation_t &operation,
                                               actor_join_completion_t completion,
                                               std::string content_type = {});
@@ -392,7 +394,7 @@ class mesh_node_runtime_t
       spot_id_t target_spot,
       std::shared_ptr<runtime::spot_address_resolver_t> resolver,
       const zlink::message_t &request,
-      std::chrono::milliseconds timeout,
+      std::chrono::steady_clock::time_point deadline,
       std::optional<zlink::routing_id_t> bound_session_node_rid = std::nullopt,
       std::optional<zlink::routing_id_t> bound_session_rid = std::nullopt,
       std::string application_content_type = {});
@@ -586,7 +588,7 @@ class mesh_node_runtime_t
     // sealed transfer each have a separate named coroutine frame.
     struct remote_actor_join_state_t;
 
-    task_t<std::chrono::milliseconds>
+    task_t<void>
     await_actor_relocation_publication (const actor_ref_t &actor,
                                         std::chrono::steady_clock::time_point deadline);
     task_t<actor_join_reply_t>

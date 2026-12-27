@@ -25,6 +25,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <system_error>
 #include <typeindex>
 #include <variant>
 
@@ -1069,9 +1070,20 @@ task_t<termination_result_t> app_t::shutdown (std::chrono::milliseconds deadline
             if (auto *lifecycle = detail::lifecycle_of (service.get ()))
                 lifecycle->begin_drain (deadline_at);
         }
-        std::lock_guard lock (operation.mutex);
-        auto *state = _state.get ();
-        operation.worker = std::thread ([state] { run_shared_shutdown (*state); });
+        try {
+            std::lock_guard lock (operation.mutex);
+            auto *state = _state.get ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (runtime::before_shutdown_worker_start)
+                runtime::before_shutdown_worker_start ();
+#endif
+            operation.worker = std::thread ([state] { run_shared_shutdown (*state); });
+        }
+        catch (...) {
+            // A running host completes the operation after teardown.
+            if (!_state->signal_host_stop ())
+                (void) _state->finish_host_termination (true);
+        }
     }
     waiter->arm (wait_cancellation);
     return task;
@@ -1281,11 +1293,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         catch (...) {
         }
     }
-    {
-        std::lock_guard lock (state.termination_teardown_mutex);
-        state.stop_requested.store (true, std::memory_order_release);
-    }
-    state.termination_teardown_changed.notify_all ();
+    state.signal_host_stop ();
     (void) state.teardown.wait_ended_before (deadline_at, [&] {
         if (force_stopped)
             state.termination_operation.cleanup_cancellation.request_stop ();

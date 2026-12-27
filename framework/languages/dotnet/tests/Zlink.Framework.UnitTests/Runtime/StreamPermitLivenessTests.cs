@@ -170,9 +170,10 @@ public sealed class StreamPermitLivenessTests
             if (!silent && !idle)
                 return;
 
-            // The pong can arrive before the reader replaces the timer it used during the wait.
+            // The timer that was armed before release remains aligned with the resumed deadline.
             Assert.NotNull(timerBeforeRelease);
-            await WaitForTimerDueInAsync(nextPing - releaseAt, timerBeforeRelease);
+            await WaitForTimerDueInAsync(nextPing - releaseAt);
+            Assert.True(time.IsTimerDueIn(timerBeforeRelease, nextPing - releaseAt));
 
             if (idle)
             {

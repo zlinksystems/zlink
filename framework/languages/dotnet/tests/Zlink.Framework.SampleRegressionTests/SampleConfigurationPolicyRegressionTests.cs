@@ -428,14 +428,20 @@ public sealed partial class RegressionTests
         Assert.Contains("ZW-G3-fresh", runnerDriven);
         Assert.Contains("ZW-G4-fresh", runnerDriven);
 
-        // Positive: neither runner decides anything with a scenario out of the client batch.
-        Assert.Empty(ZoneWorldBorrowedClientBatchScenarios(shell, clientBatch, runnerDriven));
-        Assert.Empty(ZoneWorldBorrowedClientBatchScenarios(powershell, clientBatch, runnerDriven));
+        // D2-only runs publish D1 once to get the ID that its third-node verdict requires.
+        Assert.Equal(
+            new[] { "ZW-D1" },
+            ZoneWorldBorrowedClientBatchScenarios(shell, clientBatch, runnerDriven)
+        );
+        Assert.Equal(
+            new[] { "ZW-D1" },
+            ZoneWorldBorrowedClientBatchScenarios(powershell, clientBatch, runnerDriven)
+        );
 
         // Negative control: the pre-fix shape, where ZW-G3 reached its verdict through the
         // fixed-spawn-zone scenario, is reported by the same check.
         Assert.Equal(
-            new[] { "ZW-A1" },
+            new[] { "ZW-A1", "ZW-D1" },
             ZoneWorldBorrowedClientBatchScenarios(
                 shell.Replace(
                     "run_client ZW-G3-fresh",
@@ -447,7 +453,7 @@ public sealed partial class RegressionTests
             )
         );
         Assert.Equal(
-            new[] { "ZW-A1" },
+            new[] { "ZW-A1", "ZW-D1" },
             ZoneWorldBorrowedClientBatchScenarios(
                 powershell.Replace(
                     "Invoke-ZoneWorldClient \"ZW-G3-fresh\"",
