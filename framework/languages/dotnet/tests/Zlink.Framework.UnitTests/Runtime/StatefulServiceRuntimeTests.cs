@@ -1875,43 +1875,45 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.False(duplicateReply.Task.IsCompleted);
         var kinds = new List<MeshRecordKind>();
         var targetReplyCount = 0;
-        using var ready = new MeshReadyBatch();
-        owner.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
-        using var claim = ready.TakeClaim(0);
-        using var received = new MeshReceiveBatch();
-        while (claim.Receive(received, RecvFlags.DontWait))
         {
-            for (var index = 0; index < received.Count; index++)
+            using var ready = new MeshReadyBatch();
+            owner.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
+            using var claim = ready.TakeClaim(0);
+            using var received = new MeshReceiveBatch();
+            while (claim.Receive(received, RecvFlags.DontWait))
             {
-                var item = received[index];
-                kinds.Add(item.Kind);
-                if (item.Kind == MeshRecordKind.ActorRequest)
+                for (var index = 0; index < received.Count; index++)
                 {
-                    using var reply = Message.From("reply");
-                    Assert.Equal(SubmitResult.Ok, item.Reply([reply]));
-                    targetReplyCount++;
-                    Assert.Contains(item.OperationId, new[] { operation, markerOperation });
+                    var item = received[index];
+                    kinds.Add(item.Kind);
+                    if (item.Kind == MeshRecordKind.ActorRequest)
+                    {
+                        using var reply = Message.From("reply");
+                        Assert.Equal(SubmitResult.Ok, item.Reply([reply]));
+                        targetReplyCount++;
+                        Assert.Contains(item.OperationId, new[] { operation, markerOperation });
+                    }
+                    else
+                        Assert.Contains(
+                            item.OperationId.Low,
+                            new[] { operation.Low, markerOperation.Low }
+                        );
                 }
-                else
-                    Assert.Contains(
-                        item.OperationId.Low,
-                        new[] { operation.Low, markerOperation.Low }
-                    );
+                received.Reset();
             }
-            received.Reset();
+            Assert.Equal(
+                new[]
+                {
+                    MeshRecordKind.ActorSend,
+                    MeshRecordKind.ActorRequest,
+                    MeshRecordKind.ActorRequest,
+                    MeshRecordKind.ActorSend,
+                },
+                kinds
+            );
+            Assert.Equal(2, targetReplyCount);
+            Assert.Equal(0UL, owner.Status().PendingApplicationMessages);
         }
-        Assert.Equal(
-            new[]
-            {
-                MeshRecordKind.ActorSend,
-                MeshRecordKind.ActorRequest,
-                MeshRecordKind.ActorRequest,
-                MeshRecordKind.ActorSend,
-            },
-            kinds
-        );
-        Assert.Equal(2, targetReplyCount);
-        Assert.Equal(0UL, owner.Status().PendingApplicationMessages);
         Assert.Equal(
             "reply"u8.ToArray(),
             await markerReply.Task.WaitAsync(TimeSpan.FromSeconds(5))
@@ -1936,8 +1938,8 @@ public sealed partial class StatefulServiceRuntimeTests
             actor.MeshName,
             actor.NodeRid
         );
-        await SendAsync(new MeshOperationId(189, 195), observed - 1, earlier);
-        await SendAsync(new MeshOperationId(189, 194), observed - 1, earlier, 0);
+        await SendAsync(new MeshOperationId(189, 195), origin.CommittedOwner, earlier);
+        await SendAsync(new MeshOperationId(189, 194), origin.CommittedOwner, earlier, 0);
         await WaitUntilAsync(() => owner.Status().PendingApplicationMessages > 0);
         Assert.Equal(194UL, Assert.Single(DrainRecords(owner)).OperationId.Low);
         owner.SetActorAuthority(
