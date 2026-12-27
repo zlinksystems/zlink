@@ -252,6 +252,12 @@ import { admissionQueueInstanceFactory } from '../streams/admission-queue-spot';
 
 const HOST_SHUTDOWN_POLL_INTERVAL_MS = 100;
 
+interface ActiveRelocationOperation {
+  readonly mode: ZLinkFrameworkRelocationOptions['mode'];
+  readonly targetVersion: bigint;
+  promise: Promise<ZLinkFrameworkRelocationResult> | undefined;
+}
+
 interface HostShutdownDeadline {
   readonly controller: AbortController;
   readonly at: number;
@@ -305,7 +311,7 @@ export class ZLinkFrameworkRuntimeHost
   private shutdownDeadline?: HostShutdownDeadline;
   private runtimeRelocationResult?: ZLinkFrameworkRelocationResult;
   private runtimeTerminationResult?: ZLinkFrameworkTerminationResult;
-  private relocationOperation?: Promise<ZLinkFrameworkRelocationResult>;
+  private relocationOperation?: ActiveRelocationOperation;
   private shutdownRequested = new AbortController();
   private relocationOperationKey?: string;
   private relocationOperationStartedAt?: number;
@@ -1082,7 +1088,7 @@ export class ZLinkFrameworkRuntimeHost
     const operationKey = `${options.mode}:${effectiveTargetApplicationVersion}`;
     if (this.relocationOperation !== undefined) {
       if (this.relocationOperationKey === operationKey) {
-        return waitForRuntimeOperation(this.relocationOperation, options.signal);
+        return waitForRuntimeOperation(this.relocationOperation.promise!, options.signal);
       }
       return Promise.resolve({
         mode: options.mode,
@@ -1122,13 +1128,30 @@ export class ZLinkFrameworkRuntimeHost
     this.relocationTargetApplicationVersion = effectiveTargetApplicationVersion;
     this.relocationOperationKey = operationKey;
     this.relocationOperationStartedAt = performance.now();
-    this.relocationOperation = this.runRelocation(
-      options.mode,
-      effectiveTargetApplicationVersion,
-      deadlineMs,
-      this.shutdownRequested.signal
-    );
-    return waitForRuntimeOperation(this.relocationOperation, options.signal);
+    const operation: ActiveRelocationOperation = {
+      mode: options.mode,
+      targetVersion: effectiveTargetApplicationVersion,
+      promise: undefined
+    };
+    this.relocationOperation = operation;
+    operation.promise = (async () => {
+      await Promise.resolve();
+      try {
+        return await this.runRelocation(
+          operation.mode,
+          operation.targetVersion,
+          deadlineMs,
+          this.shutdownRequested.signal
+        );
+      } finally {
+        if (this.relocationOperation === operation) {
+          this.relocationOperation = undefined;
+          this.relocationOperationKey = undefined;
+          this.relocationOperationStartedAt = undefined;
+        }
+      }
+    })();
+    return waitForRuntimeOperation(operation.promise, options.signal);
   }
 
   shutdown(options?: ZLinkFrameworkLifecycleOptions): Promise<ZLinkFrameworkTerminationResult> {
@@ -1503,7 +1526,7 @@ export class ZLinkFrameworkRuntimeHost
             this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
             if (teardown === undefined) {
               if (this.relocationOperation !== undefined) {
-                await step('host.await_relocation', () => this.relocationOperation!);
+                await step('host.await_relocation', () => this.relocationOperation!.promise!);
               }
               // Seal application admission before the public status reports that the
               // host no longer accepts work. This prevents status polling from racing
@@ -1638,8 +1661,6 @@ export class ZLinkFrameworkRuntimeHost
     }
     this.relocationDeadline = undefined;
     this.relocationTargetApplicationVersion = undefined;
-    this.relocationOperation = undefined;
-    this.relocationOperationKey = undefined;
     this.relocationOperationStartedAt = undefined;
     return result;
   }
@@ -1649,8 +1670,6 @@ export class ZLinkFrameworkRuntimeHost
   ): ZLinkFrameworkRelocationResult {
     this.runtimeRelocationResult = result;
     this.relocationDeadline = undefined;
-    this.relocationOperation = undefined;
-    this.relocationOperationKey = undefined;
     this.recordRelocationResult(result);
     this.setRuntimeState(
       result.outcome === ZLinkFrameworkRelocationOutcome.Relocated
