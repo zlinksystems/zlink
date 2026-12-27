@@ -1325,8 +1325,10 @@ public sealed class UserSpotStagingIngressTests
         sourceTracker.HoldNextSend = true;
         var callerClient = caller.Provider.GetRequiredService<IZLinkSpotClient>();
         await callerClient.SendToSpot(spotId, new RelocatableUserSpotMessage("blocker")).Async();
-        await sourceTracker.SendEntered.Task.WaitAsync(deadline.Token);
+        var activation = await sourceTracker.SendEntered.Task.WaitAsync(deadline.Token);
         await callerClient.SendToSpot(spotId, new RelocatableUserSpotMessage("saved-work")).Async();
+        // The send returns at transport submission. Seal only after both turns are accepted.
+        await WaitUntilAsync(() => activation._serial.PendingApplicationCount == 2);
 
         var targetNode = target.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node;
         target.Store.HoldAfterPut = true;
@@ -1351,7 +1353,7 @@ public sealed class UserSpotStagingIngressTests
             )
             .AsTask();
 
-        // Release the source handler once the relocation barrier has started waiting.
+        await WaitUntilAsync(() => activation._serial.HasRelocationBarrier);
         sourceTracker.ReleaseSend.TrySetResult();
 
         await target.Store.PutHeld.Task.WaitAsync(deadline.Token);
@@ -2598,7 +2600,7 @@ public sealed class UserSpotStagingIngressTests
         internal bool HoldInitialize { get; set; }
         internal Exception? InitializationFailure { get; set; }
         internal int Initializations;
-        internal TaskCompletionSource SendEntered { get; } =
+        internal TaskCompletionSource<ZLinkSpotActivation> SendEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseSend { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2655,7 +2657,7 @@ public sealed class UserSpotStagingIngressTests
             if (spot.Tracker.HoldNextSend)
             {
                 spot.Tracker.HoldNextSend = false;
-                spot.Tracker.SendEntered.TrySetResult();
+                spot.Tracker.SendEntered.TrySetResult((ZLinkSpotActivation)spot.Context);
                 await spot.Tracker.ReleaseSend.Task.WaitAsync(cancellationToken);
                 return;
             }
