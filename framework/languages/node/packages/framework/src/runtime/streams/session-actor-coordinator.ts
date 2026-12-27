@@ -82,6 +82,37 @@ export class ZLinkSessionActorCoordinator {
     signal?: AbortSignal,
     bindTarget?: ActorRef
   ): Promise<DefaultZLinkSessionActor> {
+    let activate!: (accepted: boolean) => void;
+    const ready = new Promise<boolean>((resolve) => {
+      activate = resolve;
+    });
+    try {
+      const actor = await this.installBinding(context, actorRef, ready, signal, bindTarget);
+      if (
+        context.stream instanceof ZLinkManagedStream &&
+        !context.stream.isActorBindingCurrent(actor.actorId, bindingGenerationOf(actor.ref))
+      ) {
+        await this.routes.unbind(actor.actorId, context, actor.bindingToken);
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.ActorLocationStale,
+          `Actor '${actor.actorId}' session binding changed during activation.`
+        );
+      }
+      activate(true);
+      return actor;
+    } catch (error) {
+      activate(false);
+      throw error;
+    }
+  }
+
+  private async installBinding(
+    context: DefaultZLinkSessionContext,
+    actorRef: ActorRef,
+    ready: Promise<boolean>,
+    signal?: AbortSignal,
+    bindTarget?: ActorRef
+  ): Promise<DefaultZLinkSessionActor> {
     throwIfAborted(signal);
     if (actorRef.actorId.trim().length === 0) {
       throw createInternalFrameworkException(
@@ -117,7 +148,7 @@ export class ZLinkSessionActorCoordinator {
       signal,
       context.stream instanceof ZLinkManagedStream ? bindTarget : undefined
     );
-    await this.bindNativeActor(context, actorRef, authorityFence, signal);
+    await this.bindNativeActor(context, actorRef, authorityFence, ready, signal);
 
     const bindingToken = reuseActor?.bindingToken ?? createBindingToken();
     const boundActorRef = withBindingGeneration(
@@ -436,6 +467,7 @@ export class ZLinkSessionActorCoordinator {
     context: DefaultZLinkSessionContext,
     actorRef: ActorRef,
     authorityFence: ZLinkActorSessionAuthorityFence | undefined,
+    ready: Promise<boolean>,
     signal?: AbortSignal
   ): Promise<void> {
     if (!(context.stream instanceof ZLinkManagedStream)) {
@@ -447,7 +479,8 @@ export class ZLinkSessionActorCoordinator {
         this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS,
         signal,
         context.actorBindingReplacedHandler,
-        authorityFence
+        authorityFence,
+        ready
       );
     } catch (error) {
       if (error instanceof ZLinkFrameworkException) {

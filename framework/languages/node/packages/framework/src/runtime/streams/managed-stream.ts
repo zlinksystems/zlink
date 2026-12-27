@@ -142,6 +142,7 @@ export class ZLinkManagedStream implements ZLinkStream {
   private transportEnd?: ZLinkSubmitStatus.Shutdown | ZLinkSubmitStatus.RouteNotConnected;
   private currentRoute: ZLinkStreamRoute | undefined;
   private releaseRouteWait?: () => void;
+  private readonly transportClosed = new AbortController();
   private readonly nativeActorBindings = new Map<string, ZLinkManagedActorBinding>();
 
   constructor(
@@ -178,6 +179,18 @@ export class ZLinkManagedStream implements ZLinkStream {
   /** The Session owner's registry snapshot of the Actor's current native binding. */
   actorBinding(actorId: string): ServiceStreamSessionBinding | undefined {
     return this.nativeActorBindings.get(actorId)?.binding;
+  }
+
+  isActorBindingCurrent(actorId: string, generation: bigint | undefined): boolean {
+    const current = this.nativeActorBindings.get(actorId);
+    if (current === undefined) return false;
+    if (current.route === undefined) return true;
+    return (
+      current.binding !== undefined &&
+      current.binding.bindingGeneration === generation &&
+      (typeof current.route.service.captureSubmission !== 'function' ||
+        this.boundActorEgress(actorId) !== null)
+    );
   }
 
   get shutdownTransportClosed(): boolean {
@@ -477,7 +490,8 @@ export class ZLinkManagedStream implements ZLinkStream {
       actor: ServiceActorRef,
       retiredSession: ServiceRetiredBoundSessionRouteFence
     ) => void,
-    authorityFence?: ZLinkActorSessionAuthorityFence
+    authorityFence?: ZLinkActorSessionAuthorityFence,
+    ready: Promise<boolean> = Promise.resolve(true)
   ): Promise<void> {
     const operationName = `Actor '${actor.actorId}' native session bind`;
     // A positive timeout covers the bind, including logical request admission.
@@ -509,7 +523,15 @@ export class ZLinkManagedStream implements ZLinkStream {
                     onBindingReplaced(replacedActor, retiredSession);
                   },
               toStreamSessionActorAuthorityFence(authorityFence),
-              () => this.close()
+              () => this.close(),
+              {
+                ready,
+                signal: AbortSignal.any([
+                  this.transportClosed.signal,
+                  ...(signal === undefined ? [] : [signal]),
+                  ...(this.shutdownSignal === undefined ? [] : [this.shutdownSignal])
+                ])
+              }
             ),
           signal
         ),
@@ -743,6 +765,7 @@ export class ZLinkManagedStream implements ZLinkStream {
   ): void {
     if (this.shutdownTransportClosed) return;
     this.transportEnd = status;
+    this.transportClosed.abort();
     this.releaseRouteWait?.();
     this.releaseRouteWait = undefined;
     this.onTransportClosed?.();

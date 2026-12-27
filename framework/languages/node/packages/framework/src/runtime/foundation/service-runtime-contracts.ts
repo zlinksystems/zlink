@@ -1,3 +1,4 @@
+import type { SessionBindingActivation } from './service-stateful-runtime';
 import type { ServiceMetadataWire } from './service-metadata-codec';
 import type { PendingOperation } from './operation-registry';
 import type { RoutingId } from '../../contracts';
@@ -369,7 +370,8 @@ export interface StreamSessionService {
       actor: ServiceActorRef
     ) => void,
     actorAuthority?: StreamSessionActorAuthorityFence,
-    close?: () => Promise<void>
+    close?: () => Promise<void>,
+    activation?: SessionBindingActivation
   ): MeshOperationId;
   unbindActor(
     sessionRid: RoutingId,
