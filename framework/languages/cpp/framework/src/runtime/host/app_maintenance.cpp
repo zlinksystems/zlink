@@ -164,7 +164,8 @@ task_t<relocation_preflight_t> relocation_topology_preflight_once (
   detail::app_state_t &state,
   relocation_options_t options,
   std::map<std::string, detail::spot_node_runtime_t::relocation_units_t> inventory,
-  bool has_inflight_work = false)
+  bool has_inflight_work,
+  std::chrono::steady_clock::time_point deadline)
 {
     if (state.has_manual_service_topology && state.has_manual_service_topology ())
         co_return relocation_preflight_t{relocation_reason_t::manual_topology_unsupported, 0};
@@ -243,24 +244,36 @@ task_t<relocation_preflight_t> relocation_topology_preflight_once (
                 found_units != inventory.end ()) {
                 const auto &units = found_units->second;
                 // Host relocation §7.1 fixes ownership after admission closes.
-                std::vector<std::pair<authority_key_t, std::uint64_t>> keys;
-                const auto add_actor = [&] (const auto &unit) {
-                    keys.emplace_back (
-                      runtime::actor_authority_key (unit.actor.actor_id ().value ()),
-                      unit.actor.object_generation ());
+                const auto local = detail::spot_node_runtime_t::from (state.zlink, node_mesh);
+                if (!local)
+                    co_return relocation_preflight_t{relocation_reason_t::runtime_not_ready, 0};
+                struct candidate_t
+                {
+                    authority_key_t key;
+                    std::uint64_t generation;
+                    std::function<task_t<bool> ()> closed;
                 };
+                std::vector<candidate_t> keys;
                 for (const auto &unit : units.standalone_actors)
-                    add_actor (unit);
+                    keys.push_back (
+                      {runtime::actor_authority_key (unit.actor.actor_id ().value ()),
+                       unit.actor.object_generation (),
+                       [&] { return local->closed_before_relocation (unit.actor, deadline); }});
                 for (const auto &unit : units.spots) {
-                    keys.emplace_back (runtime::spot_authority_key (unit.spot_id),
-                                       unit.object_generation);
+                    const auto closed = [&] {
+                        return local->closed_before_relocation (unit, deadline);
+                    };
+                    keys.push_back (
+                      {runtime::spot_authority_key (unit.spot_id), unit.object_generation, closed});
                     for (const auto &member : unit.actors)
-                        add_actor (member);
+                        keys.push_back (
+                          {runtime::actor_authority_key (member.actor.actor_id ().value ()),
+                           member.actor.object_generation (), closed});
                 }
-                for (const auto &[key, generation] : keys) {
+                for (const auto &[key, generation, closed] : keys) {
                     const auto read = co_await store.read_authority (key);
                     const auto *authority = std::get_if<authority_snapshot_t> (&read);
-                    if (!authority)
+                    if (!authority || co_await closed ())
                         continue;
                     if (runtime::finishing_relocation (*authority))
                         co_return relocation_preflight_t{relocation_reason_t::operation_in_progress,
@@ -346,7 +359,7 @@ relocation_topology_preflight_until (detail::app_state_t &state,
                 has_inflight_work = co_await runtime->has_inflight_relocation_work_async ();
         }
         auto result = co_await relocation_topology_preflight_once (state, options, inventory,
-                                                                   has_inflight_work);
+                                                                   has_inflight_work, deadline_at);
         if (result.blocker != relocation_reason_t::target_unavailable
             || std::chrono::steady_clock::now () >= deadline_at) {
             co_return result;
@@ -436,25 +449,16 @@ relocation_source_state (const mesh_node_descriptor_t &host,
 
 template <typename Classify, typename Closed>
 task_t<relocation_source_state_t>
-settle_relocation_source (location_repository_t &store,
-                          const authority_key_t &key,
-                          authority_read_result_t &read,
+settle_relocation_source (authority_read_result_t &read,
                           const std::optional<runtime::stateful::object_ref_t> &local,
                           Classify classify,
                           Closed closed)
 {
     using state_t = relocation_source_state_t;
-    auto status = classify (std::get_if<authority_snapshot_t> (&read));
-    if (status == state_t::incompatible || status == state_t::closing)
-        co_return status;
-    if (!co_await closed ())
-        co_return status == state_t::ready && !local ? state_t::incompatible : status;
-    if (status == state_t::ready) {
-        read = co_await store.read_authority (key);
-        status = classify (std::get_if<authority_snapshot_t> (&read));
-    }
-    co_return status == state_t::missing || status == state_t::closing ? state_t::closing
-                                                                       : state_t::incompatible;
+    if (co_await closed ())
+        co_return state_t::closing;
+    const auto status = classify (std::get_if<authority_snapshot_t> (&read));
+    co_return status == state_t::ready && !local ? state_t::incompatible : status;
 }
 
 task_t<std::optional<mesh_node_descriptor_t>>
@@ -862,7 +866,8 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 co_return;
             }
             const auto post_seal_observed = co_await runtime::observe_until (
-              relocation_topology_preflight_once (state, operation.options, inventory, false),
+              relocation_topology_preflight_once (state, operation.options, inventory, false,
+                                                  deadline_at),
               deadline_at);
             if (!post_seal_observed) {
                 co_await release_inventory_seals (state, sealed_meshes);
@@ -1009,7 +1014,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                   co_await location_store->get ().read_authority (authority_key);
                 const auto source = co_await node->native_node ().resolve_actor_async (actor);
                 const auto status = co_await settle_relocation_source (
-                  location_store->get (), authority_key, authority_read, source,
+                  authority_read, source,
                   [&] (const authority_snapshot_t *authority) {
                       return relocation_source_state (
                         source_descriptor, placement_object_kind_t::actor,
@@ -1075,7 +1080,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 const auto spot_source =
                   co_await node->native_node ().resolve_spot_async (unit.spot_id);
                 const auto status = co_await settle_relocation_source (
-                  location_store->get (), spot_key, spot_authority, spot_source,
+                  spot_authority, spot_source,
                   [&] (const authority_snapshot_t *authority) {
                       return relocation_source_state (source_descriptor, unit.kind, unit.spot_id,
                                                       unit.spot_type, unit.object_generation,

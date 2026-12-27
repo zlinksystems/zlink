@@ -139,10 +139,8 @@ void spot_context_state_t::close_now (
                 result.authority_begin = local_close_step ();
                 return result;
             }
-            if (reason == spot_close_reason_t::explicit_close) {
-                result.decision = std::make_shared<task_completion_source_t<bool>> ();
-                closing_decision = result.decision;
-            }
+            if (reason == spot_close_reason_t::explicit_close)
+                result.decision = begin_closing_decision_core ();
             return result;
         })
         .get ();

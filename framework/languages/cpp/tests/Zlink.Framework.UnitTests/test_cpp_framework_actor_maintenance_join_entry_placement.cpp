@@ -513,6 +513,60 @@ TEST (ActorEntryPlacementRegression, EntrylessNodeTakesJoinAndRelocation)
     EXPECT_EQ (probe.value ().value, 7);
 }
 
+TEST (ActorMaintenanceJoin, AppliesSectionTwelveToEntry)
+{
+    auto evidence_owner = std::make_shared<observations_t> ();
+    auto &evidence = *evidence_owner;
+    auto store = std::make_shared<observed_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t source, target;
+    release_callbacks_t release{evidence};
+    configure (source, evidence_owner, first_rid, store, relocations);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    const auto created =
+      actors.get_or_create (fw::actor_id_t (actor_id), actor_type).async ().result ();
+    ASSERT_TRUE (created);
+    const auto *initial = std::get_if<fw::actor_create_created_t> (&created.value ());
+    ASSERT_NE (initial, nullptr);
+    ASSERT_TRUE (set_published_placement_weight (services, 0));
+    configure (target, evidence_owner, third_rid, store, relocations);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+    ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), third_rid));
+    auto provider = target.app.advanced ().services ().build_provider ();
+    auto &remote = provider.get_required<fw::actor_manager_t> ();
+    bool completed = false;
+    store->before_scan_when (
+      [&] { return source.app.runtime_state () == fw::framework_runtime_state_t::serving; },
+      [&] () -> fw::task_t<void> {
+          const auto removed = co_await actors.destroy (initial->actor);
+          EXPECT_TRUE (removed);
+          if (!removed)
+              co_return;
+          const auto next =
+            co_await remote.get_or_create (fw::actor_id_t (actor_id), actor_type).async ();
+          const auto *replacement = std::get_if<fw::actor_create_created_t> (&next);
+          EXPECT_NE (replacement, nullptr);
+          if (replacement) {
+              EXPECT_NE (replacement->actor.object_generation (),
+                         initial->actor.object_generation ());
+              EXPECT_EQ (replacement->actor.node_rid ().value (), third_rid);
+              completed = true;
+          }
+      });
+    const auto relocated =
+      source.app
+        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
+        .result ();
+    store->before_scan_when ({}, {});
+    EXPECT_TRUE (completed);
+    ASSERT_TRUE (relocated);
+    EXPECT_EQ (relocated.value ().outcome, fw::relocation_outcome_t::relocated);
+}
+
 TEST (ActorMaintenanceJoin, HostRelocationAcquiresUnitsAfterEarlierDeferredJoin)
 {
     constexpr auto remaining_actor = "remaining-member";

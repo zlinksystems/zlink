@@ -431,7 +431,7 @@ TEST_F (InstanceSpotHostRelocation, SkipsAnInstanceWhoseClosingFenceCommittedFir
 class InstanceSpotRelocationLifecycle : public InstanceSpotHostRelocation
 {
   protected:
-    void close_after_inventory (bool finish_close)
+    void close_after_inventory (bool finish_close, bool activate = false)
     {
         auto restoring_first = std::make_shared<fw::task_completion_source_t<void>> ();
         auto resume_restore = std::make_shared<fw::task_completion_source_t<void>> ();
@@ -485,12 +485,26 @@ class InstanceSpotRelocationLifecycle : public InstanceSpotHostRelocation
             ASSERT_FALSE (runtime->native_node ()->resolve_spot_async (spot_id).result ().value ());
         }
 
+        if (activate) {
+            auto provider = target.app.advanced ().services ().build_provider ();
+            auto remote = target.app.advanced ().zlink ().route_client (
+              provider.get_required<fw::serializer_registry_t> ());
+            const auto created = remote.request_to_spot (spot_id, request_t{})
+                                   .instance_spot (stable_type)
+                                   .timeout (wait_budget)
+                                   .async<reply_t> ()
+                                   .result ();
+            ASSERT_TRUE (created);
+            const auto next = std::get<fw::authority_snapshot_t> (read_authority ());
+            ASSERT_NE (next.object_generation, current.object_generation);
+            ASSERT_EQ (next.allocation.target.node_rid.value (), target_rid);
+        }
         release_restore.run ();
         const auto moved = moving.result ();
         ASSERT_TRUE (moved);
         ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
         EXPECT_EQ (restores.load (), 2u);
-        EXPECT_EQ (target_activations.load (), 2u);
+        EXPECT_EQ (target_activations.load (), activate ? 3u : 2u);
         for (const auto id : {first_id, last_id}) {
             const auto transferred = services.get_required<fw::location_repository_t> ()
                                        .read_authority (fw::runtime::spot_authority_key (id))
@@ -508,6 +522,51 @@ class InstanceSpotRelocationLifecycle : public InstanceSpotHostRelocation
         }
     }
 };
+
+TEST_F (InstanceSpotRelocationLifecycle, AppliesSectionTwelveToPlacement)
+{
+    ASSERT_NO_FATAL_FAILURE (close_after_inventory (true, true));
+}
+
+TEST_F (InstanceSpotHostRelocation, AppliesSectionTwelveToMaintenance)
+{
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    auto runtime =
+      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (runtime);
+    const auto units = runtime->read_relocation_units ().result ().value ();
+    ASSERT_EQ (units.spots.size (), 1u);
+    const auto state = runtime->weak_state ().lock ();
+    ASSERT_TRUE (state);
+    auto original = state->admit_instance_spot_idle_eviction;
+    const auto timeout = state->instance_spot_idle_timeout;
+    bool entered = false;
+    std::optional<fw::task_t<bool>> pending;
+    state->lane
+      .run ([&] {
+          state->instance_spot_idle_timeout = 1ms;
+          units.spots.front ().activation->last_application_work_completed_ns.store (1);
+          state->admit_instance_spot_idle_eviction =
+            [&] (const auto &id, auto type, auto generation, auto owner, auto commit) {
+                entered = true;
+                pending = runtime->closed_before_relocation (
+                  units.spots.front (), std::chrono::steady_clock::now () + wait_budget);
+                EXPECT_FALSE (pending->result_for (100ms).has_value ());
+                return original (id, type, generation, owner, std::move (commit));
+            };
+      })
+      .get ();
+    runtime->evict_idle_spots ();
+    state->lane
+      .run ([&] {
+          state->admit_instance_spot_idle_eviction = original;
+          state->instance_spot_idle_timeout = timeout;
+      })
+      .get ();
+    ASSERT_TRUE (entered);
+    ASSERT_TRUE (pending);
+    ASSERT_TRUE (pending->result ().value ());
+}
 
 TEST_F (InstanceSpotRelocationLifecycle, CoordinatesActiveCleanup)
 {

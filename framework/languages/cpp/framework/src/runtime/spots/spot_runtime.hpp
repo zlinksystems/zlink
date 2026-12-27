@@ -1158,6 +1158,12 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
      * cannot be refused once the authority is Closing. */
     bool idle_close_ready (std::uint64_t reservation);
 
+    std::shared_ptr<task_completion_source_t<bool>> begin_closing_decision_core ()
+    {
+        closing_decision = std::make_shared<task_completion_source_t<bool>> ();
+        return closing_decision;
+    }
+
     /* Local steps of an idle Close whose authority is Closing. */
     void commit_idle_close (std::uint64_t reservation);
 
