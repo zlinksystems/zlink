@@ -48,6 +48,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTest;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityEntry;
@@ -111,6 +112,24 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     static final ZLinkStoreCancellation OPEN = () -> false;
     private static final java.time.Clock STORE_CLOCK =
             java.time.Clock.fixed(Instant.parse("2026-11-08T00:00:00Z"), java.time.ZoneOffset.UTC);
+
+    @Test
+    void pendingInventoryDeletionAllowsPublicationAndSubsequentJoin() {
+        var deletion = new CompletableFuture<Void>();
+        var signal =
+                ZLinkAggregateRelocationCoordinatorTest.publishWithPendingInventoryDelete(deletion);
+        var join =
+                ZLinkActorJoinCanonicalAdapter.waitForPublication(
+                        signal,
+                        System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+                        System::nanoTime);
+        assertTrue(signal.isDone());
+        assertTrue(join.isDone());
+        assertNull(join.join());
+        assertFalse(deletion.isDone());
+        deletion.completeExceptionally(new IllegalStateException("Inventory unavailable"));
+        assertNull(signal.join());
+    }
 
     @Test
     void boundaryChecksumMatchesGoldenH() throws IOException {
@@ -1430,6 +1449,46 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         publication.complete(null);
         publishing.toCompletableFuture().join();
         drain.toCompletableFuture().join();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(
+            value = ZLinkFrameworkErrorKind.class,
+            names = {"SHUTTING_DOWN", "UNAVAILABLE"})
+    void subsequentJoinReceivesTheTargetPublicationFailure(ZLinkFrameworkErrorKind kind) {
+        var entered = new CompletableFuture<Void>();
+        var reply = new CompletableFuture<Void>();
+        var fixture =
+                fixture(
+                        new CountingEndpoint() {
+                            @Override
+                            public CompletionStage<Void> publish(
+                                    ZLinkSpotRetireControl.StageRequest request,
+                                    ZLinkTargetRelocationReplies completions) {
+                                entered.complete(null);
+                                return reply;
+                            }
+                        });
+        var request = fixture.request(new byte[] {1});
+        fixture.source
+                .stage(fixture.targetRid, request, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
+        var publishing =
+                fixture.source.publish(fixture.targetRid, request.fence(), Duration.ofSeconds(2));
+        entered.join();
+        var signal = fixture.target.targetPublication(request.fence().aggregateId()).orElseThrow();
+        var join =
+                ZLinkActorJoinCanonicalAdapter.waitForPublication(
+                        signal,
+                        System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+                        System::nanoTime);
+        assertFalse(join.isDone());
+        reply.completeExceptionally(new ZLinkFrameworkException(kind, "Join cleanup stopped"));
+        var failure = assertThrows(CompletionException.class, join::join);
+        var cause = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(kind, cause.kind());
+        publishing.handle((ignored, error) -> null).toCompletableFuture().join();
     }
 
     @Test

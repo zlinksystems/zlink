@@ -117,7 +117,7 @@ stage_login_admission_queue() {
     ran=$((ran + 1))
     server="${spot}"
     if [[ "${spot}" != "${stream}" ]]; then server="${spot}+${stream}"; fi
-    export ZLINK_LOGIN_QUEUE_DIR="${RUN_DIR}/${server}-${connector}"
+    export ZLINK_LOGIN_QUEUE_DIR="${RUN_DIR}/login-admission-queue-${server}-${connector}"
     mkdir "${ZLINK_LOGIN_QUEUE_DIR}" || return
     if run_login_queue_cell "${spot}" "${stream}" "${connector}" "${etcd_endpoints}"; then
       label=PASS

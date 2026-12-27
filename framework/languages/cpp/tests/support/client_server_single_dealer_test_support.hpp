@@ -252,9 +252,12 @@ template <typename Predicate>
 bool wait_until (Predicate &&predicate, std::chrono::milliseconds timeout = 5s)
 {
     const auto deadline = std::chrono::steady_clock::now () + timeout;
-    while (!predicate () && std::chrono::steady_clock::now () < deadline)
+    bool satisfied = predicate ();
+    while (!satisfied && std::chrono::steady_clock::now () < deadline) {
         std::this_thread::sleep_for (2ms);
-    return predicate ();
+        satisfied = predicate ();
+    }
+    return satisfied;
 }
 
 inline fw::task_t<std::vector<zlink::message_t>>

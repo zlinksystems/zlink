@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -34,11 +35,103 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkRelocationReplyRowRenewalTest {
+    @Test
+    void committedCleanupDoesNotBlockRenewalAndStopsOnDrainOrHostStop() throws Exception {
+        var attempts = new AtomicInteger();
+        var entered = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var draining = new AtomicBoolean();
+        var store = new ZLinkInMemoryProviderLocationStore();
+        try (var host = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
+            var location = ZLinkFrameworkRuntimeTestAccess.locationRuntime(host);
+            awaitStartupLeasePublication(location);
+            var owner = location.currentOwnerToken();
+            var cleanup =
+                    location.cleanCommitted(
+                            owner,
+                            signal -> {
+                                if (attempts.incrementAndGet() == 1) {
+                                    entered.complete(null);
+                                    return release;
+                                }
+                                return CompletableFuture.completedFuture(null);
+                            },
+                            draining::get);
+            entered.get(5, TimeUnit.SECONDS);
+            var siblingEntered = new CompletableFuture<Void>();
+            var siblingRelease = new CompletableFuture<Void>();
+            var sibling =
+                    location.cleanCommitted(
+                            owner,
+                            signal -> {
+                                siblingEntered.complete(null);
+                                return siblingRelease.thenAccept(
+                                        ignored -> assertFalse(signal.isCancellationRequested()));
+                            },
+                            draining::get);
+            siblingEntered.get(5, TimeUnit.SECONDS);
+            assertTrue(
+                    location.renewOwnerLeaseOnce().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(1, attempts.get());
+            release.completeExceptionally(new IllegalStateException("Store unavailable"));
+            assertTrue(
+                    location.renewOwnerLeaseOnce().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            cleanup.toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(2, attempts.get());
+            assertFalse(sibling.toCompletableFuture().isDone());
+            siblingRelease.complete(null);
+            sibling.toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertTrue(
+                    location.renewOwnerLeaseOnce().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(2, attempts.get());
+
+            var pending = new CompletableFuture<Void>();
+            var inactive =
+                    location.cleanCommitted(
+                            owner,
+                            signal -> {
+                                attempts.incrementAndGet();
+                                pending.complete(null);
+                                return CompletableFuture.failedFuture(
+                                        new IllegalStateException("Store unavailable"));
+                            },
+                            draining::get);
+            pending.get(5, TimeUnit.SECONDS);
+            draining.set(true);
+            assertTrue(
+                    location.renewOwnerLeaseOnce().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertThrows(
+                    CancellationException.class,
+                    () -> inactive.toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(3, attempts.get());
+
+            var admission = new CompletableFuture<Void>();
+            var blocked = new CompletableFuture<Void>();
+            var inFlight =
+                    location.cleanCommitted(
+                            owner,
+                            signal -> {
+                                blocked.complete(null);
+                                return admission.thenAccept(
+                                        ignored -> assertTrue(signal.isCancellationRequested()));
+                            },
+                            () -> false);
+            blocked.get(5, TimeUnit.SECONDS);
+            location.stop().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            admission.complete(null);
+            assertThrows(
+                    CancellationException.class,
+                    () -> inFlight.toCompletableFuture().get(5, TimeUnit.SECONDS));
+        }
+    }
+
     @Test
     void replyRowRenewalFailureLeavesOwnerAdmissionOpenAndRetriesNextCycle() throws Exception {
         UUID relocationId = UUID.randomUUID();

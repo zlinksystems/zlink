@@ -778,6 +778,10 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return spotQueue.admitIngress(admission);
     }
 
+    CompletionStage<Void> admitActorIngress(Supplier<CompletionStage<Void>> admission) {
+        return ZLinkSpotCloseCallAccess.admitIngress(spotQueue, admission, sharedSpotGate);
+    }
+
     boolean tryEnqueueSpotLazyRecord(
             Supplier<WireRecord> record,
             Supplier<CompletionStage<Void>> operation,

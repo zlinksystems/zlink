@@ -675,6 +675,73 @@ for (const variant of [
   );
 }
 
+test('same-Spot Join without a target flow skips the authority read', async () => {
+  const { ZLinkLocalNativeActorJoin } = require('../../packages/framework/dist/runtime/actors/actor-local-native-join');
+  const f = authorityFixture();
+  let reads = 0;
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    locationStore: () => ({
+      async readAuthority() {
+        reads++;
+        return f.snapshot;
+      }
+    })
+  });
+  const join = new ZLinkLocalNativeActorJoin({ actorJoinRelocation: runtime });
+  const result = join.joinSpot(
+    { status: () => ({ routingId: 'node' }), actorLookup: () => ({ spotId: 'entry' }) },
+    { context: { actorId: 'player', meshName: 'play' } },
+    {},
+    { actorId: 'player', generation: 3n, nodeRid: 'node' },
+    'entry',
+    { targetNodeRid: 'node', spotId: 'entry', targetSpotGeneration: 7n },
+    {}
+  );
+  assert.equal((await result).accepted, true);
+  assert.equal(reads, 0);
+});
+
+for (const orphaned of [false, true]) {
+  test(`same-node Join reads Actor authority once (orphaned=${orphaned})`, async () => {
+    const f = authorityFixture();
+    let reads = 0;
+    let writes = 0;
+    const store = {
+      async readAuthority() {
+        reads++;
+        return f.snapshot;
+      },
+      async compareExchangeAuthority(_key, _expected, mutation) {
+        writes++;
+        return { ...f.snapshot, ...mutation, kind: 'stored' };
+      }
+    };
+    if (orphaned) {
+      f.snapshot.relocation = { relocationId: '11111111111111111111111111111111', phase: 'committed' };
+    }
+    const runtime = new ZLinkHostServiceRelocationRuntime({ locationStore: () => store });
+    await runtime.awaitPreviousActorRelocation(f.actor.actorId);
+    assert.equal(reads, 0);
+    const claims = new ZLinkActorLocationClaims({ currentOwnerToken: f.owner }, {}, 'play', store);
+    const commit = claims.commitMembership(
+      'Player',
+      f.actor,
+      5n,
+      'table',
+      11n,
+      framework.ZLinkSpotKind.User,
+      7n
+    );
+    if (orphaned) {
+      await assert.rejects(commit, { kind: framework.ZLinkFrameworkErrorKind.Unavailable });
+    } else {
+      await commit;
+    }
+    assert.equal(reads, 1);
+    assert.equal(writes, orphaned ? 0 : 1);
+  });
+}
+
 for (const mismatch of [
   'missing',
   'object',

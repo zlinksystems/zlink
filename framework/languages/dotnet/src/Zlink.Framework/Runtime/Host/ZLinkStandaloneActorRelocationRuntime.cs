@@ -2029,10 +2029,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             }
             else if (participant.RecoveryPayload.IsEmpty)
             {
-                // Whole-node relocation has no routed-join record.  Its frozen
-                // body is raw state, and command 40 carries the exact source
-                // fence while the target entry spot is local and generation
-                // fenced.  Reconstruct only that derived recovery projection.
                 var targetNode = runtime.GetSpotNodeRuntime(prepare.Target.NodeRid);
                 var store =
                     registration.Locations.ResolveStore()
@@ -2045,30 +2041,42 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 if (
                     source is not ZLinkAuthorityReadResult.Found found
                     || string.IsNullOrWhiteSpace(found.Snapshot.Allocation.StableType)
+                    || !ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                        found.Snapshot.Payload.Span,
+                        out var membership
+                    )
                 )
                     throw DataLost(
                         "Standalone Actor canonical recovery source authority is unavailable."
                     );
                 var stableType = found.Snapshot.Allocation.StableType;
+                if (
+                    membership.ActorId != prepare.Object.ObjectId
+                    || membership.StableType != stableType
+                )
+                    throw DataLost(
+                        "Standalone Actor canonical recovery source identity does not match its authority."
+                    );
                 sourceFence = new ZLinkActorRelocationSourceFence(
                     prepare.Coordinator.OwnerId,
                     prepare.Coordinator.LeaseGeneration,
                     prepare.SourceNodeRid,
                     prepare.SourceNodeGeneration
                 );
-                var target = new ZLinkActorAuthorityPayload(
-                    ZLinkActorAuthorityState.Ready,
-                    stableType,
-                    prepare.Object.ObjectId,
-                    targetNode.EntrySpotId,
-                    prepare.Target.NodeGeneration,
-                    ZLinkSpotKind.Entry,
-                    prepare.Target.OwnerId,
-                    prepare.Target.OwnerLeaseGeneration,
-                    targetNode.Node.MeshStatus().MeshName,
-                    prepare.Target.NodeRid,
-                    prepare.Target.NodeGeneration
-                );
+                var entry = membership.CurrentSpotKind == ZLinkSpotKind.Entry;
+                var target = membership with
+                {
+                    State = ZLinkActorAuthorityState.Ready,
+                    CurrentSpotId = entry ? targetNode.EntrySpotId : membership.CurrentSpotId,
+                    CurrentSpotGeneration = entry
+                        ? prepare.Target.NodeGeneration
+                        : membership.CurrentSpotGeneration,
+                    OwnerId = prepare.Target.OwnerId,
+                    OwnerLeaseGeneration = prepare.Target.OwnerLeaseGeneration,
+                    MeshName = targetNode.Node.MeshStatus().MeshName,
+                    NodeRid = prepare.Target.NodeRid,
+                    NodeGeneration = prepare.Target.NodeGeneration,
+                };
                 var targetAuthorityPayload = ZLinkActorAuthorityPayloadCodec.Encode(target);
                 recovery = new ZLinkCanonicalParticipantRecovery(
                     participant.AuthorityKey,
@@ -2550,22 +2558,19 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     : () => completeTargetLifecycle(committedAuthority),
                 hasAcceptedRequests: stage.AcceptedFrames.Any(static frame =>
                     frame.RelocationReplyRouteId != 0
-                )
+                ),
+                targetOwner: owner,
+                terminal: stage.Terminal
             )
             .ConfigureAwait(false);
 
         // Adopt ownership and invoke OnJoinedActor using the CAS-committed snapshot
         // with zero extra Store reads (#1359). Advance runtime phases and normalize
         // to steady afterwards according to spec §4.2 step 7.
-        async ValueTask AdvanceAndNormalizeAsync()
+        async ValueTask AdvanceAndNormalizeAsync(CancellationToken cleanupToken)
         {
             var observed = await coordinator
-                .ReadOrNormalizedAsync(
-                    stage.Envelope,
-                    owner,
-                    cancellationToken,
-                    registration.Locations.Options.PollingInterval
-                )
+                .ReadOrNormalizedAsync(stage.Envelope, owner, cleanupToken)
                 .ConfigureAwait(false);
             if (observed.Normalized is { } normalized)
             {
@@ -2580,36 +2585,39 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     throw DataLost("Standalone Actor target completion lost its authority.");
                 return;
             }
-            var progress = observed.Progress!;
+            if (observed.Progress is not { } progress)
+                return;
             if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Committed)
-                progress = await coordinator
-                    .AdvanceCanonicalPhaseAsync(
+            {
+                var activating = await coordinator
+                    .AdvanceCurrentPhaseAsync(
                         stage.Envelope,
                         Pb.RelocationPhase.Committed,
                         Pb.RelocationPhase.Activating,
                         owner,
-                        cancellationToken,
-                        registration.Locations.Options.PollingInterval
+                        cleanupToken
                     )
                     .ConfigureAwait(false);
+                if (activating is null)
+                    return;
+                progress = activating;
+            }
             if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Activating)
-                _ = await coordinator
-                    .AdvanceCanonicalPhaseAsync(
+            {
+                var activated = await coordinator
+                    .AdvanceCurrentPhaseAsync(
                         stage.Envelope,
                         Pb.RelocationPhase.Activating,
                         Pb.RelocationPhase.Activated,
                         owner,
-                        cancellationToken,
-                        registration.Locations.Options.PollingInterval
+                        cleanupToken
                     )
                     .ConfigureAwait(false);
+                if (activated is null)
+                    return;
+            }
             await coordinator
-                .NormalizeSteadyAsync(
-                    stage.Envelope,
-                    owner,
-                    cancellationToken,
-                    registration.Locations.Options.PollingInterval
-                )
+                .NormalizeSteadyAsync(stage.Envelope, owner, cleanupToken)
                 .ConfigureAwait(false);
         }
     }

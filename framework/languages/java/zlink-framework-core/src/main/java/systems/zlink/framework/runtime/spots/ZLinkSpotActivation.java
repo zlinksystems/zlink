@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDiscardedExecutionException;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -322,7 +323,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     CompletionStage<Void> admitActorIngress(Supplier<CompletionStage<Void>> operation) {
         var hostRejection = host.spotHostAdmissionFailure(context.spotId());
         return hostRejection == null
-                ? context.admitIngress(operation)
+                ? context.admitActorIngress(operation)
                 : CompletableFuture.failedFuture(hostRejection);
     }
 
@@ -439,7 +440,9 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     }
 
     CompletionStage<List<byte[]>> replayAccepted(ZLinkSpotAcceptedJournal.Record record) {
-        return replayAccepted(record, this::dispatchRouteAsync);
+        return replayAccepted(
+                record,
+                received -> context.runLifecycleExecution(() -> dispatchRouteAsync(received)));
     }
 
     private CompletionStage<Void> drainSubscriptionsAsync() {
@@ -562,7 +565,10 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                                                                                 new ZLinkSpotClosingContext(
                                                                                         reason,
                                                                                         deadline)))));
-        return context.runClosing(callback);
+        var closing = context.runClosing(callback);
+        return reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
+                ? closing.exceptionallyCompose(ZLinkDiscardedExecutionException::awaitDisposal)
+                : closing;
     }
 
     CompletionStage<Void> closeResourcesAsync() {

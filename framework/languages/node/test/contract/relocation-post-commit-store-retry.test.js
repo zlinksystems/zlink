@@ -147,6 +147,18 @@ function createHostCluster(t, mesh, provider, options = {}) {
       packetName: 'Ping'
     })(EntryPingHandler);
     if (withRoom) {
+      class RoomJoinHandler {
+        handle(spot, actor, context, request) {
+          return new JoinHandler().handle(spot, actor, context, request);
+        }
+      }
+      Injectable()(RoomJoinHandler);
+      providers.push(RoomJoinHandler);
+      nest.zlinkSpotActorRequestHandler({
+        spot: () => Room,
+        actor: () => Player,
+        packetName: 'Join'
+      })(RoomJoinHandler);
       nest.zlinkSpotActorRequestHandler({
         spot: () => Room,
         actor: () => Player,
@@ -282,7 +294,7 @@ test(
 );
 
 test(
-  'actor join completes after transient post-commit store write error',
+  'Deferred Join completes while the next Join waits for recovery pointer release',
   { timeout: 60_000 },
   async (t) => {
     const nonce = randomUUID().slice(0, 8);
@@ -292,14 +304,19 @@ test(
     const backing = new ZLinkInMemoryProviderLocationStore();
     const actorKey = `authority\0actor\0${actorId}`;
     let injectOnce = false;
-    let injected = false;
+    let failures = 0;
+    let resume;
+    const release = new Promise((resolve) => {
+      resume = resolve;
+    });
+    t.after(() => resume());
     let targetOwner;
 
     const provider = {
       read: (...args) => backing.read(...args),
       scan: (...args) => backing.scan(...args),
       write: async (request, signal) => {
-        if (injectOnce && !injected && targetOwner !== undefined) {
+        if (injectOnce && targetOwner !== undefined) {
           for (const mutation of request.mutations) {
             if (mutation.kind !== 'put' || mutation.key.value !== actorKey) continue;
             const current = await backing.read(mutation.key, signal);
@@ -310,10 +327,26 @@ test(
             if (
               prevOwner.ownerId === targetOwner.ownerId &&
               prevOwner.leaseGeneration === String(targetOwner.leaseGeneration) &&
-              prevPhase === 'activated' &&
-              nextPhase === 'cleaning'
+              prevPhase === 'completed' &&
+              nextPhase === undefined
             ) {
-              injected = true;
+              if (failures === 11) {
+                await release;
+                break;
+              }
+              failures++;
+              if (failures > 1) {
+                // A concurrent put changes the physical version while retaining the same progress.
+                const changed = await backing.write(
+                  {
+                    conditions: [{ kind: 'version', key: mutation.key, expected: current.value.version }],
+                    mutations: [{ kind: 'put', key: mutation.key, bytes: current.value.bytes }]
+                  },
+                  signal
+                );
+                assert.equal(changed.kind, 'applied');
+                return { kind: 'conflict', storeNow: new Date() };
+              }
               throw new Error('transient store write interruption');
             }
           }
@@ -344,10 +377,25 @@ test(
       .submit();
     assert.deepEqual(reply, { started: true });
 
-    await until(() => injected, 'Expected post-commit write injection', 5_000);
+    await until(() => failures === 11, 'Expected repeated recovery pointer conflicts');
     await until(
       () => cluster.joinCompletions.some((c) => c.actorId === actorId && c.status === 'accepted'),
-      'Expected actor join completion after transient post-commit write'
+      'Expected the first Join to complete during cleanup'
+    );
+    try {
+      const next = await target.app
+        .get(nest.ZLINK_ACTOR_CLIENT)
+        .requestToActor(actorId, new Join(spotId))
+        .timeout(5_000)
+        .submit();
+      assert.deepEqual(next, { started: true });
+      assert.equal(cluster.joinCompletions.filter((c) => c.actorId === actorId).length, 1);
+    } finally {
+      resume();
+    }
+    await until(
+      () => cluster.joinCompletions.filter((c) => c.actorId === actorId && c.status === 'accepted').length === 2,
+      'Expected the next Join to complete after pointer release'
     );
     const ping = await actorClient.requestToActor(actorId, new Ping()).timeout(5_000).submit();
     assert.deepEqual(ping, { host: 'target', spot: spotId });
@@ -439,7 +487,7 @@ test(
   }
 );
 
-test('normalization stops immediately on missing authority and on lease loss during backoff', async () => {
+test('normalization skips missing authority and stops reading after lease loss', async () => {
   const {
     ZLinkHostServiceRelocationRuntime
   } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
@@ -471,10 +519,7 @@ test('normalization stops immediately on missing authority and on lease loss dur
     currentOwner: () => (ownerLive ? owner : undefined)
   });
 
-  await assert.rejects(
-    () => missingRuntime.targetProgress(stage, authority, 'cleaning'),
-    (error) => error?.name === 'MissingRelocationAuthorityError'
-  );
+  assert.equal(await missingRuntime.targetProgress(stage, authority, 'cleaning'), authority);
   assert.equal(readsOnMissing, 1);
 
   let readsOnTransient = 0;
@@ -482,9 +527,7 @@ test('normalization stops immediately on missing authority and on lease loss dur
     locationStore: () => ({
       readAuthority: async () => {
         readsOnTransient += 1;
-        setTimeout(() => {
-          ownerLive = false;
-        }, 1);
+        ownerLive = false;
         throw new Error('transient store read interruption');
       }
     }),
@@ -495,5 +538,6 @@ test('normalization stops immediately on missing authority and on lease loss dur
     () => transientRuntime.targetProgress(stage, authority, 'cleaning'),
     /transient store read interruption/
   );
+  assert.equal(await transientRuntime.targetProgress(stage, authority, 'cleaning'), authority);
   assert.equal(readsOnTransient, 1);
 });

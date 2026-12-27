@@ -48,6 +48,8 @@ The wait cap does not add authentication capacity. Choose `MaxAdmissionWait` wit
 5. Adjust `MaxConcurrentAuthentications` and rerun the same load steps. Compare backend latency, errors, and rejection volume. With multiple nodes, inspect per-node in-flight requests and total throughput; set `AdmissionGlobalLimit` from measurements if needed.
 6. Choose `MaxAdmissionWait` from observed wait and the original request deadline. Record the selected values, node count, backend setup, sustainable throughput, average authentication time, and each burst step's concurrency, rejections, and latency so the measurement can be repeated.
 
+Before measuring login bursts or deploying, check file descriptor (`nofile`) limits, listen backlog, and the ephemeral ports available from one source IP to a destination `IP:port`. Include queued connections in the concurrent connection target, and check the source port limits on load generators, proxies, and NAT gateways. See [OS connection limits](12-operations.en.md#os-connection-limits) for the settings to inspect.
+
 ## 4. Where to configure each language
 
 Authentication settings belong to server STREAM node/session registration. `MaxAdmissionWait` is a client-side Stream Connector option. The common spec defines the options; their language forms are:

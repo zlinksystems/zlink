@@ -161,7 +161,14 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     @Override
+    public CompletionStage<Void> normalizeCommittedMarker(
+            ZLinkAggregateFence fence, String key, ZLinkStoreCancellation cancellation) {
+        return authority.normalizeCommittedMarker(fence, key, cancellation);
+    }
+
+    @Override
     public void ownerLeaseAccepted(ZLinkLocationOwnerToken token) {
+        authority.discardCommittedMarkers();
         writer.hold(Objects.requireNonNull(token, "token"));
     }
 
@@ -169,6 +176,7 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     public void storeReplaced() {
         observation.forget();
         ownerLeaseWait.storeChanged();
+        authority.discardCommittedMarkers();
         writer.hold(null);
     }
 
@@ -610,7 +618,8 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
                                 cancellation,
                                 representativeKey,
                                 targetAttemptGeneration,
-                                representativeStoreVersion));
+                                representativeStoreVersion,
+                                false));
     }
 
     @Override

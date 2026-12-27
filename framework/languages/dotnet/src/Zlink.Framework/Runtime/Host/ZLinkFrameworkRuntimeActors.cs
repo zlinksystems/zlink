@@ -336,6 +336,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
+        if (Services.GetService<ZLinkSpotRetireTargetRuntime>()?.HasPendingNormalization == true)
+            return ZLinkFrameworkRelocationReason.OperationInProgress;
         _locationRuntime?.EnsureRelocationAdmissionOpen();
         if (HasUnsupportedManualTopology(Registration))
             return ZLinkFrameworkRelocationReason.ManualTopologyUnsupported;
@@ -958,12 +960,14 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorRelocationRecoveryRecord recovery,
         string targetMeshName,
         Func<Task> admitPrefix,
-        Func<ValueTask> releasePublication,
+        Func<CancellationToken, ValueTask> releasePublication,
         CancellationToken cancellationToken,
         Action dispatchOpened,
         Action normalizationCompleted,
         Func<ValueTask<bool>>? completeTargetLifecycle = null,
-        bool hasAcceptedRequests = false
+        bool hasAcceptedRequests = false,
+        ZLinkLocationOwnerToken? targetOwner = null,
+        TaskCompletionSource? terminal = null
     )
     {
         var completion = CreateCanonicalRoutedActorCompletion(request, spotId, recovery);
@@ -990,6 +994,17 @@ internal sealed partial class ZLinkFrameworkRuntime
 
         try
         {
+            var cleanupReported = false;
+            void ReportCleanupFailure(Exception error)
+            {
+                if (cleanupReported)
+                    return;
+                cleanupReported = true;
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Actor relocation {request.HandoffId} cleanup pending: {error.Message}"
+                );
+            }
+
             if (actorState.Handoff.IsTargetFailed(request.HandoffId))
             {
                 await _actorHandoffAdmissions
@@ -1042,18 +1057,34 @@ internal sealed partial class ZLinkFrameworkRuntime
                             lifecycleCompleted = false;
                             return;
                         }
-                        // Spec 03-spot-actor/05-spot-actor-membership §4.2 step 7:
-                        // normalize to steady before Join completion (Accepted) when
-                        // there are no accepted requests; otherwise normalize when
-                        // dispatch opens without blocking Accepted or dispatch open.
                         if (!hasAcceptedRequests)
                         {
-                            await RetryPostCommitNormalizationAsync(
-                                    releasePublication,
-                                    cancellationToken
+                            using var deadline = new CancellationTokenSource(
+                                Registration.Locations.Options.OwnerLeaseRenewTimeout,
+                                Registration.TimeProvider
+                            );
+                            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(
+                                deadline.Token,
+                                cancellationToken
+                            );
+                            try
+                            {
+                                await releasePublication(attempt.Token)
+                                    .AsTask()
+                                    .WaitAsync(attempt.Token)
+                                    .ConfigureAwait(false);
+                                normalizedBeforeJoinCompletion = true;
+                            }
+                            catch (Exception error)
+                                when (deadline.IsCancellationRequested
+                                    || ZLinkLocationStoreFailure.IsIndeterminate(
+                                        error,
+                                        cancellationToken
+                                    )
                                 )
-                                .ConfigureAwait(false);
-                            normalizedBeforeJoinCompletion = true;
+                            {
+                                ReportCleanupFailure(error);
+                            }
                         }
                         if (recovery.CompletionRequested)
                         {
@@ -1137,12 +1168,23 @@ internal sealed partial class ZLinkFrameworkRuntime
                         {
                             try
                             {
-                                await RetryPostCommitNormalizationAsync(releasePublication, token)
+                                await RetryPostCommitNormalizationAsync(
+                                        _locationRuntime,
+                                        targetOwner,
+                                        DrainAdmission,
+                                        Registration.Locations.Options.PollingInterval,
+                                        releasePublication,
+                                        terminal,
+                                        token,
+                                        ReportCleanupFailure
+                                    )
                                     .ConfigureAwait(false);
                                 await CompleteHandoffAsync().ConfigureAwait(false);
                             }
-                            catch
+                            catch (Exception error)
                             {
+                                terminal?.TrySetCanceled();
+                                ReportCleanupFailure(error);
                                 await _actorHandoffAdmissions
                                     .CancelCompletionAsync(completion, spotId)
                                     .ConfigureAwait(false);
@@ -1151,9 +1193,12 @@ internal sealed partial class ZLinkFrameworkRuntime
                         }
                     )
                 )
+                {
+                    terminal?.TrySetCanceled();
                     throw new InvalidOperationException(
                         "Actor relocation normalization could not be scheduled."
                     );
+                }
                 return ValueTask.CompletedTask;
             }
         }
@@ -1304,37 +1349,77 @@ internal sealed partial class ZLinkFrameworkRuntime
         );
     }
 
-    private async ValueTask RetryPostCommitNormalizationAsync(
-        Func<ValueTask> normalize,
-        CancellationToken cancellationToken
+    internal static async ValueTask RetryPostCommitNormalizationAsync(
+        ZLinkLocationRuntime? locations,
+        ZLinkLocationOwnerToken? owner,
+        ZLinkDrainAdmissionGate drain,
+        TimeSpan delay,
+        Func<CancellationToken, ValueTask> normalize,
+        TaskCompletionSource? terminal,
+        CancellationToken cancellationToken,
+        Action<Exception> reportFailure
     )
     {
-        var delay = Registration.Locations.Options.PollingInterval;
         if (delay <= TimeSpan.Zero)
             delay = TimeSpan.FromMilliseconds(50);
-        var owner = LocationLifecycle?.OwnerToken;
-        while (true)
+        var gate = new object();
+        var disposed = false;
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            drain.ShutdownStartedToken
+        );
+        var token = stop.Token;
+        using var stopped = token.Register(() => terminal?.TrySetCanceled());
+        void Stop()
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (owner is { } token && LocationLifecycle?.IsOwnerLeaseValid(token) == false)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    "Target owner lease is no longer valid during post-commit normalization.",
-                    ZLinkRetryAdvice.DoNotRetry
-                );
-            try
+            lock (gate)
             {
-                await normalize().ConfigureAwait(false);
-                return;
+                if (!disposed)
+                    stop.Cancel();
             }
-            catch (Exception error)
-                when (ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken)
-                    || ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
-                )
+        }
+
+        void CheckOwner()
+        {
+            if (owner is { } current && locations?.IsOwnerLeaseValid(current) == false)
+                Stop();
+        }
+
+        drain.ShutdownDraining += Stop;
+        if (locations is not null)
+            locations.OwnerTermChanged += CheckOwner;
+        try
+        {
+            if (drain.IsShuttingDown)
+                Stop();
+            CheckOwner();
+            while (true)
             {
-                if (owner is { } current && LocationLifecycle?.IsOwnerLeaseValid(current) == false)
-                    throw;
-                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    await normalize(token).AsTask().WaitAsync(token).ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception error)
+                    when (ZLinkLocationStoreFailure.IsUnavailable(error, token)
+                        || ZLinkLocationStoreFailure.IsIndeterminate(error, token)
+                    )
+                {
+                    reportFailure(error);
+                    await Task.Delay(delay, token).ConfigureAwait(false);
+                }
+            }
+        }
+        finally
+        {
+            drain.ShutdownDraining -= Stop;
+            if (locations is not null)
+                locations.OwnerTermChanged -= CheckOwner;
+            lock (gate)
+            {
+                disposed = true;
+                stop.Dispose();
             }
         }
     }
@@ -3492,7 +3577,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         Message payload,
         bool relocationReplay,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        Action<ZLinkActorReply>? registerReply = null
     )
     {
         return _actorSessionManager.SubmitActorForReplyAsync(
@@ -3502,7 +3588,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             payload,
             relocationReplay,
             cancellationToken,
-            sourceSessionRid
+            sourceSessionRid,
+            registerReply
         );
     }
 

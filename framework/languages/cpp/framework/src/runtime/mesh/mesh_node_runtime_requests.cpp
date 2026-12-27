@@ -128,16 +128,13 @@ catch (...) {
 
 }
 
-task_t<void> mesh_node_runtime_t::register_actor_request (
-  host::pending_operation_t &operation,
-  std::chrono::milliseconds timeout,
-  std::shared_ptr<task_completion_source_t<void>> admitted)
+task_t<void> mesh_node_runtime_t::register_actor_request (host::pending_operation_t &operation,
+                                                          std::chrono::milliseconds timeout)
 {
     if (!_node)
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Actor request source has not started");
     co_await _node->register_actor_request (operation, timeout);
-    observe_request_failure (operation, admitted, "Actor request");
 }
 
 void mesh_node_runtime_t::prepare_actor_request_reply (

@@ -158,6 +158,30 @@ final class ZLinkAdmissionQueueNode {
         this.scheduler = scheduler;
     }
 
+    int indexedSessionCount() {
+        synchronized (enqueueLock) {
+            return bySession.size();
+        }
+    }
+
+    int waitingCount() {
+        synchronized (enqueueLock) {
+            return waiting.size();
+        }
+    }
+
+    int deadlineCount() {
+        synchronized (enqueueLock) {
+            return deadlines.size();
+        }
+    }
+
+    int inFlightCount() {
+        synchronized (enqueueLock) {
+            return inFlight.size();
+        }
+    }
+
     boolean hasGlobalLimit() {
         return globalLimit != null;
     }

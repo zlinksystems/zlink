@@ -20,10 +20,12 @@ namespace stream_connector_fixture
 {
 inline constexpr auto eventually = [] (const std::function<bool ()> &predicate) {
     const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
-    while (!predicate () && std::chrono::steady_clock::now () < deadline) {
+    bool satisfied = predicate ();
+    while (!satisfied && std::chrono::steady_clock::now () < deadline) {
         std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        satisfied = predicate ();
     }
-    return predicate ();
+    return satisfied;
 };
 
 class callback_latch_t

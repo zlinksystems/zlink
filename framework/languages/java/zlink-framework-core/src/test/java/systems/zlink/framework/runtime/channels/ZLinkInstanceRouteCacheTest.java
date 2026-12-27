@@ -164,6 +164,7 @@ final class ZLinkInstanceRouteCacheTest {
                                 parts,
                                 registry,
                                 operation,
+                                replyDecoder,
                                 requestAdmission) -> CompletableFuture.failedFuture(terminal));
         try {
             for (int i = 0; i < 2; i++) {

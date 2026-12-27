@@ -90,7 +90,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             var pending = await ReadAggregateAsync(AggregateKey(Prefix, fence), cancellationToken)
                 .ConfigureAwait(false);
-            if (pending?.Record.State == "prepared")
+            if (pending?.Record.State is "prepared" or "committed")
                 return ZLinkFrameworkErrorKind.Unavailable;
             if (pending is not null)
                 AddCondition(
@@ -2029,6 +2029,9 @@ internal sealed partial class ZLinkProviderLocationRepository
                 }
                 return ZLinkAggregateCommitResult.Stale;
             }
+            // The target owns participant cleanup after a fenced host commit.
+            if (attempt.HasValue)
+                return ZLinkAggregateCommitResult.Committed;
             await NormalizeCommittedAggregateAsync(
                     fence,
                     aggregate.Record with
@@ -2067,10 +2070,135 @@ internal sealed partial class ZLinkProviderLocationRepository
                 )
             )
                 return ZLinkAggregateCommitResult.Stale;
+            return ZLinkAggregateCommitResult.AlreadyCommitted;
         }
         await NormalizeCommittedAggregateAsync(fence, aggregate, cancellationToken)
             .ConfigureAwait(false);
         return ZLinkAggregateCommitResult.AlreadyCommitted;
+    }
+
+    public async ValueTask<(bool Ready, ZLinkAuthoritySnapshot? Row)> NormalizeParticipantAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAggregateFence fence,
+        ZLinkAuthoritySnapshot published,
+        Func<bool> active,
+        CancellationToken cancellationToken,
+        bool markersOnly = false
+    )
+    {
+        if (!active())
+            return (false, null);
+        var current = await ReadAuthorityRecordAsync(key, null, true, cancellationToken)
+            .ConfigureAwait(false);
+        if (current is null || current.Meta.Participant is null)
+            return (true, current?.Snapshot);
+        if (!MatchesMarker(current))
+            return (true, null);
+
+        if (!active())
+            return (false, null);
+        var applied = await RemoveParticipantFenceAsync(
+                key,
+                current,
+                current.Meta,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        if (applied is not null)
+        {
+            var version = applied.PutVersions[AuthorityMetaKey(key)];
+            return (true, current.Snapshot with { StoreVersion = version.Value });
+        }
+        if (!active())
+            return (false, null);
+        // A version conflict carries no row. Resolve it once and reuse the visible
+        // version for progress removal, including when another writer unfenced it.
+        current = await ReadAuthorityRecordAsync(key, null, true, cancellationToken)
+            .ConfigureAwait(false);
+        if (current is null || current.Meta.Participant is null)
+            return (true, current?.Snapshot);
+        return (!MatchesMarker(current), null);
+
+        bool MatchesMarker(StoredAuthority row) =>
+            row.Meta.Participant is { } marker
+            && marker.Fence == fence
+            && (
+                row.Snapshot.Relocation is not { } progress
+                || progress.RelocationId == fence.AggregateId
+            )
+            && marker.TargetAuthorityOwnerGeneration == published.AuthorityOwnerGeneration
+            && published.HasSameOwnership(row.Snapshot)
+            && published.OwnerLeaseGeneration == row.Snapshot.OwnerLeaseGeneration;
+    }
+
+    private async ValueTask<ZLinkStoreWriteResult.Applied?> RemoveParticipantFenceAsync(
+        ZLinkAuthorityKey key,
+        StoredAuthority current,
+        AuthorityMeta projected,
+        CancellationToken cancellationToken
+    )
+    {
+        var metaKey = AuthorityMetaKey(key);
+        var write = await _provider
+            .WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Version(metaKey, current.Version)],
+                    [
+                        new ZLinkStoreMutation.Put(
+                            metaKey,
+                            Encode(projected.WithoutParticipantFence()),
+                            null
+                        ),
+                    ]
+                ),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        return write as ZLinkStoreWriteResult.Applied;
+    }
+
+    public async ValueTask CleanupCommittedInventoryAsync(
+        ZLinkAggregateFence fence,
+        CancellationToken cancellationToken
+    )
+    {
+        var row = await ReadAggregateAsync(AggregateKey(Prefix, fence), cancellationToken)
+            .ConfigureAwait(false);
+        if (row?.Record.State != "committed")
+            return;
+        var verifiedRecords = new Dictionary<ZLinkStoreKey, ZLinkStoreVersion>();
+        if (
+            await ReadInventoryForCleanupAsync(
+                    fence,
+                    row.Record,
+                    cancellationToken,
+                    verifiedRecords
+                )
+                .ConfigureAwait(false)
+            is not null
+        )
+            await CleanupAggregateChildrenAsync(
+                    fence,
+                    cancellationToken,
+                    verifiedRecords,
+                    row.Record
+                )
+                .ConfigureAwait(false);
+
+        var key = AggregateKey(Prefix, fence);
+        var root = ZLinkAggregateInventory.RootKey(Prefix, fence);
+        await _provider
+            .WriteAsync(
+                new(
+                    [
+                        new ZLinkStoreCondition.Version(key, row.Version),
+                        new ZLinkStoreCondition.Missing(root),
+                    ],
+                    [new ZLinkStoreMutation.Delete(key)]
+                ),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     private async ValueTask NormalizeCommittedAggregateAsync(
@@ -2146,27 +2274,14 @@ internal sealed partial class ZLinkProviderLocationRepository
                             payload,
                             target
                         );
-                        var write = await _provider
-                            .WriteAsync(
-                                new(
-                                    [
-                                        new ZLinkStoreCondition.Version(
-                                            AuthorityMetaKey(key),
-                                            authority.Version
-                                        ),
-                                    ],
-                                    [
-                                        new ZLinkStoreMutation.Put(
-                                            AuthorityMetaKey(key),
-                                            Encode(projected.WithoutParticipantFence()),
-                                            null
-                                        ),
-                                    ]
-                                ),
+                        var applied = await RemoveParticipantFenceAsync(
+                                key,
+                                authority,
+                                projected,
                                 token
                             )
                             .ConfigureAwait(false);
-                        if (write is ZLinkStoreWriteResult.Applied)
+                        if (applied is not null)
                             return;
                     }
                     throw new IOException(

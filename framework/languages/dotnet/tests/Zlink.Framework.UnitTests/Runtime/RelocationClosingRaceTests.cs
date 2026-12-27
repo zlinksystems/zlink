@@ -15,6 +15,7 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -744,6 +745,374 @@ public sealed class RelocationClosingRaceTests
     }
 
     [Fact]
+    public async Task PerActor_User_Spot_follows_host_relocation_order()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RaceHost.StartAsync("source", store, roots);
+        var spot = await source.CreatePerActorSpotAsync();
+        var ids = new[] { $"a-{Guid.NewGuid():N}", $"b-{Guid.NewGuid():N}" };
+        foreach (var id in ids)
+        {
+            await source.CreateActorAsync(id);
+            await source.JoinActorToSpotAsync(id, spot.SpotId);
+            Assert.Equal($"{spot.SpotId}/2", (await source.PingMemberAsync(id, "initial")).Marker);
+        }
+        source.Probe.MemberCalls.Clear();
+        await using var target = await RaceHost.StartAsync("target", store, roots);
+        await WaitForPeersAsync(source, target);
+        var entered = Signal();
+        var release = Signal();
+        var firstCaptureEntered = Signal();
+        var releaseFirstCapture = Signal();
+        Assert.True(source.Runtime.TryGetActorState(ids[1], out var member));
+        source.Store.HoldMemberRead(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(ids[1]),
+            member,
+            entered,
+            release
+        );
+        source.Probe.HoldCapture(ids[0], firstCaptureEntered, releaseFirstCapture);
+        var relocation = source.RelocateAsync();
+        try
+        {
+            await entered.Task.WaitAsync(Wait);
+            Assert.Equal(
+                target.NodeRid,
+                (await ReadSpotAuthorityAsync(store, spot.SpotId))?.NodeRid
+            );
+            var pending = target.PingMemberAsync(ids[0], "pending");
+            await firstCaptureEntered.Task.WaitAsync(Wait);
+            await WaitForPendingActorHandoffFrameAsync(source, ids[0]).WaitAsync(Wait);
+            Assert.False(pending.IsCompleted);
+            releaseFirstCapture.TrySetResult();
+            await WaitForAuthorityOwnerAsync(store, ObjectKind.Actor, ids[0], target.NodeRid);
+            Assert.Equal(source.NodeRid, (await ReadActorAuthorityAsync(store, ids[1]))?.NodeRid);
+            Assert.True(target.Runtime.TryGetActorState(ids[0], out var moved));
+            Assert.Equal(spot.SpotId, moved.SpotId);
+            Assert.Equal($"{spot.SpotId}/3", (await pending.WaitAsync(Wait)).Marker);
+            Assert.Equal(
+                $"{spot.SpotId}/4",
+                (await target.PingMemberAsync(ids[0], "marker")).Marker
+            );
+            Assert.Equal(
+                $"{spot.SpotId}/3",
+                (await target.PingMemberAsync(ids[1], "source")).Marker
+            );
+        }
+        finally
+        {
+            releaseFirstCapture.TrySetResult();
+            release.TrySetResult();
+        }
+        var result = await relocation.WaitAsync(Wait);
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.None, result.Reason);
+        Assert.Single(target.Probe.MemberCalls.Where(call => call == (ids[0], "pending")));
+        Assert.Single(target.Probe.MemberCalls.Where(call => call == (ids[0], "marker")));
+        Assert.Single(source.Probe.MemberCalls.Where(call => call == (ids[1], "source")));
+        Assert.Equal(2, target.Probe.MemberCalls.Count);
+        Assert.Single(source.Probe.MemberCalls);
+        foreach (var id in ids)
+        {
+            Assert.Equal(target.NodeRid, (await ReadActorAuthorityAsync(store, id))?.NodeRid);
+            Assert.Equal(1, target.Probe.RestoreCount(id));
+            var finalMarker = id == ids[0] ? $"{spot.SpotId}/5" : $"{spot.SpotId}/4";
+            Assert.Equal(finalMarker, (await target.PingMemberAsync(id, "final")).Marker);
+        }
+    }
+
+    [Fact]
+    public async Task CanonicalTargetStagingRejectsAnOmittedSpotMember()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RaceHost.StartAsync("source", store, roots);
+        var spot = await source.CreateUserSpotAsync();
+        var actor = await source.CreateActorAsync($"member-{Guid.NewGuid():N}");
+        await source.JoinActorToSpotAsync(actor.ActorId, spot.SpotId);
+        await using var target = await RaceHost.StartAsync("target", store, roots);
+        await WaitForPeersAsync(source, target);
+
+        var repository = new ZLinkProviderLocationRepository(store);
+        var spotSnapshot = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(
+                await repository.ReadAuthorityAsync(
+                    ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spot.SpotId)
+                )
+            )
+            .Snapshot;
+        var actorSnapshot = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(
+                await repository.ReadAuthorityAsync(
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId)
+                )
+            )
+            .Snapshot;
+        var root = new ZLinkRelocationParticipantEnvelope(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spot.SpotId),
+            ZLinkPlacementObjectKind.UserSpot,
+            spotSnapshot.ObjectGeneration,
+            spotSnapshot.AuthorityOwnerGeneration,
+            BitConverter.GetBytes(0),
+            [],
+            []
+        );
+        var member = new ZLinkRelocationParticipantEnvelope(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId),
+            ZLinkPlacementObjectKind.Actor,
+            actorSnapshot.ObjectGeneration,
+            actorSnapshot.AuthorityOwnerGeneration,
+            BitConverter.GetBytes(1),
+            [],
+            []
+        );
+        var aggregateId = Guid.NewGuid();
+        var rootPublication = new ZLinkAggregateRelocationParticipant(
+            root,
+            spotSnapshot.StoreVersion,
+            ZLinkAuthorityGenerationTransition.NewOwner,
+            spotSnapshot.Payload,
+            ReadOnlyMemory<byte>.Empty
+        );
+        var memberPublication = new ZLinkAggregateRelocationParticipant(
+            member,
+            actorSnapshot.StoreVersion,
+            ZLinkAuthorityGenerationTransition.NewOwner,
+            actorSnapshot.Payload,
+            ReadOnlyMemory<byte>.Empty
+        );
+        var rootInventory = new ZLinkRelocationEnvelope(
+            aggregateId,
+            1,
+            ZLinkAggregateInventoryDigest.Compute([rootPublication]),
+            [root]
+        );
+        var completeInventory = new ZLinkRelocationEnvelope(
+            aggregateId,
+            1,
+            ZLinkAggregateInventoryDigest.Compute([rootPublication, memberPublication]),
+            [root, member]
+        );
+        var rootEnvelope = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(
+            ZLinkCanonicalSpotRelocationWriter.CreateInitial(
+                rootInventory,
+                spot.SpotId,
+                UserSpotType,
+                target.NodeRid,
+                1
+            )
+        );
+        var completeEnvelope = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(
+            ZLinkCanonicalSpotRelocationWriter.CreateInitial(
+                completeInventory,
+                spot.SpotId,
+                UserSpotType,
+                target.NodeRid,
+                1
+            )
+        );
+        var sourceOwner =
+            source.Runtime.LocationLifecycle?.OwnerToken ?? throw new InvalidOperationException();
+        var targetOwner =
+            target.Runtime.LocationLifecycle?.OwnerToken ?? throw new InvalidOperationException();
+        var sourceGeneration = source
+            .Runtime.GetMeshNodeRuntime(MeshName)
+            .Node.MeshStatus()
+            .LifecycleGeneration;
+        var targetGeneration = target
+            .Runtime.GetMeshNodeRuntime(MeshName)
+            .Node.MeshStatus()
+            .LifecycleGeneration;
+        var prepare = new ZLinkServiceWireCodec.RelocationPrepareRecord(
+            new(7, 9),
+            ZLinkAuthorityRelocation.FirstAttempt,
+            new(
+                sourceOwner.OwnerId,
+                checked((ulong)sourceOwner.LeaseGeneration),
+                source.NodeRid,
+                sourceGeneration,
+                spotSnapshot.StoreVersion
+            ),
+            new(
+                target.NodeRid,
+                targetGeneration,
+                targetOwner.OwnerId,
+                checked((ulong)targetOwner.LeaseGeneration)
+            ),
+            ZLinkRelocationRole.Source,
+            new(
+                (byte)ZLinkPlacementObjectKind.UserSpot,
+                string.Empty,
+                spot.SpotId,
+                spotSnapshot.ObjectGeneration,
+                spotSnapshot.AuthorityOwnerGeneration
+            ),
+            source.NodeRid,
+            sourceGeneration,
+            0,
+            0,
+            0,
+            1,
+            checked((ulong)DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds())
+        );
+        var targetRuntime =
+            target.Runtime.Services.GetRequiredService<ZLinkSpotRetireTargetRuntime>();
+
+        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
+            targetRuntime
+                .StageCanonicalInboundAsync(
+                    prepare,
+                    rootEnvelope,
+                    source.NodeRid,
+                    CancellationToken.None
+                )
+                .AsTask()
+        );
+        await targetRuntime.StageCanonicalInboundAsync(
+            prepare,
+            completeEnvelope,
+            source.NodeRid,
+            CancellationToken.None
+        );
+    }
+
+    [Fact]
+    public async Task PerActor_member_destroy_during_capture_fails_with_unavailable_and_restores()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        var captureEntered = Signal();
+        var releaseCapture = Signal();
+
+        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        var spot = await source.CreatePerActorSpotAsync();
+        var actor = await source.CreateActorAsync($"member-{Guid.NewGuid():N}");
+        await source.JoinActorToSpotAsync(actor.ActorId, spot.SpotId);
+        Assert.True(source.Runtime.TryGetActorState(actor.ActorId, out _));
+        await using var target = await RaceHost.StartAsync("target", rawStore, roots);
+        await WaitForPeersAsync(source, target);
+
+        source.Probe.HoldCapture(actor.ActorId, captureEntered, releaseCapture);
+        var relocation = source.RelocateAsync();
+        try
+        {
+            await captureEntered.Task.WaitAsync(Wait);
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                source.Actors.DestroyAsync(actor).AsTask().WaitAsync(Wait)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        }
+        finally
+        {
+            releaseCapture.TrySetResult();
+        }
+
+        var result = await relocation.WaitAsync(Wait);
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.None, result.Reason);
+        Assert.Equal(
+            target.NodeRid,
+            (await ReadSpotAuthorityAsync(rawStore, spot.SpotId))?.NodeRid
+        );
+        Assert.Equal(
+            target.NodeRid,
+            (await ReadActorAuthorityAsync(rawStore, actor.ActorId))?.NodeRid
+        );
+        Assert.Equal(1, target.Probe.RestoreCount(actor.ActorId));
+    }
+
+    [Fact]
+    public async Task Empty_PerActor_shell_close_closing_first_skips_shell()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        var cleanupEntered = Signal();
+        var releaseCleanup = Signal();
+
+        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        var shell = await source.CreatePerActorSpotAsync();
+        var companion = await source.CreateActorAsync($"companion-{Guid.NewGuid():N}");
+        await using var target = await RaceHost.StartAsync("target", rawStore, roots);
+        await WaitForPeersAsync(source, target);
+
+        source.Store.HoldDelete(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(shell.SpotId),
+            cleanupEntered,
+            releaseCleanup
+        );
+        var close = source.Spots.CloseAsync(shell).AsTask();
+        await cleanupEntered.Task.WaitAsync(Wait);
+
+        try
+        {
+            var result = await source.RelocateAsync().WaitAsync(Wait);
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+            Assert.Equal(ZLinkFrameworkRelocationReason.None, result.Reason);
+            Assert.Equal(
+                target.NodeRid,
+                (await ReadActorAuthorityAsync(rawStore, companion.ActorId))?.NodeRid
+            );
+            Assert.Equal(0, source.Probe.CaptureCount(shell.SpotId));
+            Assert.Equal(0, target.Probe.RestoreCount(shell.SpotId));
+            var shellAuthority = await ReadSpotAuthorityAsync(rawStore, shell.SpotId);
+            Assert.True(
+                shellAuthority is { IsClosing: true }
+                    && shellAuthority.Value.NodeRid == source.NodeRid
+            );
+        }
+        finally
+        {
+            releaseCleanup.TrySetResult();
+        }
+
+        Assert.True(await close.WaitAsync(Wait));
+    }
+
+    [Fact]
+    public async Task Empty_PerActor_shell_close_during_seal_fails_with_unavailable_and_relocates()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        var sealEntered = Signal();
+        var releaseSeal = Signal();
+
+        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        var shell = await source.CreatePerActorSpotAsync();
+        await using var target = await RaceHost.StartAsync("target", rawStore, roots);
+        await WaitForPeersAsync(source, target);
+
+        source.Store.HoldNextWrite(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(shell.SpotId),
+            sealEntered,
+            releaseSeal
+        );
+        var relocation = source.RelocateAsync();
+        try
+        {
+            await sealEntered.Task.WaitAsync(Wait);
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                source.Spots.CloseAsync(shell).AsTask().WaitAsync(Wait)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        }
+        finally
+        {
+            releaseSeal.TrySetResult();
+        }
+
+        var result = await relocation.WaitAsync(Wait);
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.None, result.Reason);
+        Assert.Equal(
+            target.NodeRid,
+            (await ReadSpotAuthorityAsync(rawStore, shell.SpotId))?.NodeRid
+        );
+        Assert.Equal(0, source.Probe.CaptureCount(shell.SpotId));
+        Assert.Equal(0, target.Probe.RestoreCount(shell.SpotId));
+    }
+
+    [Fact]
     public async Task Actor_with_missing_authority_before_relocation_is_skipped()
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
@@ -1029,6 +1398,19 @@ public sealed class RelocationClosingRaceTests
         Assert.Fail($"Authority '{objectId}' did not move to '{expectedOwnerRid}'.");
     }
 
+    private static async Task WaitForPendingActorHandoffFrameAsync(RaceHost host, string actorId)
+    {
+        while (true)
+        {
+            if (
+                host.Runtime.TryGetActorState(actorId, out var state)
+                && await state.Handoff._lane.RunAsync(() => state.Handoff._frames.Count) == 1
+            )
+                return;
+            await Task.Delay(1);
+        }
+    }
+
     private static async Task WaitForPeersAsync(RaceHost first, RaceHost second)
     {
         using var deadline = new CancellationTokenSource(Wait);
@@ -1255,6 +1637,12 @@ public sealed class RelocationClosingRaceTests
                 .Async<RacePong>();
             return await (await closeTask.WaitAsync(Wait)).WaitAsync(Wait);
         }
+
+        internal async Task<RacePong> PingMemberAsync(string actorId, string marker) =>
+            await ActorClient
+                .RequestToActor(actorId, new RacePing(marker))
+                .Timeout(Wait)
+                .Async<RacePong>();
 
         internal async Task JoinActorToSpotAsync(string actorId, string spotId)
         {
@@ -1534,7 +1922,10 @@ public sealed class RelocationClosingRaceTests
         {
             if (
                 _closingKey == key
-                && _member?.Handoff.IsSourceMigrationInProgress == true
+                && (
+                    _member?.Handoff.IsSourceMigrationInProgress == true
+                    || _member?.LiveActivation?.PerActorShellRelocationPlan is not null
+                )
                 && Interlocked.Exchange(ref _memberRead, null) is { } started
             )
             {
@@ -1663,6 +2054,10 @@ public sealed class RelocationClosingRaceTests
 
     public sealed class RaceProbe
     {
+        internal System.Collections.Concurrent.ConcurrentQueue<(
+            string,
+            string
+        )> MemberCalls { get; } = new();
         private readonly ConcurrentDictionary<string, int> _captures = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, int> _restores = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, int> _closingCallbacks = new(
@@ -1932,12 +2327,30 @@ public sealed class RelocationClosingRaceTests
         }
     }
 
-    public sealed class RacePerActorSpot(IZLinkSpotContext context) : IZLinkSpot<RaceActor>
+    public sealed class RaceMemberHandler
+        : IZLinkSpotActorRequestHandler<RacePerActorSpot, RaceActor, RacePing, RacePong>
     {
+        public ValueTask<RacePong> HandleAsync(
+            RacePerActorSpot spot,
+            RaceActor actor,
+            IZLinkMessageContext context,
+            RacePing request,
+            CancellationToken cancellationToken
+        )
+        {
+            spot.Probe.MemberCalls.Enqueue((actor.Context.ActorId, request.Marker));
+            return ValueTask.FromResult(new RacePong($"{spot.Context.SpotId}/{++actor.State}"));
+        }
+    }
+
+    public sealed class RacePerActorSpot(IZLinkSpotContext context, RaceProbe probe)
+        : IZLinkSpot<RaceActor>
+    {
+        internal RaceProbe Probe { get; } = probe;
         public IZLinkSpotContext Context { get; } = context;
         internal int State { get; set; }
 
-        public void Configure() { }
+        public void Configure() => Context.Handlers.AddActorPacket<RaceMemberHandler, RaceActor>();
 
         public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
             string actorId,

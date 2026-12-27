@@ -2518,7 +2518,15 @@ internal sealed class ZLinkSpotNodeCatalog(
             return new CloseAuthority(CloseAuthorityState.Kept);
         var snapshot = found.Snapshot;
         ThrowIfOtherIncarnation(spotId, activation.ObjectGeneration, snapshot.ObjectGeneration);
-        if (snapshot.Relocation is { Phase: not Pb.RelocationPhase.Aborted })
+        var progress = snapshot.Relocation;
+        var committed =
+            progress is not null
+            && ZLinkAuthorityRelocation.MatchesCommittedTarget(
+                snapshot,
+                progress.RelocationId,
+                null
+            );
+        if (progress is { Phase: not Pb.RelocationPhase.Aborted } && !committed)
             throw CloseMoving($"Spot '{spotId}' authority is still relocating.");
 
         var userDecoded = ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
@@ -2620,38 +2628,69 @@ internal sealed class ZLinkSpotNodeCatalog(
                 }
             );
         ZLinkAuthorityCompareExchangeResult exchanged;
-        try
+        // Removing the participant marker and clearing progress each advance the version once.
+        for (var attempt = 0; ; attempt++)
         {
-            exchanged = await store
-                .CompareExchangeAuthorityAsync(
-                    key,
-                    snapshot.StoreVersion,
-                    new ZLinkAuthorityMutation.Put(
-                        payload,
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        null,
-                        null
-                    ),
-                    cancellationToken
+            try
+            {
+                exchanged = await store
+                    .CompareExchangeAuthorityAsync(
+                        key,
+                        snapshot.StoreVersion,
+                        new ZLinkAuthorityMutation.Put(
+                            payload,
+                            ZLinkAuthorityGenerationTransition.Preserve,
+                            null,
+                            null
+                        )
+                        {
+                            ClearRelocation = committed && snapshot.Relocation is not null,
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception failure)
+                when (ZLinkLocationStoreFailure.IsIndeterminate(failure, cancellationToken))
+            {
+                var confirm = await store
+                    .ReadAuthorityAsync(key, cancellationToken)
+                    .ConfigureAwait(false);
+                if (
+                    confirm is not ZLinkAuthorityReadResult.Found confirmed
+                    || !IsPublishedClosing(confirmed.Snapshot)
                 )
-                .ConfigureAwait(false);
-        }
-        catch (Exception failure)
-            when (ZLinkLocationStoreFailure.IsIndeterminate(failure, cancellationToken))
-        {
-            var confirm = await store
-                .ReadAuthorityAsync(key, cancellationToken)
-                .ConfigureAwait(false);
+                    throw;
+                exchanged = new ZLinkAuthorityCompareExchangeResult.Stored(confirmed.Snapshot);
+            }
             if (
-                confirm is not ZLinkAuthorityReadResult.Found confirmed
-                || !IsPublishedClosing(confirmed.Snapshot)
+                fence is not null
+                || !committed
+                || snapshot.Relocation is null
+                || attempt >= 2
+                || exchanged
+                    is not ZLinkAuthorityCompareExchangeResult.Conflict
+                    {
+                        MembershipFailure: null,
+                        Current: ZLinkAuthorityReadResult.Found current,
+                    }
+                || !IsSameTarget(current.Snapshot)
+                || !current.Snapshot.Payload.Span.SequenceEqual(snapshot.Payload.Span)
+                || current.Snapshot.Relocation is not null
+                    && current.Snapshot.Relocation != progress
             )
-                throw;
-            exchanged = new ZLinkAuthorityCompareExchangeResult.Stored(confirmed.Snapshot);
+                break;
+            snapshot = current.Snapshot;
         }
         var closing = exchanged switch
         {
             ZLinkAuthorityCompareExchangeResult.Stored stored => stored.Snapshot,
+            ZLinkAuthorityCompareExchangeResult.Conflict
+            {
+                MembershipFailure: ZLinkFrameworkErrorKind.Unavailable
+            } when committed => throw CloseMoving(
+                $"Spot '{spotId}' still has a participant marker."
+            ),
             ZLinkAuthorityCompareExchangeResult.Conflict
             {
                 Current: ZLinkAuthorityReadResult.Found conflictFound
@@ -2664,13 +2703,14 @@ internal sealed class ZLinkSpotNodeCatalog(
         await RecordAuthorityWriteAsync(key, closing).ConfigureAwait(false);
         return new CloseAuthority(CloseAuthorityState.Closing, key, closing.StoreVersion);
 
-        bool IsPublishedClosing(ZLinkAuthoritySnapshot observed) =>
+        bool IsSameTarget(ZLinkAuthoritySnapshot observed) =>
             observed.StoreVersion != snapshot.StoreVersion
-            && observed.ObjectGeneration == snapshot.ObjectGeneration
-            && observed.AuthorityOwnerGeneration == snapshot.AuthorityOwnerGeneration
-            && observed.OwnerId == snapshot.OwnerId
+            && observed.HasSameOwnership(snapshot)
             && observed.OwnerLeaseGeneration == snapshot.OwnerLeaseGeneration
-            && observed.Allocation == snapshot.Allocation
+            && observed.Allocation == snapshot.Allocation;
+
+        bool IsPublishedClosing(ZLinkAuthoritySnapshot observed) =>
+            IsSameTarget(observed)
             && observed.Relocation is null
             && observed.Payload.Span.SequenceEqual(payload);
     }

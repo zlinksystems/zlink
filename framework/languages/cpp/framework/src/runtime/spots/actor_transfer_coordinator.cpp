@@ -240,11 +240,14 @@ result_t<void> actor_transfer_coordinator_t::try_claim_source_on_lane (const std
                                                                        move_state_t move)
 {
     assert (_lane.is_on_lane ());
+    if (_source_draining)
+        return result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                        "Actor transfer coordinator is draining");
     if (_source_claims_sealed)
         return result_t<void>::failure (framework_error_kind_t::unavailable,
                                         "Actor maintenance inventory is sealed");
     if (!_moves.emplace (actor_key, std::move (move)).second)
-        return result_t<void>::failure (framework_error_kind_t::rejected,
+        return result_t<void>::failure (framework_error_kind_t::unavailable,
                                         "Actor join is already reserved or moving");
     return result_t<void>::success ();
 }
@@ -276,10 +279,9 @@ result_t<void> actor_transfer_coordinator_t::try_begin_local (const std::string 
 {
     return _lane
       .run ([&, this] {
-          if (auto found = _moves.find (actor_key); found != _moves.end ()) {
-              if (found->second.phase != actor_move_phase_t::source_reserved)
-                  return result_t<void>::failure (framework_error_kind_t::rejected,
-                                                  "Actor move is already in progress");
+          if (auto found = _moves.find (actor_key);
+              found != _moves.end ()
+              && found->second.phase == actor_move_phase_t::source_reserved) {
               found->second.phase = actor_move_phase_t::local;
               return result_t<void>::success ();
           }
@@ -339,10 +341,9 @@ result_t<void> actor_transfer_coordinator_t::try_begin_source_remote (
     return _lane
       .run ([&, this] {
           const auto started_at = std::chrono::steady_clock::now ();
-          if (auto found = _moves.find (actor_key); found != _moves.end ()) {
-              if (found->second.phase != actor_move_phase_t::source_reserved)
-                  return result_t<void>::failure (framework_error_kind_t::rejected,
-                                                  "Actor move is already in progress");
+          if (auto found = _moves.find (actor_key);
+              found != _moves.end ()
+              && found->second.phase == actor_move_phase_t::source_reserved) {
               found->second.phase = actor_move_phase_t::source_remote;
               found->second.transfer_id = std::move (transfer_id);
               found->second.transfer_started_at = started_at;
@@ -380,6 +381,11 @@ actor_transfer_coordinator_t::cancel_move (const std::string &actor_key,
           return discarded ? std::move (discarded.mapped ()) : std::vector<handoff_packet_t>{};
       })
       .get ();
+}
+
+void actor_transfer_coordinator_t::seal_source_admission ()
+{
+    _lane.run ([this] { _source_draining = true; }).get ();
 }
 
 bool actor_transfer_coordinator_t::matches_source_reservation_on_lane (

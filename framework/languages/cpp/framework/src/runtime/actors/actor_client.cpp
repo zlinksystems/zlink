@@ -13,6 +13,7 @@
 #include "runtime/handlers/handler_registry_runtime.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/route_cache_policy.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
@@ -25,8 +26,9 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
-#include <map>
 #include <mutex>
+#include <optional>
+#include <stop_token>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -219,7 +221,7 @@ class actor_client_impl_t final : public actor_client_t,
                          std::function<void ()> admit_call,
                          dispatch_options_t dispatch) :
         _owned_store (std::move (owned_store)),
-        _store (&store),
+        _reader_gate (store.submission_gate ()),
         _serializers (detail::serializer_registry_access_t::retain (serializers)),
         _mesh_nodes (std::move (mesh_nodes)),
         _actor_locations (std::move (actor_locations)),
@@ -336,16 +338,56 @@ class actor_client_impl_t final : public actor_client_t,
         if (!source)
             co_return result_t<message_t>::failure (framework_error_kind_t::unavailable,
                                                     "Actor request requires a running MeshNode");
-        const auto admitted = co_await detail::request_admission_source_t{};
         detail::host::pending_operation_t operation;
-        co_await source->register_actor_request (operation, timeout.value_or (_default_timeout),
-                                                 admitted);
+        co_await source->register_actor_request (operation, timeout.value_or (_default_timeout));
         try {
             const auto actor_id_value = std::string (actor_id.value ());
-            auto actor = co_await await_result (resolve_actor (actor_id_value));
+            auto lookup_cancellation = std::make_shared<lookup_cancellation_t> ();
+            auto lookup = resolve_actor (actor_id_value, lookup_cancellation->stop.get_token (),
+                                         lookup_cancellation);
+            auto ended_task = operation.completion->task ();
+            auto winner = std::make_shared<task_completion_source_t<bool>> ();
+            {
+                detail::ambient_context_scope_t scope (nullptr, nullptr, {}, false, true);
+                detail::observe_task_terminal (
+                  lookup, [weak_winner = std::weak_ptr{winner}] (const auto &) {
+                      if (const auto settled = weak_winner.lock ())
+                          settled->complete (result_t<bool>::success (true));
+                  });
+                // Cancel the Store lookup before publishing a pre-submit failure to the caller.
+                detail::observe_task_terminal (
+                  ended_task, [weak_winner = std::weak_ptr{winner},
+                               weak_cancel = std::weak_ptr{lookup_cancellation},
+                               weak_self = weak_from_this ()] (const auto &) {
+                      if (const auto cancel = weak_cancel.lock ()) {
+                          if (const auto self = weak_self.lock ())
+                              cancel->cancel (&self->_route_cache_gate);
+                          else
+                              cancel->cancel (nullptr);
+                      }
+                      if (const auto settled = weak_winner.lock ())
+                          settled->complete (result_t<bool>::success (false));
+                  });
+            }
+            const bool lookup_won = co_await winner->task ();
+            if (!lookup_won) {
+                const auto ended =
+                  co_await source->await_request_reply (operation, "Actor request");
+                co_return detail::propagate_failure<message_t> (
+                  ended, "Actor request ended during lookup");
+            }
+            auto actor = co_await await_result (std::move (lookup));
             const auto deadline = operation.registry->deadline (operation.id);
-            if (!deadline || *deadline <= std::chrono::steady_clock::now ()) {
-                const auto ended = co_await await_result (operation.completion->task ());
+            const auto now = std::chrono::steady_clock::now ();
+            if (!deadline || *deadline <= now || operation.registry->is_draining ()) {
+                if (deadline && operation.registry->is_draining ())
+                    operation.registry->fail (operation.id,
+                                              runtime::foundation::operation_terminal_t::shutdown);
+                else if (deadline && *deadline <= now)
+                    operation.registry->fail (operation.id,
+                                              runtime::foundation::operation_terminal_t::timed_out);
+                const auto ended =
+                  co_await source->await_request_reply (operation, "Actor request");
                 co_return detail::propagate_failure<message_t> (
                   ended, "Actor request ended during lookup");
             }
@@ -369,8 +411,8 @@ class actor_client_impl_t final : public actor_client_t,
                   detail::result_access_t::failure<zlink::message_t> (failure.exception ()));
                 co_return failure;
             }
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
-              *deadline - std::chrono::steady_clock::now ());
+            const auto remaining =
+              std::chrono::duration_cast<std::chrono::milliseconds> (*deadline - now);
             const auto request_id =
               _request_id_prefix + std::to_string (_request_id_seq.fetch_add (1));
             auto submitted =
@@ -409,6 +451,29 @@ class actor_client_impl_t final : public actor_client_t,
         location_owner_token_t owner;
     };
 
+    struct lookup_cancellation_t
+    {
+        std::stop_source stop;
+        std::atomic_bool cancelled{false};
+
+        void cancel (std::mutex *cache_gate) noexcept
+        {
+            if (cache_gate != nullptr) {
+                std::lock_guard lock (*cache_gate);
+                cancelled.store (true, std::memory_order_release);
+            } else {
+                cancelled.store (true, std::memory_order_release);
+            }
+            // Invoke stop callbacks outside _route_cache_gate.
+            stop.request_stop ();
+        }
+
+        bool stop_requested (std::stop_token token) const noexcept
+        {
+            return cancelled.load (std::memory_order_acquire) || token.stop_requested ();
+        }
+    };
+
     static bool is_different_authority (const std::optional<resolved_actor_t> &retained,
                                         const route_revalidation_handle_t &handle,
                                         const authority_snapshot_t &snapshot)
@@ -435,14 +500,17 @@ class actor_client_impl_t final : public actor_client_t,
     std::optional<resolved_actor_t>
     fallback_after_failure (const std::string &actor_id,
                             const route_revalidation_handle_t &handle,
-                            framework_error_kind_t kind)
+                            framework_error_kind_t kind,
+                            const std::shared_ptr<const std::atomic_bool> &cancelled_flag)
     {
         if (!handle.has_entry () || !route_cache_policy_t::is_communication_failure (kind))
             return std::nullopt;
-        const auto current_recovery_generation = _store->store_recovery_generation ();
-        const auto confirmed = _store->confirmed_store_time ();
+        const auto current_recovery_generation = _reader_gate->store_recovery_generation ();
+        const auto confirmed = _reader_gate->confirmed_store_time ();
         const auto now = std::chrono::steady_clock::now ();
         std::lock_guard lock (_route_cache_gate);
+        if (cancelled_flag && cancelled_flag->load (std::memory_order_acquire))
+            return std::nullopt;
         return _route_cache.record_retry_failed (actor_id, handle, now, _location_options,
                                                  current_recovery_generation, confirmed);
     }
@@ -460,7 +528,7 @@ class actor_client_impl_t final : public actor_client_t,
                                 std::uint64_t read_sequence,
                                 const route_revalidation_handle_t *evict_handle = nullptr)
     {
-        const auto current_recovery_generation = _store->store_recovery_generation ();
+        const auto current_recovery_generation = _reader_gate->store_recovery_generation ();
         if (recovery_generation != current_recovery_generation)
             return false;
         std::lock_guard lock (_route_cache_gate);
@@ -477,36 +545,57 @@ class actor_client_impl_t final : public actor_client_t,
     {
         if (_location_options.route_cache_max_age <= std::chrono::milliseconds::zero ())
             return std::nullopt;
-        const auto current_recovery_generation = _store->store_recovery_generation ();
-        const auto confirmed = _store->confirmed_store_time ();
+        const auto current_recovery_generation = _reader_gate->store_recovery_generation ();
+        const auto confirmed = _reader_gate->confirmed_store_time ();
         const auto now = std::chrono::steady_clock::now ();
         std::lock_guard lock (_route_cache_gate);
         return _route_cache.find_live_value (actor_id, now, _location_options,
                                              current_recovery_generation, confirmed);
     }
 
-    bool store_cached_route (
-      const std::string &actor_id,
-      resolved_actor_t resolved,
-      std::chrono::system_clock::time_point owner_lease_expires_at,
-      std::string store_version,
-      std::uint64_t start_recovery_generation,
-      std::uint64_t read_sequence,
-      const std::optional<route_revalidation_handle_t> &expected_handle = std::nullopt)
+    bool store_cached_route (const std::string &actor_id,
+                             resolved_actor_t resolved,
+                             std::chrono::system_clock::time_point owner_lease_expires_at,
+                             std::string store_version,
+                             std::uint64_t start_recovery_generation,
+                             std::uint64_t read_sequence,
+                             const std::shared_ptr<const std::atomic_bool> &cancelled_flag,
+                             const route_revalidation_handle_t &handle)
     {
         if (_location_options.route_cache_max_age <= std::chrono::milliseconds::zero ())
             return true;
-        const auto current_recovery_generation = _store->store_recovery_generation ();
+        const auto current_recovery_generation = _reader_gate->store_recovery_generation ();
         const auto now = std::chrono::steady_clock::now ();
         std::lock_guard lock (_route_cache_gate);
+        if (cancelled_flag && cancelled_flag->load (std::memory_order_acquire))
+            return false;
+        const auto expected_handle =
+          handle ? std::optional<route_revalidation_handle_t>{handle} : std::nullopt;
         return _route_cache.commit (actor_id, std::move (resolved), now,
                                     _location_options.route_cache_max_age, owner_lease_expires_at,
                                     std::move (store_version), start_recovery_generation,
                                     current_recovery_generation, read_sequence, expected_handle);
     }
 
-    task_t<resolved_actor_t> resolve_actor (std::string actor_id)
+    task_t<resolved_actor_t>
+    resolve_actor (std::string actor_id,
+                   std::stop_token cancellation = {},
+                   std::shared_ptr<lookup_cancellation_t> lookup_cancellation = {})
     {
+        const auto lifetime = shared_from_this ();
+        std::shared_ptr<const std::atomic_bool> cancelled_flag;
+        if (lookup_cancellation)
+            cancelled_flag = {lookup_cancellation, &lookup_cancellation->cancelled};
+        const auto cancelled = [&] () noexcept {
+            return lookup_cancellation ? lookup_cancellation->stop_requested (cancellation)
+                                       : cancellation.stop_requested ();
+        };
+        const auto cancelled_result = [] {
+            return result_t<resolved_actor_t>::failure (framework_error_kind_t::shutting_down,
+                                                        "actor lookup cancelled");
+        };
+        if (cancelled ())
+            co_return cancelled_result ();
         const auto runtime = first_mesh_node ();
         if (!runtime) {
             co_return result_t<resolved_actor_t>::failure (
@@ -526,29 +615,40 @@ class actor_client_impl_t final : public actor_client_t,
         } guard{this, actor_id, {}};
 
         std::optional<resolved_actor_t> retained;
-        const auto start_recovery_generation = _store->store_recovery_generation ();
+        const auto start_recovery_generation = _reader_gate->store_recovery_generation ();
         if (_location_options.route_cache_max_age > std::chrono::milliseconds::zero ()) {
-            const auto confirmed = _store->confirmed_store_time ();
+            const auto confirmed = _reader_gate->confirmed_store_time ();
             const auto now = std::chrono::steady_clock::now ();
-            std::lock_guard lock (_route_cache_gate);
-            auto lookup = _route_cache.lookup (actor_id, now, _location_options,
-                                               start_recovery_generation, confirmed);
-            if (lookup.action == route_cache_action_t::hit
-                || lookup.action == route_cache_action_t::use_retained_during_outage) {
-                co_return result_t<resolved_actor_t>::success (std::move (*lookup.value));
+            bool hit = false;
+            {
+                std::lock_guard lock (_route_cache_gate);
+                if (!cancelled ()) {
+                    auto lookup = _route_cache.lookup (actor_id, now, _location_options,
+                                                       start_recovery_generation, confirmed);
+                    hit = lookup.action == route_cache_action_t::hit
+                          || lookup.action == route_cache_action_t::use_retained_during_outage;
+                    // Install the guard before moving the value so unwinding releases the attempt.
+                    guard.handle = std::move (lookup.handle);
+                    retained = std::move (lookup.value);
+                }
             }
-            // Install the guard before moving the value so unwinding releases the attempt.
-            guard.handle = std::move (lookup.handle);
-            retained = std::move (lookup.value);
+            if (cancelled ())
+                co_return cancelled_result ();
+            if (hit)
+                co_return result_t<resolved_actor_t>::success (std::move (*retained));
         }
         const auto &handle = guard.handle;
 
         const auto read_sequence = owner_lease_read_order_t::begin (0).sequence;
-        auto read = co_await await_result (
-          _store->read_authority (actor_authority_key (actor_id), read_sequence));
+        auto read =
+          co_await await_result (live_location_reader_t::submission_gate_t::read_authority_async (
+            _reader_gate, actor_authority_key (actor_id), cancellation, cancelled_flag,
+            read_sequence));
+        if (cancelled ())
+            co_return cancelled_result ();
         if (!read) {
-            if (auto fallback =
-                  fallback_after_failure (actor_id, handle, detail::failure_kind (read)))
+            if (auto fallback = fallback_after_failure (
+                  actor_id, handle, detail::failure_kind (read), cancelled_flag))
                 co_return result_t<resolved_actor_t>::success (std::move (*fallback));
             co_return detail::propagate_failure<resolved_actor_t> (read,
                                                                    "actor authority lookup failed");
@@ -588,12 +688,22 @@ class actor_client_impl_t final : public actor_client_t,
                            snapshot->authority_owner_generation,
                            static_cast<std::uint64_t> (snapshot->owner.lease_generation),
                            snapshot->owner};
-        const auto lease_result =
-          co_await await_result (_store->owner_lease_window (snapshot->owner));
+        std::function<void ()> after_authority_hook;
+        {
+            std::lock_guard lock (_route_cache_gate);
+            after_authority_hook = _after_authority_hook;
+        }
+        if (after_authority_hook)
+            after_authority_hook ();
+        const auto lease_result = co_await await_result (
+          live_location_reader_t::submission_gate_t::owner_lease_window_async (
+            _reader_gate, snapshot->owner, cancellation, cancelled_flag));
+        if (cancelled ())
+            co_return cancelled_result ();
         if (!lease_result.has_value ()) {
             if (!saw_new_authority) {
-                if (auto fallback = fallback_after_failure (actor_id, handle,
-                                                            detail::failure_kind (lease_result)))
+                if (auto fallback = fallback_after_failure (
+                      actor_id, handle, detail::failure_kind (lease_result), cancelled_flag))
                     co_return result_t<resolved_actor_t>::success (std::move (*fallback));
             }
             co_return detail::propagate_failure<resolved_actor_t> (
@@ -608,10 +718,11 @@ class actor_client_impl_t final : public actor_client_t,
               framework_error_kind_t::unavailable, "Location authority owner lease is unavailable");
         }
         if (!store_cached_route (actor_id, resolved, window->expires_at, snapshot->store_version,
-                                 start_recovery_generation, read_sequence,
-                                 handle ? std::optional<route_revalidation_handle_t>{handle}
-                                        : std::nullopt)) {
-            if (start_recovery_generation != _store->store_recovery_generation ()) {
+                                 start_recovery_generation, read_sequence, cancelled_flag,
+                                 handle)) {
+            if (cancelled ())
+                co_return cancelled_result ();
+            if (start_recovery_generation != _reader_gate->store_recovery_generation ()) {
                 co_return result_t<resolved_actor_t>::failure (
                   framework_error_kind_t::unavailable,
                   "actor route was invalidated by store recovery");
@@ -631,8 +742,9 @@ class actor_client_impl_t final : public actor_client_t,
               framework_error_kind_t::unavailable,
               "explicit Actor route requires a running MeshNode");
         }
-        auto read = co_await await_result (
-          _store->read_authority (actor_authority_key (actor.actor_id ().value ())));
+        auto read =
+          co_await await_result (live_location_reader_t::submission_gate_t::read_authority_async (
+            _reader_gate, actor_authority_key (actor.actor_id ().value ())));
         if (!read) {
             co_return detail::propagate_failure<resolved_actor_t> (read,
                                                                    "Actor authority lookup failed");
@@ -748,8 +860,17 @@ class actor_client_impl_t final : public actor_client_t,
         }
         catch (...) {
             const auto failure = std::current_exception ();
-            operation.registry->fail (operation.id,
-                                      runtime::foundation::operation_terminal_t::transport_failed,
+            auto terminal = runtime::foundation::operation_terminal_t::transport_failed;
+            try {
+                std::rethrow_exception (failure);
+            }
+            catch (const framework_exception_t &error) {
+                if (error.kind () == framework_error_kind_t::shutting_down)
+                    terminal = runtime::foundation::operation_terminal_t::shutdown;
+            }
+            catch (...) {
+            }
+            operation.registry->fail (operation.id, terminal,
                                       detail::result_access_t::failure<zlink::message_t> (failure));
             // Without a physical producer, the registry's terminal is the result.
             // A rejected continuation may follow a timeout whose callback is queued.
@@ -961,7 +1082,7 @@ class actor_client_impl_t final : public actor_client_t,
     }
 
     std::shared_ptr<live_location_reader_t> _owned_store;
-    live_location_reader_t *_store;
+    std::shared_ptr<live_location_reader_t::submission_gate_t> _reader_gate;
     std::atomic<bool> _stopping{false};
     serializer_registry_t _serializers;
     std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> _mesh_nodes;
@@ -972,6 +1093,7 @@ class actor_client_impl_t final : public actor_client_t,
       _message_follow_subscriptions;
     std::mutex _route_cache_gate;
     route_cache_table_t<resolved_actor_t> _route_cache;
+    std::function<void ()> _after_authority_hook;
     std::chrono::milliseconds _default_timeout{std::chrono::seconds (30)};
     std::function<void ()> _admit_call;
     dispatch_options_t _dispatch;
@@ -996,7 +1118,7 @@ void actor_client_test_access_t::cache (actor_client_t &base,
 {
     auto &client = dynamic_cast<actor_client_impl_t &> (base);
     auto actor = test_actor_route (fence);
-    const auto recovery_gen = client._store->store_recovery_generation ();
+    const auto recovery_gen = client._reader_gate->store_recovery_generation ();
     auto meta =
       route_cache_policy_t::make_entry (std::chrono::steady_clock::now (), std::chrono::hours (1),
                                         std::nullopt, "test-version", recovery_gen);
@@ -1019,6 +1141,14 @@ bool actor_client_test_access_t::cached (actor_client_t &base, const std::string
     auto &client = dynamic_cast<actor_client_impl_t &> (base);
     std::lock_guard lock (client._route_cache_gate);
     return client._route_cache.contains (actor_id);
+}
+
+void actor_client_test_access_t::set_after_authority_hook (actor_client_t &base,
+                                                           std::function<void ()> hook)
+{
+    auto &client = dynamic_cast<actor_client_impl_t &> (base);
+    std::lock_guard lock (client._route_cache_gate);
+    client._after_authority_hook = std::move (hook);
 }
 
 std::size_t actor_client_test_access_t::in_flight_attempt_count (actor_client_t &base)

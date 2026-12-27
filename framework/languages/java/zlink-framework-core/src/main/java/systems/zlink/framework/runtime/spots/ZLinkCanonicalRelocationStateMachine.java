@@ -139,7 +139,18 @@ final class ZLinkCanonicalRelocationStateMachine
                 () ->
                         targets.entrySet().stream()
                                 .filter(entry -> entry.getKey().id().equals(relocationId))
-                                .map(entry -> entry.getValue().terminal())
+                                .map(entry -> entry.getValue().joinPublication(target))
+                                .findFirst());
+    }
+
+    @Override
+    public Optional<CompletableFuture<Void>> actorPublication(String actorId, long generation) {
+        var key = ZLinkAuthorityKeyCodec.actor(actorId);
+        return inStateLane(
+                () ->
+                        targets.values().stream()
+                                .filter(attempt -> attempt.includesActor(key, generation))
+                                .map(attempt -> attempt.joinPublication(target))
                                 .findFirst());
     }
 
@@ -1273,6 +1284,10 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private void reportTargetPreparationFailure(
             TargetAttempt attempt, String stage, Throwable failure) {
+        // A forced host stop ends the owned wait; it is not a target preparation failure.
+        if (SpotActivationBase.isTargetShutdownCancellation(failure)) {
+            return;
+        }
         ZLinkDispatchErrorReporter reporter = dispatchErrors;
         if (reporter == null || !reporter.errorsEnabled()) {
             return;
@@ -3149,7 +3164,7 @@ final class ZLinkCanonicalRelocationStateMachine
         return chain;
     }
 
-    private static Throwable unwrap(Throwable failure) {
+    static Throwable unwrap(Throwable failure) {
         Throwable current = failure;
         while (current instanceof CompletionException && current.getCause() != null) {
             current = current.getCause();
@@ -3444,6 +3459,28 @@ final class ZLinkCanonicalRelocationStateMachine
 
         CompletableFuture<ZLinkAggregateRelocationCoordinator.Prepared> prepared() {
             return prepared;
+        }
+
+        boolean includesActor(String key, long generation) {
+            if (!request.isDone() || request.isCompletedExceptionally()) return false;
+            return request.join().participants().stream()
+                    .anyMatch(
+                            participant ->
+                                    participant.authorityKey().equals(key)
+                                            && participant.objectGeneration() == generation);
+        }
+
+        // A subsequent Join needs the publication result. Drain only waits for release.
+        CompletableFuture<Void> joinPublication(ZLinkSpotRetireControl.TargetEndpoint target) {
+            return terminal()
+                    .thenCompose(
+                            ignored -> {
+                                var result = publication();
+                                return result == null
+                                        ? CompletableFuture.completedFuture(null)
+                                        : result;
+                            })
+                    .thenRun(target::checkAdmissionAfterPublication);
         }
 
         CompletionStage<Void> publication() {

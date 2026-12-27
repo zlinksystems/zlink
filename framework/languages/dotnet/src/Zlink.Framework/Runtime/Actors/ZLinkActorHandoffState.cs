@@ -1397,14 +1397,17 @@ internal sealed class ZLinkActorHandoffState(
         );
     }
 
-    internal bool TryCompleteTransferredActorReplay(string handoffId)
+    internal bool TryCompleteTransferredActorReplay(
+        string handoffId,
+        ZLinkFrameworkErrorKind? failure = null
+    )
     {
         return AwaitStateLane(
             _lane.RunAsync(() =>
             {
                 if (!string.Equals(_handoffId, handoffId, StringComparison.Ordinal))
                     return false;
-                return TryCompleteTargetHandoffLocked(handoffId);
+                return TryCompleteTargetHandoffLocked(handoffId, failure);
             })
         );
     }
@@ -1425,11 +1428,14 @@ internal sealed class ZLinkActorHandoffState(
         );
     }
 
-    private bool TryCompleteTargetHandoffLocked(string handoffId)
+    private bool TryCompleteTargetHandoffLocked(
+        string handoffId,
+        ZLinkFrameworkErrorKind? failure = null
+    )
     {
         if (!TryOpenTargetDispatchLocked())
             return false;
-        ReleaseTargetCompletionLocked(handoffId);
+        ReleaseTargetCompletionLocked(handoffId, failure);
         return true;
     }
 
@@ -1462,7 +1468,10 @@ internal sealed class ZLinkActorHandoffState(
         return true;
     }
 
-    private void ReleaseTargetCompletionLocked(string handoffId)
+    private void ReleaseTargetCompletionLocked(
+        string handoffId,
+        ZLinkFrameworkErrorKind? failure = null
+    )
     {
         if (_deferredJoinAwaitingTarget)
         {
@@ -1473,7 +1482,12 @@ internal sealed class ZLinkActorHandoffState(
                     + $"handoff={handoffId}"
             );
         }
-        _targetCompletion?.TrySetResult();
+        if (failure is { } kind)
+            _targetCompletion?.TrySetException(
+                new ZLinkFrameworkException(kind, "Target relocation cleanup stopped.")
+            );
+        else
+            _targetCompletion?.TrySetResult();
     }
 
     public IReadOnlyList<ZLinkActorHandoffFrame> SnapshotFrames()

@@ -15,6 +15,7 @@ import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 
 /**
  * Pins the relocation-forward relay failure classification (spec 32-framework-error-model:83-92 +
@@ -99,15 +100,20 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
 
     @Test
     void relayedReplyTerminalPairIsPreservedUnchanged() {
+        var failure =
+                ZLinkJavaRawMeshNode.relayedReplyFailure(
+                        106, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE);
+        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
+        assertEquals(
+                FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE,
+                ZLinkRequestFailureMapping.causeCode(failure));
         assertArrayEquals(
                 new int[] {106, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE},
-                ZLinkJavaRawMeshNode.relayedFailurePair(
-                        new ZLinkJavaRawMeshNode.ZLinkRelayedReplyTerminalException(
-                                106, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE)));
+                ZLinkJavaRawMeshNode.relayedFailurePair(failure));
         assertArrayEquals(
                 new int[] {107, FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
-                        new ZLinkJavaRawMeshNode.ZLinkRelayedReplyTerminalException(
+                        ZLinkJavaRawMeshNode.relayedReplyFailure(
                                 107, FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE)));
     }
 

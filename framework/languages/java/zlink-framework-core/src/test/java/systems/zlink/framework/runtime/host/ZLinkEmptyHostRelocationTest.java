@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -27,49 +28,56 @@ final class ZLinkEmptyHostRelocationTest {
 
     @Test
     void hostWithOnlyMeshListenersRelocatesWithoutATarget() throws Exception {
-        try (var metrics =
-                        systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe
-                                .install();
-                var runtime = ZLinkFrameworkRuntimeTestAccess.start(options("solo", false))) {
-            awaitReady(runtime);
-            assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.status().state());
+        try (var metrics = ZLinkRuntimeMetricProbe.install()) {
+            var baseline = metrics.collectHostStates();
+            try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options("solo", false))) {
+                awaitReady(runtime);
+                assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.status().state());
 
-            // No other node exists in the Mesh, so any target requirement can only end Blocked.
-            // The deadline is the full wait: Relocated must not depend on it expiring.
-            var result =
-                    runtime.relocate(
-                                    new ZLinkFrameworkRelocationOptions(
-                                            ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
-                                            null,
-                                            WAIT))
-                            .toCompletableFuture()
-                            .get(WAIT.toSeconds() * 2, TimeUnit.SECONDS);
+                // No other node exists in the Mesh, so any target requirement can only end Blocked.
+                // The deadline is the full wait: Relocated must not depend on it expiring.
+                var result =
+                        runtime.relocate(
+                                        new ZLinkFrameworkRelocationOptions(
+                                                ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                                                null,
+                                                WAIT))
+                                .toCompletableFuture()
+                                .get(WAIT.toSeconds() * 2, TimeUnit.SECONDS);
 
-            assertEquals(
-                    ZLinkFrameworkRelocationOutcome.RELOCATED, result.outcome(), result::toString);
-            assertEquals(ZLinkFrameworkRelocationReason.NONE, result.reason(), result::toString);
-            assertEquals(ZLinkFrameworkRuntimeState.RELOCATED, runtime.status().state());
-            assertEquals(1, metrics.count("zlink.host.relocation.duration"));
-            assertEquals(
-                    "relocated",
-                    metrics.only("zlink.host.relocation.duration").tags().get("outcome"));
-            runtime.shutdown(WAIT).toCompletableFuture().get(WAIT.toSeconds(), TimeUnit.SECONDS);
-            assertEquals(1, metrics.count("zlink.host.shutdown.duration"));
-            assertEquals(java.util.Map.of("stopped", 1L), metrics.collectHostStates());
-            assertEquals(
-                    "stopped", metrics.only("zlink.host.shutdown.duration").tags().get("outcome"));
-            assertEquals(
-                    java.util.List.of(
-                            "preparing",
-                            "serving",
-                            "relocating",
-                            "relocated",
-                            "draining",
-                            "stopped"),
-                    metrics.hostStates.stream().distinct().toList());
-            metrics.assertContractLabels();
-            runtime.close();
-            assertEquals(java.util.Map.of(), metrics.collectHostStates());
+                assertEquals(
+                        ZLinkFrameworkRelocationOutcome.RELOCATED,
+                        result.outcome(),
+                        result::toString);
+                assertEquals(
+                        ZLinkFrameworkRelocationReason.NONE, result.reason(), result::toString);
+                assertEquals(ZLinkFrameworkRuntimeState.RELOCATED, runtime.status().state());
+                assertEquals(1, metrics.count("zlink.host.relocation.duration"));
+                assertEquals(
+                        "relocated",
+                        metrics.only("zlink.host.relocation.duration").tags().get("outcome"));
+                runtime.shutdown(WAIT)
+                        .toCompletableFuture()
+                        .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                assertEquals(1, metrics.count("zlink.host.shutdown.duration"));
+                var expected = new java.util.HashMap<>(baseline);
+                expected.merge("stopped", 1L, Long::sum);
+                assertEquals(expected, metrics.collectHostStates());
+                assertEquals(
+                        "stopped",
+                        metrics.only("zlink.host.shutdown.duration").tags().get("outcome"));
+                assertEquals(
+                        java.util.List.of(
+                                "preparing",
+                                "serving",
+                                "relocating",
+                                "relocated",
+                                "draining",
+                                "stopped"),
+                        metrics.hostStates.stream().distinct().toList());
+                metrics.assertContractLabels();
+            }
+            assertEquals(baseline, metrics.collectHostStates());
         }
     }
 

@@ -2154,6 +2154,39 @@ aggregate record `committed` or `aborted` without an inventory root treats clean
 finds the aggregate record `preparing` or `prepared` without its root or a page treats the records as
 corrupt.
 
+**The target is responsible for the participant records of a committed aggregate until their cleanup is confirmed.** After
+confirming the owner-change commit, the target first removes the marker of each participant and then `aggregate.relocation`
+(the progress-information removal of §8.1). The order relative to opening dispatch is defined below for each kind of relocation. If a Store error, a lost response, or a condition
+mismatch keeps it from finishing, it re-reads that authority record on an existing cycle (the owner lease renew interval or
+relocation polling) and removes only what remains. There is no retry limit, separate deadline, or new timer. The runtime
+remembers only the records whose cleanup remains.
+
+- It removes only when the re-read record's `ObjectGeneration`, `AuthorityOwnerGeneration`, and owner equal the commit result of
+  this relocation. In addition, it removes a marker only when its `aggregateId` and `aggregateGeneration` belong to this relocation,
+  and `aggregate.relocation` only when its `RelocationId` does. The change is conditioned on the `StoreVersion` read at that time
+  and keeps a `payload` that changed after the commit.
+- Cleanup of a record is finished when the record is `Missing`, its generations or owner differ, or it holds neither the marker nor
+  the `aggregate.relocation` of this relocation. A failure on one participant doesn't block cleanup of the others.
+- It starts no new retry once this target's owner lease ends or the host enters `Draining`. Store requests already sent follow the
+  deadline of [Host relocation §14](05-host-relocation-flow.en.md#14-the-race-between-shutdown-and-relocate). After the target process
+  ends, the object follows [Failure policy §5](06-failure-failover-policy.en.md#5-host-relocation-failure).
+- Late cleanup doesn't change the result of a confirmed commit. Dispatch waits only for the first cleanup attempt and never for
+  retries. The wait for the first attempt, over all participants together, is bounded by the owner lease renew timeout (3 seconds
+  by default). If some participants failed or no result arrived by then, the target proceeds and retries what remains on the cycle
+  above. Owner lease renewal doesn't wait for this cleanup.
+  - In the default order, the first attempt removes the markers. The target then opens dispatch and removes `aggregate.relocation`.
+  - A Deferred Join with no accepted request normalizes before the Join completion callback
+    ([Actor membership §4.2](../03-spot-actor/05-spot-actor-membership.en.md#42-the-order-for-joining-an-actor-to-a-spot-on-a-different-node)),
+    so its first attempt removes both the marker and `aggregate.relocation`. The callback then finishes and dispatch opens. The
+    order is the same when the first attempt fails.
+- The target flow becomes terminal after the cleanup of every participant finishes, and raises its completion signal then. The next
+  Actor Join or User Spot authority transfer started before that waits for this signal within its own deadline, as defined in
+  [Common relocation §9](04-relocation-flow.en.md#9-timeout-failure-and-cancellation). Host `Relocate` follows the
+  `Blocked/OperationInProgress` rule of the same section.
+- If retries stop while cleanup remains, the target flow becomes terminal and raises its completion signal at that point. The
+  awakened call ends with `ShuttingDown` if the host is shutting down, and otherwise with `Unavailable`, because the end of the
+  cleanup was not confirmed.
+
 **Whoever removes the progress info also deletes an inventory left without an aggregate record.** After the §8.1
 progress-info removal change succeeds, if the relocation has no aggregate record (it was cancelled after the inventory
 was written at seal and before the aggregate record was written), the remover deletes the page and participant change
@@ -2789,6 +2822,17 @@ store record golden fixture. Each item maps to one test.
   relocation §4.4.
 - An Entry Spot member Actor move and a whole User Spot move each change the needed
   owner and membership together, in one step.
+- In a committed `SpotWide` User Spot relocation, even if removing a participant's marker and removing its `aggregate.relocation`
+  each fail because of a Store error or repeated condition mismatches, the target removes both after the Store returns, and that
+  participant's next relocation, `Join`, `Leave`, and `Destroy` succeed. The same holds for a participant whose owner didn't
+  change and for one whose `payload` changed after the commit, and the changed `payload` stays. A Join started during cleanup
+  continues once cleanup finishes. Even if the first attempt fails or the Store doesn't respond, the wait for the first
+  attempt ends within the renew timeout and dispatch opens. For a Deferred Join, dispatch opens after the Join completion callback ends. If the
+  first attempt succeeds, a User Spot `Close` called by the first handler doesn't fail because of this relocation's marker. Owner
+  lease renewal doesn't stop. A record that now belongs to another owner or
+  another relocation is left unchanged. When no record has cleanup remaining, no Store request is made for this cleanup. If the
+  owner lease ends or the host enters `Draining` while cleanup remains, a waiting Join ends with `Unavailable` or `ShuttingDown`
+  instead of staying until its deadline (§8.3).
 
 **Location Cache And Completion Results**
 
