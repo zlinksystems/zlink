@@ -619,6 +619,9 @@ fi
 
 echo "==> scenarios ($SCENARIO)"
 set +e
+if scenario_selected ZW-D2 && ! scenario_selected ZW-D1; then
+  run_client ZW-D1
+fi
 CLIENT_SCENARIO="$(printf '%s' "$SCENARIO" | tr ',' '\n' \
   | grep -vxE 'ZW-D2|ZW-F2|ZW-C2|ZW-C3|ZW-B4|ZW-E5|ZW-E5-arm|ZW-G[1-5]' \
   | paste -sd, -)"
@@ -788,6 +791,12 @@ runner_scenario_announcement_id() {
   pass "$id"
 }
 
+extract_d1_announcement_id() {
+  local client_log="$1"
+  [[ -f "$client_log" ]] || return 0
+  sed -nE 's/^d1 announcementId=([[:alnum:]_-]+)\r?$/\1/p' "$client_log" | tail -1
+}
+
 # Passes only when the pattern appears nowhere. An assertion about something that must not
 # happen has to be written as an absence, or it asserts nothing.
 runner_scenario_absent() {
@@ -831,16 +840,18 @@ if [[ "$SCENARIO" == "all" || "$SCENARIO" == *"ZW-E5"* ]]; then
 fi
 
 # ZW-D1 publishes once; tie both node and spot evidence to that publish's ID.
-d1_announcement_id="$(sed -nE 's/^d1 announcementId=([[:alnum:]_-]+)$/\1/p' \
-  "$LOG_DIR/client.log" 2>/dev/null | tail -1)"
-runner_scenario_announcement_id ZW-D1-subscribers \
-  "a node's fanout subscriber never received the published announcement ID" \
-  "$d1_announcement_id" "fanout subscriber received announcement" \
-  zone-node-1.log zone-node-2.log
-runner_scenario_announcement_id ZW-D1-spots \
-  "a zone spot never received the published announcement ID" \
-  "$d1_announcement_id" "zone spot: announcement delivered" \
-  zone-node-1.log zone-node-2.log
+d1_announcement_id=""
+if scenario_selected ZW-D1 || scenario_selected ZW-D2; then
+  d1_announcement_id="$(extract_d1_announcement_id "$LOG_DIR/client.log")"
+  runner_scenario_announcement_id ZW-D1-subscribers \
+    "a node's fanout subscriber never received the published announcement ID" \
+    "$d1_announcement_id" "fanout subscriber received announcement" \
+    zone-node-1.log zone-node-2.log
+  runner_scenario_announcement_id ZW-D1-spots \
+    "a zone spot never received the published announcement ID" \
+    "$d1_announcement_id" "zone spot: announcement delivered" \
+    zone-node-1.log zone-node-2.log
+fi
 
 # ZW-F1: the world holds eight bots. No client sees them all — a client only ever receives one
 # zone's view — so the population is counted here.
@@ -884,9 +895,11 @@ runner_scenario_absent ZW-F4-no-push "a push was attempted to a bot (an actor wi
   zone-node-1.log zone-node-2.log zone-node-3.log
 
 # ZW-D2: the third node received the announcement with no change to Ops.
-runner_scenario_announcement_id ZW-D2 \
-  "zone-node-3 never received the published announcement ID" \
-  "$d1_announcement_id" "fanout subscriber received announcement" zone-node-3.log
+if scenario_selected ZW-D2; then
+  runner_scenario_announcement_id ZW-D2 \
+    "zone-node-3 never received the published announcement ID" \
+    "$d1_announcement_id" "fanout subscriber received announcement" zone-node-3.log
+fi
 
 # ZW-F2: a bot crossed to the other node. The bots run with no client attached, so a
 # relocation recorded here proves the actor moved without a bound session.
