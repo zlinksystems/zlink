@@ -393,7 +393,7 @@ class observed_join_barrier_t final : public fw::detail::deferred_barrier_t
     std::shared_ptr<fw::task_completion_source_t<fw::result_t<void>>> _result;
 };
 
-TEST (ActorMaintenanceJoin, LeaseReadExceptionAfterTargetCommitLeavesNormalizationPending)
+TEST (ActorMaintenanceJoin, TargetNormalizationPending)
 {
     namespace host = fw::runtime::host;
     namespace stateful = fw::runtime::stateful;
