@@ -352,10 +352,12 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
       local.lifecycle_generation,
       "spot-new",
       "spot-type",
-      {"res-1", "v1", 1, 1, remote.node_routing_id, remote.lifecycle_generation, "owner-u", 1, 1},
-      deadline_unix_ms};
+      deadline_unix_ms,
+      remote.node_routing_id,
+      remote.lifecycle_generation,
+      {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
     auto spot_create_task = source.request_user_spot_create (
-      remote.node_routing_id, spot_create, 15s,
+      remote.node_routing_id, spot_create, {}, 15s,
       foundation::completion_sink_t::with_reply (
         [spot_create_term] (foundation::operation_terminal_t terminal,
                             foundation::completion_payload_t) {
@@ -386,10 +388,12 @@ void verify_all_preconnect_paths_cancel_with_shutting_down ()
       local.lifecycle_generation,
       "actor-new",
       "actor-type",
-      {"res-2", "v1", 1, 1, remote.node_routing_id, remote.lifecycle_generation, "owner-u", 1, 1},
-      deadline_unix_ms};
+      deadline_unix_ms,
+      remote.node_routing_id,
+      remote.lifecycle_generation,
+      {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
     auto actor_create_task =
-      source.request_actor_create (remote.node_routing_id, actor_create, 15s,
+      source.request_actor_create (remote.node_routing_id, actor_create, {}, 15s,
                                    foundation::completion_sink_t::with_reply (
                                      [actor_create_term] (foundation::operation_terminal_t terminal,
                                                           foundation::completion_payload_t) {
