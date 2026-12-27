@@ -624,7 +624,10 @@ final class ZLinkUserSpotRetireTargetFixture {
 
         @Override
         public CompletionStage<Void> resumeIngress(
-                PreparedSpot preparedSpot, Supplier<CompletionStage<Void>> hold) {
+                PreparedSpot preparedSpot,
+                ZLinkUserSpotAggregateStagingOwner.IngressHold hold,
+                Runnable beforeDispatch) {
+            beforeDispatch.run();
             moving.complete(null);
             drainIngress();
             return CompletableFuture.completedFuture(null);

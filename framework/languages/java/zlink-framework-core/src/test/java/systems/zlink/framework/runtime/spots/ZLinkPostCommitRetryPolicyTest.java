@@ -3,14 +3,23 @@ package systems.zlink.framework.runtime.spots;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityGenerationTransition;
@@ -24,6 +33,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -33,16 +43,21 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.stream.Stream;
 
 final class ZLinkPostCommitRetryPolicyTest {
     private static final class StoreFailure extends RuntimeException
@@ -412,6 +427,7 @@ final class ZLinkPostCommitRetryPolicyTest {
                 endpoint.openAndNormalize(
                                 prepared,
                                 withAccepted,
+                                () -> {},
                                 () -> {
                                     order.add("open");
                                     return CompletableFuture.completedFuture(null);
@@ -434,6 +450,7 @@ final class ZLinkPostCommitRetryPolicyTest {
         endpoint.openAndNormalize(
                         prepared,
                         withoutAccepted,
+                        () -> {},
                         () -> {
                             order.add("open");
                             return CompletableFuture.completedFuture(null);
@@ -489,6 +506,59 @@ final class ZLinkPostCommitRetryPolicyTest {
     @ValueSource(booleans = {false, true})
     void drainBeforeOrDuringFirstCleanupOpensUserSpotDispatch(boolean alreadyDraining)
             throws Exception {
+        verifyAdmission(
+                alreadyDraining ? Boundary.DRAINING : Boundary.DRAIN,
+                ZLinkUserSpotExecutionMode.PER_ACTOR);
+    }
+
+    private enum Boundary {
+        DRAINING,
+        DRAIN,
+        BEFORE_CLOSE,
+        CLOSE,
+        TIMEOUT,
+        LEASE_END,
+        LEASE_ON_RESUME,
+        DISCARD_ON_RESUME,
+        CLOSE_AND_LEASE_END;
+
+        boolean discarded() {
+            return switch (this) {
+                case LEASE_END, LEASE_ON_RESUME, DISCARD_ON_RESUME, CLOSE_AND_LEASE_END -> true;
+                default -> false;
+            };
+        }
+    }
+
+    private static Stream<Arguments> targets() {
+        return Stream.of(
+                        Boundary.BEFORE_CLOSE,
+                        Boundary.CLOSE,
+                        Boundary.TIMEOUT,
+                        Boundary.LEASE_END,
+                        Boundary.LEASE_ON_RESUME,
+                        Boundary.DISCARD_ON_RESUME,
+                        Boundary.CLOSE_AND_LEASE_END)
+                .flatMap(
+                        boundary ->
+                                Stream.of(
+                                        Arguments.of(
+                                                boundary, ZLinkUserSpotExecutionMode.PER_ACTOR),
+                                        Arguments.of(
+                                                boundary, ZLinkUserSpotExecutionMode.SPOT_WIDE),
+                                        Arguments.of(boundary, null)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("targets")
+    @Timeout(20)
+    void postCommitAdmissionAndClosingFollowLocationRuntime(
+            Boundary boundary, ZLinkUserSpotExecutionMode mode) throws Exception {
+        verifyAdmission(boundary, mode);
+    }
+
+    private void verifyAdmission(Boundary boundary, ZLinkUserSpotExecutionMode mode)
+            throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         var objects = options.addRouteMesh("mesh").listen("tcp://127.0.0.1:0").objects().server();
@@ -507,6 +577,8 @@ final class ZLinkPostCommitRetryPolicyTest {
             var entered = new CompletableFuture<Void>();
             var reply = new CompletableFuture<Void>();
             var attempts = new AtomicInteger();
+            var owned = new AtomicBoolean(true);
+            var executable = new AtomicBoolean(true);
             var locations =
                     (ZLinkLocationRepository)
                             Proxy.newProxyInstance(
@@ -518,7 +590,7 @@ final class ZLinkPostCommitRetryPolicyTest {
             var coordinator =
                     new ZLinkAggregateRelocationCoordinator(
                             locations,
-                            token -> true,
+                            token -> owned.get(),
                             (key, snapshot) -> CompletableFuture.completedFuture(null));
             var stagingBackend =
                     (ZLinkUserSpotAggregateStagingOwner.StagingBackend)
@@ -531,6 +603,12 @@ final class ZLinkPostCommitRetryPolicyTest {
                                     (proxy, method, args) -> {
                                         throw new AssertionError(method.getName());
                                     });
+            Supplier<CompletionStage<Void>> store =
+                    () -> {
+                        attempts.incrementAndGet();
+                        entered.complete(null);
+                        return reply;
+                    };
             var endpoint =
                     new ZLinkUserSpotRetireTargetEndpoint(
                             RoutingId.from("target"),
@@ -542,13 +620,9 @@ final class ZLinkPostCommitRetryPolicyTest {
                             null,
                             Duration.ofSeconds(1),
                             (ignored, cancellation) ->
-                                    runtime.cleanCommitted(
-                                            owner,
-                                            signal -> {
-                                                attempts.incrementAndGet();
-                                                entered.complete(null);
-                                                return reply;
-                                            }),
+                                    boundary == Boundary.TIMEOUT
+                                            ? store.get()
+                                            : runtime.cleanCommitted(owner, signal -> store.get()),
                             runtime,
                             null,
                             locations,
@@ -584,32 +658,147 @@ final class ZLinkPostCommitRetryPolicyTest {
                             prepareRequest,
                             new byte[32]);
 
-            if (alreadyDraining) {
+            if (boundary == Boundary.DRAINING) {
                 runtime.beginDrain().toCompletableFuture().get(5, TimeUnit.SECONDS);
             }
+            var spot =
+                    new ZLinkSerialExecutionQueue(Runnable::run, ZLinkExecutionLanePolicy.spot());
+            var infrastructure = new ZLinkSerialExecutionQueue();
+            var lanes =
+                    mode == null
+                            ? ZLinkSpotSerialExecutor.forEntrySpot(
+                                    spot, infrastructure, Runnable::run)
+                            : new ZLinkSpotSerialExecutor(
+                                    spot, infrastructure, Runnable::run, mode, false);
+            var queue = mode == null ? lanes.actorRelocationLane("a") : spot;
+            ZLinkSpotCloseCallAccess.executionPolicy(
+                    queue,
+                    application -> {
+                        if (application && !executable.get()) {
+                            throw ZLinkFrameworkErrorOrigin.framework(
+                                    ZLinkFrameworkErrorKind.NOT_FOUND, "Target execution ended");
+                        }
+                    });
+            var seal = queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
             var opens = new AtomicInteger();
-            var published =
-                    endpoint.openAndNormalize(
+            var handlers = new AtomicInteger();
+            var request =
+                    queue.enqueue(
+                                    () -> {
+                                        handlers.incrementAndGet();
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    null)
+                            .toCompletableFuture();
+            assertFalse(request.isDone());
+            var calls = new AtomicInteger();
+            Supplier<CompletionStage<Void>> onClosing =
+                    () -> {
+                        calls.incrementAndGet();
+                        return CompletableFuture.completedFuture(null);
+                    };
+            if (boundary == Boundary.BEFORE_CLOSE) runtime.beginClose();
+            var closed =
+                    (mode == null
+                                    ? ZLinkSpotCloseCallAccess.enqueueClosing(queue, onClosing)
+                                    : lanes.executeClosing(onClosing))
+                            .toCompletableFuture();
+            assertFalse(closed.isDone());
+            Supplier<CompletionStage<Void>> publish =
+                    () ->
+                            endpoint.openAndNormalize(
                                     prepared,
                                     null,
                                     () -> {
+                                        if (!ZLinkSpotCloseCallAccess.relocating(queue)) {
+                                            throw new CancellationException();
+                                        }
+                                    },
+                                    () -> {
                                         opens.incrementAndGet();
-                                        return CompletableFuture.completedFuture(null);
-                                    })
-                            .toCompletableFuture();
+                                        return queue.abortRelocation(seal)
+                                                .thenAccept(restored -> assertTrue(restored));
+                                    });
+            var turns = new LinkedBlockingQueue<Runnable>();
+            var control =
+                    new ZLinkSerialExecutionQueue(turns::add, ZLinkExecutionLanePolicy.spot());
+            boolean paused =
+                    boundary == Boundary.LEASE_ON_RESUME
+                            || boundary == Boundary.DISCARD_ON_RESUME
+                            || boundary == Boundary.CLOSE_AND_LEASE_END;
             try {
-                entered.get(5, TimeUnit.SECONDS);
-                assertEquals(0, opens.get());
-                if (!alreadyDraining) {
-                    runtime.beginDrain().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                var published =
+                        (paused ? control.enqueue(publish, null) : publish.get())
+                                .toCompletableFuture();
+                if (paused) takeTurn(turns).run();
+                boolean stopped = boundary == Boundary.BEFORE_CLOSE;
+                if (!stopped) {
+                    entered.get(5, TimeUnit.SECONDS);
+                    assertEquals(0, opens.get());
                 }
-                published.get(5, TimeUnit.SECONDS);
-                assertEquals(1, opens.get());
-                assertEquals(1, attempts.get());
+                switch (boundary) {
+                    case DRAINING, BEFORE_CLOSE, TIMEOUT -> {}
+                    case DRAIN ->
+                            runtime.beginDrain().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    case CLOSE -> runtime.beginClose();
+                    case LEASE_END, LEASE_ON_RESUME, DISCARD_ON_RESUME, CLOSE_AND_LEASE_END -> {
+                        Runnable resume = null;
+                        if (paused) {
+                            // Close can synchronously cancel cleanup and resume the waiting turn.
+                            if (boundary == Boundary.CLOSE_AND_LEASE_END) runtime.beginClose();
+                            else assertTrue(prepared.firstMarker().complete(null));
+                            resume = takeTurn(turns);
+                            assertEquals(0, opens.get());
+                            assertFalse(published.isDone());
+                        }
+                        if (boundary != Boundary.DISCARD_ON_RESUME) owned.set(false);
+                        executable.set(false);
+                        queue.discardApplications().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                        reply.complete(null);
+                        if (resume != null) resume.run();
+                    }
+                }
+                if (boundary.discarded()) {
+                    assertEquals(0, opens.get());
+                    var rejection =
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () -> request.get(5, TimeUnit.SECONDS));
+                    var error =
+                            assertInstanceOf(ZLinkFrameworkException.class, rejection.getCause());
+                    assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, error.kind());
+                } else {
+                    request.get(5, TimeUnit.SECONDS);
+                    assertEquals(1, opens.get());
+                }
+                closed.get(5, TimeUnit.SECONDS);
+                assertEquals(1, calls.get());
+                assertEquals(boundary.discarded() ? 0 : 1, handlers.get());
+                assertFalse(ZLinkSpotCloseCallAccess.relocating(queue));
+                if (boundary == Boundary.TIMEOUT) reply.complete(null);
+                if (stopped || boundary == Boundary.CLOSE || boundary.discarded()) {
+                    var failure =
+                            published.handle((ignored, error) -> error).get(5, TimeUnit.SECONDS);
+                    assertInstanceOf(
+                            CancellationException.class,
+                            ZLinkCanonicalRelocationStateMachine.unwrap(failure));
+                } else {
+                    published.get(5, TimeUnit.SECONDS);
+                }
+                assertEquals(stopped ? 0 : 1, attempts.get());
             } finally {
                 reply.complete(null);
+                control.close();
+                lanes.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
             }
         }
+    }
+
+    private static Runnable takeTurn(LinkedBlockingQueue<Runnable> turns)
+            throws InterruptedException {
+        var turn = turns.poll(5, TimeUnit.SECONDS);
+        assertNotNull(turn);
+        return turn;
     }
 
     @Test

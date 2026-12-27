@@ -15,6 +15,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
+import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.IngressHold;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -26,9 +27,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
@@ -559,6 +562,45 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         assertEquals(List.of(1L, 2L, 3L), submitted);
     }
 
+    private static void assertNoTimerPublication(FakeBackend backend) {
+        assertTrue(
+                backend.operations.stream()
+                        .noneMatch(operation -> operation.startsWith("timers:publish")));
+    }
+
+    @Test
+    void leaseEndsWhileSpotResumeIsPending() {
+        var backend = new FakeBackend();
+        var resume = new CompletableFuture<Void>();
+        backend.resumeResult = resume;
+        var owner = new ZLinkUserSpotAggregateStagingOwner(backend);
+        var request = request();
+        var staged = owner.stage(request, () -> false).toCompletableFuture().join();
+        var backlog =
+                owner.closeDurableBacklog(
+                                staged,
+                                request,
+                                (lane, record) -> CompletableFuture.completedFuture(null))
+                        .toCompletableFuture()
+                        .join();
+        owner.publishHidden(backlog, Map.of()).toCompletableFuture().join();
+        owner.drainDurableBacklog(backlog).toCompletableFuture().join();
+        var owned = new AtomicBoolean(true);
+        Runnable requireLease =
+                () -> {
+                    if (!owned.get()) throw new CancellationException();
+                };
+        var opening = owner.openAdmission(staged, requireLease).toCompletableFuture();
+        assertFalse(opening.isDone());
+        assertNoTimerPublication(backend);
+        owned.set(false);
+        resume.complete(null);
+        var failure = assertThrows(CompletionException.class, opening::join);
+        assertInstanceOf(CancellationException.class, failure.getCause());
+        assertNoTimerPublication(backend);
+        assertTrue(backend.operations.stream().noneMatch(event -> event.startsWith("complete:")));
+    }
+
     @Test
     void failedSpotResumeKeepsActorMoveCompletionClosed() {
         var backend = new FakeBackend();
@@ -585,6 +627,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         assertTrue(
                 backend.operations.stream()
                         .noneMatch(operation -> operation.startsWith("complete:")));
+        assertNoTimerPublication(backend);
         assertEquals(0, handled.get(), "resume failure must not release accepted Actor handlers");
     }
 
@@ -722,6 +765,10 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         assertTrue(
                 backend.operations.indexOf("ingress-sealed")
                         < backend.operations.indexOf("relocation-ready"));
+        for (String actor : List.of("actor-a", "actor-b")) {
+            int published = backend.operations.indexOf("timers:publish:" + actor);
+            assertTrue(published >= 0 && published < backend.operations.indexOf("timers:publish"));
+        }
         assertTrue(
                 backend.operations.indexOf("timers:publish")
                         < backend.operations.indexOf("replay:spot:1"));
@@ -1100,9 +1147,10 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
 
         @Override
         public CompletionStage<Void> resumeIngress(
-                PreparedSpot preparedSpot, Supplier<CompletionStage<Void>> hold) {
+                PreparedSpot preparedSpot, IngressHold hold, Runnable beforeDispatch) {
             return resumeResult.thenRun(
                     () -> {
+                        beforeDispatch.run();
                         moving.complete(null);
                         executor.drain();
                     });
@@ -1163,10 +1211,9 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         }
 
         @Override
-        public CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold(
-                PreparedSpot preparedSpot) {
+        public CompletionStage<IngressHold> beginIngressHold(PreparedSpot preparedSpot) {
             operations.add("ingress-sealed");
-            return CompletableFuture.completedFuture(() -> CompletableFuture.completedFuture(null));
+            return preparedSpot.beginIngressHold();
         }
 
         @Override
@@ -1206,6 +1253,14 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         @Override
         public void completeActor(Object value) {
             operations.add("complete:" + value);
+        }
+
+        @Override
+        public void publishActorTimers(
+                PreparedSpot spot,
+                Object actor,
+                ZLinkUserSpotAggregateStagingOwner.ActorParticipant participant) {
+            operations.add("timers:publish:" + participant.actorId());
         }
 
         @Override

@@ -550,10 +550,16 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ZLinkAggregateRelocationCoordinator.Prepared prepared) {
         return openAndNormalize(
                 prepared,
+                null,
+                target.staged()::requireExecution,
                 () ->
                         staging.drainDurableBacklog(backlog)
                                 .thenCompose(ignored -> switchSessionRoutes(request, generations))
-                                .thenCompose(ignored -> staging.openAdmission(target.staged()))
+                                .thenCompose(
+                                        ignored ->
+                                                staging.openAdmission(
+                                                        target.staged(),
+                                                        () -> requireDispatchLease(prepared)))
                                 .thenRun(() -> releasePublishedTarget(request, target)));
     }
 
@@ -1776,7 +1782,11 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                 return finishDirectJoinPublication(
                                                         target, cleanupFailure(error));
                                             })
-                                    .thenRun(() -> openActorAdmission(request, target))
+                                    .thenRun(
+                                            () -> {
+                                                requireDispatchLease(preparedAuthority);
+                                                openActorAdmission(request, target);
+                                            })
                                     .whenComplete((ignored, error) -> dispatch.complete(null))
                                     .thenCompose(
                                             ignored ->
@@ -1877,6 +1887,8 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ActorTargetStage target) {
         return openAndNormalize(
                 prepared,
+                null,
+                target.staged()::requireExecution,
                 () -> {
                     openActorAdmission(request, target);
                     return CompletableFuture.completedFuture(null);
@@ -1889,24 +1901,32 @@ final class ZLinkUserSpotRetireTargetEndpoint
         releasePublishedActor(request, target);
     }
 
-    private CompletionStage<Void> openAndNormalize(
-            ZLinkAggregateRelocationCoordinator.Prepared prepared,
-            Supplier<CompletionStage<Void>> openDispatch) {
-        return openAndNormalize(prepared, null, openDispatch);
-    }
-
     CompletionStage<Void> openAndNormalize(
             ZLinkAggregateRelocationCoordinator.Prepared prepared,
             ZLinkTargetRelocationReplies directJoinReplies,
+            Runnable requireExecution,
             Supplier<CompletionStage<Void>> openDispatch) {
         boolean empty = directJoinReplies != null && directJoinReplies.acceptedRows().isEmpty();
         var dispatch = dispatchGate(prepared, empty);
         var cleanup = startNormalization(prepared);
         var first = empty ? prepared.firstAuthority() : prepared.firstMarker();
-        return ZLinkSerialExecutionQueue.yieldCurrent(firstAttempt(prepared, first, cleanup))
-                .thenCompose(ignored -> openDispatch.get())
+        // Location runtime §8.3, committed participant cleanup, and Host relocation §14.
+        var attempt = firstAttempt(prepared, first, cleanup).handle((ignored, failure) -> null);
+        return ZLinkSerialExecutionQueue.yieldCurrent(attempt)
+                .thenCompose(
+                        ignored -> {
+                            requireDispatchLease(prepared);
+                            requireExecution.run();
+                            return openDispatch.get();
+                        })
                 .whenComplete((ignored, failure) -> dispatch.complete(null))
                 .thenCompose(ignored -> cleanup);
+    }
+
+    private void requireDispatchLease(ZLinkAggregateRelocationCoordinator.Prepared prepared) {
+        if (!coordinator.holdsOwnerLease(prepared.request().targetOwner())) {
+            throw new java.util.concurrent.CancellationException("Target owner lease ended");
+        }
     }
 
     private CompletableFuture<Void> dispatchGate(

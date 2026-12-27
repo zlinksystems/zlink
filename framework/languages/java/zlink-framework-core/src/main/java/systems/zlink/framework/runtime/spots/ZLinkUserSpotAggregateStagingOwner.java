@@ -316,6 +316,11 @@ final class ZLinkUserSpotAggregateStagingOwner {
     }
 
     CompletionStage<Void> openAdmission(Staged staged) {
+        return openAdmission(staged, () -> {});
+    }
+
+    CompletionStage<Void> openAdmission(Staged staged, Runnable requireLease) {
+        requireLease.run();
         requireActive(staged);
         if (!staged.published) {
             throw new IllegalStateException("aggregate staging is not published");
@@ -324,18 +329,30 @@ final class ZLinkUserSpotAggregateStagingOwner {
             throw new IllegalStateException(
                     "aggregate durable backlog or lifecycle fence is invalid");
         }
+        return backend.resumeIngress(
+                        staged.spot,
+                        staged.ingressHold,
+                        () -> {
+                            requireLease.run();
+                            staged.requireExecution();
+                            publishTimers(staged);
+                        })
+                .thenRun(
+                        () -> {
+                            requireLease.run();
+                            staged.requireExecution();
+                            for (Object actor : staged.actors) backend.completeActor(actor);
+                            staged.terminal = true;
+                        });
+    }
+
+    private void publishTimers(Staged staged) {
         for (int index = 0; index < staged.actors.size(); index++) {
             Object actor = staged.actors.get(index);
             ActorParticipant participant = staged.request.actors().get(index);
             backend.publishActorTimers(staged.spot, actor, participant);
         }
         backend.publishTimers(staged.spot);
-        return backend.resumeIngress(staged.spot, staged.ingressHold)
-                .thenRun(
-                        () -> {
-                            for (Object actor : staged.actors) backend.completeActor(actor);
-                            staged.terminal = true;
-                        });
     }
 
     boolean acceptSpotIngress(
@@ -961,12 +978,18 @@ final class ZLinkUserSpotAggregateStagingOwner {
         }
     }
 
+    interface IngressHold {
+        CompletionStage<Void> resume(Runnable beforeDispatch);
+    }
+
     interface PreparedSpot {
+        void requireExecution();
+
         Object surface();
 
         CompletionStage<Void> completeRelocationReady();
 
-        CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold();
+        CompletionStage<IngressHold> beginIngressHold();
 
         CompletionStage<Void> enqueue(
                 Supplier<WireRecord> record,
@@ -1027,14 +1050,13 @@ final class ZLinkUserSpotAggregateStagingOwner {
             return preparedSpot.completeRelocationReady();
         }
 
-        default CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold(
-                PreparedSpot preparedSpot) {
+        default CompletionStage<IngressHold> beginIngressHold(PreparedSpot preparedSpot) {
             return preparedSpot.beginIngressHold();
         }
 
         default CompletionStage<Void> resumeIngress(
-                PreparedSpot preparedSpot, Supplier<CompletionStage<Void>> ingressHold) {
-            return ingressHold.get();
+                PreparedSpot preparedSpot, IngressHold ingressHold, Runnable beforeDispatch) {
+            return ingressHold.resume(beforeDispatch);
         }
 
         CompletionStage<QueuedTurn> prepareIngress(Object preparedActor);
@@ -1229,7 +1251,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
         private final Request request;
         private final PreparedSpot spot;
         private final List<Object> actors;
-        private final Supplier<CompletionStage<Void>> ingressHold;
+        private final IngressHold ingressHold;
         private final ZLinkActivationAdmission.Permit restorePermit;
         private final List<PendingIngress> relayedIngress = new ArrayList<>();
         private final List<PendingIngress> pendingIngress = new ArrayList<>();
@@ -1248,7 +1270,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                 Request request,
                 PreparedSpot spot,
                 List<Object> actors,
-                Supplier<CompletionStage<Void>> ingressHold,
+                IngressHold ingressHold,
                 ZLinkActivationAdmission.Permit restorePermit) {
             this.owner = owner;
             this.request = request;
@@ -1271,6 +1293,15 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
         boolean isPublished() {
             return published;
+        }
+
+        void requireExecution() {
+            spot.requireExecution();
+            for (Object actor : actors) {
+                if (actor instanceof ZLinkActorRuntime.PreparedTransferredActor prepared) {
+                    prepared.requireExecution();
+                }
+            }
         }
 
         int actorCount() {
@@ -1500,9 +1531,18 @@ final class ZLinkUserSpotAggregateStagingOwner {
             }
 
             @Override
-            public CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold() {
+            public void requireExecution() {
+                prepared.created().activation().context.requireExecution();
+            }
+
+            @Override
+            public CompletionStage<IngressHold> beginIngressHold() {
                 return spots.beginReservedIngressHold(prepared)
-                        .thenApply(seal -> () -> spots.resumeReservedIngress(prepared, seal));
+                        .thenApply(
+                                seal ->
+                                        beforeDispatch ->
+                                                spots.resumeReservedIngress(
+                                                        prepared, seal, beforeDispatch));
             }
 
             @Override
@@ -1595,21 +1635,21 @@ final class ZLinkUserSpotAggregateStagingOwner {
             }
 
             @Override
-            public CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold() {
+            public void requireExecution() {
+                ZLinkSpotCloseCallAccess.requireExecution(activation.context.ownerQueue(), true);
+            }
+
+            @Override
+            public CompletionStage<IngressHold> beginIngressHold() {
                 var queue = activation.context.ownerQueue();
                 return ZLinkSpotCloseCallAccess.relocationPreparationSeal(queue)
                         .thenApply(
                                 seal -> {
                                     var held = seal.orElseThrow();
-                                    return () ->
-                                            ZLinkSpotCloseCallAccess.abortRelocation(queue, held)
-                                                    .thenAccept(
-                                                            resumed -> {
-                                                                if (!resumed) {
-                                                                    throw new IllegalStateException(
-                                                                            "Spot relocation staging seal was lost");
-                                                                }
-                                                            });
+                                    return beforeDispatch ->
+                                            ZLinkSpotCloseCallAccess.abortRelocation(
+                                                            queue, held, beforeDispatch)
+                                                    .thenAccept(ZLinkSpotLifecycle::requireResumed);
                                 });
             }
 

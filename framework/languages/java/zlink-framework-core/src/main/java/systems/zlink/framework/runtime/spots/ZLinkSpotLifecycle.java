@@ -324,6 +324,13 @@ final class ZLinkSpotLifecycle {
 
     CompletionStage<Void> resumeReservedIngress(
             PreparedUserSpot prepared, ZLinkQueuedWireRecord.Seal ingressHold) {
+        return resumeReservedIngress(prepared, ingressHold, () -> {});
+    }
+
+    CompletionStage<Void> resumeReservedIngress(
+            PreparedUserSpot prepared,
+            ZLinkQueuedWireRecord.Seal ingressHold,
+            Runnable beforeDispatch) {
         requireNewPrepared(prepared);
         if (ingressHold == null) {
             return CompletableFuture.failedFuture(
@@ -332,13 +339,14 @@ final class ZLinkSpotLifecycle {
         return prepared.created()
                 .activation()
                 .context
-                .abortRelocation(ingressHold)
-                .thenAccept(
-                        restored -> {
-                            if (!restored)
-                                throw new IllegalStateException(
-                                        "reserved relocation target ingress hold was lost");
-                        });
+                .abortRelocation(ingressHold, beforeDispatch)
+                .thenAccept(ZLinkSpotLifecycle::requireResumed);
+    }
+
+    static void requireResumed(boolean restored) {
+        if (!restored) {
+            throw new java.util.concurrent.CancellationException("Target ingress was discarded");
+        }
     }
 
     CompletionStage<List<byte[]>> replayReserved(

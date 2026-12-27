@@ -724,6 +724,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         if (staged.lifecycleOpen) {
             throw new IllegalStateException("Actor relocation admission is already open");
         }
+        staged.requireExecution();
         backend.publishTimers(staged.request());
         backend.openAdmission(staged.actor());
         inStateLane(
@@ -915,6 +916,12 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
         List<AsyncDrainProbe.Pending> pendingDrainWork() {
             return inStateLane(this, debugProbe::pending);
+        }
+
+        void requireExecution() {
+            if (actor instanceof ZLinkActorRuntime.PreparedTransferredActor prepared) {
+                prepared.requireExecution();
+            }
         }
 
         boolean isPublished() {
