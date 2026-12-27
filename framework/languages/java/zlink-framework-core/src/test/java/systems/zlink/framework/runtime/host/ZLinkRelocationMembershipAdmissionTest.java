@@ -2340,7 +2340,11 @@ final class ZLinkRelocationMembershipAdmissionTest {
                 case ACTOR ->
                         assertInstanceOf(
                                 ZLinkActorCreateResult.Created.class,
-                                await(host.actorManager().create(id, "actor").submit()));
+                                await(
+                                        host.actorManager()
+                                                .create(id, "actor")
+                                                .inMesh(MESH)
+                                                .submit()));
                 case PER_ACTOR_SPOT ->
                         await(host.spotManager().getOrCreate(id, "per-actor").submit());
                 case SPOT_WIDE_SPOT ->

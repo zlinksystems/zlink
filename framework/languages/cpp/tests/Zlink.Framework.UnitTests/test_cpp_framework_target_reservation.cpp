@@ -197,6 +197,41 @@ TEST (TargetReservationTest, PreCallbackAbortDoesNotWriteFailedTerminal)
     EXPECT_EQ (tracker->size (), 0u);
 }
 
+TEST (TargetReservationTest, ContinuedReservationIsRetriedAfterTokenLossAndCleanupConflict)
+{
+    auto tracker = unconfirmed_reservation_tracker_t::create ();
+    const auto owner = make_owner ();
+    auto handle = tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-late", owner);
+    auto write = handle.write_submitted ();
+    ASSERT_TRUE (write);
+    ASSERT_TRUE (handle.try_continue ());
+    write->answered ();
+
+    int calls = 0;
+    auto cleanup = [&calls] (const discarded_reservation_t &item) -> task_t<bool> {
+        EXPECT_EQ (item.reservation_id, "res-late");
+        co_return ++calls == 2;
+    };
+    std::optional<location_owner_token_t> current = owner;
+    auto renew = [&] {
+        tracker->settle_on_renewal_checked (cleanup, [&] { return current; }).result ().value ();
+    };
+    renew ();
+    EXPECT_EQ (calls, 0);
+    current.reset ();
+    renew ();
+    EXPECT_EQ (calls, 0);
+    EXPECT_EQ (tracker->size (), 1u);
+
+    current = make_owner ("owner-1", 2);
+    renew ();
+    EXPECT_EQ (calls, 1);
+    EXPECT_EQ (tracker->size (), 1u);
+    renew ();
+    EXPECT_EQ (calls, 2);
+    EXPECT_EQ (tracker->size (), 0u);
+}
+
 TEST (TargetReservationTest, ConfirmedReadyDoesNotScheduleRenewalCleanup)
 {
     auto tracker = unconfirmed_reservation_tracker_t::create ();

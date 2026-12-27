@@ -622,6 +622,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
             String second = hosts.createOnSource(Kind.ACTOR, "second", "");
             hosts.join(first, room);
             hosts.join(second, room);
+            await(ZLinkFrameworkRuntimeTestAccess.actors(hosts.source).awaitMembershipSettled());
             var key = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(first));
             var inventory = new Gate();
             hosts.sourceStore.held.set(new HeldCall(key, inventory));

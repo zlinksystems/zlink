@@ -1090,10 +1090,6 @@ class location_repository_t
     cleanup_reservations (std::vector<discarded_reservation_t> discarded,
                           location_owner_token_t current_owner)
     {
-        std::erase_if (discarded, [&] (const auto &item) {
-            return item.owner.owner_id != current_owner.owner_id
-                   || item.owner.lease_generation != current_owner.lease_generation;
-        });
         if (discarded.empty ())
             co_return discarded;
         const auto read = co_await read_authority_core (discarded.front ().authority_key);
@@ -1103,14 +1099,21 @@ class location_repository_t
         const auto own =
           std::ranges::find (discarded, stored, &discarded_reservation_t::reservation_id);
         bool deleted = false;
-        if (own != discarded.end ()) {
+        const auto same_lease = [&] (const auto &item) {
+            return item.owner.owner_id == current_owner.owner_id
+                   && item.owner.lease_generation == current_owner.lease_generation;
+        };
+        if (own != discarded.end () && !same_lease (*own)) {
+            deleted =
+              co_await release_ended_reservation (own->authority_key, current->store_version);
+        } else if (own != discarded.end ()) {
             object_abort_request_t request{own->key, std::move (*fence)};
             const auto result = co_await abort (std::move (request));
             deleted = std::holds_alternative<object_aborted_t> (result)
                       || std::holds_alternative<object_already_aborted_t> (result);
         }
         std::erase_if (discarded, [&] (const auto &item) {
-            return item.reservation_id == stored ? deleted : item.stored;
+            return item.reservation_id == stored ? deleted : item.stored || !same_lease (item);
         });
         co_return discarded;
     }

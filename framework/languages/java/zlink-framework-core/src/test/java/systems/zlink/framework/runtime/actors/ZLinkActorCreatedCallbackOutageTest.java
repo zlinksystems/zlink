@@ -273,24 +273,13 @@ final class ZLinkActorCreatedCallbackOutageTest {
                             .create("player-1", "player")
                             .submit()
                             .toCompletableFuture();
-            var reservationDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            long reservedGeneration;
-            while (true) {
-                var snapshot =
-                        repository
-                                .read(ZLinkAuthorityKeyCodec.actor("player-1"), () -> false)
-                                .toCompletableFuture()
-                                .get(10, TimeUnit.SECONDS);
-                if (snapshot instanceof ZLinkAuthoritySnapshot authority
-                        && authority.objectGeneration() > oldGeneration) {
-                    reservedGeneration = authority.objectGeneration();
-                    break;
-                }
-                if (System.nanoTime() >= reservationDeadline) {
-                    throw new AssertionError("replacement actor reservation did not advance");
-                }
-                Thread.yield();
-            }
+            // The target waits for the old creation to finish before reserving the next generation.
+            assertInstanceOf(
+                    ZLinkAuthorityMissing.class,
+                    repository
+                            .read(ZLinkAuthorityKeyCodec.actor("player-1"), () -> false)
+                            .toCompletableFuture()
+                            .get(10, TimeUnit.SECONDS));
             assertTrue(!secondCreateFuture.isDone());
 
             releaseDestroy.complete(null);
@@ -299,7 +288,6 @@ final class ZLinkActorCreatedCallbackOutageTest {
                             ZLinkActorCreateResult.Created.class,
                             secondCreateFuture.get(10, TimeUnit.SECONDS));
             var secondRef = secondCreate.actor();
-            assertEquals(reservedGeneration, secondRef.objectGeneration());
             awaitRetired(oldContext);
             var secondActor =
                     actors.localActorAsync("player-1")

@@ -5,7 +5,11 @@
 #include "../support/location_runtime_outage_fixture.hpp"
 #include "../support/owner_lease_options.hpp"
 #include "../support/spot_authority_fixture.hpp"
+#include "runtime/host/app_test_access.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/live_location_reader.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include <zlink/framework.hpp>
 
 #include <algorithm>
@@ -384,12 +388,14 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
     }
 
     // The request that activates an Instance Spot is its creation.
-    static creation_outcome_t create (fw::service_provider_t &services, object_t object)
+    static creation_outcome_t create (fw::service_provider_t &services,
+                                      object_t object,
+                                      std::chrono::milliseconds timeout = creation_timeout)
     {
         if (object == object_t::actor) {
             const auto result = services.get_required<fw::actor_manager_t> ()
                                   .get_or_create (fw::actor_id_t (created_actor), actor_type)
-                                  .timeout (creation_timeout)
+                                  .timeout (timeout)
                                   .async ()
                                   .result ();
             if (!result)
@@ -400,7 +406,7 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
         if (object == object_t::user_spot) {
             const auto result = services.get_required<fw::spot_manager_t> ()
                                   .get_or_create (fw::spot_id_t (created_room), room_type)
-                                  .timeout (creation_timeout)
+                                  .timeout (timeout)
                                   .async ()
                                   .result ();
             if (!result)
@@ -479,6 +485,34 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
     }
 };
 
+class LocalPlacementOwner : public LocationOutageDuringCreation
+{
+};
+
+TEST_F (LocalPlacementOwner, UsesTheOwnerLeaseHeldByThisHost)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    rt::live_location_reader_t discovery (repository);
+    const auto previous = discovery.poll_mesh_sources (creation_mesh).result ().value ();
+    ASSERT_EQ (1u, previous->size ());
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    const auto owner_token = runtime ().current_owner_token ();
+    ASSERT_TRUE (owner_token);
+    ASSERT_NE (previous->front ().descriptor.lease_generation, owner_token->lease_generation);
+    auto *host = fw::detail::app_test_access_t::mesh_host (owner.app);
+    ASSERT_NE (host, nullptr);
+    const auto candidates =
+      rt::mesh_node_host_service_detail::placement_candidates (
+        discovery, creation_mesh, fw::placement_object_kind_t::actor, actor_type,
+        host->nodes ().front (), owner_token, std::chrono::steady_clock::now () + wait_budget,
+        [] (const auto &) { return false; })
+        .result ()
+        .value ();
+    ASSERT_EQ (1u, candidates.size ());
+    EXPECT_EQ (owner_token->owner_id, candidates.front ().owner_id);
+    EXPECT_EQ (owner_token->lease_generation, candidates.front ().lease_generation);
+}
+
 TEST_P (LocationOutageDuringCreation, UnfinishedCreationEndsWithoutTheApplication)
 {
     const auto [object, remote] = GetParam ();
@@ -524,8 +558,10 @@ TEST_P (LocationOutageDuringCreation, ReadyReplyArrivesAfterTheDiscard)
     const auto key = key_of (object);
     // The next write of the authority after the application callback records Ready.
     gate->on_enter = [this, key] { store->watch (key, true); };
-    auto pending = std::async (std::launch::async,
-                               [this, object = object] { return create (caller (), object); });
+    const bool no_reply = remote && object != object_t::instance_spot;
+    auto pending = std::async (std::launch::async, [this, object = object, no_reply] {
+        return create (caller (), object, no_reply ? wait_budget / 2 : creation_timeout);
+    });
     struct release_reply_t
     {
         reply_holding_store_t &store;
@@ -542,7 +578,10 @@ TEST_P (LocationOutageDuringCreation, ReadyReplyArrivesAfterTheDiscard)
 
     ASSERT_EQ (std::future_status::ready, pending.wait_for (wait_budget));
     const auto outcome = pending.get ();
-    if (object == object_t::actor) {
+    if (no_reply) {
+        EXPECT_FALSE (outcome.succeeded);
+        EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, outcome.error) << outcome.message;
+    } else if (object != object_t::instance_spot) {
         // The same write recorded the result of the creation, and it stays.
         EXPECT_TRUE (outcome.succeeded) << outcome.message;
         EXPECT_TRUE (outcome.created);
@@ -560,8 +599,10 @@ TEST_P (LocationOutageDuringCreation, LostReadyReplyLeavesNoObject)
     ASSERT_NO_FATAL_FAILURE (start_hosts (remote));
     const auto key = key_of (object);
     gate->on_enter = [this, key] { store->watch (key, true); };
-    auto pending = std::async (std::launch::async,
-                               [this, object = object] { return create (caller (), object); });
+    const bool no_reply = remote && object != object_t::instance_spot;
+    auto pending = std::async (std::launch::async, [this, object = object, no_reply] {
+        return create (caller (), object, no_reply ? wait_budget / 2 : creation_timeout);
+    });
     struct release_reply_t
     {
         reply_holding_store_t &store;
@@ -576,8 +617,14 @@ TEST_P (LocationOutageDuringCreation, LostReadyReplyLeavesNoObject)
 
     ASSERT_EQ (std::future_status::ready, pending.wait_for (wait_budget));
     const auto outcome = pending.get ();
-    // The requester may find the recorded result of an Actor creation. Nobody else does.
-    if (object != object_t::actor || !outcome.succeeded) {
+    // §7: the local source reads the terminal even when the target lost the Store response.
+    if (no_reply) {
+        EXPECT_FALSE (outcome.succeeded);
+        EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, outcome.error) << outcome.message;
+    } else if (object != object_t::instance_spot) {
+        EXPECT_TRUE (outcome.succeeded) << outcome.message;
+        EXPECT_TRUE (outcome.created);
+    } else {
         EXPECT_FALSE (outcome.succeeded);
         EXPECT_EQ (fw::framework_error_kind_t::unavailable, outcome.error) << outcome.message;
     }

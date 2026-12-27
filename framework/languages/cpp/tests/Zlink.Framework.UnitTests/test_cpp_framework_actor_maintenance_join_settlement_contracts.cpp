@@ -1221,14 +1221,20 @@ TEST (ActorMaintenanceJoinSettlementContracts, HostRelocationRejectsCreateAndJoi
     ASSERT_FALSE (local_spot_create);
     EXPECT_EQ (local_spot_create.error_kind (), fw::framework_error_kind_t::unavailable);
 
-    // Cluster-wide Spot placement must never select the Relocating source node.
+    // Host relocation §15 closes creation on the caller before target selection.
     auto placed_spot = source_services.get_required<fw::spot_manager_t> ()
                          .get_or_create (fw::spot_id_t ("relocating-placed-spot"), room_type)
                          .timeout (wait_budget)
                          .async ()
                          .result ();
-    ASSERT_TRUE (placed_spot) << (placed_spot.error () ? placed_spot.error ()->what () : "");
-    EXPECT_NE (placed_spot.value ().spot.node_rid ().value (), first_rid);
+    ASSERT_FALSE (placed_spot);
+    EXPECT_EQ (placed_spot.error_kind (), fw::framework_error_kind_t::unavailable);
+    const auto authority =
+      source_services.get_required<fw::location_repository_t> ()
+        .read_authority (fw::runtime::spot_authority_key ("relocating-placed-spot"))
+        .result ();
+    ASSERT_TRUE (authority);
+    EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (authority.value ()));
     auto &gateway = source_services.get_required<fw::detail::actor_gateway_runtime_t> ();
     auto actor_ctx = gateway.actor_context (actor_ref);
     auto entry_join = source_spots

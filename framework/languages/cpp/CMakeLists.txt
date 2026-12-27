@@ -5625,7 +5625,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE)
     cross-language/actor_destroy_host.cpp)
   target_link_libraries(zlink_cpp_cross_language_host PRIVATE
     zlink::framework
-    zlink::framework_locations_redis
     zlink::stream_e2e_client)
   if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     target_link_libraries(zlink_cpp_cross_language_host PRIVATE
