@@ -88,16 +88,29 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    [Fact]
-    public async Task DeferredJoin_ReplayAcknowledgementFailureFinalizesAcceptedJoin()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DeferredJoin_ReplayAcknowledgementFailureFinalizesAcceptedJoin(bool stopping)
     {
-        using var shutdown = new CancellationTokenSource();
         var node = new CapturingSpotNode();
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
+        Task? stop = null;
         try
         {
-            runtime.Services.GetRequiredService<FlowJoinProbe>().TargetSpotId = "missing-spot";
             var actor = RegisterProbeActor(runtime, actorRef);
+            var state = runtime.GetOrCreateActorState(actor.ActorId);
+            var join = new ZLinkDeferredActorJoin(
+                runtime,
+                state,
+                actor,
+                actor.Context.MeshName,
+                actorRef.Generation,
+                "missing-spot",
+                ZLinkMessage.Empty,
+                TimeSpan.FromSeconds(5)
+            );
+            var activations = 0;
             var completionCalls = 0;
             actor.JoinCompletionCallback = () =>
             {
@@ -109,8 +122,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime,
                 CreateActorRequestParts(
                     actorRef,
-                    "flow-join",
-                    "join",
+                    "request",
+                    "payload",
                     44,
                     1,
                     sourceSessionRid: null
@@ -128,7 +141,9 @@ public sealed partial class EntrySpotActorDispatchTests
             var acknowledgements = 0;
             Task? currentEnd = null;
 
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            var failure = new InvalidOperationException("acknowledgement failed");
+            var shutdown = runtime.ShutdownToken;
+            Task ReplayAsync() =>
                 pipeline
                     .DispatchReplayAsync(
                         replay,
@@ -136,31 +151,66 @@ public sealed partial class EntrySpotActorDispatchTests
                         {
                             Interlocked.Increment(ref acknowledgements);
                             currentEnd = ZLinkBoundSessionDispatchScope.CurrentEnd(actor.ActorId);
-                            shutdown.Cancel();
-                            throw new InvalidOperationException("acknowledgement failed");
+                            join.ReserveBarrier();
+                            Assert.True(state.Handoff.CapturesSourceIngress);
+                            Assert.True(
+                                ZLinkBoundSessionDispatchScope.TryDeferJoin(
+                                    actor.ActorId,
+                                    () =>
+                                    {
+                                        Interlocked.Increment(ref activations);
+                                        join.Activate();
+                                    }
+                                )
+                            );
+                            if (stopping)
+                            {
+                                stop = Task.Run(async () =>
+                                    await runtime.ForceStopAsync(CancellationToken.None)
+                                );
+                                Assert.True(shutdown.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)));
+                                Assert.True(runtime.ShutdownToken.IsCancellationRequested);
+                            }
+                            throw failure;
                         },
-                        shutdown.Token
+                        shutdown
                     )
-                    .AsTask()
-            );
+                    .AsTask();
 
+            Exception? error;
+            try
+            {
+                error = await Record.ExceptionAsync(ReplayAsync);
+            }
+            finally
+            {
+                if (Volatile.Read(ref activations) == 0 && join._barrier is not null)
+                    join.Discard();
+            }
             Assert.Equal(1, Volatile.Read(ref acknowledgements));
-            Assert.True(shutdown.IsCancellationRequested);
+            Assert.Same(failure, error);
             Assert.NotNull(currentEnd);
-            await currentEnd.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(currentEnd.IsCompletedSuccessfully);
+            Assert.Equal(1, Volatile.Read(ref activations));
+            if (stop is not null)
+            {
+                await stop.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Null(join._barrier);
+                return;
+            }
             Assert.IsType<ZLinkActorJoinCompletion.Failed>(
                 await actor.JoinCompletion.Task.WaitAsync(TimeSpan.FromSeconds(5))
             );
-            Assert.Equal(1, Volatile.Read(ref completionCalls));
-            await runtime
-                .GetOrCreateActorState(actor.ActorId)
+            await state
                 .ExecuteDispatchAsync(static _ => ValueTask.CompletedTask, CancellationToken.None)
                 .AsTask()
                 .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(state.Handoff.CapturesSourceIngress);
+            Assert.Equal(1, Volatile.Read(ref completionCalls));
         }
         finally
         {
-            await runtime.StopAsync(CancellationToken.None);
+            await (stop ?? runtime.StopAsync(CancellationToken.None).AsTask());
         }
     }
 
