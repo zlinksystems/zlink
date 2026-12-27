@@ -166,48 +166,28 @@ public_host_runtime_t::dispatch_user_spot_batch (
   std::size_t count,
   std::shared_ptr<mesh::service_mailbox_claim_t> claim)
 {
-    struct instance_input_t
-    {
-        std::vector<zlink::message_t> parts;
-        std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply;
-        std::uint64_t peer_generation;
-        protocol::instance_spot_service_record_t instance;
-    };
-    using retained_input_t = std::variant<instance_input_t, mesh::service_mailbox_record_t *>;
     for (std::size_t index = 0; index < claim->claimed_messages; ++index) {
         const mesh::service_mailbox_t::claim_handle_t slot{claim, index};
         auto ingress = _transport->mailbox ().take_unless (
-          slot, [] (auto &original) -> std::optional<retained_input_t> {
+          slot, [] (auto &original) -> std::optional<mesh::service_mailbox_record_t *> {
               try {
-                  const auto kind = original.service_header ().kind;
-                  // Only this infrastructure claim can take or release this original.
-                  if (kind == protocol::service_command_t::kRelocationPrepare)
-                      return retained_input_t{&original};
-                  if (kind != protocol::service_command_t::kInstanceSpot || !original.instance_spot
-                      || original.instance_spot->activation.target.authority_owner_generation == 0)
-                      return std::nullopt;
-                  instance_input_t input{{},
-                                         original.reply_source (),
-                                         original.source_node_generation,
-                                         *original.instance_spot};
-                  input.parts.reserve (original.parts ().size ());
-                  for (const auto &part : original.parts ())
-                      input.parts.push_back (part.copy ());
-                  return retained_input_t{std::move (input)};
+                  if (original.service_header ().kind
+                      == protocol::service_command_t::kRelocationPrepare)
+                      return &original;
               }
               catch (const protocol::service_wire_error_t &) {
-                  return std::nullopt; // The ordinary infrastructure path owns rejection.
+                  // The ordinary infrastructure path owns rejection.
               }
+              return std::nullopt;
           });
         auto *original = std::get_if<mesh::service_mailbox_record_t> (&ingress);
-        auto *retained = std::get_if<retained_input_t> (&ingress);
-        const auto *ready_input = retained ? std::get_if<instance_input_t> (retained) : nullptr;
-        const bool retained_prepare = retained && !ready_input;
+        const auto retained_prepare = std::get_if<mesh::service_mailbox_record_t *> (&ingress);
         if (retained_prepare)
-            original = std::get<mesh::service_mailbox_record_t *> (*retained);
-        if (!original && !ready_input)
+            original = *retained_prepare;
+        if (!original)
             continue;
-        const auto &parts = ready_input ? ready_input->parts : original->parts ();
+        const auto &parts = original->parts ();
+        std::shared_ptr<const mesh::service_mailbox_reply_target_t> ready_reply;
         std::size_t record_bytes = 0;
         for (const auto &part : parts)
             record_bytes = part.size () > std::numeric_limits<std::size_t>::max () - record_bytes
@@ -220,13 +200,11 @@ public_host_runtime_t::dispatch_user_spot_batch (
         const messaging::request_failure_mapper_t failure_mapper;
         std::optional<protocol::command> kind;
         try {
-            const auto kind = ready_input ? protocol::service_command_t::kInstanceSpot
-                                          : original->service_header ().kind;
+            const auto kind = original->service_header ().kind;
             if (kind == protocol::service_command_t::kInstanceSpot
                 || kind == protocol::service_command_t::kInstanceSpotFollow) {
                 const bool followed = kind == protocol::service_command_t::kInstanceSpotFollow;
-                const auto *instance =
-                  ready_input ? &ready_input->instance : original->instance_spot.get ();
+                const auto *instance = original->instance_spot.get ();
                 if (!instance)
                     throw protocol::service_wire_error_t (
                       "Instance Spot ingress projection is missing");
@@ -234,14 +212,14 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 auto metadata = instance->metadata;
                 auto application = protocol::application_payload_t::from_service_frame (
                   instance->packet_name, instance->content_type, parts.back ().copy ());
-                if (ready_input && !request.request) {
-                    const auto &peer = ready_input->reply->source_routing_id;
-                    const auto peer_generation = ready_input->peer_generation;
+                if (!followed && request.target.authority_owner_generation != 0)
+                    ready_reply = original->reply_source ();
+                if (ready_reply && !request.request) {
+                    const auto &peer = ready_reply->source_routing_id;
+                    const auto peer_generation = original->source_node_generation;
                     if (co_await accept_relocated_instance_spot_send (
-                          request, metadata, application, peer, peer_generation)) {
-                        (void) _transport->mailbox ().take (slot);
+                          request, metadata, application, peer, peer_generation))
                         continue;
-                    }
                     if (request.source_node_routing_id != peer
                         || (peer_generation != 0
                             && request.source_node_generation != peer_generation))
@@ -260,8 +238,6 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         route = co_await _objects.forward_committed_instance_spot (
                           request, metadata, application);
                     if (route != stateful::stateful_error_t::not_found) {
-                        if (ready_input)
-                            (void) _transport->mailbox ().take (slot);
                         if (route != stateful::stateful_error_t::none)
                             stateful::report_instance_spot_follow_drop (*_transport, request,
                                                                         application);
@@ -270,13 +246,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 auto running = dispatch_instance_spot_activation (
                   {std::move (request), std::move (metadata), std::move (application)},
-                  ready_input ? ready_input->reply : original->reply_source (), {},
-                  ready_input ? std::make_optional (slot) : std::nullopt);
-                if (ready_input || followed) {
-                    // Admission must own the original before visiting the next claim slot.
+                  ready_reply ? ready_reply : original->reply_source (), {},
+                  ready_reply ? std::make_optional (std::move (*original)) : std::nullopt);
+                if (ready_reply || followed) {
                     co_await std::move (running);
-                    if (ready_input)
-                        (void) _transport->mailbox ().take (slot);
                 } else {
                     detail::observe_task_terminal (
                       running, [self = shared_from_this ()] (const result_t<void> &result) {
@@ -1632,11 +1605,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (failure)
                     dispatch_failure = {failure->terminal_result, failure->failure_code};
             }
-            if (ready_input) {
-                (void) _transport->mailbox ().take (slot);
+            if (ready_reply) {
                 (void) _transport->reply_instance_spot_activation (
-                  *ready_input->reply, dispatch_failure->first, dispatch_failure->second,
-                  std::nullopt);
+                  *ready_reply, dispatch_failure->first, dispatch_failure->second, std::nullopt);
             } else {
                 auto failed_prepare =
                   retained_prepare ? _transport->mailbox ().take (slot) : std::nullopt;

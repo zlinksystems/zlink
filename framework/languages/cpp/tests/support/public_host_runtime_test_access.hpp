@@ -223,7 +223,8 @@ struct public_host_runtime_test_access_t
                                   const mesh::service_mailbox_t::claim_handle_t &slot,
                                   std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply)
     {
-        return host.dispatch_ready_instance_spot (command, slot, std::move (reply));
+        return host.dispatch_ready_instance_spot (
+          command, host._transport->mailbox ().take (slot).value (), std::move (reply));
     }
 
     static bool expire_activation (public_host_runtime_t &host, const std::string &spot_id)

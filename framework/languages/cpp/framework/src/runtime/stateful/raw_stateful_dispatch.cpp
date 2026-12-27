@@ -1223,12 +1223,17 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::accept_local (
     accepted_mailbox_reservation_t credit;
     auto take = [&] (const relocation_seal_binding_t *binding, pending_delivery_t &pending,
                      bool &after_cut) {
+        const auto observe_cut = [&] {
+            after_cut = binding && binding->bound.load (std::memory_order_acquire);
+        };
         if (slot)
-            taken = _transport->mailbox ().take (*slot, [&] {
-                after_cut = binding && binding->bound.load (std::memory_order_acquire);
-            });
-        else
+            taken = _transport->mailbox ().take (*slot, observe_cut);
+        else {
+            // Relocation §4.2. Only an application original taken by the cut precedes it.
+            if (owned->domain == mesh::service_mailbox_domain_t::infrastructure)
+                observe_cut ();
             taken.emplace (std::move (*owned));
+        }
         if (!taken)
             return false;
         credit = std::exchange (taken->transferred, {});

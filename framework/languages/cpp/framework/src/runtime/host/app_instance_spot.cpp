@@ -7,6 +7,7 @@
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -454,7 +455,8 @@ void configure_app_instance_spot (
             auto application_payload = runtime::messaging::encode_instance_spot_application (
               {.kind = runtime::messaging::message_kind_t::request,
                .message_name = packet_name,
-               .content_type = serialized.content_type},
+               .content_type = serialized.content_type,
+               .deadline = runtime::messaging::format_utc_deadline (request.activation_deadline)},
               detail::encoded_payload_to_raw (std::move (serialized.payload)));
             const auto trace_context = make_instance_spot_activation_trace_context (
               detail::message_flow_tracer_t (dispatch).enabled_for (
