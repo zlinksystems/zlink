@@ -76,6 +76,7 @@ class spot_node_runtime_t;
 namespace zlink::framework::runtime::host
 {
 // Test-only access to the relocation terminal state (defined by unit tests).
+class public_host_runtime_t;
 struct public_host_runtime_test_access_t;
 struct application_claim_batch_t;
 
@@ -294,7 +295,8 @@ struct user_spot_materialize_result_t
 };
 
 using user_spot_materializer_t =
-  std::function<task_t<user_spot_materialize_result_t> (const stateful::object_ref_t &,
+  std::function<task_t<user_spot_materialize_result_t> (std::shared_ptr<public_host_runtime_t>,
+                                                        const stateful::object_ref_t &,
                                                         const std::string &,
                                                         const std::vector<std::byte> &,
                                                         const std::string &)>;

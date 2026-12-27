@@ -165,7 +165,7 @@ void verify_spot_source_creation (mesh_node_descriptor_t candidate)
         target->configure_session_route_owner ([lease] { return lease; });
         target->configure_user_spot_operations (
           store,
-          [&] (const stateful::object_ref_t &object, const auto &, const auto &,
+          [&] (const auto &, const stateful::object_ref_t &object, const auto &, const auto &,
                const auto &) -> task_t<host::user_spot_materialize_result_t> {
               ++deliveries;
               created = object;
@@ -375,7 +375,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::atomic_bool late_spot_staged{false};
     target->configure_user_spot_operations (
       store,
-      [&] (const stateful::object_ref_t &object, const std::string &stable_type,
+      [&] (const auto &, const stateful::object_ref_t &object, const std::string &stable_type,
            const std::vector<std::byte> &creation, const std::string &)
         -> zlink::framework::task_t<
           zlink::framework::runtime::host::user_spot_materialize_result_t> {
@@ -413,8 +413,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         bool cleanup_started = false;
         target->configure_user_spot_operations (
           store,
-          [&] (const stateful::object_ref_t &, const std::string &, const std::vector<std::byte> &,
-               const std::string &)
+          [&] (const auto &, const stateful::object_ref_t &, const std::string &,
+               const std::vector<std::byte> &, const std::string &)
             -> zlink::framework::task_t<
               zlink::framework::runtime::host::user_spot_materialize_result_t> {
               // Revoke this reservation after materialization so publication fails.
@@ -1584,7 +1584,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::atomic_size_t replay_factory_calls{0};
     replay_target->configure_user_spot_operations (
       store,
-      [&] (const auto &, const auto &, const auto &,
+      [&] (const auto &, const auto &, const auto &, const auto &,
            const auto &) -> task_t<host::user_spot_materialize_result_t> {
           ++replay_factory_calls;
           co_return host::user_spot_materialize_result_t{true, std::nullopt};

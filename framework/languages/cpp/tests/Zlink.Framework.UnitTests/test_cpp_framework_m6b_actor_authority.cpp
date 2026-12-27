@@ -308,7 +308,7 @@ void verify_actor_calls_keep_selected_route_until_follow_notice ()
 
     source->configure_user_spot_operations (
       store,
-      [] (const runtime::stateful::object_ref_t &, const std::string &,
+      [] (const auto &, const runtime::stateful::object_ref_t &, const std::string &,
           const std::vector<std::byte> &, const std::string &)
         -> zlink::framework::task_t<
           zlink::framework::runtime::host::user_spot_materialize_result_t> {

@@ -6,6 +6,7 @@
 #include "../support/owner_lease_options.hpp"
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/host/app_test_access.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
@@ -250,6 +251,10 @@ class reply_holding_store_t final : public fw::location_store_t
 
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
     {
+        for (const auto &mutation : request.mutations)
+            if (const auto *put = std::get_if<fw::store_put_t> (&mutation);
+                put && put->key.value.starts_with ("creation-terminal"))
+                ++terminals;
         bool hold = false;
         {
             std::lock_guard lock (_mutex);
@@ -309,6 +314,7 @@ class reply_holding_store_t final : public fw::location_store_t
         return _puts;
     }
 
+    std::atomic_int terminals{0};
     fw::task_completion_source_t<void> applied;
     fw::task_completion_source_t<void> reply;
 
@@ -399,9 +405,10 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
           .set_routing_id (zlink::routing_id_t::from (rid))
           .listen ("tcp://127.0.0.1:0");
         if (creates_objects) {
-            mesh.add_entry_spot<lobby_t> ([gate = gate] (fw::entry_spot_context_t context) {
-                return std::make_shared<lobby_t> (std::move (context), gate);
-            });
+            if (!room_only)
+                mesh.add_entry_spot<lobby_t> ([gate = gate] (fw::entry_spot_context_t context) {
+                    return std::make_shared<lobby_t> (std::move (context), gate);
+                });
             mesh.add_spot_factory<chamber_t> (
               room_type,
               [gate = gate] (fw::spot_context_t context) {
@@ -409,20 +416,23 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
                   return std::make_shared<chamber_t> (std::move (context), gate);
               },
               [] (auto &factory) { factory.disable_relocation (); });
-            mesh.add_instance_spot_factory<quest_t> (
-              quest_type,
-              [gate = gate] (fw::instance_spot_context_t context) {
-                  return std::make_shared<quest_t> (std::move (context), gate);
-              },
-              [] (auto &factory) { factory.disable_relocation (); });
-            mesh.add_actor_factory<member_t, member_factory_t> (
-              actor_type, std::make_shared<member_factory_t> (gate),
-              [] (auto &factory) { factory.recreate_on_relocation (); });
+            if (!room_only) {
+                mesh.add_instance_spot_factory<quest_t> (
+                  quest_type,
+                  [gate = gate] (fw::instance_spot_context_t context) {
+                      return std::make_shared<quest_t> (std::move (context), gate);
+                  },
+                  [] (auto &factory) { factory.disable_relocation (); });
+                mesh.add_actor_factory<member_t, member_factory_t> (
+                  actor_type, std::make_shared<member_factory_t> (gate),
+                  [] (auto &factory) { factory.recreate_on_relocation (); });
+            }
         }
         host.start ();
         ASSERT_TRUE (ready_with_manual_lease_renewal (host));
     }
 
+    bool room_only = false;
     void start_hosts (bool remote, bool resolve_from_store = false)
     {
         ASSERT_NO_FATAL_FAILURE (start (owner, first_rid, true, resolve_from_store));
@@ -582,6 +592,60 @@ class LocalPlacementOwner : public LocationOutageDuringCreation
   protected:
     void verify_relocation_membership (bool to_entry);
 };
+
+TEST_F (LocalPlacementOwner, LocationSectionSeven)
+{
+    // An Entry Spot is closed on the same lane, before MeshNode releases its native host.
+    room_only = true;
+    ASSERT_NO_FATAL_FAILURE (start_hosts (true));
+    auto *host = fw::detail::app_test_access_t::mesh_host (owner.app);
+    ASSERT_NE (host, nullptr);
+    const auto target = host->nodes ().front ();
+    const auto native = target->native_node ().shared_from_this ();
+    const auto key = key_of (object_t::user_spot);
+    using access = rt::host::public_host_runtime_test_access_t;
+    auto original = access::exchange_materializer (*native, {});
+    auto delay = std::make_shared<creation_gate_t> ();
+    delay->hold_next = true;
+    auto observed = std::make_shared<fw::task_completion_source_t<void>> ();
+    access::exchange_materializer (
+      *native,
+      [original, delay, observed] (
+        std::shared_ptr<rt::host::public_host_runtime_t> node,
+        const rt::stateful::object_ref_t &object, const std::string &type,
+        const std::vector<std::byte> &payload,
+        const std::string &content_type) -> fw::task_t<rt::host::user_spot_materialize_result_t> {
+          co_await delay->enter ();
+          try {
+              co_return co_await original (node, object, type, payload, content_type);
+          }
+          catch (const fw::framework_exception_t &error) {
+              EXPECT_EQ (fw::framework_error_kind_t::shutting_down, error.kind ()) << error.what ();
+              observed->complete (fw::result_t<void>::success ());
+              throw;
+          }
+      });
+    store->watch (key, false);
+    auto pending = std::async (
+      std::launch::async, [this] { return create (caller (), object_t::user_spot, wait_budget); });
+    const auto entered = delay->entered.task ().result_for (wait_budget);
+    EXPECT_TRUE (entered && *entered);
+    owner.app.request_stop ();
+    owner.thread.join ();
+    EXPECT_FALSE (target->pin_creation_node ());
+    delay->release ();
+    const auto finished = observed->task ().result_for (wait_budget);
+    EXPECT_TRUE (finished && *finished);
+
+    const auto outcome = pending.get ();
+    EXPECT_FALSE (outcome.succeeded);
+    EXPECT_NE (fw::framework_error_kind_t::not_configured, outcome.error) << outcome.message;
+    EXPECT_EQ (0, gate->instances.load ());
+    EXPECT_FALSE (read (key));
+    EXPECT_EQ (0, store->terminals.load ());
+    EXPECT_FALSE (
+      native->objects ().find (rt::stateful::object_kind_t::user_spot, created_room, std::nullopt));
+}
 
 TEST_F (LocalPlacementOwner, UsesTheOwnerLeaseHeldByThisHost)
 {

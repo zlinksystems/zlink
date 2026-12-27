@@ -131,7 +131,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                                     creation_operation_identity_t operation,
                                     std::stop_token cancellation,
                                     bool &stale_authority_retry);
-    // The reference parameters and target_runtime point into the caller's coroutine frame: the caller
+    // The reference parameters point into the caller's coroutine frame: the caller
     // must co_await this task at once (mesh_node_host_operations.cpp does), never store or detach it.
     task_t<actor_create_result_t>
     create_local_actor (std::shared_ptr<detail::mesh_node_runtime_t> node,

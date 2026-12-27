@@ -22,6 +22,18 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static user_spot_materializer_t exchange_materializer (public_host_runtime_t &host,
+                                                           user_spot_materializer_t next)
+    {
+        user_spot_materializer_t prior;
+        host._lifecycle_configuration_lane
+          .run_task (
+            [&] { prior = std::exchange (host._user_spot_materializer, std::move (next)); })
+          .result ()
+          .value ();
+        return prior;
+    }
+
     static state_lane_t &actor_lookup_lane (public_host_runtime_t &host)
     {
         return host._spot_actor_index_lane;

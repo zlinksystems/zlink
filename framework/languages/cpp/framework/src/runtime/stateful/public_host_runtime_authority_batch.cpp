@@ -64,14 +64,17 @@ messaging::request_wire_failure_t dispatch_failure_reply (const result_t<void> &
     return mapper.target_failure_reply (framework_error_kind_t::internal_failure).value ();
 }
 
-task_t<user_spot_materialize_result_t> materialize_user_spot (user_spot_materializer_t materializer,
-                                                              stateful::object_ref_t object,
-                                                              std::string stable_type,
-                                                              std::vector<std::byte> payload,
-                                                              std::string content_type)
+task_t<user_spot_materialize_result_t>
+materialize_user_spot (std::shared_ptr<public_host_runtime_t> target,
+                       user_spot_materializer_t materializer,
+                       stateful::object_ref_t object,
+                       std::string stable_type,
+                       std::vector<std::byte> payload,
+                       std::string content_type)
 {
     // The callback can settle after its caller has timed out. Keep its inputs alive.
-    co_return co_await materializer (object, stable_type, payload, content_type);
+    co_return co_await materializer (std::move (target), object, stable_type, payload,
+                                     content_type);
 }
 
 bool user_spot_operation_replay_expired (std::uint64_t deadline_unix_ms,
@@ -1577,7 +1580,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         co_return;
                     }
                     auto materialization = co_await observe_until (
-                      materialize_user_spot (materializer, exact_ref, request.stable_type,
+                      materialize_user_spot (self, materializer, exact_ref, request.stable_type,
                                              creation_payload_bytes,
                                              request.payload_descriptor.content_type),
                       deadline_steady, attempt.stop (), std::chrono::steady_clock::now,
