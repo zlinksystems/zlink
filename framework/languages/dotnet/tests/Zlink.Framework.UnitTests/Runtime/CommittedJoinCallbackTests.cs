@@ -124,16 +124,16 @@ public sealed class CommittedJoinCallbackTests
     {
         var probe = new JoinProbe { RoomJoined = Joined.Leave, JoinTimeout = Limit };
         var stores = new ZLinkInMemoryProviderLocationStore();
-        using var target = BuildHost(probe, "target", stores);
-        await target.StartAsync();
-        probe.Observe(target);
-        var room = await CreateRoomAsync(target);
-        using var source = BuildHost(probe, "source", stores, peer: target);
+        using var source = BuildHost(probe, "source", stores, registerRoom: false);
         await source.StartAsync();
         probe.Observe(source);
+        var actor = await CreateActorAsync(source);
+        Assert.Equal("entry:source", await WhereAsync(source, actor));
+        using var target = BuildHost(probe, "target", stores, peer: source, registerRoom: true);
+        await target.StartAsync();
+        probe.Observe(target);
         try
         {
-            var actor = await CreateActorAsync(source);
             using var ready = new CancellationTokenSource(Limit);
             await foreach (
                 var observed in source
@@ -143,6 +143,7 @@ public sealed class CommittedJoinCallbackTests
                 if (observed.Status.ReadyPeerCount >= 1)
                     break;
 
+            var room = await CreateRoomAsync(target);
             await JoinRoomAsync(source, actor, room);
             Assert.Equal("Accepted", await probe.NextCompletionAsync());
             await probe.WaitForAsync("target:leave-ended");
@@ -336,7 +337,8 @@ public sealed class CommittedJoinCallbackTests
         string name,
         ZLinkInMemoryProviderLocationStore? stores = null,
         IHost? peer = null,
-        ZLinkUserSpotExecutionMode mode = ZLinkUserSpotExecutionMode.SpotWide
+        ZLinkUserSpotExecutionMode mode = ZLinkUserSpotExecutionMode.SpotWide,
+        bool? registerRoom = null
     )
     {
         var locations = stores ?? new ZLinkInMemoryProviderLocationStore();
@@ -360,7 +362,7 @@ public sealed class CommittedJoinCallbackTests
             var objects = mesh.Objects().Server();
             objects.AddEntrySpot<JEntry>();
             objects.AddActorFactory<JActor, JFactory>("actor", f => f.RecreateOnRelocation());
-            if (peer is null)
+            if (registerRoom ?? (peer is null))
                 objects.AddSpotFactory<JRoom>(
                     "room",
                     f => f.ExecutionMode(mode).RecreateOnRelocation()
