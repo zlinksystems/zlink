@@ -450,6 +450,7 @@ export interface SessionBindingActivation {
 }
 
 interface PendingSessionDelivery {
+  activationResult?: Promise<ServiceStatefulResult>;
   readonly delivery: ServiceSessionDelivery;
   readonly queue: {
     readonly submit: (current?: ServiceSessionDelivery) => void;
@@ -671,7 +672,10 @@ export class ServiceStatefulRuntime {
     ServiceStatefulResult,
     ServiceWireOperationId
   >;
-  private readonly pendingSessionDeliveries = new Map<string, PendingSessionDelivery>();
+  private readonly pendingSessionDeliveries = new Map<
+    string,
+    Map<bigint, PendingSessionDelivery>
+  >();
   private readonly sessionDeliveries = new Map<string, ServiceSessionDelivery>();
   /**
    * A local Actor owner can replace its own session binding before the
@@ -2153,6 +2157,29 @@ export class ServiceStatefulRuntime {
       bindingGeneration: generation,
       membershipEpoch: this.registry.actor(actor.actorId)?.membershipEpoch ?? 1n
     };
+    const attempts = this.pendingSessionDeliveries.get(deliveryKey);
+    const existing = attempts?.get(generation);
+    if (existing?.activationResult !== undefined && existing.delivery === previousDelivery) {
+      // A repeated bind joins the installed delivery until its first activation completes.
+      pending.setSignal(activation?.signal);
+      void existing.activationResult.then((result) => {
+        if (!pending.isPending()) return;
+        const owner = this.localSessionOwner();
+        if (
+          owner === undefined ||
+          !sessionOwnerFenceMatches(owner, localBinding) ||
+          this.sessionDeliveries.get(deliveryKey) !== previousDelivery ||
+          !sameSessionBinding(existing.delivery.binding, localBinding)
+        ) {
+          pending.reply(
+            internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.ActorLocationStale)
+          );
+          return;
+        }
+        pending.reply(result);
+      });
+      return pending;
+    }
     const delivery: ServiceSessionDelivery = {
       egress:
         previousDelivery !== undefined && sameSessionBinding(previousDelivery.binding, localBinding)
@@ -2230,10 +2257,11 @@ export class ServiceStatefulRuntime {
       pending.replyFailure(error);
       return pending;
     }
-    const key = sessionAttemptKey(actor, generation);
+    const byGeneration = attempts ?? new Map<bigint, PendingSessionDelivery>();
     const finish = (accepted: boolean) => {
-      if (this.pendingSessionDeliveries.get(key) !== attempt) return;
-      this.pendingSessionDeliveries.delete(key);
+      if (byGeneration.get(generation) !== attempt) return;
+      byGeneration.delete(generation);
+      if (byGeneration.size === 0) this.pendingSessionDeliveries.delete(deliveryKey);
       activation?.signal.removeEventListener('abort', attempt.cancel);
       const current = this.sessionDeliveries.get(deliveryKey);
       if (!accepted && current === delivery) this.sessionDeliveries.delete(deliveryKey);
@@ -2253,8 +2281,9 @@ export class ServiceStatefulRuntime {
         }
       }
     };
-    this.pendingSessionDeliveries.get(key)?.cancel();
-    this.pendingSessionDeliveries.set(key, attempt);
+    existing?.cancel();
+    byGeneration.set(generation, attempt);
+    this.pendingSessionDeliveries.set(deliveryKey, byGeneration);
     activation?.signal.addEventListener('abort', attempt.cancel, { once: true });
     if (activation?.signal.aborted === true) {
       attempt.cancel();
@@ -2280,7 +2309,7 @@ export class ServiceStatefulRuntime {
             result.terminalResult !== RequestResult.Ok ||
             result.streamBinding?.bindingGeneration !== generation ||
             this.closed ||
-            this.pendingSessionDeliveries.get(key) !== attempt ||
+            byGeneration.get(generation) !== attempt ||
             owner === undefined ||
             !sessionOwnerFenceMatches(owner, localBinding) ||
             (current !== undefined &&
@@ -2301,17 +2330,25 @@ export class ServiceStatefulRuntime {
             authorityOwnerGeneration: result.streamBinding.authorityOwnerGeneration
           });
           this.sessionDeliveries.set(deliveryKey, delivery);
-          for (const other of this.pendingSessionDeliveries.values()) {
-            const binding = other.delivery.binding;
-            if (actorKey(binding.actor) === deliveryKey && binding.bindingGeneration < generation) {
-              other.cancel();
-            }
+          for (const [older, other] of byGeneration) {
+            if (older < generation) other.cancel();
           }
           // Session–Actor binding §5 orders the entire batch on the binding's egress lane.
           if (activation === undefined) {
             finish(true);
           } else {
-            void activation.ready.then(finish, attempt.cancel);
+            attempt.activationResult = activation.ready.then(
+              (accepted) => {
+                finish(accepted);
+                return result;
+              },
+              () => {
+                attempt.cancel();
+                return internalFrameworkWireReply(
+                  ZLinkFrameworkInternalErrorKind.ActorLocationStale
+                );
+              }
+            );
           }
           return result;
         },
@@ -2328,7 +2365,7 @@ export class ServiceStatefulRuntime {
     generation: bigint,
     current: ServiceSessionDelivery | undefined
   ): PendingSessionDelivery | undefined {
-    const attempt = this.pendingSessionDeliveries.get(sessionAttemptKey(actor, generation));
+    const attempt = this.pendingSessionDeliveries.get(actorKey(actor))?.get(generation);
     if (current?.binding.bindingGeneration === generation && current !== attempt?.delivery) {
       return undefined;
     }
@@ -2432,9 +2469,9 @@ export class ServiceStatefulRuntime {
     preSubmitAbortSignal?: AbortSignal
   ): ServiceStatefulPendingOperation {
     const pending = this.operations.register(timeoutMs);
-    const attempt = this.pendingSessionDeliveries.get(
-      sessionAttemptKey(actor, expectedBindingGeneration)
-    );
+    const attempt = this.pendingSessionDeliveries
+      .get(actorKey(actor))
+      ?.get(expectedBindingGeneration);
     if (attempt !== undefined && routingIdsEqual(attempt.delivery.binding.sessionRid, sessionRid)) {
       attempt.cancel();
     }
@@ -2580,7 +2617,9 @@ export class ServiceStatefulRuntime {
     const queues = [...this.pendingInstanceActivations.values()];
     this.pendingInstanceActivations.clear();
     for (const queue of queues) queue.end?.(shutdownError);
-    for (const attempt of this.pendingSessionDeliveries.values()) attempt.cancel();
+    for (const attempts of this.pendingSessionDeliveries.values()) {
+      for (const attempt of attempts.values()) attempt.cancel();
+    }
     this.sessionDeliveries.clear();
     this.retiredSessionDeliveries.clear();
     this.appliedReplacementNotices.clear();
@@ -4551,12 +4590,12 @@ export class ServiceStatefulRuntime {
       return 'infrastructure';
     }
     const actor = authority.actor;
-    const attempt = this.pendingSessionDeliveries.get(
-      sessionAttemptKey(actor, record.retiredSession.retiredBindingGeneration)
-    );
+    const deliveryKey = actorKey(actor);
+    const attempt = this.pendingSessionDeliveries
+      .get(deliveryKey)
+      ?.get(record.retiredSession.retiredBindingGeneration);
     const key = replacementNoticeKey(record);
     if (this.appliedReplacementNotices.has(key)) return 'infrastructure';
-    const deliveryKey = actorKey(actor);
     const current = this.sessionDeliveries.get(deliveryKey);
     const retired = this.retiredSessionDeliveries.get(
       sessionDeliveryKey({
@@ -7388,13 +7427,6 @@ function requireSessionOwnerIdentity(binding: ServiceSessionBinding): {
     ownerId: binding.sessionOwnerId,
     leaseGeneration: binding.sessionOwnerLeaseGeneration
   };
-}
-
-function sessionAttemptKey(
-  actor: Pick<ServiceActorRef, 'actorId' | 'generation'>,
-  generation: bigint
-): string {
-  return `${actorKey(actor)}\0${generation}`;
 }
 
 function sessionDeliveryKey(

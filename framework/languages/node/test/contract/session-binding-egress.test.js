@@ -153,7 +153,7 @@ function sessionBindingFixture(t) {
       }
     };
   }
-  async function bind(rid = 'session') {
+  async function bind(rid = 'session', ready = Promise.resolve(true)) {
     const submitted = new Promise((resolve) => {
       admitted = resolve;
     });
@@ -166,7 +166,7 @@ function sessionBindingFixture(t) {
       undefined,
       fence,
       closeSession,
-      { ready: Promise.resolve(true), signal: controller.signal }
+      { ready, signal: controller.signal }
     );
     const reply = await submitted;
     return {
@@ -242,6 +242,34 @@ test('session binding orders activation and subsequent submissions', async (t) =
   await binding.activate();
   await push('C');
   assert.deepEqual(events, [bound, 'A', 'B', 'C']);
+});
+
+test('same Session rebind waits for activation and preserves push and close', async (t) => {
+  const { actor, bind, push, close, events, replies, runtime } = sessionBindingFixture(t);
+  let activate;
+  const ready = new Promise((resolve) => {
+    activate = resolve;
+  });
+  const first = await bind('session', ready);
+  await push('A');
+  await close();
+  first.reply(1n);
+  const result = await first.pending.promise;
+  assert.equal(result.terminalResult, RequestResult.Ok);
+  const repeated = runtime.bindSession('session', actor, 1000, async () => {
+    assert.fail('rebind replaced the original delivery');
+  });
+  await push('B');
+  assert.equal(repeated.isPending(), true);
+  assert.deepEqual(events, []);
+  assert.deepEqual(replies, []);
+  activate(true);
+  assert.deepEqual(await repeated.promise, result);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ['A', 'close', 'B']);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].terminalResult, RequestResult.Ok);
+  assert.equal(runtime.pendingSessionDeliveries.size, 0);
 });
 
 test('session binding preserves current delivery and queued submission order', async (t) => {
