@@ -48,6 +48,12 @@ fw::store_key_t contract_actor_store_key ()
     return fw::store_key_t{std::string (prefix) + actor_id};
 }
 
+fw::store_key_t contract_spot_store_key ()
+{
+    static constexpr std::string_view prefix{"authority\0spot\0", sizeof ("authority\0spot\0") - 1};
+    return fw::store_key_t{std::string (prefix) + local_spot};
+}
+
 bool is_owner_lease_key (const fw::store_key_t &key)
 {
     static constexpr std::string_view prefix{"owner-lease\0", sizeof ("owner-lease\0") - 1};
@@ -1699,7 +1705,13 @@ TEST (ActorMaintenanceJoinSettlementContracts,
                  && std::stoull (doc["authorityOwnerGeneration"].get<std::string> ()) >= 3u;
       },
       5s))
-      << doc.dump ();
+      << doc.dump () << " spot-row=" << [&] {
+             const auto row = shared->read (contract_spot_store_key ()).result ();
+             if (!row || !std::holds_alternative<fw::store_found_t> (row.value ()))
+                 return std::string ("<missing>");
+             const auto &bytes = std::get<fw::store_found_t> (row.value ()).value.bytes;
+             return std::string (reinterpret_cast<const char *> (bytes.data ()), bytes.size ());
+         }();
     EXPECT_EQ (doc["allocation"]["descriptor"]["routingIdHex"].get<std::string> (),
                zlink::routing_id_t::from (first_rid).to_hex ());
     EXPECT_GE (std::stoull (doc["authorityOwnerGeneration"].get<std::string> ()), 3u);

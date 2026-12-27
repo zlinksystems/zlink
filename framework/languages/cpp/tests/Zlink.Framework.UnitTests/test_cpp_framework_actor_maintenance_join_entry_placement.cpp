@@ -531,11 +531,13 @@ TEST (ActorMaintenanceJoin, AppliesSectionTwelveToEntry)
 {
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
-    auto store = std::make_shared<observed_location_store_t> ();
+    auto shared_store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto source_store = std::make_shared<observed_location_store_t> (shared_store);
+    auto target_store = std::make_shared<observed_location_store_t> (shared_store);
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
     release_callbacks_t release{evidence};
-    configure (source, evidence_owner, first_rid, store, relocations);
+    configure (source, evidence_owner, first_rid, source_store, relocations);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -545,7 +547,7 @@ TEST (ActorMaintenanceJoin, AppliesSectionTwelveToEntry)
     ASSERT_TRUE (created);
     const auto *initial = std::get_if<fw::actor_create_created_t> (&created.value ());
     ASSERT_NE (initial, nullptr);
-    configure (target, evidence_owner, third_rid, store, relocations);
+    configure (target, evidence_owner, third_rid, target_store, relocations);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), third_rid));
@@ -556,18 +558,16 @@ TEST (ActorMaintenanceJoin, AppliesSectionTwelveToEntry)
     ASSERT_TRUE (set_published_placement_weight (provider, 1));
     auto &remote = provider.get_required<fw::actor_manager_t> ();
     // A Store continuation may run on the worker needed by the actor operation.
-    // Suspend the scan and drive the public calls from the test thread.
+    // Suspend the preflight authority read and drive the public calls from the test thread.
     fw::task_completion_source_t<void> entered, resume;
-    store->before_scan_when (
-      [&] { return source.app.runtime_state () == fw::framework_runtime_state_t::serving; },
-      [&] {
-          entered.complete (fw::result_t<void>::success ());
-          return resume.task ();
-      });
+    const auto actor_authority_store_key = std::string ("authority\0actor\0", 16) + actor_id;
+    source_store->before_read (actor_authority_store_key, [&] {
+        entered.complete (fw::result_t<void>::success ());
+        return resume.task ();
+    });
     auto relocation = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
     const auto scanning = entered.task ().result_for (wait_budget);
-    store->before_scan_when ({}, {});
     if (scanning && *scanning)
         replace_entry_actor (actors, remote, initial->actor);
     resume.complete (fw::result_t<void>::success ());
