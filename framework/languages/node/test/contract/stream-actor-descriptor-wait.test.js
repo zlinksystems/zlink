@@ -125,7 +125,11 @@ function descriptorFixture(t) {
         record.kind === 'boundSessionBind' && record.actor.actor.generation !== actor.generation;
       const tail =
         record.kind === 'boundSessionBind' && !actorGenerationMismatch
-          ? { kind: 'streamBind', bindingGeneration: 11n, authorityOwnerGeneration: 9n }
+          ? {
+              kind: 'streamBind',
+              bindingGeneration: record.binding.generation,
+              authorityOwnerGeneration: 9n
+            }
           : undefined;
       onAdmitted?.();
       return (
@@ -182,7 +186,10 @@ function descriptorFixture(t) {
         { packetName: 'Ping', contentType: 'application/json', payload: Buffer.from('{}') },
         80,
         undefined,
-        { sessionRid: 'session-rid', bindingGeneration: 11n }
+        {
+          sessionRid: 'session-rid',
+          bindingGeneration: stream.actorBindingGeneration(actor.actorId)
+        }
       ).promise,
     async suspendRoute() {
       routes.delete(target.nodeRoutingId);
