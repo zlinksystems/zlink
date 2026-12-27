@@ -439,7 +439,9 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     }
 
     CompletionStage<List<byte[]>> replayAccepted(ZLinkSpotAcceptedJournal.Record record) {
-        return replayAccepted(record, this::dispatchRouteAsync);
+        return replayAccepted(
+                record,
+                received -> context.runLifecycleExecution(() -> dispatchRouteAsync(received)));
     }
 
     private CompletionStage<Void> drainSubscriptionsAsync() {

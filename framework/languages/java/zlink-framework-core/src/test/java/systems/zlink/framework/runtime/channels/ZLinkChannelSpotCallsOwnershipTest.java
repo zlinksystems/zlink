@@ -103,6 +103,7 @@ final class ZLinkChannelSpotCallsOwnershipTest {
                                     parts,
                                     registry,
                                     operationId,
+                                    replyDecoder,
                                     admission) -> {
                                 submitted.set(parts);
                                 return CompletableFuture.failedFuture(

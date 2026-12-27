@@ -68,11 +68,13 @@ bool pump_until (const std::vector<mesh::raw_mesh_node_owner_t *> &owners,
                  std::chrono::milliseconds timeout = 3s)
 {
     const auto deadline = std::chrono::steady_clock::now () + timeout;
-    while (!condition () && std::chrono::steady_clock::now () < deadline) {
+    bool satisfied = condition ();
+    while (!satisfied && std::chrono::steady_clock::now () < deadline) {
         for (auto *owner : owners)
             progress (*owner);
+        satisfied = condition ();
     }
-    return condition ();
+    return satisfied;
 }
 
 std::uint64_t admitted_generation (mesh::raw_mesh_node_owner_t &owner,

@@ -30,6 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class RouteSpotSendCall implements ZLinkSpotSendCall, Runnable {
@@ -659,6 +660,14 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                                 runtime.operations.remainingTimeout(operationId)),
                         channelNames,
                         names);
+        Function<List<Message>, TReply> decodeReply =
+                replyParts -> {
+                    try {
+                        return runtime.decodeSpotReply(replyParts, replyType);
+                    } finally {
+                        replyParts.forEach(Message::close);
+                    }
+                };
         var request =
                 runtime.requestToSpot(
                         address.routerChannelId(),
@@ -670,6 +679,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                         address.ownerLeaseGeneration(),
                         requestParts,
                         operation,
+                        decodeReply,
                         requestAdmission);
         var decoded =
                 request.handle(
@@ -678,12 +688,9 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                                 if (failure != null) {
                                     throw SpotCallAddresses.unwrap(failure);
                                 }
-                                return runtime.decodeSpotReply(replyParts, replyType);
+                                return decodeReply.apply(replyParts);
                             } finally {
                                 ZLinkFrameworkMultipartView.closeAll(requestParts);
-                                if (replyParts != null) {
-                                    replyParts.forEach(Message::close);
-                                }
                             }
                         });
         systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(

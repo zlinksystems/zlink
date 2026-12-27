@@ -18,15 +18,21 @@ import systems.zlink.framework.actors.*;
 import systems.zlink.framework.channels.ZLinkRequestStage;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.configuration.ZLinkUserSpotFactoryBuilder;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.errors.ZLinkOperationCanceledException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.*;
@@ -38,8 +44,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,8 +56,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 /**
@@ -66,6 +78,14 @@ final class ZLinkRelocatedWorkOwnershipTest {
         ACTOR,
         USER_SPOT,
         INSTANCE_SPOT
+    }
+
+    enum InitializationFailure {
+        SYNCHRONOUS,
+        ASYNCHRONOUS,
+        CANCELLED,
+        CANCELLED_STAGE,
+        PENDING
     }
 
     enum Authority {
@@ -101,12 +121,30 @@ final class ZLinkRelocatedWorkOwnershipTest {
     private static final AtomicInteger heldMemberRequestCount = new AtomicInteger();
     private static volatile Supplier<CompletionStage<Void>> restoreState;
     private static volatile boolean rejectRoomConfiguration;
+    private static volatile InitializationFailure initializationFailure;
+    private static volatile CompletableFuture<Void> initializationEntered;
+    private static volatile CompletableFuture<Void> initializationGate;
+    private static volatile CompletableFuture<Void> handlerEntered;
+    private static volatile CompletableFuture<Void> handlerFailureGate;
+    private static volatile boolean failRelocatedHandler;
+    private static volatile CompletableFuture<Void> stateRestored;
+    private static final AtomicInteger stateRestorations = new AtomicInteger();
+    private static final AtomicInteger targetInitializations = new AtomicInteger();
 
     @BeforeEach
     void reset() {
         RUNS.clear();
         ORDER.clear();
         rejectRoomConfiguration = false;
+        initializationFailure = null;
+        initializationEntered = new CompletableFuture<>();
+        initializationGate = new CompletableFuture<>();
+        handlerEntered = new CompletableFuture<>();
+        handlerFailureGate = new CompletableFuture<>();
+        failRelocatedHandler = false;
+        stateRestored = new CompletableFuture<>();
+        stateRestorations.set(0);
+        targetInitializations.set(0);
         SIGNALS.clear();
         captured = new CompletableFuture<>();
         releaseCapture = new CompletableFuture<>();
@@ -250,6 +288,455 @@ final class ZLinkRelocatedWorkOwnershipTest {
                     sourceStore.releaseReads();
                 }
             }
+        }
+    }
+
+    static Stream<Arguments> initializationFailures() {
+        return Stream.of(
+                Arguments.of(Moved.USER_SPOT, InitializationFailure.SYNCHRONOUS),
+                Arguments.of(Moved.USER_SPOT, InitializationFailure.ASYNCHRONOUS),
+                Arguments.of(Moved.USER_SPOT, InitializationFailure.CANCELLED),
+                Arguments.of(Moved.USER_SPOT, InitializationFailure.CANCELLED_STAGE),
+                Arguments.of(Moved.INSTANCE_SPOT, InitializationFailure.SYNCHRONOUS),
+                Arguments.of(Moved.INSTANCE_SPOT, InitializationFailure.ASYNCHRONOUS),
+                Arguments.of(Moved.INSTANCE_SPOT, InitializationFailure.CANCELLED),
+                Arguments.of(Moved.INSTANCE_SPOT, InitializationFailure.CANCELLED_STAGE));
+    }
+
+    @ParameterizedTest
+    @MethodSource("initializationFailures")
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void relocatedInitializationFailureKeepsTheCommittedTargetReady(
+            Moved moved, InitializationFailure failure) throws Exception {
+        initializationFailure = failure;
+        restoreState =
+                () -> {
+                    stateRestorations.incrementAndGet();
+                    stateRestored.complete(null);
+                    return CompletableFuture.completedFuture(null);
+                };
+        var locations = new ZLinkInMemoryLocationStore();
+        var sourceStore = new SourceStore(locations, OBJECT);
+        var targetCommit = new TargetCommit(() -> {});
+        try (var source =
+                        start(
+                                options(
+                                        SOURCE,
+                                        sourceStore,
+                                        null,
+                                        ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
+                                new ZLinkFrameworkRuntimeTestAccess.Construction());
+                var target =
+                        start(
+                                options(
+                                        TARGET,
+                                        locations,
+                                        source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH)
+                                                .endpoint(),
+                                        ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
+                                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                        .aggregateRelocationAuthorityStoreDecorator(
+                                                targetCommit::hold))) {
+            serve(source);
+            serve(target);
+            create(source, moved);
+            assertEquals(SOURCE, await(request(source, moved, "start")));
+            ZLinkStatusAwait.matching(
+                            source.routeMeshRuntime().observe(MESH, 8),
+                            status -> status.isReady() && status.readyPeerCount() > 0)
+                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+
+            var relocation =
+                    source.relocate(
+                            new ZLinkFrameworkRelocationOptions(
+                                    ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                                    null,
+                                    Duration.ofMinutes(1)));
+            await(captured);
+            var accepted = request(source, moved, "held");
+            await(accepted.admitted());
+            releaseCapture.complete(null);
+            await(stateRestored);
+            await(targetCommit.reached);
+            var targetErrors =
+                    ZLinkSpotRuntimeTestAccess.dispatchErrors(
+                            ZLinkFrameworkRuntimeTestAccess.spots(target));
+            long errorsBeforeInitialize = targetErrors.reportedCount();
+            targetCommit.release.complete(null);
+            awaitInitializationWait();
+
+            if (failure == InitializationFailure.ASYNCHRONOUS) {
+                assertFalse(accepted.toCompletableFuture().isDone());
+                initializationGate.completeExceptionally(
+                        new IllegalStateException("asynchronous initialize failure"));
+            }
+            assertEquals(TARGET + ":41", await(accepted));
+            await(relocation);
+            await(targetCommit.progressRemoved);
+            assertEquals(TARGET + ":42", await(request(target, moved, "after")));
+            assertEquals(List.of("held", "after"), ORDER);
+            assertEquals(List.of(TARGET), nodesThatRan("after"));
+            awaitRun(TARGET, "tick");
+            assertEquals(1, targetInitializations.get());
+            assertEquals(1, stateRestorations.get());
+            assertEquals(List.of(TARGET), nodesThatRan("held"));
+            assertEquals(errorsBeforeInitialize + 1, targetErrors.reportedCount());
+        } finally {
+            targetCommit.release.complete(null);
+            releaseCapture.complete(null);
+        }
+    }
+
+    static Stream<Moved> spotKinds() {
+        return Stream.of(Moved.USER_SPOT, Moved.INSTANCE_SPOT);
+    }
+
+    enum ShutdownCase {
+        BEFORE_COMMIT,
+        SUCCESS,
+        APPLICATION_FAILURE,
+        HANDLER_FAILURE,
+        DEADLINE
+    }
+
+    static Stream<Arguments> shutdownCases() {
+        return spotKinds()
+                .flatMap(
+                        moved ->
+                                Stream.of(ShutdownCase.values())
+                                        .map(scenario -> Arguments.of(moved, scenario)));
+    }
+
+    private static void assertShutdownDiagnostics(
+            DispatchErrorSink sink,
+            int eventIndex,
+            long traceCountBefore,
+            systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter reporter,
+            int expectedRequestErrors,
+            int expectedInitializationErrors)
+            throws Exception {
+        long expectedErrors = expectedRequestErrors + expectedInitializationErrors;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (reporter.flow().tracedCount() - traceCountBefore < expectedErrors
+                && System.nanoTime() < deadline) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+        assertTrue(reporter.flow().tracedCount() - traceCountBefore >= expectedErrors);
+        sink.awaitDispatchErrorsSince(eventIndex, expectedErrors);
+        ZLinkTelemetryTestFence.awaitIdle();
+
+        var events = sink.dispatchErrorsSince(eventIndex);
+        var requestErrors =
+                events.stream()
+                        .filter(
+                                event ->
+                                        event.surface().equals("spot")
+                                                && event.kind().equals("request")
+                                                && event.action().equals("reply_error"))
+                        .toList();
+        String initError = "initialization failed during shutdown";
+        var initializationErrors =
+                events.stream()
+                        .filter(
+                                event ->
+                                        event.surface().equals("spot")
+                                                && event.kind().equals("control")
+                                                && event.action().equals("fail_caller")
+                                                && event.sourceRid().isEmpty()
+                                                && event.errorMessage().equals(initError))
+                        .toList();
+        assertEquals(
+                expectedRequestErrors,
+                requestErrors.size(),
+                "held request failures are SPOT / REQUEST / REPLY_ERROR diagnostics");
+        assertTrue(
+                requestErrors.stream()
+                        .allMatch(
+                                event ->
+                                        !event.sourceRid().isEmpty()
+                                                && event.phase().isEmpty()
+                                                && !event.errorMessage().contains(initError)),
+                "request errors must not contain the initialization lifecycle failure");
+        assertEquals(
+                expectedInitializationErrors,
+                initializationErrors.size(),
+                "the application initialization failure is a separate SPOT / CONTROL / "
+                        + "FAIL_CALLER diagnostic");
+        assertTrue(
+                initializationErrors.stream().allMatch(event -> event.phase().isEmpty()),
+                "initialization lifecycle failures have no message-flow phase");
+        assertEquals(
+                0,
+                events.stream()
+                        .filter(
+                                event ->
+                                        event.surface().equals("actor_relocation")
+                                                && event.packet().startsWith("target_prepare_"))
+                        .count(),
+                "target preparation does not emit ACTOR_RELOCATION diagnostics");
+        assertEquals(expectedErrors, events.size());
+    }
+
+    private record DispatchErrorEvent(
+            String phase,
+            String surface,
+            String kind,
+            String packet,
+            String sourceRid,
+            String action,
+            String errorMessage) {}
+
+    private static final class DispatchErrorSink extends Handler implements AutoCloseable {
+        private final Logger logger =
+                Logger.getLogger(
+                        systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer.class
+                                .getName());
+        private final List<String> records = Collections.synchronizedList(new ArrayList<>());
+        private final java.util.logging.Level previousLevel = logger.getLevel();
+        private final boolean previousParentHandlers = logger.getUseParentHandlers();
+
+        DispatchErrorSink() {
+            logger.setUseParentHandlers(false);
+            logger.setLevel(java.util.logging.Level.ALL);
+            logger.addHandler(this);
+        }
+
+        @Override
+        public void publish(LogRecord record) {
+            records.add(record.getMessage());
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {
+            logger.removeHandler(this);
+            logger.setLevel(previousLevel);
+            logger.setUseParentHandlers(previousParentHandlers);
+        }
+
+        int size() {
+            return records.size();
+        }
+
+        List<DispatchErrorEvent> dispatchErrorsSince(int start) {
+            synchronized (records) {
+                return records.subList(start, records.size()).stream()
+                        .filter(
+                                message ->
+                                        message.startsWith(
+                                                "zlink flow: event_id=zlink.dispatch_error"))
+                        .map(DispatchErrorSink::parse)
+                        .toList();
+            }
+        }
+
+        void awaitDispatchErrorsSince(int start, long expectedCount) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (dispatchErrorsSince(start).size() < expectedCount
+                    && System.nanoTime() < deadline) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+            }
+            assertTrue(
+                    dispatchErrorsSince(start).size() >= expectedCount,
+                    "expected dispatch diagnostics were not recorded by the error sink");
+        }
+
+        private static DispatchErrorEvent parse(String line) {
+            var fields = new java.util.HashMap<String, String>();
+            String[] parts = line.split(" ");
+            for (int index = 0; index < parts.length; index++) {
+                String part = parts[index];
+                int equals = part.indexOf('=');
+                if (equals > 0) {
+                    String key = part.substring(0, equals);
+                    String value = part.substring(equals + 1);
+                    if (key.equals("error_message")) {
+                        value =
+                                String.join(" ", Arrays.copyOfRange(parts, index, parts.length))
+                                        .substring("error_message=".length());
+                    }
+                    fields.put(key, value);
+                }
+            }
+            return new DispatchErrorEvent(
+                    fields.getOrDefault("phase", ""),
+                    fields.getOrDefault("surface", ""),
+                    fields.getOrDefault("kind", ""),
+                    fields.getOrDefault("packet", ""),
+                    fields.getOrDefault("source_rid", ""),
+                    fields.getOrDefault("action", ""),
+                    fields.getOrDefault("error_message", ""));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("shutdownCases")
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void targetShutdownWaitsForVerifiedRelocationUntilDeadline(Moved moved, ShutdownCase scenario)
+            throws Exception {
+        initializationFailure = InitializationFailure.PENDING;
+        failRelocatedHandler = scenario == ShutdownCase.HANDLER_FAILURE;
+        restoreState = () -> CompletableFuture.completedFuture(null);
+        var locations = new ZLinkInMemoryLocationStore();
+        var sourceStore = new SourceStore(locations, OBJECT);
+        var targetCommit = new TargetCommit(() -> {});
+        try (var errorSink = new DispatchErrorSink();
+                var source =
+                        start(
+                                options(
+                                        SOURCE,
+                                        sourceStore,
+                                        null,
+                                        ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
+                                new ZLinkFrameworkRuntimeTestAccess.Construction());
+                var target =
+                        start(
+                                options(
+                                        TARGET,
+                                        locations,
+                                        source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH)
+                                                .endpoint(),
+                                        ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
+                                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                        .aggregateRelocationAuthorityStoreDecorator(
+                                                targetCommit::hold))) {
+            serve(source);
+            serve(target);
+            create(source, moved);
+            assertEquals(SOURCE, await(request(source, moved, "start")));
+            ZLinkStatusAwait.matching(
+                            source.routeMeshRuntime().observe(MESH, 8),
+                            status -> status.isReady() && status.readyPeerCount() > 0)
+                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+
+            source.relocate(
+                    new ZLinkFrameworkRelocationOptions(
+                            ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                            null,
+                            Duration.ofMinutes(1)));
+            await(captured);
+            var accepted = request(source, moved, "held", Duration.ofMinutes(5));
+            await(accepted.admitted());
+            releaseCapture.complete(null);
+            await(targetCommit.reached);
+            if (scenario != ShutdownCase.BEFORE_COMMIT) {
+                targetCommit.release.complete(null);
+                awaitInitializationWait();
+            }
+
+            var targetErrors =
+                    ZLinkSpotRuntimeTestAccess.dispatchErrors(
+                            ZLinkFrameworkRuntimeTestAccess.spots(target));
+            ZLinkTelemetryTestFence.awaitIdle();
+            long errorsBeforeShutdown = targetErrors.reportedCount();
+            long tracesBeforeShutdown = targetErrors.flow().tracedCount();
+            int eventsBeforeShutdown = errorSink.size();
+            assertFalse(accepted.toCompletableFuture().isDone());
+            boolean expires = scenario == ShutdownCase.DEADLINE;
+            var budget = expires ? Duration.ofSeconds(1) : WAIT;
+            long started = System.nanoTime();
+            if (scenario == ShutdownCase.HANDLER_FAILURE) {
+                initializationGate.complete(null);
+                await(handlerEntered);
+            }
+            var shutdown = target.shutdown(budget);
+            if (scenario == ShutdownCase.HANDLER_FAILURE) {
+                assertFalse(shutdown.toCompletableFuture().isDone());
+                assertFalse(accepted.toCompletableFuture().isDone());
+                handlerFailureGate.completeExceptionally(
+                        new IllegalStateException("relocated request handler failed"));
+            }
+            if (scenario == ShutdownCase.BEFORE_COMMIT) {
+                targetCommit.release.complete(null);
+                awaitInitializationWait();
+            }
+            if (!expires) {
+                if (scenario != ShutdownCase.HANDLER_FAILURE) {
+                    assertFalse(shutdown.toCompletableFuture().isDone());
+                }
+                boolean fails = scenario == ShutdownCase.APPLICATION_FAILURE;
+                if (scenario != ShutdownCase.HANDLER_FAILURE && fails) {
+                    initializationGate.completeExceptionally(
+                            new IllegalStateException("initialization failed during shutdown"));
+                } else if (scenario != ShutdownCase.HANDLER_FAILURE) {
+                    initializationGate.complete(null);
+                }
+                await(targetCommit.progressRemoved);
+                assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, await(shutdown).outcome());
+                assertEquals(1, targetInitializations.get());
+                var result =
+                        await(accepted.handle((reply, error) -> error == null ? reply : error));
+                int requestErrors = 0;
+                if (scenario == ShutdownCase.HANDLER_FAILURE) {
+                    var cause =
+                            SpotActivationBase.unwrapCompletion(
+                                    assertInstanceOf(Throwable.class, result));
+                    var failure = assertInstanceOf(ZLinkFrameworkException.class, cause);
+                    assertEquals(ZLinkFrameworkErrorKind.INTERNAL_FAILURE, failure.kind());
+                    assertEquals(
+                            moved == Moved.USER_SPOT
+                                    ? "SPOT route request failed: INTERNAL_ERROR"
+                                    : "remote Instance Spot request failed: terminal=INTERNAL_ERROR "
+                                            + "failureCode=FRAMEWORK_ERROR_CODE_REQUEST_FAILED",
+                            failure.getMessage());
+                    requestErrors =
+                            Math.toIntExact(targetErrors.reportedCount() - errorsBeforeShutdown);
+                    assertTrue(requestErrors >= 1);
+                } else if (result instanceof Throwable failure) {
+                    var cause = SpotActivationBase.unwrapCompletion(failure);
+                    var error = assertInstanceOf(ZLinkFrameworkException.class, cause);
+                    assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, error.kind());
+                    requestErrors = 1;
+                } else {
+                    assertEquals(TARGET + ":41", result);
+                    assertEquals(List.of(TARGET), nodesThatRan("held"));
+                }
+                assertEquals(
+                        errorsBeforeShutdown + requestErrors + (fails ? 1 : 0),
+                        targetErrors.reportedCount());
+                assertShutdownDiagnostics(
+                        errorSink,
+                        eventsBeforeShutdown,
+                        tracesBeforeShutdown,
+                        targetErrors,
+                        requestErrors,
+                        fails ? 1 : 0);
+                return;
+            }
+
+            var termination = await(shutdown);
+            assertTrue(System.nanoTime() - started >= budget.toNanos());
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, termination.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, termination.reason());
+            assertFalse(initializationGate.isDone(), "the application stage is still pending");
+            assertEquals(1, targetInitializations.get());
+            assertEquals(errorsBeforeShutdown, targetErrors.reportedCount());
+            assertShutdownDiagnostics(
+                    errorSink, eventsBeforeShutdown, tracesBeforeShutdown, targetErrors, 0, 0);
+            // Cutover is one-way (§4.4). The source still owns the pending request
+            // and ends it at its own shutdown deadline (§14).
+            await(source.shutdown(Duration.ofSeconds(2)));
+            var failure =
+                    SpotActivationBase.unwrapCompletion(
+                            await(accepted.handle((reply, error) -> error)));
+            if (!(failure instanceof CancellationException)
+                    && !(failure instanceof ZLinkOperationCanceledException)) {
+                var kind = assertInstanceOf(ZLinkFrameworkException.class, failure).kind();
+                assertTrue(
+                        kind == ZLinkFrameworkErrorKind.SHUTTING_DOWN
+                                || kind == ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        () -> "unexpected held request failure: " + kind);
+            }
+            initializationGate.complete(null);
+            assertFalse(targetCommit.progressRemoved.isDone(), "Ready must not settle the move");
+            assertFalse(signal(TARGET, "tick").isDone());
+            assertFalse(nodesThatRan("held").contains(TARGET));
+        } finally {
+            targetCommit.release.complete(null);
+            releaseCapture.complete(null);
+            initializationGate.cancel(false);
         }
     }
 
@@ -797,9 +1284,9 @@ final class ZLinkRelocatedWorkOwnershipTest {
         return next;
     }
 
-    private static CompletionStage<byte[]> captureWhenReleased() {
+    private static CompletionStage<byte[]> captureWhenReleased(byte... state) {
         captured.complete(null);
-        return releaseCapture.thenApply(ignored -> new byte[0]);
+        return releaseCapture.thenApply(ignored -> state);
     }
 
     private static ZLinkSerialExecutionQueue lane(ZLinkFrameworkRuntime host, Moved moved)
@@ -823,24 +1310,29 @@ final class ZLinkRelocatedWorkOwnershipTest {
 
     private static ZLinkRequestStage<String> request(
             ZLinkFrameworkRuntime host, Moved moved, String item) {
+        return request(host, moved, item, WAIT);
+    }
+
+    private static ZLinkRequestStage<String> request(
+            ZLinkFrameworkRuntime host, Moved moved, String item, Duration timeout) {
         return switch (moved) {
             case ACTOR ->
                     host.actorClient()
                             .requestToActor(OBJECT, new Work(item))
-                            .timeout(WAIT)
+                            .timeout(timeout)
                             .submit(String.class);
             case USER_SPOT ->
                     host.route()
                             .requestToSpot(OBJECT, new Work(item))
                             .inMesh(MESH)
-                            .timeout(WAIT)
+                            .timeout(timeout)
                             .submit(String.class);
             case INSTANCE_SPOT ->
                     host.route()
                             .requestToSpot(OBJECT, new Work(item))
                             .instanceSpot("instance")
                             .inMesh(MESH)
-                            .timeout(WAIT)
+                            .timeout(timeout)
                             .submit(String.class);
         };
     }
@@ -926,12 +1418,13 @@ final class ZLinkRelocatedWorkOwnershipTest {
         @Override
         public CompletionStage<byte[]> capture(
                 Room spot, ZLinkRelocationCancellation cancellation) {
-            return captureWhenReleased();
+            return captureWhenReleased(spot.state.value);
         }
 
         @Override
         public CompletionStage<Void> restore(
                 Room spot, byte[] state, ZLinkRelocationCancellation cancellation) {
+            spot.state.value = state[0];
             return restoreState.get();
         }
     }
@@ -940,12 +1433,13 @@ final class ZLinkRelocatedWorkOwnershipTest {
         @Override
         public CompletionStage<byte[]> capture(
                 Instance spot, ZLinkRelocationCancellation cancellation) {
-            return captureWhenReleased();
+            return captureWhenReleased(spot.state.value);
         }
 
         @Override
         public CompletionStage<Void> restore(
                 Instance spot, byte[] state, ZLinkRelocationCancellation cancellation) {
+            spot.state.value = state[0];
             return restoreState.get();
         }
     }
@@ -968,7 +1462,42 @@ final class ZLinkRelocatedWorkOwnershipTest {
         }
     }
 
-    public record Room(ZLinkSpotContext context) implements ZLinkSpot<Player> {
+    private static final class WorkState {
+        private byte value;
+
+        CompletionStage<String> handle(
+                RoutingId node, Work request, Supplier<CompletionStage<ZLinkTimer>> addTimer) {
+            if (request.item().equals("start")) {
+                value = 41;
+            } else if (name(node).equals(TARGET)
+                    && request.item().equals("held")
+                    && failRelocatedHandler) {
+                ORDER.add(request.item());
+                ran(node, request.item());
+                handlerEntered.complete(null);
+                return handlerFailureGate.thenApply(ignored -> name(node));
+            } else if (initializationFailure != null) {
+                ORDER.add(request.item());
+                ran(node, request.item());
+                return CompletableFuture.completedFuture(name(node) + ":" + value++);
+            }
+            return ZLinkRelocatedWorkOwnershipTest.handle(node, request, addTimer);
+        }
+    }
+
+    public static final class Room implements ZLinkSpot<Player> {
+        private final ZLinkSpotContext context;
+        private final WorkState state = new WorkState();
+
+        public Room(ZLinkSpotContext context) {
+            this.context = context;
+        }
+
+        @Override
+        public ZLinkSpotContext context() {
+            return context;
+        }
+
         @Override
         public void configure() {
             if (rejectRoomConfiguration && name(context.nodeRid()).equals(TARGET)) {
@@ -982,6 +1511,11 @@ final class ZLinkRelocatedWorkOwnershipTest {
         public CompletionStage<Void> onClosing(ZLinkSpotClosingContext closing) {
             ran(context.nodeRid(), "closing");
             return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onInitialize() {
+            return initialize(context.nodeRid());
         }
 
         @Override
@@ -1002,10 +1536,27 @@ final class ZLinkRelocatedWorkOwnershipTest {
         }
     }
 
-    public record Instance(ZLinkInstanceSpotContext context) implements ZLinkInstanceSpot {
+    public static final class Instance implements ZLinkInstanceSpot {
+        private final ZLinkInstanceSpotContext context;
+        private final WorkState state = new WorkState();
+
+        public Instance(ZLinkInstanceSpotContext context) {
+            this.context = context;
+        }
+
+        @Override
+        public ZLinkInstanceSpotContext context() {
+            return context;
+        }
+
         @Override
         public void configure() {
             context.handlers().addPacket(InstanceWork.class);
+        }
+
+        @Override
+        public CompletionStage<Void> onInitialize() {
+            return initialize(context.nodeRid());
         }
 
         @Override
@@ -1021,6 +1572,39 @@ final class ZLinkRelocatedWorkOwnershipTest {
         return request.item().equals("start")
                 ? addTimer.get().thenApply(ignored -> name(node))
                 : CompletableFuture.completedFuture(name(node));
+    }
+
+    private static void awaitInitializationWait() throws Exception {
+        await(initializationEntered);
+        if (initializationFailure != InitializationFailure.ASYNCHRONOUS
+                && initializationFailure != InitializationFailure.PENDING) {
+            return;
+        }
+        long start = System.nanoTime();
+        while (initializationGate.getNumberOfDependents() == 0) {
+            if (System.nanoTime() - start >= WAIT.toNanos()) {
+                fail("target did not await initialization");
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+    }
+
+    private static CompletionStage<Void> initialize(RoutingId node) {
+        if (!name(node).equals(TARGET)) return CompletableFuture.completedFuture(null);
+        targetInitializations.incrementAndGet();
+        initializationEntered.complete(null);
+        InitializationFailure failure = initializationFailure;
+        if (failure == null) return CompletableFuture.completedFuture(null);
+        return switch (failure) {
+            case SYNCHRONOUS -> throw new IllegalStateException("synchronous initialize failure");
+            case CANCELLED ->
+                    throw new CancellationException("application cancelled initialization");
+            case CANCELLED_STAGE -> {
+                initializationGate.cancel(false);
+                yield initializationGate;
+            }
+            case ASYNCHRONOUS, PENDING -> initializationGate;
+        };
     }
 
     private static final Duration PERIOD = Duration.ofMillis(5);
@@ -1068,7 +1652,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
     public static final class RoomWork implements ZLinkSpotRequestHandler<Room, Work, String> {
         @Override
         public CompletionStage<String> handle(Room spot, Work request) {
-            return ZLinkRelocatedWorkOwnershipTest.handle(
+            return spot.state.handle(
                     spot.context().nodeRid(),
                     request,
                     () -> spot.context().addTimer("beat", PERIOD, RoomBeat.class, null));
@@ -1079,7 +1663,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
             implements ZLinkSpotRequestHandler<Instance, Work, String> {
         @Override
         public CompletionStage<String> handle(Instance spot, Work request) {
-            return ZLinkRelocatedWorkOwnershipTest.handle(
+            return spot.state.handle(
                     spot.context().nodeRid(),
                     request,
                     () -> spot.context().addTimer("beat", PERIOD, InstanceBeat.class, null));

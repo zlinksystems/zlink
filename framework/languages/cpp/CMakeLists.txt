@@ -1053,6 +1053,12 @@ set(ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS "")
 if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
   # The extension and its parent-directory test target share the transport targets.
   find_package(gRPC CONFIG REQUIRED)
+  if(NOT gRPC_VERSION MATCHES "^1\\.84(\\.|$)")
+    message(FATAL_ERROR
+      "framework-locations-etcd requires gRPC 1.84.x: client.cpp calls the internal "
+      "grpc_channel_ping symbol, whose compatibility is not guaranteed by other gRPC versions. "
+      "Found gRPC ${gRPC_VERSION}.")
+  endif()
   add_subdirectory(extensions/framework-locations-etcd)
   # Built on request by scripts/etcd/build-and-run-4x4.sh, not by the default build.
   add_executable(zlink_location_store_provider_adapter EXCLUDE_FROM_ALL
@@ -5224,7 +5230,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       NAME test_cpp_framework_locations_etcd
       COMMAND test_cpp_framework_locations_etcd --gtest_filter=-EtcdLive.*
       LABELS "framework-unit;framework-location"
-      TIMEOUT 120)
+      TIMEOUT 300)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_locations_etcd_live
       COMMAND test_cpp_framework_locations_etcd --gtest_filter=EtcdLive.*

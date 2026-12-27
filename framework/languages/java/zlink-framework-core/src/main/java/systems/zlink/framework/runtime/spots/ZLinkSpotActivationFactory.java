@@ -36,6 +36,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 final class ZLinkSpotActivationFactory {
     private static final Set<Class<?>> SPOT_SERVICES = Set.of(ZLinkSpotContext.class);
@@ -269,6 +270,8 @@ final class ZLinkSpotActivationFactory {
     }
 
     private CompletionStage<Void> initializeRelocationInPreparation(SpotActivation activation) {
+        Supplier<CompletionStage<Void>> initialize =
+                () -> activation.initializeRelocatedSpot(activation.spot()::onInitialize);
         return activation
                 .context
                 .runTimerRelocationInitialization(
@@ -277,25 +280,7 @@ final class ZLinkSpotActivationFactory {
                                         () ->
                                                 host.runWithOutbound(
                                                         activation.context.dispatchOutbound(),
-                                                        () ->
-                                                                ZLinkHandlerStages
-                                                                        .fromStageSupplier(
-                                                                                activation.spot()
-                                                                                        ::onInitialize)
-                                                                        .handle(
-                                                                                (ignored,
-                                                                                        failure) -> {
-                                                                                    if (failure
-                                                                                            != null)
-                                                                                        host
-                                                                                                .reportSpotLifecycleFailure(
-                                                                                                        activation
-                                                                                                                .context
-                                                                                                                .spotId(),
-                                                                                                        failure);
-                                                                                    return (Void)
-                                                                                            null;
-                                                                                }))))
+                                                        initialize)))
                 .thenRun(() -> registerDispatchHandler(activation.backendSpot, activation))
                 .thenCompose(
                         ignored ->

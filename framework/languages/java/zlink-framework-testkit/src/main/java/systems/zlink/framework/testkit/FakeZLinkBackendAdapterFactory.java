@@ -101,6 +101,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapterProvider {
     private final List<String> calls = Collections.synchronizedList(new ArrayList<>());
@@ -1951,6 +1952,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                 List<Message> parts,
                 ZLinkServiceOperationRegistry operations,
                 ZLinkServiceOperationRegistry.Operation<?> operation,
+                Function<ZLinkBackendReceived, ?> replyDecoder,
                 CompletableFuture<Void> requestAdmission) {
             owner.captureApplicationMetadata(metadata);
 

@@ -589,9 +589,12 @@ TEST (RouteHandlerBoundary, HostedOrdinaryHandoffAllowsSameAndSubsequentClaims)
     });
     const auto wait = [] (const auto &predicate, auto budget) {
         const auto deadline = std::chrono::steady_clock::now () + budget;
-        while (!predicate () && std::chrono::steady_clock::now () < deadline)
+        bool satisfied = predicate ();
+        while (!satisfied && std::chrono::steady_clock::now () < deadline) {
             std::this_thread::yield ();
-        return predicate ();
+            satisfied = predicate ();
+        }
+        return satisfied;
     };
     ASSERT_TRUE (wait ([&] { return app.is_ready (); }, 2s));
     ASSERT_NO_THROW (view->initialize ());
