@@ -2748,7 +2748,7 @@ export class ZLinkFrameworkRuntimeHost
     } catch (error) {
       throw new ZLinkDrainingStatePublishError(error);
     }
-    await awaitWithDrainSignal(this.serviceRelocation.drainTargetAttempts(), signal);
+    await awaitWithDrainSignal(this.serviceRelocation.drainTargetAttempts(signal), signal);
   }
 
   private async cleanupOwnerForDrain(signal: AbortSignal): Promise<void> {

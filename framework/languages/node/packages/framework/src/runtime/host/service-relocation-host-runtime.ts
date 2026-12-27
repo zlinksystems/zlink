@@ -633,6 +633,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
    */
   private disposed = false;
   private readonly targetPreparationStop = new AbortController();
+  private readonly targetPublicationStop = new AbortController();
 
   constructor(readonly options: ZLinkHostRelocationOptions) {}
 
@@ -865,7 +866,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 
   /** Host shutdown waits for the existing attempt terminal before releasing its lease. */
-  async drainTargetAttempts(): Promise<void> {
+  async drainTargetAttempts(deadline = this.options.shutdownDeadline?.()): Promise<void> {
+    // A verified cutover may start publication during drain or already be waiting in OnInitialize.
+    const expire = (): void => this.targetPublicationStop.abort(deadline?.reason);
+    if (deadline?.aborted === true) expire();
+    else deadline?.addEventListener('abort', expire, { once: true });
+    try {
+      await this.settleTargetAttempts();
+    } finally {
+      deadline?.removeEventListener('abort', expire);
+    }
+  }
+
+  private async settleTargetAttempts(): Promise<void> {
     const shuttingDownError = new ZLinkFrameworkException(
       ZLinkFrameworkErrorKind.ShuttingDown,
       'Relocation target is shutting down.'
@@ -3305,10 +3318,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     // Host shutdown can end the Restore wait and require source settlement.
     // Caller cancellation alone does not advance the Preserve deadline.
     const shutdown = this.options.shutdownRequested?.();
-    const restoreSignal =
-      shutdown === undefined || signal === undefined
-        ? (shutdown ?? signal)
-        : AbortSignal.any([shutdown, signal]);
+    const combinedRestoreSignal =
+      shutdown !== undefined && signal !== undefined
+        ? combineAbortSignals([shutdown, signal])
+        : undefined;
+    const restoreSignal = combinedRestoreSignal?.signal ?? shutdown ?? signal;
     let settlement:
       Awaited<ReturnType<ZLinkHostServiceRelocationRuntime['settleSourceAuthority']>> | undefined =
       'source' as
@@ -3615,6 +3629,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       );
     } finally {
       this.completeSourceRelocationMetric(relocationMetric);
+      combinedRestoreSignal?.dispose();
     }
   }
 
@@ -4288,11 +4303,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         'Relocation target admission is sealed for shutdown.'
       );
     }
-    signal =
-      signal === undefined
-        ? this.targetPreparationStop.signal
-        : AbortSignal.any([signal, this.targetPreparationStop.signal]);
-    signal.throwIfAborted();
+    (signal ?? this.targetPreparationStop.signal).throwIfAborted();
     const targetStatus = this.requireMeshNode(meshName).status();
     const targetOwner = this.options.currentOwner();
     const targetDescriptor = this.options.localDescriptor?.(meshName);
@@ -4333,6 +4344,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       (Pick<LocalStage, 'owner' | 'staging'> & { readonly target: LocalTargetPort }) | undefined;
     let reservation: TargetRelocationReservation | undefined;
     let releaseActivation: () => void = () => undefined;
+    const prepareSignal = combineAbortSignals(
+      signal === undefined
+        ? [this.targetPreparationStop.signal]
+        : [signal, this.targetPreparationStop.signal]
+    );
+    signal = prepareSignal.signal;
     try {
       if (handoffId !== undefined && admission !== undefined && request.object.kind === 'actor') {
         const prepared = admission.admission;
@@ -4498,6 +4515,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         await materialized.owner.abort(materialized.staging).catch(() => undefined);
       }
       throw error;
+    } finally {
+      prepareSignal.dispose();
     }
     return relocationReady(request);
   }
@@ -4748,7 +4767,16 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             });
           };
         }
-        await stage.owner.publish(stage.staging, authority, signal);
+        const publishSignal = combineAbortSignals(
+          signal === undefined
+            ? [this.targetPublicationStop.signal]
+            : [signal, this.targetPublicationStop.signal]
+        );
+        try {
+          await stage.owner.publish(stage.staging, authority, publishSignal.signal);
+        } finally {
+          publishSignal.dispose();
+        }
         authority = await this.targetProgress(stage, authority, 'activated', signal);
         const replayAuthority = authority;
         for (const [index, participant] of stage.staging.envelope.participants.entries()) {
@@ -7420,7 +7448,11 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
     }
   }
 
-  async publish(hidden: LocalHidden, authority: ZLinkAuthoritySnapshot): Promise<void> {
+  async publish(
+    hidden: LocalHidden,
+    authority: ZLinkAuthoritySnapshot,
+    signal?: AbortSignal
+  ): Promise<void> {
     if (hidden.actor !== undefined) {
       const store = this.requireLocationStore();
       const current = await requireAuthority(store, {
@@ -7499,7 +7531,8 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
       try {
         await this.requireSpotManager().publishRelocationSpot(
           hidden.activation,
-          applicationSignaled ? () => hidden.activation.notifyRelocatedBoundary() : undefined
+          applicationSignaled ? () => hidden.activation.notifyRelocatedBoundary() : undefined,
+          signal
         );
       } catch (error) {
         // The committed authority leaves with this owner; no local execution uses its record.
@@ -8618,6 +8651,31 @@ function canonicalRelayFrozenRecord(
 ) {
   const message = encodeHandoffQueuedMessages([packet])[0]!;
   return canonicalQueuedFrozenRecord(participant, message, coordinator, target);
+}
+
+function combineAbortSignals(signals: readonly AbortSignal[]): {
+  signal: AbortSignal;
+  dispose: () => void;
+} {
+  const controller = new AbortController();
+  const listeners: Array<{ signal: AbortSignal; listener: () => void }> = [];
+  for (const signal of signals) {
+    const listener = (): void => controller.abort(signal.reason);
+    if (signal.aborted) {
+      listener();
+      break;
+    }
+    listeners.push({ signal, listener });
+    signal.addEventListener('abort', listener, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      for (const { signal, listener } of listeners) {
+        signal.removeEventListener('abort', listener);
+      }
+    }
+  };
 }
 
 function raceAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {

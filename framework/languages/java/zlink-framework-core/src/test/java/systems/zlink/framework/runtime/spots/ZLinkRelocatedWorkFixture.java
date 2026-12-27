@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -68,15 +69,17 @@ final class ZLinkRelocatedWorkFixture {
                 construction);
     }
 
-    /** A mesh node whose peers are never admitted as relocation targets. */
-    static ZLinkInternalMeshNode withoutAdmittedTargets(ZLinkInternalMeshNode node) {
+    /** A mesh node whose peers stop being admitted after the supplied capture signal. */
+    static ZLinkInternalMeshNode withoutAdmittedTargetsAfter(
+            ZLinkInternalMeshNode node, BooleanSupplier unavailable) {
         return (ZLinkInternalMeshNode)
                 Proxy.newProxyInstance(
                         ZLinkInternalMeshNode.class.getClassLoader(),
                         new Class<?>[] {ZLinkInternalMeshNode.class},
                         (proxy, method, arguments) ->
                                 method.getName().equals("isCanonicalRelocationTargetAdmitted")
-                                        ? false
+                                        ? !unavailable.getAsBoolean()
+                                                && (boolean) invoke(node, method, arguments)
                                         : invoke(node, method, arguments));
     }
 

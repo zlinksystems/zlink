@@ -454,6 +454,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                         foreach (var actorState in stage.ActorStates)
                             _actorSessionManager.PublishReservedActor(actorState.ActorId);
                         stage.Node.Catalog.PublishRelocatedReserved(stage.Spot);
+                        (
+                            (ZLinkBackendSpotWrapper)stage.Spot.Activation.NativeSpot
+                        ).SetAuthorityOwnerGeneration(stage.TargetAuthorityOwnerGeneration);
                     },
                     normalizeAuthority: null
                 )
@@ -611,9 +614,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                 cancellationToken
             )
             .ConfigureAwait(false);
-        ((ZLinkBackendSpotWrapper)stage.Spot.Activation.NativeSpot).SetAuthorityOwnerGeneration(
-            authorityOwnerGeneration
-        );
         AdmitInboundAggregateActors(stage);
         var terminals = new List<Task> { stage.AdmissionDrainTask! };
         try

@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -14,10 +15,9 @@ import java.util.function.Supplier;
  * Checks the relocation workload of a host and fixes its inventory (Host relocation §4, §7).
  *
  * <p>The check runs while the host accepts work, so units appear, disappear and change under it. A
- * unit that passed is not checked again. Rounds continue while each one leaves fewer new units than
- * the round before, so they end however fast work arrives. Placement then closes, the placements
- * accepted before that end, and the units that are left are checked. The list read after that is
- * complete: nothing can be added to it.
+ * unit that passed is skipped for the rest of the open rounds. Rounds continue while each leaves
+ * fewer new units than the previous round. After placement closes and accepted work settles, every
+ * remaining unit is checked against current targets (§5.1).
  *
  * @param <U> a unit; equality includes everything that its check depends on
  */
@@ -45,7 +45,7 @@ final class ZLinkRelocationPreflight<U> {
     }
 
     private final Workload<U> workload;
-    private final Supplier<CompletionStage<Void>> targetPreflight;
+    private final Function<List<U>, CompletionStage<Void>> targetPreflight;
     private final Function<U, CompletionStage<Void>> check;
     private final CompletionStage<?> cancellationSignal;
     private final Executor executor;
@@ -54,7 +54,7 @@ final class ZLinkRelocationPreflight<U> {
 
     ZLinkRelocationPreflight(
             Workload<U> workload,
-            Supplier<CompletionStage<Void>> targetPreflight,
+            Function<List<U>, CompletionStage<Void>> targetPreflight,
             Function<U, CompletionStage<Void>> check,
             CompletionStage<?> cancellationSignal,
             Executor executor) {
@@ -63,6 +63,11 @@ final class ZLinkRelocationPreflight<U> {
         this.check = Objects.requireNonNull(check, "check");
         this.cancellationSignal = Objects.requireNonNull(cancellationSignal, "cancellationSignal");
         this.executor = Objects.requireNonNull(executor, "executor");
+    }
+
+    // Authority can confirm Closing before local removal. Such a unit selected no target (§12).
+    static <U, C> List<C> targetChecks(List<U> units, Map<U, C> checks) {
+        return units.stream().map(checks::get).filter(Objects::nonNull).toList();
     }
 
     /** Returns the inventory. Placement is closed when the stage succeeds. */
@@ -95,14 +100,16 @@ final class ZLinkRelocationPreflight<U> {
         return settledWorkload()
                 .thenCompose(
                         units -> {
-                            List<U> pending = pending(units);
-                            return pending.isEmpty()
-                                    ? (units.isEmpty()
-                                            ? CompletableFuture.completedFuture(units)
-                                            : start(targetPreflight).thenApply(ignored -> units))
-                                    : checkAll(pending, this::settledWorkload)
-                                            .thenCompose(ignored -> start(this::closedRound));
+                            var remaining = pending(units);
+                            if (remaining.isEmpty()) return confirmTargets(units);
+                            return checkAll(remaining, this::settledWorkload)
+                                    .thenCompose(ignored -> start(this::closedRound));
                         });
+    }
+
+    private CompletionStage<List<U>> confirmTargets(List<U> current) {
+        if (current.isEmpty()) return CompletableFuture.completedFuture(current);
+        return start(() -> targetPreflight.apply(current)).thenApply(ignored -> current);
     }
 
     private CompletionStage<List<U>> settledWorkload() {
@@ -118,7 +125,7 @@ final class ZLinkRelocationPreflight<U> {
     private CompletionStage<Void> ensureTargetChecked() {
         return targetChecked
                 ? CompletableFuture.completedFuture(null)
-                : start(targetPreflight).thenRun(() -> targetChecked = true);
+                : start(() -> targetPreflight.apply(List.of())).thenRun(() -> targetChecked = true);
     }
 
     private CompletionStage<Void> checkAll(
