@@ -20,7 +20,7 @@ public sealed class EtcdSharedWriteTests
     private static async Task QueueBatch(
         FakeEtcdServer server,
         ZLinkEtcdLocationStore store,
-        Action enqueue
+        Func<Task> enqueue
     )
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -37,7 +37,7 @@ public sealed class EtcdSharedWriteTests
         server.BeforeCall = null;
         try
         {
-            enqueue();
+            await enqueue();
         }
         finally
         {
@@ -98,6 +98,7 @@ public sealed class EtcdSharedWriteTests
                     }
                     return Task.CompletedTask;
                 };
+                return Task.CompletedTask;
             }
         );
         var results = await Task.WhenAll(tasks);
@@ -146,6 +147,7 @@ public sealed class EtcdSharedWriteTests
                     }
                     return Task.CompletedTask;
                 };
+                return Task.CompletedTask;
             }
         );
         await Assert.ThrowsAnyAsync<Exception>(() => first);
@@ -178,6 +180,7 @@ public sealed class EtcdSharedWriteTests
                         throw new RpcException(new Status(StatusCode.Internal, "lost"));
                     return Task.CompletedTask;
                 };
+                return Task.CompletedTask;
             }
         );
         await Assert.ThrowsAnyAsync<IOException>(() => first);
@@ -252,6 +255,7 @@ public sealed class EtcdSharedWriteTests
                         )
                     )
                     .AsTask();
+                return Task.CompletedTask;
             }
         );
         Assert.IsType<ZLinkStoreWriteResult.Applied>(await first);
@@ -268,6 +272,206 @@ public sealed class EtcdSharedWriteTests
         server.BeforeCall = (_, _, context) => Task.Delay(1000, context.CancellationToken);
         await Assert.ThrowsAnyAsync<IOException>(() => store.WriteAsync(Increment()).AsTask());
         Assert.Equal(0, server.WriteCount);
+    }
+
+    [Fact]
+    public async Task ConcurrentProvidersRespectCounterLimitAndPersistOnlyAppliedPuts()
+    {
+        await using var server = await FakeEtcdServer.StartAsync();
+        server.Clock();
+        const int limit = 12;
+        const int providerCount = 4;
+        const int batchesPerProvider = 8;
+        var stores = Enumerable.Range(0, providerCount).Select(_ => server.CreateStore()).ToArray();
+        try
+        {
+            var start = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var writes = stores
+                .SelectMany(
+                    (store, provider) =>
+                        Enumerable
+                            .Range(0, batchesPerProvider)
+                            .Select(batch =>
+                            {
+                                var index = provider * batchesPerProvider + batch;
+                                var key = new ZLinkStoreKey($"batch-{index}");
+                                var payload = BitConverter.GetBytes(index);
+                                return (
+                                    key,
+                                    payload,
+                                    task: Submit(store, key, payload, start.Task)
+                                );
+                            })
+                )
+                .ToArray();
+            start.SetResult();
+
+            var results = await Task.WhenAll(writes.Select(write => write.task));
+            var applied = results.Count(result => result is ZLinkStoreWriteResult.Applied);
+            Assert.Equal(limit, applied);
+            var counter = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await stores[0].ReadAsync(Capacity)
+            );
+            Assert.Equal(
+                applied.ToString(),
+                System.Text.Encoding.UTF8.GetString(counter.Value.Bytes.Span)
+            );
+            for (var i = 0; i < writes.Length; i++)
+            {
+                var result = results[i];
+                Assert.True(
+                    result is ZLinkStoreWriteResult.Applied or ZLinkStoreWriteResult.Conflict,
+                    $"Batch {i} returned {result.GetType().Name}."
+                );
+                var read = await stores[0].ReadAsync(writes[i].key);
+                if (result is ZLinkStoreWriteResult.Applied)
+                    Assert.Equal(
+                        writes[i].payload,
+                        Assert.IsType<ZLinkStoreReadResult.Found>(read).Value.Bytes.ToArray()
+                    );
+                else
+                    Assert.IsType<ZLinkStoreReadResult.Missing>(read);
+            }
+        }
+        finally
+        {
+            foreach (var store in stores)
+                await store.DisposeAsync();
+        }
+
+        async Task<ZLinkStoreWriteResult> Submit(
+            ZLinkEtcdLocationStore store,
+            ZLinkStoreKey key,
+            byte[] payload,
+            Task start
+        )
+        {
+            await start;
+            return await store.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.SumAtMost([Capacity], 1, limit)],
+                    [
+                        new ZLinkStoreMutation.Add(Capacity, 1),
+                        new ZLinkStoreMutation.Put(key, payload, null),
+                    ]
+                )
+            );
+        }
+    }
+
+    [Fact]
+    public async Task OneBatchDeadlineExpiryDoesNotChangeAnotherBatchResult()
+    {
+        await using var server = await FakeEtcdServer.StartAsync();
+        server.Clock();
+        await using var store = server.CreateStore(timeout: TimeSpan.FromSeconds(8));
+        var firstDecisionKeys = new TaskCompletionSource<HashSet<string>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseDecision = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        Task<ZLinkStoreWriteResult> expiring = null!,
+            healthy = null!;
+        DateTimeOffset healthyStarted = default;
+        var expiresGuard = new ZLinkStoreKey("expires-guard");
+        var healthyGuard = new ZLinkStoreKey("healthy-guard");
+        await QueueBatch(
+            server,
+            store,
+            async () =>
+            {
+                expiring = store
+                    .WriteAsync(
+                        new(
+                            [
+                                new ZLinkStoreCondition.SumAtMost([Capacity], 1, 2),
+                                new ZLinkStoreCondition.Missing(expiresGuard),
+                            ],
+                            [
+                                new ZLinkStoreMutation.Add(Capacity, 1),
+                                new ZLinkStoreMutation.Put(
+                                    new("expires"),
+                                    "expired"u8.ToArray(),
+                                    null
+                                ),
+                            ]
+                        )
+                    )
+                    .AsTask();
+                await Task.Delay(TimeSpan.FromSeconds(4));
+                healthyStarted = DateTimeOffset.UtcNow;
+                healthy = store
+                    .WriteAsync(
+                        new(
+                            [
+                                new ZLinkStoreCondition.SumAtMost([Capacity], 1, 2),
+                                new ZLinkStoreCondition.Missing(healthyGuard),
+                            ],
+                            [
+                                new ZLinkStoreMutation.Add(Capacity, 1),
+                                new ZLinkStoreMutation.Put(
+                                    new("healthy"),
+                                    "healthy"u8.ToArray(),
+                                    null
+                                ),
+                            ]
+                        )
+                    )
+                    .AsTask();
+
+                server.BeforeCall = (_, message, _) =>
+                {
+                    if (message is TxnRequest txn && !Applies(txn))
+                    {
+                        var readKeys = txn
+                            .Success.Concat(txn.Failure)
+                            .Where(operation => operation.RequestRange is not null)
+                            .Select(operation => operation.RequestRange!.Key.ToStringUtf8())
+                            .ToHashSet(StringComparer.Ordinal);
+                        if (firstDecisionKeys.TrySetResult(readKeys))
+                            return releaseDecision.Task;
+                    }
+                    return Task.CompletedTask;
+                };
+                return;
+            }
+        );
+
+        try
+        {
+            var readKeys = await firstDecisionKeys.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var expiresMetadata = System.Text.Encoding.UTF8.GetString(
+                FakeEtcdServer.Key("test", "m", "expires-guard")
+            );
+            var healthyMetadata = System.Text.Encoding.UTF8.GetString(
+                FakeEtcdServer.Key("test", "m", "healthy-guard")
+            );
+            Assert.Contains(expiresMetadata, readKeys);
+            Assert.Contains(healthyMetadata, readKeys);
+            await Assert.ThrowsAnyAsync<IOException>(() => expiring);
+            Assert.True(DateTimeOffset.UtcNow - healthyStarted < TimeSpan.FromSeconds(5));
+            Assert.False(healthy.IsCompleted);
+        }
+        finally
+        {
+            releaseDecision.TrySetResult();
+        }
+
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await healthy.WaitAsync(TimeSpan.FromSeconds(10))
+        );
+        var counter = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(Capacity));
+        Assert.Equal("1"u8.ToArray(), counter.Value.Bytes.ToArray());
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(new("expires")));
+        Assert.Equal(
+            "healthy"u8.ToArray(),
+            Assert
+                .IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(new("healthy")))
+                .Value.Bytes.ToArray()
+        );
     }
 
     [Fact]
@@ -298,6 +502,7 @@ public sealed class EtcdSharedWriteTests
                     )
                     .AsTask();
                 healthy = store.WriteAsync(Increment()).AsTask();
+                return Task.CompletedTask;
             }
         );
         await Assert.ThrowsAnyAsync<IOException>(() => broken);
