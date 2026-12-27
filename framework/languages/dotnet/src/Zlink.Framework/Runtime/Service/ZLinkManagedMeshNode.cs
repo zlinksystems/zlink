@@ -11184,6 +11184,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         );
         if (command == WireCommand.Hello && _peerAdmissionSealed?.Invoke() == true)
             return 0;
+        if (command == WireCommand.Admit && !CanAcceptAdmit(sourceRid, routeGeneration))
+            return 0;
         if (!string.Equals(admission.MeshName, _meshName, StringComparison.Ordinal))
         {
             ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -14737,7 +14739,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         SendControl(target, peer.RouteGeneration, command, descriptor);
     }
 
-    // The existing exchange owns the first outbound snapshot, including an ADMIT-first route.
+    // MeshNode §7.1. An ADMIT can reach a replacement route before its own HELLO.
+    private bool CanAcceptAdmit(RoutingId sourceRid, ulong generation)
+    {
+        if (generation == 0 || _selectedRoutes.GenerationOf(sourceRid) != generation)
+            return false;
+        if (_peersByRid.TryGetValue(sourceRid, out var peer) && peer.Admitted)
+            return peer.RouteGeneration == generation;
+
+        var key = new ControlSendKey(sourceRid, generation, WireCommand.Hello);
+        return RunInboundOperationState(() =>
+        {
+            if (!_controlSends.TryGetValue(key, out var exchange))
+                return false;
+            if (exchange.HelloAccepted)
+                return true;
+            // The reply may have overtaken Core completion. Ask again next management turn.
+            exchange.AdmitIgnored = true;
+            return false;
+        });
+    }
+
+    // Crossed HELLOs share the first outbound snapshot.
     private ControlSendState AdmissionExchangeUnderLock(RoutingId target, ulong generation)
     {
         var key = new ControlSendKey(target, generation, WireCommand.Hello);
@@ -14867,9 +14890,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                 SignalReceiveOwner();
                             }
                         }
-                        else if (head is null || current.Pending is null)
-                            // Only a due management turn resubmits a completed HELLO.
+                        // An ignored ADMIT makes the next management turn due.
+                        else if (current.Pending is null || head is null && !current.AdmitIgnored)
                             return (current, false);
+                        current.AdmitIgnored = false;
                         head = current.Pending;
                         current.Pending = null;
                         return (current, true);
@@ -14943,7 +14967,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             while (true)
             {
-                await SendControlAttemptAsync(
+                var accepted = await SendControlAttemptAsync(
                         key.Target,
                         key.RouteGeneration,
                         key.Command,
@@ -14960,7 +14984,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     )
                         return null;
                     if (key.Command == WireCommand.Hello)
+                    {
+                        state.HelloAccepted |= accepted;
                         return null;
+                    }
                     var pending = state.Pending;
                     state.Pending = null;
                     if (pending is null)
@@ -14974,20 +15001,24 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         finally
         {
-            RunInboundOperationState(() =>
+            var wake = RunInboundOperationState(() =>
             {
                 if (
-                    _controlSends.TryGetValue(key, out var current)
-                    && ReferenceEquals(current, state)
+                    !_controlSends.TryGetValue(key, out var current)
+                    || !ReferenceEquals(current, state)
                 )
+                    return false;
+                if (key.Command == WireCommand.Hello)
                 {
-                    if (key.Command == WireCommand.Hello)
-                        // Core completion returns the original bytes to the management owner.
-                        state.Pending = head;
-                    else
-                        RemoveControlSendUnderLock(key);
+                    // Management may have observed the early ADMIT while Core owned the bytes.
+                    state.Pending = head;
+                    return state.AdmitIgnored;
                 }
+                RemoveControlSendUnderLock(key);
+                return false;
             });
+            if (wake)
+                SignalReceiveOwner();
         }
     }
 
@@ -15075,6 +15106,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private sealed class ControlSendState
     {
+        internal bool HelloAccepted { get; set; }
+        internal bool AdmitIgnored { get; set; }
         internal ZLinkServiceWireCodec.AdmissionRecord? HelloDescriptor { get; set; }
         internal byte[]? Pending { get; set; }
     }

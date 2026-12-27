@@ -20,13 +20,51 @@ public sealed class MeshChannelSelectionHotPathTests
     public async Task AdmissionAndRouteLossRefreshEveryRouterClassification(bool localIsClient)
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
-        await using var node = new ZLinkManagedMeshNode(context, "classification-transitions");
+        await using var source = context.CreateRouterSocket();
+        await using var peer = context.CreateRouterSocket();
+        await using var node = new ZLinkManagedMeshNode(
+            context,
+            "classification-transitions",
+            directRequestSocket: source
+        );
         node.SetObjectRole(
             localIsClient ? ZLinkMeshNodeObjectRole.Client : ZLinkMeshNodeObjectRole.Server
         );
         var rid = RoutingId.From("transition-peer");
         const string endpoint = "inproc://classification-transitions";
+        peer.SetRoutingId(rid);
+        peer.Bind(endpoint);
+        source.SetRoutingId(RoutingId.From("classification-local"));
+        source.Connect(endpoint);
+        using var driver = new TestCompletionPollerDriver(source);
+        node.SetRoutingId(RoutingId.From("classification-local"));
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        poller.Add(peer, PollEventFlags.PollIn, 1);
+        node.SetAdvertisedEndpoint(endpoint + "-local");
         node.ConnectPeer(endpoint, rid);
+
+        async Task SubmitHelloAsync(ulong generation)
+        {
+            node.ApplySelectedRoutes([new RouterRoute(rid, generation)]);
+            node.ProcessInfrastructure(node._deadlineTimeProvider.GetTimestamp());
+            var tasks = await node._inboundOperationLane.RunAsync(() =>
+                node._inboundOperations.ToArray()
+            );
+            await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.True(poller.Wait(new PollEvent[1], TimeSpan.FromSeconds(3)) > 0);
+            using var received = Received.Create();
+            Assert.True(peer.Recv(received, RecvFlags.DontWait));
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeRouteAdmission(
+                    RawMeshPeerAdmission.ServiceHead(received.Parts),
+                    out var command,
+                    out _,
+                    out _
+                )
+            );
+            Assert.Equal(WireCommand.Hello, command);
+        }
+
         var admission = new ZLinkServiceWireCodec.AdmissionRecord(
             "classification-transitions",
             ZLinkServiceSecurityIdentity.Plaintext,
@@ -58,6 +96,7 @@ public sealed class MeshChannelSelectionHotPathTests
             node.ClassifyLiveRouterTarget(rid)
         );
         AssertDirectPeerPublished(node, rid);
+        await SubmitHelloAsync(1);
         process(rid, 1UL, WireCommand.Admit, admission, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.ReadyEligible,
@@ -77,7 +116,7 @@ public sealed class MeshChannelSelectionHotPathTests
         // Host relocation flow §3: a Relocating peer stays a direct target until seal; new selection excludes it.
         Assert.False(node.TrySelectChannelTarget("worker").Selected);
         AssertDirectPeerPublished(node, rid);
-        node.EndRouteAdmissionUnderLock(new RouterRoute(rid, 1));
+        node.ApplySelectedRoutes([]);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.Unknown,
             node.ClassifyLiveRouterTarget(rid)
@@ -94,6 +133,7 @@ public sealed class MeshChannelSelectionHotPathTests
             node.ClassifyLiveRouterTarget(rid)
         );
         AssertDirectPeerPublished(node, rid);
+        await SubmitHelloAsync(2);
         process(rid, 2UL, WireCommand.Admit, client, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.ObjectClientTarget,
@@ -112,6 +152,7 @@ public sealed class MeshChannelSelectionHotPathTests
         );
         AssertDirectPeerPublished(node, rid);
         var replacement = admission with { LifecycleGeneration = 3 };
+        await SubmitHelloAsync(3);
         process(rid, 3UL, WireCommand.Admit, replacement, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.ReadyEligible,

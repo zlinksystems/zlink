@@ -14,7 +14,7 @@ public sealed class MeshNodeHelloSubmissionTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AdmitBeforeFirstHello_RetainsSnapshotUntilRemoteAdmit(bool admitBeforeHello)
+    public async Task CrossedHello_RetainsSnapshotUntilMatchingAdmit(bool admitBeforeHello)
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var peer = context.CreateRouterSocket();
@@ -67,23 +67,22 @@ public sealed class MeshNodeHelloSubmissionTests
         var admit = ReceiveAdmission(peer, poller);
         Assert.Equal(WireCommand.Admit, admit.Command);
         Assert.Equal(1UL, admit.Record.DescriptorRevision);
-        if (!admitBeforeHello)
-        {
-            var firstHello = ReceiveAdmission(peer, poller);
-            Assert.Equal(WireCommand.Hello, firstHello.Command);
-            Assert.Equal(1UL, firstHello.Record.DescriptorRevision);
-            Assert.Equal(
-                admit.Bytes,
-                ZLinkServiceWireCodec.EncodeRouteAdmission(WireCommand.Admit, firstHello.Record)
-            );
-            node.ProcessAdmission(
-                peerRid,
-                node.ObservePeerRoute(peerRid).SelectedGeneration,
-                WireCommand.Admit,
-                hello,
-                null
-            );
-        }
+        var firstHello = ReceiveAdmission(peer, poller);
+        Assert.Equal(WireCommand.Hello, firstHello.Command);
+        Assert.Equal(1UL, firstHello.Record.DescriptorRevision);
+        Assert.Equal(
+            admit.Bytes,
+            ZLinkServiceWireCodec.EncodeRouteAdmission(WireCommand.Admit, firstHello.Record)
+        );
+        await CompleteSubmissions(node);
+        Assert.Equal(0U, node.Status().AdmittedPeerCount);
+        node.ProcessAdmission(
+            peerRid,
+            node.ObservePeerRoute(peerRid).SelectedGeneration,
+            WireCommand.Admit,
+            hello,
+            null
+        );
         var update = ReceiveAdmission(peer, poller);
         Assert.Equal(WireCommand.Update, update.Command);
         Assert.Equal(2UL, update.Record.DescriptorRevision);
@@ -102,6 +101,95 @@ public sealed class MeshNodeHelloSubmissionTests
         Assert.Equal(WireCommand.Update, laterUpdate.Command);
         Assert.Equal(3UL, laterUpdate.Record.DescriptorRevision);
         await CompleteSubmissions(node);
+    }
+
+    [Fact]
+    public async Task ReplacementRequiresItsOwnAcceptedHelloAndRetriesAfterEarlyAdmit()
+    {
+        var scheduler = new GatedTaskScheduler();
+        var time = new ControllableTimeProvider();
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var peer = context.CreateRouterSocket();
+        await using var source = context.CreateRouterSocket();
+        await using var node = new ZLinkManagedMeshNode(
+            context,
+            MeshName,
+            directRequestSocket: source,
+            deadlineTimeProvider: time,
+            routedSubmitScheduler: scheduler
+        );
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        var rid = RoutingId.From("replacement-peer");
+        var endpoint = $"inproc://replacement-{Guid.NewGuid():N}";
+        peer.SetRoutingId(rid);
+        peer.Bind(endpoint);
+        poller.Add(peer, PollEventFlags.PollIn, 1);
+        var localRid = RoutingId.From("replacement-local");
+        source.SetRoutingId(localRid);
+        source.Connect(endpoint);
+        using var driver = new TestCompletionPollerDriver(source);
+        node.SetRoutingId(localRid);
+        node.SetAdvertisedEndpoint(endpoint + "-local");
+        node.ConnectPeer(endpoint, rid);
+        var bytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
+            WireCommand.Hello,
+            MeshName,
+            endpoint,
+            17,
+            1,
+            new Dictionary<string, uint> { [MeshName] = 100 }
+        );
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeRouteAdmission(bytes, out _, out var descriptor, out _)
+        );
+
+        try
+        {
+            // Drive route observations explicitly, with no background management or clock advance.
+            node.ApplySelectedRoutes([new RouterRoute(rid, 11)]);
+            ManagementTurn(node);
+            await scheduler.Queued.WaitAsync(ObservationTimeout);
+            await scheduler.ReleaseNextAsync().WaitAsync(ObservationTimeout);
+            await CompleteSubmissions(node);
+            Assert.Equal(WireCommand.Hello, ReceiveAdmission(peer, poller).Command);
+
+            node.ApplySelectedRoutes([new RouterRoute(rid, 12)]);
+            node.ProcessAdmission(rid, 12, WireCommand.Admit, descriptor, null);
+            Assert.Equal(0UL, node.ObservePeerRoute(rid).ReadyGeneration);
+            node.ProcessAdmission(rid, 12, WireCommand.Hello, descriptor, null);
+            node.ProcessAdmission(rid, 11, WireCommand.Admit, descriptor, null);
+            Assert.Equal(12UL, node._peersByRid[rid].RouteGeneration);
+            Assert.Equal(0UL, node.ObservePeerRoute(rid).ReadyGeneration);
+
+            ManagementTurn(node);
+            node.ProcessAdmission(rid, 12, WireCommand.Admit, descriptor, null);
+            Assert.Equal(0UL, node.ObservePeerRoute(rid).ReadyGeneration);
+            ManagementTurn(node);
+            var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            node.ReceiveWakeObserver = () => wake.TrySetResult();
+            await scheduler.ReleaseAsync().WaitAsync(ObservationTimeout);
+            await wake.Task.WaitAsync(ObservationTimeout);
+            node.ReceiveWakeObserver = null;
+            await CompleteSubmissions(node);
+            var first = ReceiveAdmission(peer, poller);
+            Assert.Equal(WireCommand.Hello, first.Command);
+            Assert.Equal(0UL, node.ObservePeerRoute(rid).ReadyGeneration);
+
+            ManagementTurn(node);
+            await CompleteSubmissions(node);
+            var retry = ReceiveAdmission(peer, poller);
+            Assert.Equal(WireCommand.Hello, retry.Command);
+            Assert.Equal(first.Bytes, retry.Bytes);
+            node.ProcessAdmission(rid, 11, WireCommand.Admit, descriptor, null);
+            Assert.Equal(12UL, node._peersByRid[rid].RouteGeneration);
+            Assert.Equal(0UL, node.ObservePeerRoute(rid).ReadyGeneration);
+            node.ProcessAdmission(rid, 12, WireCommand.Admit, descriptor, null);
+            Assert.Equal(12UL, node.ObservePeerRoute(rid).ReadyGeneration);
+        }
+        finally
+        {
+            await scheduler.ReleaseAsync();
+        }
     }
 
     [Fact]
@@ -528,9 +616,12 @@ public sealed class MeshNodeHelloSubmissionTests
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeRouteAdmission(bytes, out _, out var admit, out _)
             );
-            // Submissions cannot finish while the scheduler is held. The first
-            // HELLO is still queued; only a newer descriptor adds an UPDATE.
-            // Observe in the admission turn before liveness can queue a probe.
+            using var poller = Systems.Zlink.Zlink.CreatePoller();
+            poller.Add(peer, PollEventFlags.PollIn, 1);
+            await scheduler.ReleaseNextAsync().WaitAsync(ObservationTimeout);
+            await CompleteSubmissions(node);
+            Assert.Equal(WireCommand.Hello, ReceiveAdmission(peer, poller).Command);
+            // Hold update submission until the admission turn has published its work.
             await node._lane.RunAsync(async ValueTask () =>
             {
                 var generation = node._selectedRoutes.GenerationOf(peerRid);
@@ -539,7 +630,7 @@ public sealed class MeshNodeHelloSubmissionTests
                 var count = await node._inboundOperationLane.RunAsync(() =>
                     node._inboundOperations.Count
                 );
-                Assert.Equal(changeDescriptor ? 2 : 1, count);
+                Assert.Equal(changeDescriptor ? 1 : 0, count);
             });
             Assert.Equal(1U, node.Status().AdmittedPeerCount);
         }
@@ -905,6 +996,7 @@ public sealed class MeshNodeHelloSubmissionTests
         node.Start();
         node.ConnectPeer(endpoint, peerRid);
         Assert.Equal(WireCommand.Hello, ReceiveAdmission(peer, poller).Command);
+        await CompleteSubmissions(node);
 
         async Task Send(WireCommand sent, ulong revision, uint weight)
         {
