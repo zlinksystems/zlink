@@ -506,11 +506,12 @@ verify_framework_exports() {
   local library="$1"
   local exports="$2"
   local zlink_symbol_pattern="$3"
+  local allowed_pattern="${4:-$zlink_symbol_pattern}"
   local unexpected
   grep -Eq "$zlink_symbol_pattern" <<<"$exports" || {
     echo "no zlink C++ exports found in $library" >&2; exit 1;
   }
-  unexpected="$(grep -Evm1 "$zlink_symbol_pattern" <<<"$exports" || true)"
+  unexpected="$(grep -Evm1 "$allowed_pattern" <<<"$exports" || true)"
   [[ -z "$unexpected" ]] || {
     echo "non-zlink dynamic export found in $library: $unexpected" >&2; exit 1;
   }
@@ -629,7 +630,8 @@ case "$platform" in
         awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9A-Fa-f]+$/ && $3 ~ /^[0-9A-Fa-f]+$/ {print $4}')"
       if [[ "$library" == zlink_framework_locations_etcd ]]; then
         # gRPC's upb generator exposes one internal linkage sentinel from the DLL.
-        verify_framework_exports "$library" "$exports" '^(\?([^@$ ]|@[^@$ ])*@zlink@@.*|upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only)$'
+        verify_framework_exports "$library" "$exports" '^\?([^@$ ]|@[^@$ ])*@zlink@@' \
+          '^(\?([^@$ ]|@[^@$ ])*@zlink@@.*|upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only)$'
         import_library="$prefix/lib/${library}.lib"
         import_exports="$(MSYS2_ARG_CONV_EXCL=/EXPORTS dumpbin /EXPORTS "$(cygpath -w "$import_library")")"
         if grep -Fq 'upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only' <<<"$import_exports"; then

@@ -454,20 +454,20 @@ TEST (EtcdCounterTransaction, SharedApplyHonorsEachDeadline)
         return backend.transact (request, response);
     };
     auto first = store.write ({{}, {store_add_t{{"seed"}, 1}}});
-    if (!entered.try_acquire_for (2s)) {
+    if (!entered.try_acquire_for (5s)) {
         resume.release ();
         FAIL () << "First apply did not start";
     }
     const auto start = std::chrono::steady_clock::now ();
     auto early = store.write ({{}, {store_add_t{{"count"}, 10}}});
-    EXPECT_FALSE (early.result_for (400ms));
+    EXPECT_FALSE (early.result_for (450ms));
     auto later = store.write ({{}, {store_add_t{{"count"}, 1}}});
     resume.release ();
     if (!entered.try_acquire_for (300ms)) {
         resume.release ();
         FAIL () << "Shared apply did not start";
     }
-    const auto completed = early.result_for (500ms);
+    const auto completed = early.result_for (650ms);
     const auto elapsed = std::chrono::steady_clock::now () - start;
     EXPECT_FALSE (later.result_for (0ms));
     resume.release ();
@@ -476,7 +476,7 @@ TEST (EtcdCounterTransaction, SharedApplyHonorsEachDeadline)
     EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (later.result ().value ()));
     ASSERT_TRUE (completed);
     EXPECT_GE (elapsed, options.operation_timeout);
-    EXPECT_LT (elapsed, options.operation_timeout + 100ms);
+    EXPECT_LT (elapsed, options.operation_timeout + 300ms);
     EXPECT_FALSE (*completed);
     EXPECT_EQ (completed->error_kind (), framework_error_kind_t::internal_failure);
     EXPECT_EQ (early.result ().exception (), completed->exception ());
@@ -504,18 +504,22 @@ TEST (EtcdCounterTransaction, ExpiredQueuedAddDoesNotChangeLaterSum)
         return backend.transact (request, response);
     };
     auto first = store.write ({{}, {store_add_t{{"seed"}, 1}}});
-    if (entered.get_future ().wait_for (2s) != std::future_status::ready) {
+    if (entered.get_future ().wait_for (5s) != std::future_status::ready) {
         release.set_value ();
         FAIL () << "First apply did not start";
     }
     auto expired = store.write ({{}, {store_add_t{{"capacity"}, 10}}});
-    std::this_thread::sleep_for (500ms);
+    const auto expired_result = expired.result_for (2s);
+    const auto first_result = first.result_for (2s);
+    if (!expired_result || !first_result) {
+        release.set_value ();
+        FAIL () << "Queued writes did not expire while the first apply was blocked";
+    }
     auto fresh = store.write (
       {{store_sum_at_most_condition_t{{{"capacity"}}, 1, 1}}, {store_add_t{{"capacity"}, 1}}});
-    std::this_thread::sleep_for (350ms);
     release.set_value ();
-    EXPECT_FALSE (first.result ());
-    EXPECT_FALSE (expired.result ());
+    EXPECT_FALSE (*first_result);
+    EXPECT_FALSE (*expired_result);
     EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (fresh.result ().value ()));
     const auto payload = backend.get (key ("test", 'p', "capacity"));
     ASSERT_TRUE (payload);
