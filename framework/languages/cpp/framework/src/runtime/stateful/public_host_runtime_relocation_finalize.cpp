@@ -146,21 +146,27 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         co_return co_await finish_relocation_target (key, attempt, true);
     }
 
-    const auto discard_attempt = [&] () -> task_t<void> {
+    const auto end_failed_attempt =
+      [] (public_host_runtime_t *host, relocation_attempt_key_t key,
+          const relocation_target_attempt_t &attempt) -> task_t<void> {
         std::vector<relocation_target_attempt_t> discarded;
-        co_await _relocation_session_terminal_lane.run_task ([&] {
-            const auto found = _relocation_target_attempts.find (key);
-            if (found == _relocation_target_attempts.end ()
+        const bool published = co_await host->_relocation_session_terminal_lane.run_task ([&] {
+            const auto found = host->_relocation_target_attempts.find (key);
+            if (found == host->_relocation_target_attempts.end ()
                 || relocation_target_terminal (found->second))
-                return;
+                return false;
             const auto &routes = found->second.session_routes;
             if (std::any_of (routes.begin (), routes.end (),
                              [] (const auto &route) { return route.send_attempted; }))
-                return;
-            if (auto staging = take_relocation_target_discard (found->second))
+                return true;
+            if (auto staging = host->take_relocation_target_discard (found->second))
                 discarded.push_back (std::move (*staging));
+            return false;
         });
-        co_await discard_relocation_target_attempts (std::move (discarded));
+        if (published)
+            (void) co_await host->retire_committed_relocation_target (key, attempt, true);
+        else
+            co_await host->discard_relocation_target_attempts (std::move (discarded));
     };
     // The infrastructure mailbox must keep admitting to the temporary queue
     // while the Location Store resolves the owner CAS.
@@ -177,11 +183,11 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             _aggregate_relocation_authority->abort (*attempt.authority_fence);
         if (co_await _relocation_authority->cancel_source_capture (
               relocation_target_fence (attempt)))
-            co_await discard_attempt ();
+            co_await end_failed_attempt (this, key, attempt);
         co_return false;
     }
     if (settlement == relocation_target_settlement_t::discard) {
-        co_await discard_attempt ();
+        co_await end_failed_attempt (this, key, attempt);
         co_return false;
     }
     if (settlement != relocation_target_settlement_t::committed)
@@ -378,7 +384,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     if (fences_not_ready)
         co_return false;
     if (!commit_failure && !local_restore_completed) {
-        co_await discard_attempt ();
+        co_await end_failed_attempt (this, key, attempt);
         co_return false;
     }
     const bool wait_for_join_open = static_cast<bool> (actor_join_dispatch_open);
@@ -456,7 +462,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
             co_return false;
         }
         if (normalize_fence_lost && attempt.session_routes.empty ()) {
-            co_await discard_attempt ();
+            co_await end_failed_attempt (this, key, attempt);
             std::rethrow_exception (commit_failure);
         }
         // Location Store already committed this target; stop retries without

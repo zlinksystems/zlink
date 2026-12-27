@@ -73,6 +73,15 @@ int main (int argc, char **argv)
         test_spot_restore_stages_before_publication (test);
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-publication-failure") {
+        test_application_relocation_remote_production_path (test, false, false, false, true, false,
+                                                            false, true);
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--aggregate-publication-failure") {
+        test_application_user_spot_aggregate_remote_production_path (test, true);
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--aggregate-source") {
         test_application_user_spot_aggregate_remote_production_path (test);
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

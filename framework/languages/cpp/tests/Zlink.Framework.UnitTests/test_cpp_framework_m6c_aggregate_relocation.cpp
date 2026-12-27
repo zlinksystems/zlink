@@ -3,6 +3,8 @@
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_task.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
@@ -170,6 +172,11 @@ class aggregate_materialized_spot_t final
                                  && authority_commit_count () == 1,
                                std::memory_order_release);
         routes_at_callback = route_submissions.load ();
+        if (reject_publication) {
+            identity_cleared = stateful_object_runtime_test_access_t::clear_restore_identity (
+              *target_objects, *target_actor);
+            co_return;
+        }
         const bool visible = membership_visible && co_await membership_visible ();
         ready_saw_membership_state.store (visible, std::memory_order_release);
         ready_before_dispatch.store (
@@ -195,6 +202,8 @@ class aggregate_materialized_spot_t final
     static inline std::atomic_int restore_order{0};
     static inline std::atomic_int membership_callbacks{0};
     static inline bool application_signaled = true;
+    static inline std::atomic_bool identity_cleared{false};
+    static inline bool reject_publication = false;
     static inline std::atomic_int route_submissions{0};
     static inline std::atomic_int routes_at_callback{0};
     static inline std::atomic_int ready_order{0};
@@ -246,7 +255,9 @@ class aggregate_materialized_spot_adapter_t final
 namespace m6c_test
 {
 
-static void verify_aggregate_session_publication (test_context_t &test, bool signaled)
+static void verify_aggregate_session_publication (test_context_t &test,
+                                                  bool signaled,
+                                                  bool fail_restore = false)
 {
     using namespace std::chrono_literals;
     namespace detail = zlink::framework::detail;
@@ -280,6 +291,8 @@ static void verify_aggregate_session_publication (test_context_t &test, bool sig
         return state;
     };
     aggregate_materialized_spot_t::application_signaled = signaled;
+    aggregate_materialized_spot_t::identity_cleared = false;
+    aggregate_materialized_spot_t::reject_publication = fail_restore;
     aggregate_materialized_spot_t::route_submissions = 0;
     aggregate_materialized_spot_t::routes_at_callback = 0;
     aggregate_materialized_actor_factory_t::record_target.store (false);
@@ -675,6 +688,39 @@ static void verify_aggregate_session_publication (test_context_t &test, bool sig
     if (published_actor)
         expected_actor.authority_owner_generation =
           published_actor->target.authority_owner_generation;
+    const auto shutdown = [&] {
+        aggregate_materialized_spot_t::reject_publication = false;
+        if (signaled)
+            source_spots.end_relocation_readiness ({});
+        aggregate_materialized_spot_t::membership_visible = {};
+        aggregate_materialized_spot_t::authority_commit_count = {};
+        aggregate_materialized_spot_t::target_objects = nullptr;
+        aggregate_materialized_spot_t::target_actor = nullptr;
+        source.stop ();
+        const auto start = std::chrono::steady_clock::now ();
+        target.stop ();
+        if (fail_restore)
+            test.require (std::chrono::steady_clock::now () - start < 1s,
+                          "aggregate target shutdown must finish promptly");
+    };
+    if (fail_restore) {
+        test.require (
+          aggregate_materialized_spot_t::identity_cleared && aggregates->commit_count == 1
+            && published_spot && published_actor && published_spot->target == expected_spot
+            && published_actor->target == expected_actor
+            && aggregate_materialized_spot_t::routes_at_callback == 1
+            && aggregate_materialized_spot_t::route_submissions == 1,
+          "aggregate ownership and route must survive loss of the local restore identity");
+        test.require (wait_until_bounded (
+                        [&] {
+                            return !framework::runtime::host::public_host_runtime_test_access_t::
+                              holds_publication (target.native_node ());
+                        },
+                        1s),
+                      "aggregate publication must finish after lifecycle failure");
+        shutdown ();
+        return;
+    }
     const auto restored_spot =
       target.native_node ().objects ().find (object_kind_t::user_spot, expected_spot.key);
     const auto restored_actor =
@@ -758,18 +804,16 @@ static void verify_aggregate_session_publication (test_context_t &test, bool sig
                     && aggregate_materialized_spot_t::routes_at_callback == 1,
                   "aggregate Session route must submit once before application lifecycle");
 #endif
-    if (signaled)
-        source_spots.end_relocation_readiness ({});
-    aggregate_materialized_spot_t::membership_visible = {};
-    aggregate_materialized_spot_t::authority_commit_count = {};
-    aggregate_materialized_spot_t::target_objects = nullptr;
-    aggregate_materialized_spot_t::target_actor = nullptr;
-    source.stop ();
-    target.stop ();
+    shutdown ();
 }
 
-void test_application_user_spot_aggregate_remote_production_path (test_context_t &test)
+void test_application_user_spot_aggregate_remote_production_path (test_context_t &test,
+                                                                  bool fail_restore)
 {
+    if (fail_restore) {
+        verify_aggregate_session_publication (test, false, true);
+        return;
+    }
     verify_aggregate_session_publication (test, true);
     verify_aggregate_session_publication (test, false);
 }

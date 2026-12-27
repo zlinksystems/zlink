@@ -12,6 +12,19 @@ struct stateful_object_runtime_test_access_t
 {
     static state_lane_t &lane (stateful_object_runtime_t &objects) { return objects._lane; }
 
+    static bool clear_restore_identity (stateful_object_runtime_t &objects,
+                                        const object_ref_t &actor)
+    {
+        return objects._lane.run_sync ([&] {
+            const auto found = objects._objects.find ({actor.kind, actor.key});
+            if (found == objects._objects.end () || found->second.reference != actor
+                || !found->second.committed_restore_identity)
+                return false;
+            found->second.committed_restore_identity.reset ();
+            return true;
+        });
+    }
+
     static bool has_actor_location_fence (stateful_object_runtime_t &objects, std::string actor_id)
     {
         return objects._lane.run_sync ([&] {

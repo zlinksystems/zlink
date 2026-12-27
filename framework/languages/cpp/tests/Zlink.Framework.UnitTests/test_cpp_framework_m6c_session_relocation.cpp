@@ -403,7 +403,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                                                          bool missing_target_session_peer,
                                                          bool command44_order,
                                                          bool binding_absent,
-                                                         bool lose_first_seal)
+                                                         bool lose_first_seal,
+                                                         bool fail_restore)
 {
     using namespace std::chrono_literals;
     namespace detail = zlink::framework::detail;
@@ -611,6 +612,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                   before_lifecycle (false);
               lifecycle_callback_entered.store (true, std::memory_order_release);
               release.get ();
+              if (fail_restore)
+                  return false;
               return true;
           },
           [] (const auto &) -> framework::task_t<void> { co_return; });
@@ -999,6 +1002,29 @@ void test_application_relocation_remote_production_path (test_context_t &test,
       object_kind_t::actor,         std::string (actor.actor_id ().value ()),
       actor.object_generation (),   2,
       "production-relocation-mesh", target.status ().routing_id ().to_string ()};
+    if (fail_restore) {
+        const auto binding =
+          session_owner.native_node ().sessions ().current_binding ("production-remote-actor");
+        const auto published = authority->read (expected_target.kind, expected_target.key);
+        test.require (route_commits_before_lifecycle == 1 && binding
+                        && binding->actor == expected_target && published
+                        && published->target == expected_target,
+                      "the committed Actor and Session route must survive lifecycle failure");
+        test.require (wait_until_bounded (
+                        [&] {
+                            return !host::public_host_runtime_test_access_t::holds_publication (
+                              target.native_node ());
+                        },
+                        1s),
+                      "Actor publication must finish after lifecycle failure");
+        source.stop ();
+        const auto start = std::chrono::steady_clock::now ();
+        target.stop ();
+        test.require (std::chrono::steady_clock::now () - start < 1s,
+                      "Actor target shutdown must finish promptly");
+        session_owner.stop ();
+        return;
+    }
     if (binding_absent) {
         const auto restored = target.native_node ().objects ().find (
           object_kind_t::actor, std::string (actor.actor_id ().value ()));

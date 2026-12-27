@@ -22,6 +22,11 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static bool holds_publication (public_host_runtime_t &host)
+    {
+        return host.has_finishing_relocation_target ().result ().value ();
+    }
+
     static task_t<bool>
     finalize_session_routes (public_host_runtime_t &host,
                              const std::vector<stateful::frozen_object_state_t> &frozen,

@@ -45,7 +45,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                                                          bool missing_target_session_peer = false,
                                                          bool command44_order = false,
                                                          bool binding_absent = false,
-                                                         bool lose_first_seal = false);
+                                                         bool lose_first_seal = false,
+                                                         bool fail_restore = false);
 void test_return_actor_relocation_replaces_departed_spot_instance (
   test_context_t &test, bool source_leave_fails = false, bool delayed_source_completion = false);
 void test_relocation_target_cutover_and_authority_settlement (test_context_t &test);
@@ -57,7 +58,8 @@ void test_source_relocation_metric_outcomes (test_context_t &test);
 void test_relocation_metric_starts_only_after_unit_admission (test_context_t &test);
 void test_spot_restore_stages_before_publication (test_context_t &test);
 void configure_aggregate_session_target (zlink::framework::detail::mesh_node_runtime_t &target);
-void test_application_user_spot_aggregate_remote_production_path (test_context_t &test);
+void test_application_user_spot_aggregate_remote_production_path (test_context_t &test,
+                                                                  bool fail_restore = false);
 void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t mode);
 void test_boundary_application_preserves_original_reply (test_context_t &test,
                                                          bool no_follow = false,
