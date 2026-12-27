@@ -307,6 +307,12 @@ class ActorLeaveMembership : public testing::Test
         returned.set ();
     }
 
+    fw::task_t<void> signal_next_ran ()
+    {
+        next_ran.set ();
+        co_return;
+    }
+
     void SetUp () override
     {
         configure ();
@@ -1012,10 +1018,7 @@ TEST_F (ActorLeaveMembership, RegisteredJoinOwnsTheMembership)
     ASSERT_NO_FATAL_FAILURE (join_room ());
     ASSERT_NO_FATAL_FAILURE (open_other_room ());
     shared->room_leave_release.set ();
-    shared->room_joined_work = [this] () -> fw::task_t<void> {
-        next_ran.set ();
-        co_return;
-    };
+    shared->room_joined_work = [this] { return signal_next_ran (); };
     shared->after_registration = [this] { return leave_after_registration (); };
     ASSERT_NO_FATAL_FAILURE (send_move ("other-room"));
     ASSERT_TRUE (returned.reached ());
