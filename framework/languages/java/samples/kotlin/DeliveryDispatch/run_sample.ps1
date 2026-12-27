@@ -20,7 +20,7 @@ $LogWaitMilliseconds = 100
 function Print-Logs {
     param([int]$Status)
     if ($Status -eq 0) { return }
-    Get-ChildItem -Path $LogDir -Filter "*.log" -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-ChildItem -Path $LogDir -Filter "*.log" -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
         [Console]::Error.WriteLine("===== $($_.FullName) =====")
         Get-Content -Path $_.FullName -Tail 200 -ErrorAction SilentlyContinue | ForEach-Object { [Console]::Error.WriteLine($_) }
     }
@@ -28,15 +28,34 @@ function Print-Logs {
 
 function Cleanup {
     param([int]$Status)
-    Print-Logs $Status
+    $cleanupError = $null
     for ($i = $Processes.Count - 1; $i -ge 0; $i--) {
         $process = $Processes[$i]
-        Stop-ZlinkSampleProcessTree -Process $process
+        try {
+            Stop-ZlinkSampleProcessTree -Process $process
+        } catch {
+            if ($null -eq $cleanupError) { $cleanupError = $_ }
+        }
     }
     if ($LocationContainer) {
-        Remove-ZlinkSampleLocation $LocationContainer
+        try {
+            Remove-ZlinkSampleLocation $LocationContainer
+        } catch {
+            if ($null -eq $cleanupError) { $cleanupError = $_ }
+        }
+    }
+    $effectiveStatus = if ($Status -ne 0 -or $null -ne $cleanupError) { 1 } else { 0 }
+    if ($effectiveStatus -ne 0) {
+        Print-Logs $effectiveStatus
+        Write-ZlinkSampleFrameworkFailureEvidence $LogDir
     }
     Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
+    if ($null -ne $cleanupError) {
+        if ($Status -eq 0) {
+            throw $cleanupError
+        }
+        [Console]::Error.WriteLine("Cleanup error: $($cleanupError.Exception.Message)")
+    }
 }
 
 function Wait-Port {
@@ -104,7 +123,7 @@ function Start-Role {
     param([string]$Project, [string]$ScriptName, [string]$ConfigPath, [string]$LogName)
     $bin = Join-Path $SampleDir "$Project/build/install/$ScriptName/bin/$ScriptName"
     if ($IsWindows) { $bin = "$bin.bat" }
-    $process = Start-ZlinkSampleProcess -FilePath $bin -ArgumentList @("--config", $ConfigPath) -WorkingDirectory $SampleDir -RedirectStandardOutput (Join-Path $LogDir $LogName) -RedirectStandardError (Join-Path $LogDir "$LogName.err")
+    $process = Start-ZlinkSampleProcess -FilePath $bin -ArgumentList @("--config", $ConfigPath) -WorkingDirectory $SampleDir -RedirectStandardOutput (Join-Path $LogDir $LogName) -RedirectStandardError (Join-Path $LogDir "$LogName.err.log")
     $Processes.Add($process)
 }
 

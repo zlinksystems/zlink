@@ -26,7 +26,7 @@ Add via Gradle or Maven. The native core is bundled per platform.
 
 ```groovy
 dependencies {
-    implementation 'systems.zlink:zlink:1.34.4'
+    implementation 'systems.zlink:zlink:1.34.5'
 }
 ```
 
@@ -36,7 +36,7 @@ dependencies {
 <dependency>
     <groupId>systems.zlink</groupId>
     <artifactId>zlink</artifactId>
-    <version>1.34.4</version>
+    <version>1.34.5</version>
 </dependency>
 ```
 

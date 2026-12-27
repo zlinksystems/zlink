@@ -483,12 +483,12 @@ TEST (ZLinkFrameworkStoreLocationResolvers, SameEndpointUsesRidAndOwnerLease)
         for (const auto &rid : {"remote", "local"}) {
             SCOPED_TRACE (std::string (rid) + (live ? " live" : " expired"));
             in_memory_location_repository_t seed;
-            seed.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+            seed.configure_release_wait (std::chrono::milliseconds::zero ());
             seed_mesh_node (seed, "owner", "mesh", rid, "tcp://shared:1");
             auto descriptor = seed.list_mesh_nodes ("mesh", {}).result ().value ().items.front ();
             runtime::in_memory_location_store_t inner;
             runtime::provider_location_repository_t writer (inner);
-            writer.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+            writer.configure_release_wait (std::chrono::milliseconds::zero ());
             const auto claim =
               writer.claim_owner_lease ("owner", std::chrono::seconds (30)).result ().value ();
             descriptor.lease_generation =
@@ -503,7 +503,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, SameEndpointUsesRidAndOwnerLease)
                                                  ? owner_lease_time_store_t::lease_view_t::live
                                                  : owner_lease_time_store_t::lease_view_t::expired);
             runtime::provider_location_repository_t repository (observed);
-            repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+            repository.configure_release_wait (std::chrono::milliseconds::zero ());
             runtime::live_location_reader_t reader (repository);
             auto sources = reader.poll_mesh_sources ("mesh").result ().value ();
             ASSERT_EQ (1u, sources->size ());

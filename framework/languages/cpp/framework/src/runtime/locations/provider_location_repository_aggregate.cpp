@@ -91,9 +91,11 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
     preparing[location_record_fields::state] = aggregate_status::preparing;
     auto current = co_await _store.read (key);
     if (std::holds_alternative<store_missing_t> (current)) {
-        if (!co_await write_inventory (fence, request.participants, inventory))
+        auto conditions = writing_owner_conditions ();
+        if (!co_await write_inventory (fence, request.participants, inventory, conditions))
             co_return aggregate_prepare_conflict_t{};
-        store_write_request_t claim{{missing_condition (key)},
+        conditions.push_back (missing_condition (key));
+        store_write_request_t claim{std::move (conditions),
                                     {store_put_t{key, to_bytes (preparing.dump ()), std::nullopt}}};
         if (!(co_await guard_authorities (claim, request.participants)))
             co_return aggregate_prepare_conflict_t{};
@@ -422,7 +424,8 @@ task_t<bool> provider_location_repository_t::seal_relocation_inventory (
     const auto inventory = aggregate_inventory::build_tree (participants);
     if (inventory.root.at (location_record_fields::digestSha256) != digest)
         co_return false;
-    co_return co_await write_inventory (fence, participants, inventory);
+    co_return co_await write_inventory (fence, participants, inventory,
+                                        writing_owner_conditions ());
 }
 
 task_t<std ::optional<std ::vector<aggregate_participant_t>>>

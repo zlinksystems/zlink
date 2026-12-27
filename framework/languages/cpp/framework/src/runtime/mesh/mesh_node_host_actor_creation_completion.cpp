@@ -139,9 +139,20 @@ creation_interruption (std::chrono::system_clock::time_point deadline, std::exce
     return std::nullopt;
 }
 
+std::optional<framework_error_kind_t>
+creation_interruption (const object_creation_t &attempt,
+                       std::chrono::system_clock::time_point deadline,
+                       std::exception_ptr failure)
+{
+    if (attempt.discarded ())
+        return framework_error_kind_t::unavailable;
+    return creation_interruption (deadline, std::move (failure));
+}
+
 task_t<object_complete_creation_result_t>
 complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
                          std::shared_ptr<location_repository_t> store,
+                         object_creation_t attempt,
                          object_complete_creation_request_t request,
                          std::string stable_type)
 {
@@ -153,6 +164,9 @@ complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
           {stateful::object_kind_t::actor, key.global_id, fence.object_generation,
            fence.authority_owner_generation, fence.target.mesh_name,
            std::string (fence.target.node_rid.value ())});
+    if (attempt.discarded ())
+        throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
+                                                       "Actor creation was discarded");
     auto result = co_await store->complete_creation (std::move (request));
     bool ready = false;
     if (const auto *completed = std::get_if<object_creation_completed_result_t> (&result))
@@ -382,7 +396,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
   authority_snapshot_t creating_snapshot,
   creation_operation_identity_t operation,
   std::chrono::system_clock::time_point operation_deadline,
-  unconfirmed_reservation_tracker_t::handle_t tracked)
+  unconfirmed_reservation_tracker_t::handle_t tracked,
+  object_creation_t attempt)
 {
     struct local_creation_t
     {
@@ -399,9 +414,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     } local{node, created, std::move (admission)};
     const auto &owns_live = ops.owns_live;
     const auto owner = node->native_node ().shared_from_this ();
-    const auto joined = co_await observe_until (std::move (joining), deadline);
+    const auto joined = co_await observe_until (std::move (joining), deadline, attempt.stop ());
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
-          operation_deadline, joined.exception ())) {
+          attempt, operation_deadline, joined.exception ())) {
         const bool confirmed =
           co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
         if (!confirmed && !owns_live ())
@@ -449,7 +464,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     const auto settled = co_await settle_target_creation (
       {ops, actor_authority_key (actor_id.value ()), creating_snapshot, fence.reservation_id,
        operation,
-       [owner, store, reserve_key, fence, accepted, failed, stable_type, actor_id, target,
+       [owner, store, attempt, reserve_key, fence, accepted, failed, stable_type, actor_id, target,
         publication] (const authority_snapshot_t &refreshed) -> task_t<bool> {
            auto current_fence = fence;
            current_fence.expected_store_version = refreshed.store_version;
@@ -464,8 +479,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
            else
                completion = object_creation_rejected_t{publication};
            return continue_task<bool> (
-             complete_actor_creation (
-               owner, store, {reserve_key, current_fence, std::move (completion)}, stable_type),
+             complete_actor_creation (owner, store, attempt,
+                                      {reserve_key, current_fence, std::move (completion)},
+                                      stable_type),
              [requires_ready =
                 accepted && !failed] (const object_complete_creation_result_t &result) {
                  const auto *done = std::get_if<object_creation_completed_result_t> (&result);
@@ -477,6 +493,11 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
                  return task_t<bool> (result_t<bool>::success (applied));
              });
        }});
+    if (attempt.discarded ()) {
+        co_await attempt.clean_up (reserve_key, fence);
+        co_return result_t<actor_create_result_t>::failure (framework_error_kind_t::unavailable,
+                                                            "Actor creation was discarded");
+    }
     if (settled.outcome == settle_outcome_t::lease_ended)
         co_return detail::result_access_t::failure<actor_create_result_t> (
           target_outcome_unconfirmed_exception_t ());
@@ -496,6 +517,11 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
                std::string (fence.target.node_rid.value ())});
             if (confirm)
                 co_await confirm (settled.ready_snapshot ());
+            if (attempt.discarded ()) {
+                co_await attempt.clean_up (reserve_key, fence);
+                co_return result_t<actor_create_result_t>::failure (
+                  framework_error_kind_t::unavailable, "Actor creation was discarded");
+            }
             local.ready = true;
         }
         co_return result_t<actor_create_result_t>::success (std::move (result));

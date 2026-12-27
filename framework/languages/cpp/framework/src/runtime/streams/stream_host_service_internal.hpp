@@ -17,6 +17,7 @@
 #include <opentelemetry/metrics/meter.h>
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -170,6 +171,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     void report_admission_error (std::exception_ptr error);
 
     std::size_t active_session_count ();
+    bool
+    wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline) noexcept;
 
     void begin_drain_sessions ();
 
@@ -191,12 +194,12 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     }
 
     template <typename Close>
-    void evaluate_liveness (stream_t &stream,
-                            const std::shared_ptr<session_liveness_t> &liveness,
-                            const session_liveness_t::reader_t &reader,
-                            const Close &close)
+    void apply_liveness (stream_t &stream,
+                         const std::shared_ptr<session_liveness_t> &liveness,
+                         session_liveness_t::decision_t decision,
+                         const Close &close)
     {
-        switch (liveness->evaluate (session_liveness_t::clock_t::now (), reader)) {
+        switch (decision) {
             case session_liveness_t::decision_t::none:
                 break;
             case session_liveness_t::decision_t::send_heartbeat:
@@ -315,7 +318,9 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     void schedule_core_liveness (const std::shared_ptr<core_session_t> &session,
                                  const session_liveness_t::reader_t &reader);
 
-    void run_core_liveness (const std::weak_ptr<core_session_t> &session);
+    void run_core_liveness (
+      const std::weak_ptr<core_session_t> &session,
+      std::optional<session_liveness_t::clock_t::time_point> released = {}) noexcept;
 
     task_t<void>
     send_core_frame (zlink::routing_id_t rid,
@@ -422,11 +427,23 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
     void drain_pending_core_work () noexcept;
 
+    struct accepted_stream_packet_t
+    {
+        accepted_stream_packet_t (std::shared_ptr<listener_t> listener,
+                                  application_job_queue_t::permit_t permit);
+        ~accepted_stream_packet_t ();
+        accepted_stream_packet_t (const accepted_stream_packet_t &) = delete;
+        accepted_stream_packet_t &operator= (const accepted_stream_packet_t &) = delete;
+
+        std::shared_ptr<listener_t> listener;
+        application_job_queue_t::permit_t permit;
+    };
+
     void dispatch_core_packet (const zlink::routing_id_t &rid,
                                const std::shared_ptr<core_session_t> &current,
                                zlink::message_t payload,
                                stream_header_t header,
-                               application_job_queue_t::permit_t application_permit);
+                               std::shared_ptr<accepted_stream_packet_t> accepted_packet);
 
     bool process_core_packet (zlink::stream_packet_t &packet,
                               application_job_queue_t::permit_t permit,
@@ -481,6 +498,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     // Core exposes the peer identity after recv_packet. The permit gates this
     // listener's reader, so its receive clock is shared by all Core sessions.
     session_liveness_t::reader_t _core_reader_liveness;
+    session_expiry_queue_t<core_session_t> _core_expiry;
     std::mutex _core_pending_work_mutex;
     std::vector<core_work_t> _core_pending_work;
     std::mutex _core_sessions_mutex;
@@ -495,6 +513,10 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::map<std::string, retiring_session_t> _retiring_sessions;
     std::condition_variable _core_sessions_changed;
     std::uint64_t _core_sessions_revision = 0;
+    std::mutex _accepted_packet_callbacks_mutex;
+    std::condition_variable _accepted_packet_callbacks_changed;
+    std::atomic_size_t _accepted_packet_callbacks{0};
+    std::atomic_bool _waiting_for_packet_callbacks{false};
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     stream_host_shutdown_test_hooks_t _shutdown_test_hooks;
     std::weak_ptr<const zlink::routing_id_t> _test_actor_push_backpressure; // _core_socket_mutex

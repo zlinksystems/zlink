@@ -50,6 +50,18 @@ struct activation_terminal_t
     }
 };
 
+// Ends a preparation that does not become an object. What a discarded creation prepared ends on
+// its own: its application callbacks hold up nothing.
+inline task_t<void> end_preparation (activation_terminal_t &terminal,
+                                     const object_creation_t &attempt)
+{
+    if (!attempt.discarded ())
+        return terminal.finish (false);
+    const activation_terminal_t ending{std::exchange (terminal.preparation, {}),
+                                       std::exchange (terminal.accepted, {})};
+    return task_t<void> (result_t<void>::success ());
+}
+
 // Identity of one operation of one source process.
 std::string wire_operation_key (const std::vector<std::uint8_t> &source,
                                 std::uint64_t source_generation,

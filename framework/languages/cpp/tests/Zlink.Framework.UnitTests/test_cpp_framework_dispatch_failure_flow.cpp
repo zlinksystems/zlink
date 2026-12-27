@@ -2,6 +2,7 @@
 #include <zlink/framework.hpp>
 #include <zlink/json.hpp>
 
+#include "../support/owner_lease_options.hpp"
 #include "host_lifecycle_ready_probe.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "telemetry_observation.hpp"
@@ -180,7 +181,8 @@ class DispatchFailureFlow : public testing::Test
         auto &options = app.add_zlink_framework ();
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
         options.add_relocation_store (
           std::make_shared<fw::runtime::in_memory_relocation_store_t> ());

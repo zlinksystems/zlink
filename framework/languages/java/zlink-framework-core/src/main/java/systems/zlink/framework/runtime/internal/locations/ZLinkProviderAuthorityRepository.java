@@ -1611,7 +1611,7 @@ final class ZLinkProviderAuthorityRepository {
                                                 throw new ZLinkFrameworkException(
                                                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                                                         "Ended authority requires relocation"
-                                                            + " recovery");
+                                                                + " recovery");
                                             }
                                         }
                                         return provider.read(sourceKey, cancellation)
@@ -1810,11 +1810,11 @@ final class ZLinkProviderAuthorityRepository {
                                                                                         ZLinkFrameworkErrorKind
                                                                                                 .UNAVAILABLE,
                                                                                         "User Spot"
-                                                                                            + " still"
-                                                                                            + " has a"
-                                                                                            + " relocating"
-                                                                                            + " or unactivated"
-                                                                                            + " member");
+                                                                                                + " still"
+                                                                                                + " has a"
+                                                                                                + " relocating"
+                                                                                                + " or unactivated"
+                                                                                                + " member");
                                                                             members.add(
                                                                                     new EndedMember(
                                                                                             item
@@ -2504,10 +2504,10 @@ final class ZLinkProviderAuthorityRepository {
                                                                                     return failed(
                                                                                             new IllegalStateException(
                                                                                                     "aggregate"
-                                                                                                        + " staging"
-                                                                                                        + " did not"
-                                                                                                        + " return"
-                                                                                                        + " a StoreVersion"));
+                                                                                                            + " staging"
+                                                                                                            + " did not"
+                                                                                                            + " return"
+                                                                                                            + " a StoreVersion"));
                                                                                 }
                                                                                 return continueAggregatePrepare(
                                                                                         request,
@@ -3062,7 +3062,7 @@ final class ZLinkProviderAuthorityRepository {
                                                                     ZLinkFrameworkErrorKind
                                                                             .DATA_LOST,
                                                                     "Relocation reply writer lease"
-                                                                        + " ended."));
+                                                                            + " ended."));
                                                 }
                                                 return completed(null)
                                                         .thenCompose(
@@ -3098,9 +3098,9 @@ final class ZLinkProviderAuthorityRepository {
                                                                                             ZLinkFrameworkErrorKind
                                                                                                     .UNAVAILABLE,
                                                                                             "Relocation"
-                                                                                                + " reply"
-                                                                                                + " row CAS"
-                                                                                                + " conflicted.")
+                                                                                                    + " reply"
+                                                                                                    + " row CAS"
+                                                                                                    + " conflicted.")
                                                                                     : unwrapReplyWrite(
                                                                                             outcome
                                                                                                     .failure()));
@@ -3665,9 +3665,9 @@ final class ZLinkProviderAuthorityRepository {
                                                                                 throw new ZLinkAggregateRelocationCoordinator
                                                                                         .RelocationDataLostException(
                                                                                         "aggregate"
-                                                                                            + " participant"
-                                                                                            + " authority"
-                                                                                            + " is missing");
+                                                                                                + " participant"
+                                                                                                + " authority"
+                                                                                                + " is missing");
                                                                             }
                                                                             var authority =
                                                                                     exact.record();
@@ -3858,10 +3858,10 @@ final class ZLinkProviderAuthorityRepository {
                                                                         return failed(
                                                                                 new IllegalStateException(
                                                                                         "aggregate"
-                                                                                            + " participant"
-                                                                                            + " normalization"
-                                                                                            + " repeatedly"
-                                                                                            + " conflicted"));
+                                                                                                + " participant"
+                                                                                                + " normalization"
+                                                                                                + " repeatedly"
+                                                                                                + " conflicted"));
                                                                     }
                                                                     return normalizeAggregateParticipant(
                                                                             fence,

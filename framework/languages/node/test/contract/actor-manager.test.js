@@ -255,8 +255,8 @@ function lifecycleActor(actorId, actorType = 'player', membershipEpoch = 1n) {
 }
 
 async function submitDeferredActorJoin(actor, call, decodeReply = (reply) => reply.decode()) {
-  return await new Promise((resolve, reject) => {
-    const previous = actor.onJoinCompleted;
+  const previous = actor.onJoinCompleted;
+  const completionResult = new Promise((resolve, reject) => {
     actor.onJoinCompleted = async (completion) => {
       actor.onJoinCompleted = previous;
       try {
@@ -279,13 +279,14 @@ async function submitDeferredActorJoin(actor, call, decodeReply = (reply) => rep
         reject(error);
       }
     };
-    void runActorHandlerWithDeferredJoins(() => {
-      call.defer();
-    }).catch((error) => {
-      actor.onJoinCompleted = previous;
-      reject(error);
-    });
   });
+  try {
+    const settled = runActorHandlerWithDeferredJoins(() => call.defer());
+    const [result] = await Promise.all([completionResult, settled]);
+    return result;
+  } finally {
+    actor.onJoinCompleted = previous;
+  }
 }
 
 test('actor lifecycle snapshots are immutable identity values with distinct epoch meanings', () => {
@@ -2661,9 +2662,9 @@ test('remote relocation failures before READY preserve source ownership and neve
           })(), identityRequestReply); }
         },
         actorJoinRelocation: {
-          async relocateActorJoin({ actor: joinedActor, state, signal }) {
+          async relocateActorJoin({ actor: joinedActor, state, signal, operationId }) {
             events.push('move:start');
-            state.beginMove();
+            state.beginMove(operationId);
             try {
               const transfer = await transferRegistry.transferOut(
                 joinedActor,

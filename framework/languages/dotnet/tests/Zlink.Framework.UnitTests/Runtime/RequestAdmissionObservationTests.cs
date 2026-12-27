@@ -5,6 +5,78 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class RequestAdmissionObservationTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task Failure_before_admission_can_be_observed_on_either_stage(
+        bool synchronous,
+        bool admissionOnly
+    ) => AssertNoUnobservedFailureAsync(() => FailBeforeAdmissionAsync(synchronous, admissionOnly));
+
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.NoInlining
+    )]
+    private static async Task<Exception> FailBeforeAdmissionAsync(
+        bool synchronous,
+        bool admissionOnly
+    )
+    {
+        var failure = new InvalidOperationException("Request failed before admission");
+        var source = new TaskCompletionSource<int>();
+        var request = ZLinkRequestAdmission.Run<int>(_ =>
+            synchronous ? throw failure : new ValueTask<int>(source.Task)
+        );
+        if (!synchronous)
+            source.SetException(failure);
+        if (admissionOnly)
+        {
+            Assert.Same(
+                failure,
+                await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                {
+                    await request.Admitted;
+                })
+            );
+        }
+        else
+        {
+            Assert.Same(
+                failure,
+                await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                {
+                    await request;
+                })
+            );
+        }
+        return failure;
+    }
+
+    internal static async Task AssertNoUnobservedFailureAsync(Func<Task<Exception>> run)
+    {
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            foreach (var error in args.Exception.Flatten().InnerExceptions)
+                failures.Enqueue(error);
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            var expected = await run();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Assert.DoesNotContain(expected, failures);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+    }
+
     private static async ValueTask<int> AcceptedReply(
         Task<int> reply,
         ZLinkRequestAdmission admission

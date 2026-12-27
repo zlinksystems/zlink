@@ -16,6 +16,7 @@
 #include <iostream>
 #include <mutex>
 #include <thread>
+#include <typeindex>
 
 namespace
 {
@@ -416,6 +417,99 @@ TEST (ZLinkFrameworkSharedSerialTurn, DiscardWithoutPreparationReleasesContext)
 {
     EXPECT_EXIT (verify_discard_terminal_context_release (false), ::testing::ExitedWithCode (0),
                  "discard_terminal prepared=0 removed=1");
+}
+
+namespace
+{
+void verify_discard_does_not_erase_newer_generation_mappings ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+    auto node = std::make_shared<detail::spot_node_builder_state_t> ("discard-replaced");
+    auto worker = std::make_shared<offload_executor_t> (1);
+    node->worker_executor = worker;
+    node->spot_factories.emplace ("type-a", std::type_index (typeid (int)));
+    node->spot_factories.emplace ("type-b", std::type_index (typeid (double)));
+
+    auto old_context = std::make_shared<detail::spot_context_state_t> ();
+    old_context->node = node;
+    old_context->lane_owner = node;
+    old_context->spot_id = spot_id_t ("shared-id");
+    old_context->spot_name = "type-a";
+    old_context->object_generation = 1;
+    old_context->serial_executor = worker;
+    old_context->serial_queue = std::make_shared<serial_execution_queue_t> (*worker);
+    old_context->spot_serial_executor = std::make_shared<detail::spot_serial_executor_t> (
+      worker, node->lane, serial_lane_policy_t::spot_wide (), old_context->serial_queue);
+
+    auto new_context = std::make_shared<detail::spot_context_state_t> ();
+    new_context->node = node;
+    new_context->lane_owner = node;
+    new_context->spot_id = spot_id_t ("shared-id");
+    new_context->spot_name = "type-a";
+    new_context->object_generation = 2;
+    new_context->serial_executor = worker;
+    new_context->serial_queue = std::make_shared<serial_execution_queue_t> (*worker);
+
+    node->lane
+      .run ([&] {
+          node->spot_contexts_by_id.emplace ("shared-id",
+                                             detail::spot_context_access_t::create (old_context));
+          node->spot_names_by_id["shared-id"] = "type-a";
+          node->spot_ids_by_name["type-a"] = spot_id_t ("shared-id");
+      })
+      .get ();
+
+    old_context->enter_callback ();
+    auto discarding = old_context->discard_preparation ({});
+
+    node->lane
+      .run ([&] {
+          node->spot_contexts_by_id.erase ("shared-id");
+          node->spot_contexts_by_id.emplace ("shared-id",
+                                             detail::spot_context_access_t::create (new_context));
+          node->spot_names_by_id["shared-id"] = "type-a";
+          node->spot_ids_by_name["type-a"] = spot_id_t ("shared-id");
+      })
+      .get ();
+
+    const bool held_before_release = !discarding.await_ready ();
+    old_context->leave_callback ({});
+    discarding.result ().value ();
+
+    const bool preserved =
+      node->lane
+        .run ([&] {
+            const auto ctx = node->spot_contexts_by_id.find ("shared-id");
+            const auto name = node->spot_names_by_id.find ("shared-id");
+            const auto id = node->spot_ids_by_name.find ("type-a");
+            return held_before_release && ctx != node->spot_contexts_by_id.end ()
+                   && detail::spot_context_access_t::state (ctx->second) == new_context
+                   && name != node->spot_names_by_id.end () && name->second == "type-a"
+                   && id != node->spot_ids_by_name.end () && id->second == spot_id_t ("shared-id");
+        })
+        .get ();
+    bool type_mismatch = false;
+    try {
+        (void) zlink::framework::detail::spot_node_runtime_t (node)
+          .get_or_create_spot_async ("type-b", spot_id_t ("shared-id"), {}, 2)
+          .result ()
+          .value ();
+    }
+    catch (const framework_exception_t &error) {
+        type_mismatch = error.kind () == framework_error_kind_t::type_mismatch;
+    }
+    detail::drain_spot_node_executors (*node);
+    std::cerr << "discard_replaced preserved=" << preserved << " type_mismatch=" << type_mismatch
+              << std::endl;
+    std::_Exit (preserved && type_mismatch ? 0 : 1);
+}
+}
+
+TEST (ZLinkFrameworkSharedSerialTurn, DiscardPreparationDoesNotEraseNewerGenerationMappings)
+{
+    EXPECT_EXIT (verify_discard_does_not_erase_newer_generation_mappings (),
+                 ::testing::ExitedWithCode (0), "discard_replaced preserved=1 type_mismatch=1");
 }
 
 #include "runtime/diagnostics/dispatch_options_access.hpp"

@@ -410,7 +410,13 @@ void spot_node_runtime_t::invalidate_message_follow_route (
   const runtime::protocol::message_follow_notice_t &notice)
 {
     const auto *source = std::get_if<runtime::protocol::spot_route_fence_t> (&notice.source);
-    if (!source)
+    const auto *target = std::get_if<runtime::protocol::spot_route_fence_t> (&notice.target);
+    if (!source || !target || source->spot_id != target->spot_id || source->object_generation == 0
+        || source->object_generation != target->object_generation
+        || source->target_node_routing_id.empty () || source->target_node_generation == 0
+        || source->owner_lease_generation == 0 || target->target_node_routing_id.empty ()
+        || target->target_node_generation == 0 || target->owner_lease_generation == 0
+        || target->authority_owner_generation <= source->authority_owner_generation)
         return;
     const auto resolver = _state->lane.run ([&] { return _state->spot_location_resolver; }).get ();
     if (!resolver)
@@ -1111,6 +1117,12 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
         auto entry_planned =
           _state->lane
             .run ([&] () -> result_t<entry_admission_plan_t> {
+                if (const auto rejected = _state->host_relocation_admission_rejection ()) {
+                    return result_t<entry_admission_plan_t>::failure (
+                      *rejected, *rejected == framework_error_kind_t::shutting_down
+                                   ? "spot node is draining and rejects new actor creation"
+                                   : "spot node is relocating and rejects new actor creation");
+                }
                 if (!_state->snapshot.entry_spot_name) {
                     return result_t<entry_admission_plan_t>::failure (
                       framework_error_kind_t::not_found, "entry spot is not registered");

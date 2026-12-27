@@ -1,8 +1,25 @@
+import type {
+  ZLinkEntrySpot,
+  ZLinkFrameworkException,
+  ZLinkInstanceSpot,
+  ZLinkSpot
+} from '../../contracts';
 import { FrameworkContextField } from '../framework-context';
-import { ZLinkConfigurationException } from '../configuration';
+import type { ZLinkSpotSerialExecutor } from '../spots/spot-serial-executor';
+import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
+
+export const RESERVE_ACTOR_JOIN = Symbol('zlink.reserve-actor-join');
+
+type SpotJoinOwner = {
+  readonly [RESERVE_ACTOR_JOIN]?: ZLinkSpotSerialExecutor['reserveDeferredJoin'];
+};
 
 interface DeferredActorJoin {
-  /** Starts target admission after the handler terminal, before reply admission. */
+  readonly actorId: string;
+  readonly reportFailure: (error: unknown) => void;
   readonly prepare?: () => Promise<void> | void;
   readonly execute: () => Promise<void>;
   readonly discard: () => Promise<void> | void;
@@ -11,132 +28,206 @@ interface DeferredActorJoin {
 class ActorJoinRegistrationScope {
   private readonly intents: DeferredActorJoin[] = [];
   private open = true;
-  private prepared = false;
 
-  // Ledger 2.3: a deferred join runs in registration order right after the
-  // handler terminal and before the next queued turn, matching the C++ serial
-  // queue's deferred-after-active list.
+  constructor(private readonly spot?: SpotJoinOwner) {}
+
+  holdsBarrier(actorId: string): boolean {
+    return this.open && this.intents.some((intent) => intent.actorId === actorId);
+  }
+
+  ensureOpen(): void {
+    if (!this.open) {
+      throw closedScopeError();
+    }
+  }
 
   register(intent: DeferredActorJoin): void {
-    if (!this.open) {
-      discardWithoutWaiting(intent);
-      throw new ZLinkConfigurationException(
-        'Actor join defer requires an open Framework actor handler scope.'
-      );
+    this.ensureOpen();
+    const reserve = this.spot?.[RESERVE_ACTOR_JOIN];
+    if (reserve === undefined) {
+      this.intents.push(intent);
+      return;
     }
-    this.intents.push(intent);
+    const release = reserve(
+      intent.actorId,
+      () => actorJoinScope.exit(intent.execute).catch(intent.reportFailure),
+      (error) => {
+        intent.reportFailure(error);
+        discardWithoutWaiting(intent);
+      }
+    );
+
+    // The Actor mailbox owns completion and shutdown drain from registration onwards.
+    this.intents.push({
+      ...intent,
+      execute: async () => release(true),
+      discard: () => {
+        release(false);
+        return intent.discard();
+      }
+    });
   }
 
   sealAfterHandlerTerminal(): void {
     this.open = false;
   }
 
-  prepareSealedJoins(): Promise<void> {
-    return this.prepareSealedJoinsCore();
-  }
-
-  private async prepareSealedJoinsCore(): Promise<void> {
-    if (this.prepared) {
-      return;
-    }
-    this.prepared = true;
-    for (let index = 0; index < this.intents.length; index++) {
-      await this.intents[index]!.prepare?.();
-    }
+  async prepareSealedJoins(): Promise<void> {
+    // Only Actor dispatch starts admission before submitting its reply.
+    if (this.spot !== undefined) return;
+    for (let i = 0; i < this.intents.length; i++) await this.intents[i]!.prepare?.();
   }
 
   async activateSealedJoins(): Promise<void> {
-    if (this.intents.length === 0) {
-      return;
+    for (let i = 0; i < this.intents.length; i++) {
+      const intent = this.intents[i]!;
+      try {
+        await intent.execute();
+      } catch (error) {
+        intent.reportFailure(error);
+      }
     }
-    await this.prepareSealedJoinsCore();
-    // A deferred callback failure cannot replace the handler result with a
-    // second request outcome. The dispatcher releases that result only after
-    // this terminal work, while the next queued turn remains behind it.
-    await this.execute().catch(() => undefined);
   }
 
   async discard(): Promise<void> {
     this.open = false;
     await Promise.allSettled(this.intents.map((intent) => intent.discard()));
   }
-
-  private async execute(): Promise<void> {
-    for (let index = 0; index < this.intents.length; index++) {
-      await this.intents[index]!.execute();
-    }
-  }
 }
 
 const actorJoinScope = new FrameworkContextField<ActorJoinRegistrationScope>();
 
-export function deferActorJoin(intent: DeferredActorJoin): void {
+function currentScope(): ActorJoinRegistrationScope {
   const scope = actorJoinScope.getStore();
   if (scope === undefined) {
-    discardWithoutWaiting(intent);
-    throw new ZLinkConfigurationException(
-      'Actor join defer requires an open Framework actor handler scope.'
-    );
+    throw closedScopeError();
   }
-  scope.register(intent);
+  return scope;
 }
 
-export function runActorHandlerWithDeferredJoins<T>(handler: () => Promise<T> | T): Promise<T>;
+export function holdsDeferredJoinBarrier(actorId: string): boolean {
+  return actorJoinScope.getStore()?.holdsBarrier(actorId) === true;
+}
+
+export function ensureActorJoinScope(): void {
+  currentScope().ensureOpen();
+}
+
+export function deferActorJoin(intent: DeferredActorJoin): void {
+  try {
+    currentScope().register(intent);
+  } catch (error) {
+    discardWithoutWaiting(intent);
+    throw error;
+  }
+}
+
+function closedScopeError(): ZLinkFrameworkException {
+  return createInternalFrameworkException(
+    ZLinkFrameworkInternalErrorKind.InvalidOperation,
+    'Actor join defer requires an open Framework handler scope.'
+  );
+}
+
+/** Only User and Entry contexts own member Actor operations (Actor model §3.1). */
+export async function runSpotHandlerWithDeferredJoins<T>(
+  spot: { readonly context?: (ZLinkSpot | ZLinkEntrySpot | ZLinkInstanceSpot)['context'] },
+  handler: () => Promise<T> | T,
+  prepareReply?: (result: T) => Promise<void> | void,
+  sendReply?: () => void
+): Promise<void> {
+  const { context } = spot;
+  if (context !== undefined && ('leaveActor' in context || 'destroyActor' in context)) {
+    await runHandlerWithDeferredJoins(
+      new ActorJoinRegistrationScope(context as SpotJoinOwner),
+      handler,
+      () => sendReply?.(),
+      prepareReply
+    );
+    return;
+  }
+  const result = await actorJoinScope.exit(handler);
+  await prepareReply?.(result);
+  sendReply?.();
+}
+
+export function runActorHandlerWithDeferredJoins<T>(
+  handler: () => Promise<T> | T,
+  afterHandler?: undefined,
+  beforeJoins?: (result: T) => Promise<void> | void
+): Promise<T>;
 export function runActorHandlerWithDeferredJoins<T, TResult>(
   handler: () => Promise<T> | T,
   afterHandler: (result: T) => Promise<TResult> | TResult,
   beforeJoins?: (result: T) => Promise<void> | void
 ): Promise<TResult>;
-export async function runActorHandlerWithDeferredJoins<T, TResult = T>(
+export function runActorHandlerWithDeferredJoins<T, TResult = T>(
   handler: () => Promise<T> | T,
   afterHandler?: (result: T) => Promise<TResult> | TResult,
   beforeJoins?: (result: T) => Promise<void> | void
 ): Promise<TResult> {
-  const scope = new ActorJoinRegistrationScope();
-  let joinsPrepared = false;
-  let replyPrepared = false;
+  return runHandlerWithDeferredJoins(
+    new ActorJoinRegistrationScope(),
+    handler,
+    afterHandler,
+    beforeJoins
+  );
+}
+
+async function runHandlerWithDeferredJoins<T, TResult>(
+  scope: ActorJoinRegistrationScope,
+  handler: () => Promise<T> | T,
+  afterHandler?: (result: T) => Promise<TResult> | TResult,
+  beforeJoins?: (result: T) => Promise<void> | void
+): Promise<TResult> {
+  let result: T;
   try {
-    const result = await actorJoinScope.run(scope, async () => handler());
-    // The registration scope ends at the handler terminal. Reply admission
-    // is a separate terminal operation and must not reopen the opportunity
-    // for a detached continuation to register another Join.
+    const value = actorJoinScope.run(scope, handler);
+    const then = readThenMethod<T>(value);
+    result =
+      then === undefined
+        ? (value as T)
+        : await actorJoinScope.run(scope, () => assimilateThenable(value, then));
     scope.sealAfterHandlerTerminal();
-    // Encode or otherwise validate the original reply while the Join barrier
-    // is still inactive. A reply encoding failure is a handler failure and
-    // must discard the registered intents before target admission starts.
     await beforeJoins?.(result);
-    replyPrepared = beforeJoins !== undefined;
-    // Target admission starts at the handler terminal, but its completion
-    // callback remains behind the original request reply and mailbox turn.
     await scope.prepareSealedJoins();
-    joinsPrepared = true;
-    let afterResult!: TResult;
-    let afterError: unknown;
-    let afterFailed = false;
-    try {
-      afterResult = (afterHandler === undefined
-        ? result
-        : await afterHandler(result)) as unknown as TResult;
-    } catch (error) {
-      // A transport failure after reply encoding does not cancel a Join that
-      // has already been admitted. Continue its terminal work, then rethrow
-      // the transport error to the caller.
-      afterError = error;
-      afterFailed = true;
-    }
-    if (afterFailed && !replyPrepared) {
-      await scope.discard();
-      throw afterError;
-    }
-    await scope.activateSealedJoins();
-    if (afterFailed) throw afterError;
-    return afterResult as TResult;
   } catch (error) {
-    if (!joinsPrepared) {
-      await scope.discard();
-    }
+    await scope.discard();
     throw error;
   }
+
+  // Without a separate encoder the Actor terminal still owns encoding failure.
+  // Once encoding succeeded, even a rejected transport submission activates Join.
+  let reply: TResult;
+  try {
+    reply = (afterHandler === undefined ? result : await afterHandler(result)) as TResult;
+  } catch (error) {
+    if (beforeJoins === undefined) await scope.discard();
+    else await scope.activateSealedJoins();
+    throw error;
+  }
+  await scope.activateSealedJoins();
+  return reply;
+}
+
+type ThenMethod<T> = (
+  this: unknown,
+  onFulfilled: (value: T | PromiseLike<T>) => void,
+  onRejected: (reason: unknown) => void
+) => void;
+
+function readThenMethod<T>(value: unknown): ThenMethod<T> | undefined {
+  if ((typeof value !== 'object' || value === null) && typeof value !== 'function') {
+    return undefined;
+  }
+  const then: unknown = Reflect.get(value, 'then');
+  return typeof then === 'function' ? (then as ThenMethod<T>) : undefined;
+}
+
+function assimilateThenable<T>(value: unknown, then: ThenMethod<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    Reflect.apply(then, value, [resolve, reject]);
+  });
 }
 
 function discardWithoutWaiting(intent: DeferredActorJoin): void {

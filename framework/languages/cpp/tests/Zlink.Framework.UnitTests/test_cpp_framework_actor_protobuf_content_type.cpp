@@ -2,6 +2,7 @@
 
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/actors/actor_client.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -35,7 +36,7 @@
  * A payload announces the codec that encoded it, whichever call carries it. The receiver selects
  * its codec by that content type, so a Protobuf body announced as JSON is not delivered.
  */
-namespace zlink::framework::test::actor_maintenance_join
+namespace zlink::framework::test::actor_maintenance_join::protobuf_content_type
 {
 namespace
 {
@@ -529,17 +530,18 @@ class ActorProtobufContentType : public testing::Test
     // The room lives on `caller`; every Actor lives on `owner`, where the Session is.
     void place_room_and_members_apart ()
     {
-        ASSERT_TRUE (place_on (caller_services, owner_services, owner_services));
+        ASSERT_TRUE (place_on (caller_services, owner_services));
         ASSERT_TRUE (create_room (room_id, wrapped<text_t> ("")));
-        ASSERT_TRUE (place_on (owner_services, caller_services, owner_services));
+        ASSERT_TRUE (place_on (owner_services, caller_services));
     }
 
-    bool place_on (fw::service_provider_t &target,
-                   fw::service_provider_t &other,
-                   fw::service_provider_t &requester)
+    // Sends what either host places from now on to `target`.
+    bool place_on (fw::service_provider_t &target, fw::service_provider_t &other)
     {
-        return set_published_placement_weight (target, 100, &requester)
-               && set_published_placement_weight (other, 0, &requester);
+        return set_published_placement_weight (target, 100, &owner_services)
+               && set_published_placement_weight (target, 100, &caller_services)
+               && set_published_placement_weight (other, 0, &owner_services)
+               && set_published_placement_weight (other, 0, &caller_services);
     }
 
     // Records the request of every actorJoin command that arrives at `caller`, "<packet name>,
@@ -579,11 +581,11 @@ class ActorProtobufContentType : public testing::Test
                                       const std::string &arriving)
     {
         SCOPED_TRACE (arriving);
-        ASSERT_TRUE (place_on (caller_services, owner_services, owner_services));
+        ASSERT_TRUE (place_on (caller_services, owner_services));
         ASSERT_EQ (no_error, send (owner_services, id, move_t{target}));
         EXPECT_EQ ("joined, no reply", evidence->next ());
         EXPECT_EQ (arriving, arriving_joins->next ());
-        ASSERT_TRUE (place_on (owner_services, caller_services, owner_services));
+        ASSERT_TRUE (place_on (owner_services, caller_services));
     }
 
     // Returns what the member learned about its Join.
@@ -665,7 +667,8 @@ class ActorProtobufContentType : public testing::Test
           std::make_unique<evidence_service_t> (evidence_service_t{evidence}));
         auto &options = host.app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         options.add_relocation_store (relocations);
         options.add_route_mesh (mesh_name)
@@ -961,7 +964,7 @@ TEST_F (ActorProtobufContentType, EntryJoinOnTheSameNodeCallsOnActorJoinedOnly)
     EXPECT_EQ (0, caller_lobby->created.load ());
     EXPECT_EQ (0, caller_lobby->joined.load ());
 
-    ASSERT_TRUE (place_on (caller_services, owner_services, owner_services));
+    ASSERT_TRUE (place_on (caller_services, owner_services));
     ASSERT_EQ (no_error, send (caller_services, id, move_t{"the Join request"}));
     ASSERT_EQ ("joined, no reply", evidence->next ());
     EXPECT_EQ (0, caller_lobby->created.load ());
@@ -1038,7 +1041,7 @@ TEST_F (ActorProtobufContentType, SpotRouteHop0SendForUnhostedActorDoesNotCreate
 TEST_F (ActorProtobufContentType, SpotRouteHop0ForHostedActorDispatchesNormally)
 {
     const std::string id = "hosted-hop0-member";
-    ASSERT_TRUE (place_on (caller_services, owner_services, caller_services));
+    ASSERT_TRUE (place_on (caller_services, owner_services));
     const auto actor = create_actor (caller_services, id, wrapped<text_t> (filled));
     ASSERT_TRUE (actor);
     ASSERT_EQ (first_rid, actor->node_rid ().value ());
@@ -1072,4 +1075,4 @@ TEST_F (ActorProtobufContentType, SpotRouteHop0ForHostedActorDispatchesNormally)
     EXPECT_EQ (0, caller_rejection_count->load (std::memory_order_acquire));
 }
 } // namespace
-} // namespace zlink::framework::test::actor_maintenance_join
+} // namespace zlink::framework::test::actor_maintenance_join::protobuf_content_type

@@ -114,6 +114,18 @@
       "condition": true
     },
     {
+      "name": "linux-ninja-cross-language-etcd",
+      "inherits": "linux-ninja-release",
+      "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "etcd",
+        "ZLINK_FRAMEWORK_CPP_WITH_ETCD": "ON",
+        "ZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE": "ON",
+        "ZLINK_FRAMEWORK_CPP_BUILD_TESTS": "OFF",
+        "ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES": "OFF"
+      },
+      "condition": true
+    },
+    {
       "name": "linux-ninja-vcpkg-debug",
       "inherits": "linux-ninja",
       "condition": true
@@ -186,6 +198,11 @@
     {
       "name": "linux-ninja-release",
       "configurePreset": "linux-ninja-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "linux-ninja-cross-language-etcd",
+      "configurePreset": "linux-ninja-cross-language-etcd",
       "configuration": "Release"
     },
     {

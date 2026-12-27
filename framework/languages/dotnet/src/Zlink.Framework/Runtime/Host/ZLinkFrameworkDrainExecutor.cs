@@ -305,7 +305,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 _operations.PublishDrainingToPeers();
                 while (true)
                 {
-                    ThrowIfShutdownRequested();
+                    if (ShutdownRequested())
+                        return ShutdownBlocked();
                     ZLinkRelocationWorkloadDrainResult workloads;
                     try
                     {
@@ -326,39 +327,36 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                     }
                     catch (OperationCanceledException) when (ShutdownDeadline is not null)
                     {
-                        throw new ZLinkDrainBlockedException(
-                            ZLinkFrameworkRelocationReason.ShutdownRequested
-                        );
+                        return ShutdownBlocked();
                     }
                     catch (ZLinkAuthorityGenerationExhaustedException)
                     {
-                        return committedUnitCount == 0
-                            ? await RollBackBlockedRetireAsync(
-                                    ZLinkFrameworkRelocationReason.RelocationFailed,
-                                    relocationFence
-                                )
-                                .ConfigureAwait(false)
-                            : Result(ZLinkDrainForceReason.RelocationFailed);
+                        return RelocationFailureResult(ZLinkDrainForceReason.RelocationFailed);
                     }
                     committedUnitCount = checked(committedUnitCount + workloads.CommittedUnitCount);
-                    ThrowIfShutdownRequested();
-                    if (workloads.TerminalReason is not null)
-                        return workloads.CommitKnowledge
-                                == ZLinkRelocationCommitKnowledge.NotCommitted
+                    if (ShutdownRequested())
+                        return ShutdownBlocked();
+                    if (workloads.TerminalReason is not null || workloads.AuthorityError)
+                    {
+                        if (workloads.AuthorityError)
+                            return RelocationErrorResult(ZLinkDrainForceReason.RelocationFailed);
+                        if (
+                            workloads.CommitKnowledge == ZLinkRelocationCommitKnowledge.NotCommitted
                             && committedUnitCount == 0
-                                ? await RollBackBlockedRetireAsync(
-                                        workloads.TerminalReason.Value,
-                                        relocationFence
-                                    )
-                                    .ConfigureAwait(false)
-                            : workloads.CommitKnowledge != ZLinkRelocationCommitKnowledge.Unknown
+                            && !workloads.HasNonCancelUnknownCommit
+                        )
+                            return await RollBackBlockedRetireAsync(
+                                    workloads.TerminalReason!.Value,
+                                    relocationFence
+                                )
+                                .ConfigureAwait(false);
+                        return RelocationErrorResult(
+                            workloads.CommitKnowledge != ZLinkRelocationCommitKnowledge.Unknown
                             && workloads.SourceTerminalized
-                                ? await RestorePartialRelocationAsync(
-                                        relocationFence,
-                                        committedUnitCount
-                                    )
-                                    .ConfigureAwait(false)
-                            : Result(ZLinkDrainForceReason.TeardownFailed);
+                                ? ZLinkDrainForceReason.RelocationFailed
+                                : ZLinkDrainForceReason.TeardownFailed
+                        );
+                    }
                     if (workloads.Completed)
                         break;
                     try
@@ -368,20 +366,20 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                     }
                     catch (OperationCanceledException) when (deadlineToken.IsCancellationRequested)
                     {
-                        return committedUnitCount == 0
-                                ? await RollBackBlockedRetireAsync(
-                                        ZLinkFrameworkRelocationReason.DeadlineExceeded,
-                                        relocationFence
-                                    )
-                                    .ConfigureAwait(false)
-                            : !workloads.HasUnknownCommit && workloads.SourceTerminalized
-                                ? await RestorePartialRelocationAsync(
-                                        relocationFence,
-                                        committedUnitCount,
-                                        ZLinkFrameworkRelocationReason.DeadlineExceeded
-                                    )
-                                    .ConfigureAwait(false)
-                            : Result(ZLinkDrainForceReason.DeadlineExceeded);
+                        if (ShutdownRequested())
+                            return ShutdownBlocked();
+                        if (
+                            committedUnitCount == 0
+                            && workloads.CommitKnowledge
+                                == ZLinkRelocationCommitKnowledge.NotCommitted
+                            && !workloads.HasNonCancelUnknownCommit
+                        )
+                            return await RollBackBlockedRetireAsync(
+                                    ZLinkFrameworkRelocationReason.DeadlineExceeded,
+                                    relocationFence
+                                )
+                                .ConfigureAwait(false);
+                        return RelocationErrorResult(ZLinkDrainForceReason.DeadlineExceeded);
                     }
                 }
 
@@ -391,6 +389,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 // The reply deadline belongs to Shutdown: a relocated host still answers the
                 // requests it accepted, and a later Shutdown brings its own deadline.
                 _operations.SealRelocatedAdmissions(deadlineToken);
+                if (ShutdownRequested())
+                    return ShutdownBlocked();
                 relocationDetached?.Invoke();
                 return Result(null);
             }
@@ -488,13 +488,15 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 && intent == ZLinkFrameworkLifecycleIntent.Relocate
             )
         {
+            if (ShutdownRequested())
+                return ShutdownBlocked();
             return committedUnitCount == 0
                 ? await RollBackBlockedRetireAsync(
                         ZLinkFrameworkRelocationReason.DeadlineExceeded,
                         relocationFence
                     )
                     .ConfigureAwait(false)
-                : Result(ZLinkDrainForceReason.DeadlineExceeded);
+                : RelocationErrorResult(ZLinkDrainForceReason.DeadlineExceeded);
         }
 
         ZLinkDrainExecutionResult Result(ZLinkDrainForceReason? reason) =>
@@ -502,13 +504,17 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 ? ZLinkDrainExecutionResult.ForceStop(forceReason, committedUnitCount)
                 : ZLinkDrainExecutionResult.Completed(committedUnitCount);
 
-        void ThrowIfShutdownRequested()
-        {
-            if (ShutdownRequested())
-                throw new ZLinkDrainBlockedException(
-                    ZLinkFrameworkRelocationReason.ShutdownRequested
-                );
-        }
+        ZLinkDrainExecutionResult RelocationErrorResult(ZLinkDrainForceReason reason) =>
+            ZLinkDrainExecutionResult.RelocationError(reason, committedUnitCount);
+
+        ZLinkDrainExecutionResult ShutdownBlocked() =>
+            ZLinkDrainExecutionResult.Blocked(
+                ZLinkFrameworkRelocationReason.ShutdownRequested,
+                committedUnitCount
+            );
+
+        ZLinkDrainExecutionResult RelocationFailureResult(ZLinkDrainForceReason reason) =>
+            ShutdownRequested() ? ShutdownBlocked() : RelocationErrorResult(reason);
 
         bool ShutdownRequested() => ShutdownDeadline is not null;
     }
@@ -518,7 +524,12 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         ZLinkRelocationAdmissionFence? relocationFence
     )
     {
-        using var rollbackBound = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var rollbackDeadline =
+            _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp()) + TimeSpan.FromSeconds(2);
+        using var rollbackBound = new ZLinkDeadlineDelay.Cancellation(
+            rollbackDeadline,
+            _timeProvider
+        );
         try
         {
             if (
@@ -540,6 +551,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             {
                 if (
                     !await _operations.RestoreServing(restoreBound.Token).ConfigureAwait(false)
+                    || IsDeadlineExpired(restoreBound.Token, rollbackDeadline)
+                    || ShutdownRequested()
                     || !rollbackLease.IsCurrent
                     || !_operations.ReopenRelocationAdmissions(expectedFence, rollbackLease)
                 )
@@ -569,92 +582,6 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                     ZLinkFrameworkRelocationReason.ShutdownRequested
                 )
                 : ZLinkDrainExecutionResult.ForceStop(ZLinkDrainForceReason.TeardownFailed);
-
-        bool ShutdownRequested() => ShutdownDeadline is not null;
-    }
-
-    private async ValueTask<ZLinkDrainExecutionResult> RestorePartialRelocationAsync(
-        ZLinkRelocationAdmissionFence? relocationFence,
-        ulong committedUnitCount,
-        ZLinkFrameworkRelocationReason reason = ZLinkFrameworkRelocationReason.RelocationFailed
-    )
-    {
-        if (ShutdownRequested())
-            return ZLinkDrainExecutionResult.Blocked(
-                ZLinkFrameworkRelocationReason.ShutdownRequested,
-                committedUnitCount
-            );
-        if (
-            relocationFence is not { } expectedFence
-            || _operations.AcquireRelocationRollback is null
-            || _operations.ReopenRelocationAdmissions is null
-        )
-            return ZLinkDrainExecutionResult.ForceStop(
-                ZLinkDrainForceReason.TeardownFailed,
-                committedUnitCount
-            );
-
-        var lease = _operations.AcquireRelocationRollback(expectedFence);
-        if (lease is null || !lease.IsCurrent)
-            return ShutdownRequested()
-                ? ZLinkDrainExecutionResult.Blocked(
-                    ZLinkFrameworkRelocationReason.ShutdownRequested,
-                    committedUnitCount
-                )
-                : ZLinkDrainExecutionResult.ForceStop(
-                    ZLinkDrainForceReason.TeardownFailed,
-                    committedUnitCount
-                );
-
-        using (lease)
-        using (var terminalBound = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
-        using (
-            var restoreBound = CancellationTokenSource.CreateLinkedTokenSource(
-                terminalBound.Token,
-                lease.CancellationToken
-            )
-        )
-        {
-            try
-            {
-                if (
-                    !await _operations.RestoreServing(restoreBound.Token).ConfigureAwait(false)
-                    || !lease.IsCurrent
-                    || !_operations.ReopenRelocationAdmissions(expectedFence, lease)
-                )
-                {
-                    return ShutdownRequested()
-                        ? ZLinkDrainExecutionResult.Blocked(
-                            ZLinkFrameworkRelocationReason.ShutdownRequested,
-                            committedUnitCount
-                        )
-                        : ZLinkDrainExecutionResult.ForceStop(
-                            ZLinkDrainForceReason.TeardownFailed,
-                            committedUnitCount
-                        );
-                }
-            }
-            catch (OperationCanceledException) when (ShutdownRequested())
-            {
-                return ZLinkDrainExecutionResult.Blocked(
-                    ZLinkFrameworkRelocationReason.ShutdownRequested,
-                    committedUnitCount
-                );
-            }
-            catch (Exception error)
-            {
-                _failureReporter.ReportRuntimeTaskException(
-                    nameof(RestorePartialRelocationAsync),
-                    error
-                );
-                return ZLinkDrainExecutionResult.ForceStop(
-                    ZLinkDrainForceReason.TeardownFailed,
-                    committedUnitCount
-                );
-            }
-        }
-
-        return ZLinkDrainExecutionResult.Blocked(reason, committedUnitCount);
 
         bool ShutdownRequested() => ShutdownDeadline is not null;
     }

@@ -170,8 +170,8 @@ it isn't an application rejection.
 
 A caller that requested concurrently but didn't obtain creation authority
 doesn't start a separate factory. A different operation waits for the
-authority change. Once authority becomes Ready, it receives `Existing`; if
-it becomes Missing via callback rejection or failure cleanup, it competes
+authority change. Once authority becomes Ready, `GetOrCreate` receives
+`Existing` and `Create` receives `AlreadyExists`; if it becomes Missing via callback rejection or failure cleanup, it competes
 for a new reservation to process its own creation request. It doesn't share
 an earlier operation's `Rejected` state or application reply. One terminal
 call deadline applies across the whole of resolve, waiting, reservation,
@@ -1081,7 +1081,8 @@ The Session route contract is defined by
 - Even when the same Actor creation is requested concurrently, only the
   target whose `Reserve` succeeded runs factory and the creation callback, while
   the other requests wait for the authority change.
-- A different operation receives `Existing` once Ready, and competes for a
+- Once Ready, a different operation receives `Existing` for `GetOrCreate` and
+  `AlreadyExists` for `Create`, and it competes for a
   new reservation after cleanup — only a resend with the same source
   lifecycle/`OperationId` replays the terminal.
 - `Rejected` and `Failed` don't create Ready authority or active

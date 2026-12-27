@@ -428,6 +428,43 @@ public sealed class StreamListenOrderTests
     }
 
     /// <summary>
+    /// Verifies that a receive poller creation failure during startup of a host using a
+    /// Location Store fails StartAsync and leaves the host out of Serving state with the listener
+    /// closed.
+    /// </summary>
+    [Fact]
+    public async Task Location_store_host_fails_start_when_stream_poller_creation_fails()
+    {
+        var port = FreePort();
+        var pollerFactory = new TransientFailingPollerFactory();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<IZLinkBackendAdapterFactory>(services =>
+            pollerFactory.Wrap(
+                new ZLinkDotNetBackendAdapterFactory(services.GetService<ILoggerFactory>())
+            )
+        );
+        AddActorServer(builder, $"tcp://127.0.0.1:{port}");
+        using var app = builder.Build();
+        var frameworkRuntime = app.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        pollerFactory.FailNextPollerCreate = true;
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                app.StartAsync().WaitAsync(TimeSpan.FromSeconds(30))
+            );
+            Assert.Equal(1, pollerFactory.FailureCount);
+            Assert.NotEqual(ZLinkFrameworkRuntimeState.Serving, frameworkRuntime.Status.State);
+            Assert.Equal(ZLinkFrameworkRuntimeState.Error, frameworkRuntime.Status.State);
+            Assert.False(Accepts(port));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    /// <summary>
     /// Verifies that a synchronous failure while starting the receive lifetime rolls back owner
     /// state so Start can retry and CloseAsync completes without waiting indefinitely.
     /// </summary>

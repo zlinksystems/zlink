@@ -9,7 +9,7 @@ public sealed class EtcdLocationCreationContentionTests(
     ITestOutputHelper output
 )
 {
-    [Theory(Skip = "Pending #1447: etcd concurrent creation write batching")]
+    [SkippableTheory]
     [InlineData("unlimited")]
     [InlineData("at-limit")]
     public async Task DifferentActorIdsCreateWithTwoWritesAndNoConflicts(string caseId)

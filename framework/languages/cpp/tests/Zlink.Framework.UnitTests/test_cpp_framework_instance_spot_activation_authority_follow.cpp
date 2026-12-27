@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/location_reclaim_clock.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "../support/reply_failure_fixture.hpp"
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
-#include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "metric_test_reader.hpp"
@@ -379,7 +380,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestCountsWithoutWaitingForP
     auto app = fw::app_t::create ();
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin = 1s;
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.configure_locations ().polling_interval = 5ms;
     // One waiting job already pauses the peers, and this limit gives 5% to jobs.
     options.configure_inbound_dispatch ()
@@ -407,7 +409,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestCountsWithoutWaitingForP
         auto services = app.advanced ().services ().build_provider ();
         fw::location_reclaim_test_access_t clock;
         clock.bind (services.get_required<fw::location_repository_t> (),
-                    [clock] { clock.advance (15s); });
+                    [clock] { clock.advance (fw::location_reclaim_test_access_t::default_wait); });
     }
     char command[] = "counted-first";
     char *argv[] = {command};
@@ -561,7 +563,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
         auto &options = app.add_zlink_framework ();
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1s;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.configure_locations ().polling_interval = 5ms;
         options.add_location_store (store);
         options.add_relocation_store (
@@ -582,14 +585,6 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
     };
     auto app_a = make_app ("creating-follow-a", gate_a, initializations_a);
     auto app_b = make_app ("creating-follow-b", gate_b, initializations_b);
-    for (auto *app : {&app_a, &app_b}) {
-        // Applying the configuration creates the repository whose clock the startup claim reads.
-        app->add_zlink_framework ([] (auto &) {});
-        auto services = app->advanced ().services ().build_provider ();
-        fw::location_reclaim_test_access_t clock;
-        clock.bind (services.get_required<fw::location_repository_t> (),
-                    [clock] { clock.advance (15s); });
-    }
     char command[] = "creating-follow";
     char *argv[] = {command};
     int exit_a = -1;
@@ -613,9 +608,6 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
     ASSERT_TRUE (app_b.is_ready ());
     auto provider_a = app_a.advanced ().services ().build_provider ();
     auto provider_b = app_b.advanced ().services ().build_provider ();
-    for (auto *provider : {&provider_a, &provider_b})
-        fw::location_reclaim_test_access_t::restore_steady_clock (
-          provider->get_required<fw::location_repository_t> ());
     auto &client_a = provider_a.get_required<fw::route_client_t> ();
     auto &client_b = provider_b.get_required<fw::route_client_t> ();
     auto first = std::async (std::launch::async, [&] {

@@ -134,6 +134,9 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
 TEST_P (LocationStoreCounters, AuthorityIsolationPreservesRawVersionAndFencesRenewal)
 {
     fwruntime::provider_location_repository_t repository (*store);
+    // These Stores keep their own clocks, so only the isolation time decides here. The release wait
+    // on both clocks is covered by IsolatedRecordRemoval.
+    repository.configure_release_wait (0ms);
     const auto id = prefix + "broken";
     const auto authority = fwruntime::actor_authority_key (id);
     const auto suffix = std::string (1, '\0') + "actor" + '\0' + id;
@@ -146,6 +149,12 @@ TEST_P (LocationStoreCounters, AuthorityIsolationPreservesRawVersionAndFencesRen
     const auto failed = repository.read_authority (authority).result ();
     ASSERT_FALSE (failed);
     EXPECT_EQ (failed.error_kind (), framework_error_kind_t::data_lost);
+    auto record =
+      nlohmann::ordered_json::parse (std::get<store_found_t> (read (marker)).value.bytes);
+    ASSERT_TRUE (record.at ("isolatedAtStoreMs").is_number_integer ());
+    // A lease scan older than the isolation proves nothing, so the first heartbeat keeps the marker.
+    record["isolatedAtStoreMs"] = record.at ("isolatedAtStoreMs").get<std::int64_t> () + 3'600'000;
+    put (marker, record.dump ());
     const auto isolated = std::get<store_found_t> (read (marker)).value;
     EXPECT_EQ (std::get<store_found_t> (read (raw)).value.version.value, version.value);
     ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
@@ -161,8 +170,6 @@ TEST_P (LocationStoreCounters, AuthorityIsolationPreservesRawVersionAndFencesRen
       write ({{store_missing_condition_t{marker}, store_version_condition_t{raw, version}},
               {store_delete_t{raw}}})));
     // Age only the fixture's isolation time. The actual heartbeat must close the marker.
-    auto record = nlohmann::ordered_json::parse (isolated.bytes);
-    ASSERT_TRUE (record.at ("isolatedAtStoreMs").is_number_integer ());
     record["isolatedAtStoreMs"] = 0;
     put (marker, record.dump ());
     ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
@@ -323,7 +330,7 @@ TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
         creation_request[index] = static_cast<std::byte> ((index * 131u + 7u) & 0xffu);
 
     fwruntime::provider_location_repository_t repository (*store);
-    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto lease =
       repository.claim_owner_lease ("vlm2-owner-" + unique, 30s).result ().value ();
     const auto *owner = std::get_if<owner_lease_claimed_t> (&lease);

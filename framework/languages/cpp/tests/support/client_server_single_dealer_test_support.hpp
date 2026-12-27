@@ -308,7 +308,6 @@ inline bool wait_for_monitor (zlink::socket_monitor_t &monitor,
     return false;
 }
 
-
 inline bool wait_for_monitor_readable (zlink::socket_monitor_t &monitor,
                                        std::chrono::milliseconds timeout = 2s)
 {
@@ -543,3 +542,21 @@ client_server_location_runtime_test_access_t::client_owner (
 #endif
 }
 } // namespace zlink::framework::runtime::client_server
+
+namespace
+{
+inline bool wait_for_server_weight (fw::service_provider_t &provider,
+                                    const std::string &channel,
+                                    std::uint32_t expected,
+                                    std::chrono::milliseconds timeout = 5s)
+{
+    auto &cs_runtime = dynamic_cast<cs::client_server_location_runtime_t &> (
+      provider.get_required<fw::client_server_runtime_t> ());
+    const auto owner =
+      cs::client_server_location_runtime_test_access_t::server_owner (cs_runtime, channel);
+    if (!owner)
+        return false;
+    return wait_until (
+      [&] { return owner->router ().options ().peer_weight ().value () == expected; }, timeout);
+}
+} // namespace

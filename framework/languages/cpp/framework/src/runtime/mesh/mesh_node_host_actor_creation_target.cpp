@@ -71,6 +71,7 @@ task_t<void>
 run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                          std::shared_ptr<location_repository_t> store,
                          std::shared_ptr<detail::mesh_node_builder_state_t> registration,
+                         object_creation_t attempt,
                          protocol::actor_create_header_t request,
                          std::vector<std::uint8_t> creation_payload,
                          std::shared_ptr<unconfirmed_reservation_tracker_t> tracker,
@@ -101,7 +102,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       messaging::request_deadline_utc_from_unix_ms (request.deadline_unix_ms);
     const auto deadline_steady =
       messaging::request_deadline_from_unix_ms (request.deadline_unix_ms);
-    if (const auto interrupted = creation_interruption (deadline_sys)) {
+    if (const auto interrupted = creation_interruption (attempt, deadline_sys)) {
         completion (actor_create_failure (
           request.correlation,
           messaging::request_failure_mapper_t{}.target_failure_reply (*interrupted).value ()));
@@ -130,7 +131,8 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         return current && current->owner_id == reserved_owner.owner_id
                && current->lease_generation == reserved_owner.lease_generation;
     };
-    const auto retained = co_await await_result (store->read_creation_terminal (operation));
+    const auto retained =
+      co_await await_result (store->read_creation_terminal_for_new_work (operation));
     if (!reserved_owns_live ()) {
         completion (actor_create_suppressed ());
         co_return;
@@ -149,11 +151,13 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         co_return;
     }
 
+    store->require_admission ();
     // §7: Verify Entry Spot accepts this stable type BEFORE reserving.
     const auto accepting =
       co_await await_result (detail::spot_node_runtime_t (registration->spot_state)
                                .entry_accepts_actor (request.stable_type));
-    if (const auto interrupted = creation_interruption (deadline_sys, accepting.exception ())) {
+    if (const auto interrupted =
+          creation_interruption (attempt, deadline_sys, accepting.exception ())) {
         completion (actor_create_failure (
           request.correlation,
           messaging::request_failure_mapper_t{}.target_failure_reply (*interrupted).value ()));
@@ -264,10 +268,13 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     std::optional<actor_ref_t> actor;
     std::shared_ptr<void> admission;
     const auto finish = [&] (host::actor_create_operation_result_t result, bool ready = false) {
+        ready = ready && !attempt.discarded ();
         admission.reset ();
-        if (actor)
-            node->settle_application_actor_creation (*actor, ready);
+        if (actor && !ready)
+            node->settle_application_actor_creation (*actor, false);
         completion (std::move (result));
+        if (actor && ready)
+            node->settle_application_actor_creation (*actor, true);
     };
     const messaging::request_failure_mapper_t failure_mapper;
     // Pre-callback errors & cancellation abort only — never write a Failed terminal (Pitfall #3).
@@ -293,7 +300,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     };
 
 
-    if (const auto interrupted = creation_interruption (deadline_sys)) {
+    if (const auto interrupted = creation_interruption (attempt, deadline_sys)) {
         co_await abort_only (*interrupted);
         co_return;
     }
@@ -306,7 +313,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     catch (const framework_exception_t &) {
         admission_failure = std::current_exception ();
     }
-    if (const auto interrupted = creation_interruption (deadline_sys, admission_failure)) {
+    if (const auto interrupted = creation_interruption (attempt, deadline_sys, admission_failure)) {
         co_await abort_only (*interrupted);
         co_return;
     }
@@ -320,7 +327,8 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       fence.authority_owner_generation));
     if (created)
         actor.emplace (created.value ());
-    if (const auto interrupted = creation_interruption (deadline_sys, created.exception ())) {
+    if (const auto interrupted =
+          creation_interruption (attempt, deadline_sys, created.exception ())) {
         co_await abort_only (*interrupted);
         co_return;
     }
@@ -343,15 +351,16 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       request.payload_descriptor.content_type));
     if (!submitted || !submitted.value ()) {
         const auto error = submitted ? submitted.value ().exception () : submitted.exception ();
-        if (const auto interrupted = creation_interruption (deadline_sys, error))
+        if (const auto interrupted = creation_interruption (attempt, deadline_sys, error))
             co_await abort_only (*interrupted);
         else
             co_await abort_only (error);
         co_return;
     }
 
-    const auto joined = co_await observe_until (joining->task (), deadline_steady);
-    if (const auto interrupted = creation_interruption (deadline_sys, joined.exception ())) {
+    const auto joined = co_await observe_until (joining->task (), deadline_steady, attempt.stop ());
+    if (const auto interrupted =
+          creation_interruption (attempt, deadline_sys, joined.exception ())) {
         co_await abort_only (*interrupted);
         co_return;
     }
@@ -390,8 +399,8 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     const auto settled = co_await settle_target_creation (
       {ops, actor_authority_key (request.actor_id), creating_snapshot, fence.reservation_id,
        operation,
-       [native = node->native_node ().shared_from_this (), store, key, fence, accepted, failed,
-        stable_type = request.stable_type, actor_id = request.actor_id, target,
+       [native = node->native_node ().shared_from_this (), store, attempt, key, fence, accepted,
+        failed, stable_type = request.stable_type, actor_id = request.actor_id, target,
         publication] (const authority_snapshot_t &refreshed) -> task_t<bool> {
            auto current_fence = fence;
            current_fence.expected_store_version = refreshed.store_version;
@@ -404,11 +413,13 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                                                  actor_id_t (actor_id), target),
                  publication};
            const auto published = co_await complete_actor_creation (
-             native, store, {key, current_fence, std::move (creation)}, stable_type);
+             native, store, attempt, {key, current_fence, std::move (creation)}, stable_type);
            co_return std::holds_alternative<object_creation_completed_result_t> (published);
        }});
 
-    if (settled.outcome == settle_outcome_t::lease_ended) {
+    if (attempt.discarded ())
+        co_await attempt.clean_up (key, fence);
+    if (attempt.discarded () || settled.outcome == settle_outcome_t::lease_ended) {
         finish (actor_create_suppressed ());
         co_return;
     }
@@ -468,6 +479,7 @@ void execute_actor_create_operation_target (
   std::shared_ptr<detail::mesh_node_runtime_t> node,
   std::shared_ptr<location_repository_t> store,
   std::shared_ptr<detail::mesh_node_builder_state_t> registration,
+  object_creation_t attempt,
   const protocol::actor_create_header_t &request,
   std::vector<std::uint8_t> creation_payload,
   std::shared_ptr<unconfirmed_reservation_tracker_t> tracker,
@@ -485,7 +497,7 @@ void execute_actor_create_operation_target (
               completion (std::move (result));
       };
     auto target = run_actor_create_target (
-      std::move (node), std::move (store), std::move (registration), request,
+      std::move (node), std::move (store), std::move (registration), std::move (attempt), request,
       std::move (creation_payload), std::move (tracker), std::move (current_owner),
       std::move (owns_live), std::move (on_owner_lease_ended), std::move (cleanup_reservation),
       once);

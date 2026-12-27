@@ -60,6 +60,8 @@ internal interface IZLinkBackendRequestSourceFenceObserver
         ulong sourceNodeGeneration
     );
 
+    bool HasRequestSourceAcceptance => false;
+
     void SetRequestSourceAcceptance(IZLinkBackendRequestSourceAcceptance acceptance);
 
     /// <summary>
@@ -79,6 +81,13 @@ internal interface IZLinkBackendRequestSourceFenceObserver
 /// </summary>
 internal interface IZLinkBackendRequestSourceAcceptance
 {
+    bool UsesRememberedPeerOwners => false;
+
+    ZLinkServiceWireCodec.RequestSourceFence? TryGetRemembered(
+        RoutingId sourceNodeRid,
+        ulong sourceNodeGeneration
+    ) => null;
+
     ValueTask<ZLinkServiceWireCodec.RequestSourceFence?> AcceptAsync(
         ZLinkServiceWireCodec.RequestSourceFence? polled,
         RoutingId sourceNodeRid,

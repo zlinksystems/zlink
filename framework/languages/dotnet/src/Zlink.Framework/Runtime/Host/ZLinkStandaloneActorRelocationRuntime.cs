@@ -1655,31 +1655,13 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         && stage.RemoteJoinRecovery is { } remoteJoinRecovery
                     )
                     {
-                        if (!runtime.IsOwnerAdmissionOpen)
-                            return;
-                        var lifecycleCompleted = await runtime
-                            .CompleteCanonicalRoutedActorJoinLifecycleAsync(
-                                remoteJoinRecovery.TargetSpotId,
-                                stage.ActorState,
-                                remoteJoinRequest,
-                                remoteJoinRecovery,
-                                stage.PreviousMembership,
-                                stage.TargetAuthorityOwnerGeneration,
-                                cutoverToken,
-                                committed
-                            )
-                            .ConfigureAwait(false);
-                        if (!lifecycleCompleted)
-                        {
-                            RemoveTargetStage(key, lease.Slot, stage);
-                            return;
-                        }
-                        await CompleteDirectRemoteJoinTargetAsync(
+                        await CompleteDirectRemoteJoinTargetWithLifecycleAsync(
                                 key,
                                 lease.Slot,
                                 stage,
                                 remoteJoinRequest,
                                 remoteJoinRecovery,
+                                committed,
                                 cutoverToken,
                                 RecordDispatchOpened
                             )
@@ -2474,14 +2456,62 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
 
     // Direct transfer carries its accepted journal on command 52. The target
     // publishes captured request results through the Relocation Store.
+    private async ValueTask CompleteDirectRemoteJoinTargetWithLifecycleAsync(
+        AttemptKey key,
+        AttemptSlot slot,
+        TargetStage stage,
+        ZLinkRemoteActorJoinRequest request,
+        ZLinkActorRelocationRecoveryRecord recovery,
+        ZLinkAuthoritySnapshot committedAuthority,
+        CancellationToken cancellationToken,
+        Action dispatchOpened
+    )
+    {
+        if (!runtime.IsOwnerAdmissionOpen)
+            return;
+        var lifecycleCompleted = true;
+        await CompleteDirectRemoteJoinTargetAsync(
+                key,
+                slot,
+                stage,
+                request,
+                recovery,
+                committedAuthority,
+                cancellationToken,
+                dispatchOpened,
+                async authority =>
+                {
+                    lifecycleCompleted = await runtime
+                        .CompleteCanonicalRoutedActorJoinLifecycleAsync(
+                            recovery.TargetSpotId,
+                            stage.ActorState,
+                            request,
+                            recovery,
+                            stage.PreviousMembership,
+                            stage.TargetAuthorityOwnerGeneration,
+                            cancellationToken,
+                            authority,
+                            ownsCompletion: true
+                        )
+                        .ConfigureAwait(false);
+                    return lifecycleCompleted;
+                }
+            )
+            .ConfigureAwait(false);
+        if (!lifecycleCompleted)
+            RemoveTargetStage(key, slot, stage);
+    }
+
     private async ValueTask CompleteDirectRemoteJoinTargetAsync(
         AttemptKey key,
         AttemptSlot slot,
         TargetStage stage,
         ZLinkRemoteActorJoinRequest request,
         ZLinkActorRelocationRecoveryRecord recovery,
+        ZLinkAuthoritySnapshot committedAuthority,
         CancellationToken cancellationToken,
-        Action dispatchOpened
+        Action dispatchOpened,
+        Func<ZLinkAuthoritySnapshot, ValueTask<bool>>? completeTargetLifecycle = null
     )
     {
         var owner = new ZLinkLocationOwnerToken(
@@ -2494,52 +2524,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             stage.Envelope.AggregateId,
             owner
         );
-        var observed = await coordinator
-            .ReadOrNormalizedAsync(
-                stage.Envelope,
-                owner,
-                cancellationToken,
-                registration.Locations.Options.PollingInterval
-            )
-            .ConfigureAwait(false);
-        if (observed.Normalized is { } normalized)
-        {
-            if (
-                !IsExactSteadyTarget(
-                    normalized,
-                    stage.Participant.ObjectGeneration,
-                    stage.TargetAuthorityOwnerGeneration,
-                    stage.TargetAuthority
-                )
-            )
-                throw DataLost("Standalone Actor target completion lost its authority.");
-            await FinishSteadyTargetAsync(key, slot, stage, normalized, cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-        var progress = observed.Progress!;
-        if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Committed)
-            progress = await coordinator
-                .AdvanceCanonicalPhaseAsync(
-                    stage.Envelope,
-                    Pb.RelocationPhase.Committed,
-                    Pb.RelocationPhase.Activating,
-                    owner,
-                    cancellationToken,
-                    registration.Locations.Options.PollingInterval
-                )
-                .ConfigureAwait(false);
-        if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Activating)
-            progress = await coordinator
-                .AdvanceCanonicalPhaseAsync(
-                    stage.Envelope,
-                    Pb.RelocationPhase.Activating,
-                    Pb.RelocationPhase.Activated,
-                    owner,
-                    cancellationToken,
-                    registration.Locations.Options.PollingInterval
-                )
-                .ConfigureAwait(false);
 
         await runtime
             .CompleteDirectCanonicalRoutedActorJoinAsync(
@@ -2554,25 +2538,80 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         stage.TargetAuthority,
                         stage.Envelope,
                         request.HandoffId,
-                        progress.Authority,
+                        committedAuthority,
                         stage.AcceptedFrames
                     ),
-                async () =>
-                {
-                    await coordinator
-                        .NormalizeSteadyAsync(
-                            stage.Envelope,
-                            owner,
-                            cancellationToken,
-                            registration.Locations.Options.PollingInterval
-                        )
-                        .ConfigureAwait(false);
-                },
+                AdvanceAndNormalizeAsync,
                 cancellationToken,
                 dispatchOpened,
-                () => RemoveTargetStage(key, slot, stage)
+                () => RemoveTargetStage(key, slot, stage),
+                completeTargetLifecycle is null
+                    ? null
+                    : () => completeTargetLifecycle(committedAuthority),
+                hasAcceptedRequests: stage.AcceptedFrames.Any(static frame =>
+                    frame.RelocationReplyRouteId != 0
+                )
             )
             .ConfigureAwait(false);
+
+        // Adopt ownership and invoke OnJoinedActor using the CAS-committed snapshot
+        // with zero extra Store reads (#1359). Advance runtime phases and normalize
+        // to steady afterwards according to spec §4.2 step 7.
+        async ValueTask AdvanceAndNormalizeAsync()
+        {
+            var observed = await coordinator
+                .ReadOrNormalizedAsync(
+                    stage.Envelope,
+                    owner,
+                    cancellationToken,
+                    registration.Locations.Options.PollingInterval
+                )
+                .ConfigureAwait(false);
+            if (observed.Normalized is { } normalized)
+            {
+                if (
+                    !IsExactSteadyTarget(
+                        normalized,
+                        stage.Participant.ObjectGeneration,
+                        stage.TargetAuthorityOwnerGeneration,
+                        stage.TargetAuthority
+                    )
+                )
+                    throw DataLost("Standalone Actor target completion lost its authority.");
+                return;
+            }
+            var progress = observed.Progress!;
+            if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Committed)
+                progress = await coordinator
+                    .AdvanceCanonicalPhaseAsync(
+                        stage.Envelope,
+                        Pb.RelocationPhase.Committed,
+                        Pb.RelocationPhase.Activating,
+                        owner,
+                        cancellationToken,
+                        registration.Locations.Options.PollingInterval
+                    )
+                    .ConfigureAwait(false);
+            if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Activating)
+                _ = await coordinator
+                    .AdvanceCanonicalPhaseAsync(
+                        stage.Envelope,
+                        Pb.RelocationPhase.Activating,
+                        Pb.RelocationPhase.Activated,
+                        owner,
+                        cancellationToken,
+                        registration.Locations.Options.PollingInterval
+                    )
+                    .ConfigureAwait(false);
+            await coordinator
+                .NormalizeSteadyAsync(
+                    stage.Envelope,
+                    owner,
+                    cancellationToken,
+                    registration.Locations.Options.PollingInterval
+                )
+                .ConfigureAwait(false);
+        }
     }
 
     private async ValueTask ActivatePublishedTargetCoreAsync(
@@ -2806,6 +2845,28 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             )
         )
         {
+            if (
+                stage.RemoteJoinRequest is { } steadyRequest
+                && stage.RemoteJoinRecovery is { } steadyRecovery
+                && !stage.ActorState.Handoff.IsTargetDispatchOpen(steadyRequest.HandoffId)
+            )
+            {
+                await CompleteDirectRemoteJoinTargetWithLifecycleAsync(
+                        key,
+                        slot,
+                        stage,
+                        steadyRequest,
+                        steadyRecovery,
+                        stage.AuthorityPublication
+                            ?? throw DataLost(
+                                "Standalone Actor target reconciliation has no committed authority."
+                            ),
+                        cancellationToken,
+                        static () => { }
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
             await FinishSteadyTargetAsync(key, slot, stage, found.Snapshot, cancellationToken)
                 .ConfigureAwait(false);
             return;
@@ -2826,34 +2887,10 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         }
         if (
             canonical.RuntimePhase
-            is (Pb.RelocationPhase.Committed or Pb.RelocationPhase.Activating)
-        )
-        {
-            if (
-                stage.RemoteJoinRequest is { } pendingRequest
-                && stage.RemoteJoinRecovery is { } pendingRecovery
-            )
-            {
-                await ReconcileDirectRemoteJoinAsync(
-                        key,
-                        slot,
-                        stage,
-                        pendingRequest,
-                        pendingRecovery,
-                        found.Snapshot,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                return;
-            }
-            await ActivatePublishedTargetCoreAsync(stage, cancellationToken).ConfigureAwait(false);
-            await FinishTargetStageAsync(key, slot, stage, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-        if (
-            canonical.RuntimePhase
             is not (
-                Pb.RelocationPhase.Activated
+                Pb.RelocationPhase.Committed
+                or Pb.RelocationPhase.Activating
+                or Pb.RelocationPhase.Activated
                 or Pb.RelocationPhase.Cleaning
                 or Pb.RelocationPhase.Completed
             )
@@ -2861,62 +2898,26 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             throw DataLost("Standalone Actor target reconciliation phase is invalid.");
 
         if (stage.RemoteJoinRequest is { } request && stage.RemoteJoinRecovery is { } recovery)
-            await ReconcileDirectRemoteJoinAsync(
+        {
+            await CompleteDirectRemoteJoinTargetWithLifecycleAsync(
                     key,
                     slot,
                     stage,
                     request,
                     recovery,
                     found.Snapshot,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        else
-            await FinishTargetStageAsync(key, slot, stage, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async ValueTask ReconcileDirectRemoteJoinAsync(
-        AttemptKey key,
-        AttemptSlot slot,
-        TargetStage stage,
-        ZLinkRemoteActorJoinRequest request,
-        ZLinkActorRelocationRecoveryRecord recovery,
-        ZLinkAuthoritySnapshot committedAuthority,
-        CancellationToken cancellationToken
-    )
-    {
-        if (!runtime.IsOwnerAdmissionOpen)
-            return;
-        if (!stage.ActorState.Handoff.IsJoinedNotificationCompleted(request.HandoffId))
-        {
-            var lifecycleCompleted = await runtime
-                .CompleteCanonicalRoutedActorJoinLifecycleAsync(
-                    recovery.TargetSpotId,
-                    stage.ActorState,
-                    request,
-                    recovery,
-                    stage.PreviousMembership,
-                    stage.TargetAuthorityOwnerGeneration,
                     cancellationToken,
-                    committedAuthority
+                    static () => { }
                 )
                 .ConfigureAwait(false);
-            if (!lifecycleCompleted)
-            {
-                RemoveTargetStage(key, slot, stage);
-                return;
-            }
+            return;
         }
-        await CompleteDirectRemoteJoinTargetAsync(
-                key,
-                slot,
-                stage,
-                request,
-                recovery,
-                cancellationToken,
-                static () => { }
-            )
-            .ConfigureAwait(false);
+        if (
+            canonical.RuntimePhase
+            is (Pb.RelocationPhase.Committed or Pb.RelocationPhase.Activating)
+        )
+            await ActivatePublishedTargetCoreAsync(stage, cancellationToken).ConfigureAwait(false);
+        await FinishTargetStageAsync(key, slot, stage, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask FinishSteadyTargetAsync(
@@ -3713,6 +3714,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal bool CreatedTransferredActor { get; } = createdTransferredActor;
         internal ZLinkActorAuthorityPayload TargetAuthority { get; } = targetAuthority;
         private ZLinkAuthoritySnapshot? _authorityPublication;
+        internal ZLinkAuthoritySnapshot? AuthorityPublication => _authorityPublication;
         internal ulong TargetAuthorityOwnerGeneration =>
             _authorityPublication?.AuthorityOwnerGeneration ?? targetAuthorityOwnerGeneration;
 

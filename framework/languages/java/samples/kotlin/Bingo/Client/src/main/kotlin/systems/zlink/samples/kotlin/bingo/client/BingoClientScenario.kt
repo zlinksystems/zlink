@@ -56,17 +56,12 @@ class BingoClientScenario {
 
         val observerAuth = observer.request<AuthenticateRes>(AuthenticateReq("observer")).await()
         ensure(observerAuth.actorId == "observer")
-        // Register observer waits before subscribing so the join snapshot and reward push cannot
-        // race with player-2 starting the draw loop.
+        // Register the join snapshot wait before subscribing so the initial observation push
+        // cannot arrive before the wait is armed.
         val observationState =
             observer
                 .waitFor<BingoObservationStateNotify>()
                 .where { message -> message.payload().state.roomId == client1Match.roomId }
-                .let { wait -> async(start = CoroutineStart.UNDISPATCHED) { wait.await() } }
-        val rewardAnnounced =
-            observer
-                .waitFor<BingoRewardAnnouncedNotify>()
-                .where { message -> message.payload().roomId == client1Match.roomId }
                 .let { wait -> async(start = CoroutineStart.UNDISPATCHED) { wait.await() } }
         val observed =
             observer
@@ -133,6 +128,13 @@ class BingoClientScenario {
                 .size == 9
         )
 
+        // Register end, draw, and reward waits before submitting player-1's card so the timer
+        // only covers the draw loop and reward push while still preventing any race.
+        val rewardAnnounced =
+            observer
+                .waitFor<BingoRewardAnnouncedNotify>()
+                .where { message -> message.payload().roomId == client1Match.roomId }
+                .let { wait -> async(start = CoroutineStart.UNDISPATCHED) { wait.await() } }
         val client1Ended =
             async(start = CoroutineStart.UNDISPATCHED) {
                 client1.waitFor<BingoGameEndedNotify>().await()

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/owner_lease_options.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
@@ -103,7 +104,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, MissingRequestRechecksPlacementBefor
         auto app = fw::app_t::create ();
         auto &options = app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.configure_locations ().polling_interval = 10ms;
         options.add_location_store (opaque);
         options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
@@ -286,7 +288,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, NotReadyTargetFailureRetainsSelected
         auto app = fw::app_t::create ();
         auto &options = app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.configure_locations ().polling_interval = 10ms;
         auto events =
           std::make_shared<fw::test::telemetry_observations_t<fw::message_flow_event_t>> ();
@@ -494,14 +497,16 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     auto store = std::make_shared<gated_repository_t> ();
     auto lookup_entered = store->entered.get_future ();
     auto reserving = store->reserving.get_future ();
+    options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
+    options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
+    options.add_relocation_store (std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
     app.advanced ().services ().add_factory<fw::location_repository_t> (
       [store] (fw::service_provider_t &) {
           return std::static_pointer_cast<fw::location_repository_t> (store);
       },
       fw::service_lifetime_t::singleton);
-    options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
-    options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
     options.configure_locations ().polling_interval = 10ms;
     std::shared_ptr<traced_instance_spot_t> instance;
     options.add_route_mesh ("activation-budget")
@@ -683,7 +688,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ColdTypeClassificationUsesServingCap
         auto app = fw::app_t::create ();
         auto &options = app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
         options.add_relocation_store (
           std::make_shared<fw::runtime::in_memory_relocation_store_t> ());

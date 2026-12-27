@@ -13,12 +13,17 @@ internal sealed class ZLinkAdmissionQueue(
     private static readonly TimeSpan ReportValidity = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan PositionInterval = TimeSpan.FromSeconds(5);
 
-    private readonly LinkedList<Waiter> _waiting = new();
-    private readonly Dictionary<AdmissionConnection, LinkedListNode<Waiter>> _waiters = [];
-    private readonly Dictionary<AdmissionConnection, long> _usedTickets = [];
+    // The mesh-wide FIFO and its indexes. Link and Unlink are the only writers of this group.
+    private readonly SortedSet<Waiter> _waiting = new(Waiter.ByOrder);
+    private readonly Dictionary<AdmissionConnection, Waiter> _waiters = [];
+    private readonly Dictionary<AdmissionConnection, Waiter> _usedTickets = [];
+    private readonly Dictionary<AdmissionNodeIdentity, NodeQueue> _nodeQueues = [];
+    private readonly SortedSet<Waiter> _expirations = new(Waiter.ByExpiration);
+
     private readonly Dictionary<AdmissionNodeIdentity, NodeSnapshot> _reports = [];
     private readonly Dictionary<ulong, Permit> _permits = [];
     private readonly Queue<long> _issuances = new();
+    private long _lastOrder;
     private ulong _nextPermit;
     internal int RunningPermitCount => _permits.Count;
 
@@ -26,16 +31,16 @@ internal sealed class ZLinkAdmissionQueue(
     {
         var now = time.GetUtcNow().ToUnixTimeMilliseconds();
         Prune(now);
-        if (!_waiters.TryGetValue(request.Connection, out var node))
+        if (!_waiters.TryGetValue(request.Connection, out var waiter))
         {
-            node = _waiting.AddLast(new Waiter(request.Connection));
-            _waiters.Add(request.Connection, node);
+            waiter = new Waiter(request.Connection, NextOrder());
+            Link(waiter);
         }
 
         Issue(now);
         return new AdmissionEnqueued(
             epoch,
-            Deliver(node.Value, node.Value.Ticket is null ? PositionOf(node.Value) : 0)
+            Deliver(waiter, waiter.Ticket is null ? PositionOf(waiter) : 0)
         );
     }
 
@@ -52,20 +57,16 @@ internal sealed class ZLinkAdmissionQueue(
         foreach (var used in report.UsedTickets)
         {
             var connection = identity.Connection(used);
-            if (_waiters.TryGetValue(connection, out var node) && node.Value.Ticket is not null)
+            if (_waiters.TryGetValue(connection, out var waiter) && waiter.Ticket is not null)
             {
-                _usedTickets[connection] = node.Value.ExpiresAt;
-                Remove(node);
+                Forget(connection);
+                waiter.Used = true;
+                Link(waiter);
             }
         }
 
         foreach (var ended in report.EndedSessions)
-        {
-            var connection = identity.Connection(ended);
-            if (_waiters.TryGetValue(connection, out var node))
-                Remove(node);
-            _usedTickets.Remove(connection);
-        }
+            Forget(identity.Connection(ended));
 
         var held = report.HeldPermits.ToHashSet();
         foreach (var (id, permit) in _permits)
@@ -84,7 +85,7 @@ internal sealed class ZLinkAdmissionQueue(
         }
 
         var deliveries = new List<AdmissionDelivery>();
-        foreach (var (waiter, position) in PositionedWaiters())
+        foreach (var (waiter, position) in PositionedWaitersFromBack())
         {
             if (waiter.Identity != identity)
                 continue;
@@ -104,6 +105,7 @@ internal sealed class ZLinkAdmissionQueue(
                 deliveries.Add(Deliver(waiter, position));
         }
 
+        deliveries.Reverse();
         return new AdmissionReported(epoch, deliveries.ToArray());
     }
 
@@ -115,23 +117,13 @@ internal sealed class ZLinkAdmissionQueue(
         var now = time.GetUtcNow().ToUnixTimeMilliseconds();
         Prune(now);
         var connection = PermitConnection(request);
-        _waiters.TryGetValue(connection, out var node);
-        if (!HasValidTicket(connection, node, now))
+        if (!HasValidTicket(connection, now))
             return new AdmissionPermitResult(false);
 
         if (IsAtLimit)
         {
-            _usedTickets.Remove(connection);
-            if (node is not null)
-                Remove(node);
-            var waiter = new Waiter(connection);
-            var front = _waiting.First;
-            while (front is not null && front.Value.Identity != waiter.Identity)
-                front = front.Next;
-            _waiters.Add(
-                connection,
-                front is null ? _waiting.AddLast(waiter) : _waiting.AddBefore(front, waiter)
-            );
+            Forget(connection);
+            Link(new Waiter(connection, NodeFrontOrder(PermitNode(request))));
             return new AdmissionPermitResult(false);
         }
 
@@ -145,7 +137,7 @@ internal sealed class ZLinkAdmissionQueue(
         _permits.Add(
             id,
             new Permit(
-                new AdmissionNodeIdentity(request.NodeRid, request.NodeLifecycleGeneration),
+                PermitNode(request),
                 new AdmissionOwnerLease(request.OwnerId, request.LeaseGeneration),
                 request.RequestSeq
             )
@@ -171,19 +163,19 @@ internal sealed class ZLinkAdmissionQueue(
             return [];
 
         var connection = PermitConnection(request);
-        _waiters.TryGetValue(connection, out var node);
-        return HasValidTicket(connection, node, time.GetUtcNow().ToUnixTimeMilliseconds())
+        return HasValidTicket(connection, time.GetUtcNow().ToUnixTimeMilliseconds())
             ? PermitOwners()
             : [];
     }
 
-    private bool HasValidTicket(
-        AdmissionConnection connection,
-        LinkedListNode<Waiter>? node,
-        long now
-    ) =>
-        node?.Value is { Ticket: not null } waiter && waiter.ExpiresAt > now
-        || _usedTickets.TryGetValue(connection, out var expiresAt) && expiresAt > now;
+    private bool HasValidTicket(AdmissionConnection connection, long now) =>
+        _waiters.TryGetValue(connection, out var waiter)
+            && waiter.Ticket is not null
+            && waiter.ExpiresAt > now
+        || _usedTickets.TryGetValue(connection, out var used) && used.ExpiresAt > now;
+
+    private static AdmissionNodeIdentity PermitNode(AdmissionPermitRequest request) =>
+        new(request.NodeRid, request.NodeLifecycleGeneration);
 
     private static AdmissionConnection PermitConnection(AdmissionPermitRequest request) =>
         new(
@@ -206,28 +198,37 @@ internal sealed class ZLinkAdmissionQueue(
     private bool Issue(long now)
     {
         var globalBudget = configuration.GlobalLimit is { } limit
-            ? (long)limit
-                - _permits.Count
-                - _waiting.Count(static waiter => waiter.Ticket is not null)
+            ? (long)limit - _permits.Count - (_waiting.Count - CountWithoutTicket())
             : long.MaxValue;
-        foreach (var waiter in _waiting)
+        while (NextToIssue() is (var waiter, var report))
         {
-            if (
-                waiter.Ticket is not null
-                || !_reports.TryGetValue(waiter.Identity, out var report)
-                || Budget(report.Limit, report.InFlight, report.Issued) == 0
-            )
-                continue;
             if (globalBudget <= 0)
                 return true;
 
+            Unlink(waiter);
             waiter.ExpiresAt = now + ZLinkAdmissionTicket.LifetimeMs;
             waiter.Ticket = configuration.Ticket.Sign(waiter.Connection, epoch, waiter.ExpiresAt);
+            Link(waiter);
             report.Issued++;
             globalBudget--;
             _issuances.Enqueue(time.GetTimestamp());
         }
         return false;
+    }
+
+    // The oldest waiter without a ticket among the nodes that have a budget.
+    private (Waiter Waiter, NodeSnapshot Report)? NextToIssue()
+    {
+        (Waiter Waiter, NodeSnapshot Report)? next = null;
+        foreach (var (identity, queue) in _nodeQueues)
+            if (
+                queue.WithoutTicket.Min is { } first
+                && (next is null || Waiter.ByOrder.Compare(first, next.Value.Waiter) < 0)
+                && _reports.TryGetValue(identity, out var report)
+                && Budget(report.Limit, report.InFlight, report.Issued) != 0
+            )
+                next = (first, report);
+        return next;
     }
 
     internal static int Budget(int limit, int inFlight, int issued) =>
@@ -272,17 +273,26 @@ internal sealed class ZLinkAdmissionQueue(
 
     private int PositionOf(Waiter target)
     {
-        foreach (var (waiter, position) in PositionedWaiters())
+        foreach (var (waiter, position) in PositionedWaitersFromBack())
             if (waiter == target)
                 return position;
         throw new InvalidOperationException("The admission queue waiter is missing.");
     }
 
-    private IEnumerable<(Waiter Waiter, int Position)> PositionedWaiters()
+    // Counted from the back, where a new waiter is.
+    private IEnumerable<(Waiter Waiter, int Position)> PositionedWaitersFromBack()
     {
-        var position = 0;
-        foreach (var waiter in _waiting)
-            yield return (waiter, waiter.Ticket is null ? ++position : 0);
+        var position = CountWithoutTicket();
+        foreach (var waiter in _waiting.Reverse())
+            yield return (waiter, waiter.Ticket is null ? position-- : 0);
+    }
+
+    private int CountWithoutTicket()
+    {
+        var count = 0;
+        foreach (var queue in _nodeQueues.Values)
+            count += queue.WithoutTicket.Count;
+        return count;
     }
 
     private void Prune(long now)
@@ -294,32 +304,89 @@ internal sealed class ZLinkAdmissionQueue(
             if (time.GetElapsedTime(report.Timestamp) > ReportValidity)
                 _reports.Remove(identity);
 
-        foreach (var (connection, expiresAt) in _usedTickets)
-            if (expiresAt <= now)
-                _usedTickets.Remove(connection);
+        while (_expirations.Min is { } waiter && waiter.ExpiresAt <= now)
+            Unlink(waiter);
+    }
 
-        for (var node = _waiting.First; node is not null; )
+    private (long Arrival, long Returned) NextOrder() => (++_lastOrder, 0);
+
+    // A waiter put in front of another one of its node takes that waiter's arrival and a lower
+    // returned value, so it stays between the same neighbors.
+    private (long Arrival, long Returned) NodeFrontOrder(AdmissionNodeIdentity identity) =>
+        _nodeQueues.TryGetValue(identity, out var queue)
+            ? (queue.Waiting.Min!.Order.Arrival, -++_lastOrder)
+            : NextOrder();
+
+    private void Forget(AdmissionConnection connection)
+    {
+        if (_waiters.TryGetValue(connection, out var waiter))
+            Unlink(waiter);
+        if (_usedTickets.TryGetValue(connection, out var used))
+            Unlink(used);
+    }
+
+    // Ticket, ExpiresAt and Used select the indexes, so they change only while unlinked.
+    private void Link(Waiter waiter)
+    {
+        if (waiter.Ticket is not null)
+            _expirations.Add(waiter);
+        if (waiter.Used)
         {
-            var next = node.Next;
-            if (node.Value.Ticket is not null && node.Value.ExpiresAt <= now)
-                Remove(node);
-            node = next;
+            _usedTickets.Add(waiter.Connection, waiter);
+            return;
         }
+
+        _waiters.Add(waiter.Connection, waiter);
+        _waiting.Add(waiter);
+        if (!_nodeQueues.TryGetValue(waiter.Identity, out var queue))
+            _nodeQueues.Add(waiter.Identity, queue = new NodeQueue());
+        queue.Waiting.Add(waiter);
+        if (waiter.Ticket is null)
+            queue.WithoutTicket.Add(waiter);
     }
 
-    private void Remove(LinkedListNode<Waiter> node)
+    private void Unlink(Waiter waiter)
     {
-        _waiters.Remove(node.Value.Connection);
-        _waiting.Remove(node);
+        if (waiter.Ticket is not null)
+            _expirations.Remove(waiter);
+        if (waiter.Used)
+        {
+            _usedTickets.Remove(waiter.Connection);
+            return;
+        }
+
+        _waiters.Remove(waiter.Connection);
+        _waiting.Remove(waiter);
+        var queue = _nodeQueues[waiter.Identity];
+        queue.Waiting.Remove(waiter);
+        queue.WithoutTicket.Remove(waiter);
+        if (queue.Waiting.Count == 0)
+            _nodeQueues.Remove(waiter.Identity);
     }
 
-    private sealed class Waiter(AdmissionConnection connection)
+    private sealed class NodeQueue
     {
+        internal SortedSet<Waiter> Waiting { get; } = new(Waiter.ByOrder);
+        internal SortedSet<Waiter> WithoutTicket { get; } = new(Waiter.ByOrder);
+    }
+
+    private sealed class Waiter(AdmissionConnection connection, (long Arrival, long Returned) order)
+    {
+        internal static readonly Comparer<Waiter> ByOrder = Comparer<Waiter>.Create(
+            static (left, right) => left.Order.CompareTo(right.Order)
+        );
+        internal static readonly Comparer<Waiter> ByExpiration = Comparer<Waiter>.Create(
+            static (left, right) =>
+                (left.ExpiresAt, left.Order).CompareTo((right.ExpiresAt, right.Order))
+        );
+
         internal AdmissionConnection Connection { get; } = connection;
         internal AdmissionNodeIdentity Identity { get; } =
             new(connection.NodeRid, connection.NodeLifecycleGeneration);
+        internal (long Arrival, long Returned) Order { get; } = order;
         internal string? Ticket { get; set; }
         internal long ExpiresAt { get; set; }
+        internal bool Used { get; set; }
         internal bool TicketDelivered { get; set; }
         internal int LastPosition { get; set; }
         internal int LastEstimate { get; set; }

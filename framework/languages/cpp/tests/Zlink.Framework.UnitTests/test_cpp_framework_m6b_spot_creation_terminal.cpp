@@ -129,7 +129,7 @@ void verify_spot_source_creation (mesh_node_descriptor_t candidate)
     state->channels.emplace ("work", detail::mesh_channel_registration_t{100, {}, true, true});
     state->object_role = object_role_t::client;
     auto store = std::make_shared<spot_creation_store_t> ();
-    store->configure_reclaim_margin (0ms);
+    store->configure_release_wait (0ms);
     std::mutex timer_mutex;
     service_collection_t services;
     services.add_singleton<detail::delay_owner_t> (
@@ -1295,14 +1295,14 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         command.target_node_generation = target->status ().lifecycle_generation ();
         return command;
     };
+    const auto operation_identity = [&] (const protocol::user_spot_create_header_t &request) {
+        return creation_operation_identity_t{
+          node_rid_t::from_string (source->status ().routing_id ().to_string ()),
+          source->status ().lifecycle_generation (),
+          {request.operation.high, request.operation.low}};
+    };
     const auto read_terminal = [&] (const protocol::user_spot_create_header_t &request) {
-        return store
-          ->read_creation_terminal (
-            {node_rid_t::from_string (source->status ().routing_id ().to_string ()),
-             source->status ().lifecycle_generation (),
-             {request.operation.high, request.operation.low}})
-          .result ()
-          .value ();
+        return store->read_creation_terminal (operation_identity (request)).result ().value ();
     };
     const auto check_released = [&] (const protocol::user_spot_create_header_t &request) {
         assert (std::holds_alternative<authority_missing_t> (
@@ -1310,6 +1310,31 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             .result ()
             .value ()));
     };
+
+    // Location runtime §5: a target whose admission is closed refuses the creation, and the
+    // requester receives ShuttingDown.
+    const auto refused = prepare_create ("closed-target", 8);
+    auto closed_access = std::make_shared<location_repository_t::access_t> ();
+    closed_access->admit = [] { return false; };
+    store->fail_next_creation_terminal_read.store (true, std::memory_order_release);
+    store->configure_access (closed_access);
+    const auto refused_reply = send_create_and_wait (refused);
+    assert (runtime::user_spot_terminal::map_user_spot_operation_failure (
+              foundation::operation_terminal_t::completed, refused_reply.header, true)
+            == framework_error_kind_t::shutting_down);
+    store->configure_access ({});
+    assert (materialize_count == 0);
+    assert (!read_terminal (refused));
+    check_released (refused);
+
+    const auto open_failed_read = prepare_create ("open-read-failure", 9);
+    store->fail_next_creation_terminal_read.store (true, std::memory_order_release);
+    const auto open_failed_reply = send_create_and_wait (open_failed_read);
+    assert (open_failed_reply.header.terminal_result
+            == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+    assert (open_failed_reply.header.failure_code
+            == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
+    check_released (open_failed_read);
 
     const auto throws = prepare_create ("callback-throws", 1);
     const auto thrown = send_create_and_wait (throws);
@@ -1327,6 +1352,14 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (stored_exception->reply.header.failure_code
             == wire_pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED);
     check_released (throws);
+    // A repeated operation still replays its stored failure while admission is closed.
+    store->configure_access (closed_access);
+    const auto replay = send_create_and_wait (throws);
+    store->configure_access ({});
+    assert (replay.result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
+    assert (replay.header.terminal_result == thrown.header.terminal_result);
+    assert (replay.header.failure_code == thrown.header.failure_code);
+    assert (materialize_count == 0);
     assert (send_create_and_wait (throws).header.failure_code == thrown.header.failure_code);
     assert (exceptional_callback_count == 1);
 

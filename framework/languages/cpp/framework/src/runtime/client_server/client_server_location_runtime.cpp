@@ -468,7 +468,7 @@ void client_server_location_runtime_t::start ()
         }))
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "ClientServer automatic discovery requires a Location Store");
-    const auto owner = _locations ? _locations->current_owner_token () : std::nullopt;
+    const auto owner = _locations ? _locations->descriptor_publication_owner () : std::nullopt;
 
     {
         std::lock_guard lock (_server_progress_mutex);
@@ -509,7 +509,7 @@ void client_server_location_runtime_t::start ()
           });
         if (_locations && !_servers.empty ()) {
             (void) _locations
-              ->on_execution_discard ([wake = _wake_timer] (auto) { wake->signal (); }, {}, {},
+              ->on_execution_discard ([wake = _wake_timer] (auto) { wake->signal (); }, {},
                                       [wake = _wake_timer] { wake->signal (); })
               .result ();
         }
@@ -534,6 +534,8 @@ void client_server_location_runtime_t::start_server (
     transport.application_jobs = _application_jobs;
     // This runtime polls with its own timer; the transport role does not read the port's.
     transport.wake_receiver = [wake = _wake_timer] { wake->signal (); };
+    // Start fenced until startup publication opens execution right (01-location-runtime §5.1).
+    transport.initial_fenced = _locations != nullptr && !_locations->owner_lease_usable ();
     auto entry = std::make_unique<server_entry_t> ();
     entry->capability = channel.server;
     auto &server = *_servers.emplace (channel.name, std::move (entry)).first->second;
@@ -909,10 +911,13 @@ bool client_server_location_runtime_t::wait_for_handlers_until (
             }
             return true;
         };
-        while (!settled () && std::chrono::steady_clock::now () < deadline) {
+        for (;;) {
+            if (settled ())
+                return true;
+            if (std::chrono::steady_clock::now () >= deadline)
+                return false;
             _server_progress_changed.wait_until (lock, deadline);
         }
-        return settled ();
     }
     catch (const std::exception &) {
         _channel_runtime.runtime_failures ()->report (std::current_exception ());

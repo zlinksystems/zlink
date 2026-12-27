@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "owner_lease_options.hpp"
 #include "actor_maintenance_join_host_fixture.hpp"
 #include "actor_maintenance_join_packets.hpp"
 #include <zlink/framework.hpp>
@@ -54,7 +55,8 @@ void configure_session (host_t &host,
       .set_min_level (fw::log_level_t::debug);
     options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::detailed);
     options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (store);
     options.add_relocation_store (relocations);
     options.add_route_mesh (mesh_name)

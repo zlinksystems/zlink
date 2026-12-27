@@ -16,6 +16,14 @@ def expect(actual, expected, context):
         raise ValueError(f"{context}: expected {expected!r}, got {actual!r}")
 
 
+def event_diagnostics(event):
+    fields = ("message", "errorClass", "errorKind", "causeClass", "causeKind",
+              "causeMessage", "causeChain", "storeStatus", "errorCode",
+              "errorCategory", "category", "kind", "reason")
+    return " ".join(f"{key}={event[key]!r}" for key in fields
+                    if key in event and event[key] is not None)
+
+
 class Host:
     def __init__(self, root, run_id, role, control):
         self.prefix = root / f"{run_id}.{role}"
@@ -43,7 +51,7 @@ class Host:
             events = self.read()
             for event in events:
                 if event["event"] == "error":
-                    raise ValueError(f"{self.role}: {event['message']}")
+                    raise ValueError(f"{self.role}: {event_diagnostics(event)}")
             for event in events:
                 if event["event"] == name and all(event.get(k) == v for k, v in fields.items()):
                     return event
@@ -51,10 +59,9 @@ class Host:
                 host, terminal, match = before
                 for row in events if host is self else host.read():
                     if row["event"] == "error":
-                        raise ValueError(f"{host.role}: {row['message']}")
+                        raise ValueError(f"{host.role}: {event_diagnostics(row)}")
                     if row["event"] == terminal and all(row.get(k) == v for k, v in match.items()):
-                        details = " ".join(f"{key}={value.splitlines()[0]}"
-                                           for key, value in row.items() if key != "event" and value)
+                        details = event_diagnostics(row)
                         raise ValueError(f"{host.role}: {terminal} before {name}: {details}")
             time.sleep(0.02)
         raise ValueError(f"{self.role}: timed out waiting for {name} {fields}")
@@ -70,8 +77,9 @@ class Host:
     def result(self, command, event, label, **fields):
         self.send(command, label)
         value = self.wait(event, label=label)
+        diagnostics = event_diagnostics(value)
         for key, expected in fields.items():
-            expect(value.get(key), expected, f"{self.role} {label} {key}")
+            expect(value.get(key), expected, f"{self.role} {label} {key} {diagnostics}")
         return value
 
     def count(self, event, expected, *, after=0, **fields):
@@ -140,7 +148,8 @@ def verify_closing(row, ready, fixture):
 
 def verify_new(caller, ready, fixture, expected_kind):
     result = caller.wait("getOrCreateReturned")
-    expect(result["kind"], expected_kind, "GetOrCreate result")
+    diagnostics = event_diagnostics(result)
+    expect(result["kind"], expected_kind, f"GetOrCreate result {diagnostics}")
     generation = result["generation"]
     if int(generation) <= int(ready["generation"]):
         raise ValueError(f"recreation must advance object generation: {ready['generation']} -> {generation}")
@@ -176,7 +185,7 @@ def verify_wire_readable(host):
     # The observer reports an error to both hosts, but wait() does not see one after its event.
     for row in host.rows(host.wire):
         if row["event"] == "error":
-            raise ValueError(row["message"])
+            raise ValueError(event_diagnostics(row))
 
 
 def verify_release(caller, closing, expected, **wait):
@@ -269,14 +278,18 @@ def run(fixture, root, run_id, scenario, control, caller_language):
         owner.count("probeHandled", steps[1]["probeHandlerCallsForRequest"], label="pending-cas")
         owner.send("fail-cas")
         failed = owner.wait("failedDestroyReturned", label="fail")
-        expect(failed["kind"], steps[2]["kind"], "failed Destroy result")
-        expect(failed.get("reason"), steps[2]["errorSource"], "Closing CAS failure source")
+        diagnostics = event_diagnostics(failed)
+        expect(failed["kind"], steps[2]["kind"], f"failed Destroy result {diagnostics}")
+        expect(failed.get("reason"), steps[2]["errorSource"],
+               f"Closing CAS failure source {diagnostics}")
         expect(snapshot(owner, "cas-failed"), ready, "failed CAS authority")
         owner.count("closingCommitted", steps[2]["closingCommitsByA"])
         retry_probe = owner.result("probe", "probeReturned", "retry")
+        diagnostics = event_diagnostics(retry_probe)
         expect(retry_probe["kind"] == steps[3]["kind"], steps[1]["retryable"],
-               "probe retry after Closing CAS failure")
-        expect(retry_probe["generation"], ready["generation"], "retry probe generation")
+               f"probe retry after Closing CAS failure {diagnostics}")
+        expect(retry_probe["generation"], ready["generation"],
+               f"retry probe generation {diagnostics}")
         owner.count("probeHandled", steps[3]["probeHandlerCallsForRequest"], label="retry")
         owner.send("hold-delete")
         owner.result("destroy", "destroyReturned", "retry", kind=str(steps[4]["value"]).lower())

@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Zlink" Version="1.34.4" />
+    <PackageReference Include="Zlink" Version="1.34.5" />
   </ItemGroup>
 </Project>

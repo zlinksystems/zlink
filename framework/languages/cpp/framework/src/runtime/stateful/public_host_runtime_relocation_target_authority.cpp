@@ -274,17 +274,97 @@ bool public_host_runtime_t::normalize_relocation_target (const relocation_target
            && finish (representative);
 }
 
+bool public_host_runtime_t::target_owner_lease_live (
+  const relocation_target_attempt_t &attempt) const noexcept
+{
+    if (!_relocation_authority || attempt.sources.empty ())
+        return false;
+    const auto live =
+      _relocation_authority->owner_lease_live (relocation_target_fence (attempt).target_owner);
+    return !live || *live;
+}
+
+bool public_host_runtime_t::can_retry_committed_relocation_target (
+  const relocation_target_attempt_t &attempt) const noexcept
+{
+    if (_options.mesh.shutdown_admission_seal
+        && _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+        return false;
+    return target_owner_lease_live (attempt);
+}
+
+task_t<bool> public_host_runtime_t::retire_committed_relocation_target (
+  relocation_attempt_key_t key,
+  const relocation_target_attempt_t &attempt,
+  bool release_join_recovery)
+{
+    for (const auto &object : attempt.wire_objects)
+        (void) _relocation_wire->unregister_target (
+          attempt.prepare.relocation, attempt.prepare.target_attempt_generation, object);
+
+    if (release_join_recovery && _actor_join_recovery_rollback) {
+        std::vector<std::pair<std::string, stateful::object_ref_t>> consumed;
+        co_await _spot_actor_index_lane.run_task ([&] {
+            for (const auto &target : attempt.targets) {
+                if (target.kind != stateful::object_kind_t::actor)
+                    continue;
+                const auto found = _actors.find (target.key);
+                if (found != _actors.end ())
+                    consumed.emplace_back (found->second.first, target);
+            }
+        });
+        if (!consumed.empty ())
+            co_await rollback_actor_join_recoveries (consumed, attempt.prepare);
+    }
+
+    const auto finalized = co_await _relocation_session_terminal_lane.run_task ([&] {
+        const auto found = _relocation_target_attempts.find (key);
+        if (found == _relocation_target_attempts.end ())
+            return std::shared_ptr<task_completion_source_t<void>>{};
+        return found->second.terminal;
+    });
+    if (!finalized)
+        co_return false;
+    finalized->complete (result_t<void>::success ());
+    co_await _relocation_session_terminal_lane.run_task ([&] {
+        const auto found = _relocation_target_attempts.find (key);
+        if (found != _relocation_target_attempts.end () && found->second.terminal == finalized) {
+            found->second.replies.reset ();
+            found->second.authority_fence.reset ();
+        }
+    });
+    co_return true;
+}
+
 task_t<bool> public_host_runtime_t::finish_relocation_target (
   relocation_attempt_key_t key, const relocation_target_attempt_t &attempt, bool normalize)
 {
-    try {
-        if (normalize && !normalize_relocation_target (attempt))
-            co_return false;
+    std::exception_ptr normalize_failure;
+    if (normalize) {
+        try {
+            if (!normalize_relocation_target (attempt))
+                throw framework_exception_t (
+                  framework_error_kind_t::invalid_operation,
+                  "Relocation target lost its authority publication fence");
+        }
+        catch (const framework_exception_t &error) {
+            // Closed Location admission is ShuttingDown and may reopen (Location runtime §5), so it
+            // leaves this step to the next poll like an unavailable Store while the host is not
+            // shutting down and the target owner lease remains live.
+            if ((detail::is_transient_error (error.kind ())
+                 || error.kind () == framework_error_kind_t::shutting_down)
+                && can_retry_committed_relocation_target (attempt))
+                co_return false;
+            normalize_failure = std::current_exception ();
+        }
+        catch (...) {
+            normalize_failure = std::current_exception ();
+        }
     }
-    catch (const framework_exception_t &error) {
-        if (!detail::is_transient_error (error.kind ()))
-            throw;
-        co_return false;
+
+    if (normalize_failure) {
+        (void) co_await retire_committed_relocation_target (key, attempt, false);
+        std::rethrow_exception (normalize_failure);
     }
 
     for (const auto &object : attempt.wire_objects)

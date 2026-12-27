@@ -1123,6 +1123,46 @@ internal sealed class ZLinkActorRuntimeState(
         return result.Item1;
     }
 
+    internal bool TryBeginRelocationSessionRouteSubmission(
+        string handoffId,
+        out ZLinkPendingActorSessionRoute route,
+        out ZLinkServiceWireCodec.SessionRelocationRouteRecord command44
+    )
+    {
+        var result = RunState(() =>
+        {
+            if (
+                _pendingSessionRoute
+                    is not {
+                        TargetActor: not null,
+                        TargetAuthorityOwnerGeneration: > 0,
+                        SubmissionAttempted: false
+                    } pending
+                || !string.Equals(pending.HandoffId, handoffId, StringComparison.Ordinal)
+            )
+                return (
+                    false,
+                    default(ZLinkPendingActorSessionRoute),
+                    default(ZLinkServiceWireCodec.SessionRelocationRouteRecord)
+                );
+            ZLinkServiceWireCodec.SessionRelocationRouteRecord record;
+            try
+            {
+                record = ZLinkSessionRelocationWire.CreateCommit(ActorId, pending);
+            }
+            catch
+            {
+                _pendingSessionRoute = null;
+                throw;
+            }
+            _pendingSessionRoute = pending with { SubmissionAttempted = true };
+            return (true, pending, record);
+        });
+        route = result.Item2;
+        command44 = result.Item3;
+        return result.Item1;
+    }
+
     internal ZLinkServiceWireCodec.SessionRelocationRouteRecord CreateRelocationSessionRoute(
         string handoffId
     )
@@ -2432,7 +2472,8 @@ internal readonly record struct ZLinkPendingActorSessionRoute(
     ZLinkMeshName? TargetMeshName = null,
     ulong TargetNodeGeneration = 0,
     ulong TargetOwnerLeaseGeneration = 0,
-    ZLinkSessionRelocationContext WireContext = default
+    ZLinkSessionRelocationContext WireContext = default,
+    bool SubmissionAttempted = false
 );
 
 internal readonly record struct ZLinkSourceSessionRelocation(

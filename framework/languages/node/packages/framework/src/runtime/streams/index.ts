@@ -363,7 +363,7 @@ export class ZLinkStreamRuntimeManager {
       }
       // Core does not replay monitor events, so the monitor is open before the first address:
       // a connection made the moment the address opens still reports ConnectionReady.
-      const monitor = monitoringAdapter.openSocketMonitor(socket);
+      const monitor = monitoringAdapter.openSocketMonitor(socket, 128n * 1024n * 1024n);
       node.monitor = monitor;
       socket.bind(streamNode.bind!);
       const boundEndpoint = socket.lastEndpoint ?? streamNode.bind!;

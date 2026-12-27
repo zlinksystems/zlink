@@ -184,6 +184,11 @@ class service_topology_registry_t
     monitoring_view_t monitoring_snapshot () const;
     task_t<monitoring_view_t> monitoring_snapshot_async () const;
     void set_change_handler (std::function<void ()> handler);
+    // The node, its connection ID and whether that connection is ready now.
+    using peer_changed_t = std::function<void (
+      const std::vector<std::uint8_t> &, const std::vector<std::uint8_t> &, bool ready)>;
+    // Set before the first admission. It is called on the lane for each change.
+    void on_peer_changed (peer_changed_t changed) { _peer_changed = std::move (changed); }
 
     struct peer_observation_t
     {
@@ -267,6 +272,7 @@ class service_topology_registry_t
                                         protocol::service_command_t command);
     std::function<void ()>
     publish_connection_attempts_on_lane (std::vector<zlink::connection_attempt_t> attempts);
+    void report_peer_changes (const peers_t &before, const peers_t &after) const;
     std::function<void ()> publish_topology (std::shared_ptr<topology_state_t> next,
                                              std::function<void ()> handler);
 
@@ -289,6 +295,7 @@ class service_topology_registry_t
     // The registry publishes its sole descriptor/peer state at mutation turns.
     // Monitoring samples on the lane, then retains the immutable publication.
     metric_provider_t _metric_provider;
+    peer_changed_t _peer_changed;
     std::shared_ptr<std::shared_ptr<const topology_state_t>> _topology;
     service_liveness_registry_t *const _liveness_owner;
     struct selection_state_t

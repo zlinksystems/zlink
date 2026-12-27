@@ -185,7 +185,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
             // ones, so it waits for every Join that passes this check.
             services.actors().requireDeferredJoinRegistration(context);
             validateTimeout(timeout);
-            long deadline = saturatedDeadline(System.nanoTime(), timeout.toNanos());
+            long deadline = saturatedDeadline(services.nanoTime().getAsLong(), timeout.toNanos());
             ZLinkActorJoinOperationId operationId = newOperationId();
             ZLinkDeferredActorJoinScope.registerWithActorBarrier(
                     services.actors().deferredJoinRuntimeScope(),
@@ -215,22 +215,25 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
     }
 
     CompletionStage<ZLinkActorJoinOutcome> execute() {
-        return execute(newOperationId(), saturatedDeadline(System.nanoTime(), timeout.toNanos()));
+        return execute(
+                newOperationId(),
+                saturatedDeadline(services.nanoTime().getAsLong(), timeout.toNanos()));
     }
 
     CompletionStage<ZLinkActorJoinOutcome> execute(ZLinkActorJoinOperationId operationId) {
-        return execute(operationId, saturatedDeadline(System.nanoTime(), timeout.toNanos()));
+        return execute(
+                operationId, saturatedDeadline(services.nanoTime().getAsLong(), timeout.toNanos()));
     }
 
     CompletionStage<ZLinkActorJoinOutcome> execute(
             ZLinkActorJoinOperationId operationId, long deadlineNanos) {
         Objects.requireNonNull(operationId, "operationId");
         rejectSameGateWait();
-        Duration remaining = remainingTimeout(deadlineNanos);
+        Duration remaining = remainingTimeout(deadlineNanos, services.nanoTime().getAsLong());
         if (remaining == null) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                             "Actor join deadline elapsed before admission"));
         }
         return services.actors()
@@ -240,11 +243,11 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
 
     private CompletionStage<ZLinkActorJoinOutcome> executeAfterPredecessor(
             ZLinkActorJoinOperationId operationId, long deadlineNanos) {
-        Duration remaining = remainingTimeout(deadlineNanos);
+        Duration remaining = remainingTimeout(deadlineNanos, services.nanoTime().getAsLong());
         if (remaining == null) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                             "Actor join deadline elapsed at predecessor gate"));
         }
         traceJoinSent();
@@ -301,17 +304,16 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                         : services.remoteAddressResolver().observeTerminal(spotId, joined));
     }
 
-    private CompletionStage<Void> executeDeferred(
+    private CompletionStage<ZLinkActorJoinOutcome> startDeferred(
             ZLinkActorJoinOperationId operationId,
             long deadlineNanos,
-            ZLinkActorCallbackTurn barrierTurn,
             ZLinkSerialExecutionQueue.ActiveTurnSealHandle barrierSeal) {
-        Duration remaining = remainingTimeout(deadlineNanos);
+        Duration remaining = remainingTimeout(deadlineNanos, services.nanoTime().getAsLong());
         if (remaining == null) {
-            return notifyCompletion(
-                    new ZLinkActorJoinCompletion.Failed(
-                            operationId, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED),
-                    barrierTurn);
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                            "Actor join deadline elapsed at activation"));
         }
         ZLinkActorSpotJoinCall bounded = (ZLinkActorSpotJoinCall) timeout(remaining);
         //  This runs as the deferred-Join mailbox barrier's own turn. Bind
@@ -320,6 +322,14 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         //  on another thread; reserving another lifecycle boundary from inside
         //  this operation would queue behind this very turn and deadlock.
         bounded.deferredActiveTurnSeal = barrierSeal;
+        return ZLinkSerialExecutionQueue.yieldCurrent(bounded.execute(operationId, deadlineNanos));
+    }
+
+    private CompletionStage<Void> executeDeferred(
+            ZLinkActorJoinOperationId operationId,
+            long deadlineNanos,
+            ZLinkActorCallbackTurn barrierTurn,
+            ZLinkSerialExecutionQueue.ActiveTurnSealHandle barrierSeal) {
         // A deferred Join is an infrastructure/lifecycle operation. It must
         // not inherit the application execution context of the handler that
         // registered it; otherwise a synchronous barrier activation can make
@@ -328,9 +338,13 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         try (var ignored =
                 systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
                         .enterApplicationExecution(null)) {
-            return ZLinkSerialExecutionQueue.yieldCurrent(
-                            bounded.execute(operationId, deadlineNanos))
-                    .handle(
+            CompletionStage<ZLinkActorJoinOutcome> started;
+            try {
+                started = startDeferred(operationId, deadlineNanos, barrierSeal);
+            } catch (RuntimeException failure) {
+                started = CompletableFuture.failedFuture(failure);
+            }
+            return started.handle(
                             (result, error) -> {
                                 if (error != null) {
                                     Throwable cause = unwrap(error);
@@ -384,7 +398,11 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
     }
 
     static Duration remainingTimeout(long deadlineNanos) {
-        long remainingNanos = deadlineNanos - System.nanoTime();
+        return remainingTimeout(deadlineNanos, System.nanoTime());
+    }
+
+    private static Duration remainingTimeout(long deadlineNanos, long nowNanos) {
+        long remainingNanos = deadlineNanos - nowNanos;
         return remainingNanos <= 0 ? null : Duration.ofNanos(remainingNanos);
     }
 
@@ -716,7 +734,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
             String actorType,
             ZLinkActorJoinOperationId operationId,
             long deadlineNanos) {
-        Duration remaining = remainingTimeout(deadlineNanos);
+        Duration remaining = remainingTimeout(deadlineNanos, services.nanoTime().getAsLong());
         if (remaining == null) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
@@ -793,7 +811,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
             String replyContentType,
             ZLinkActorJoinOperationId operationId,
             long deadlineNanos) {
-        Duration remaining = remainingTimeout(deadlineNanos);
+        Duration remaining = remainingTimeout(deadlineNanos, services.nanoTime().getAsLong());
         byte[] rawReply;
         try {
             rawReply = admissionReply.toByteArray();
@@ -958,5 +976,35 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
             ZLinkMessageSerializer serializer,
             ZLinkMessageFlowTracer flow,
             ZLinkActorRuntime actors,
-            ActorJoinedLocationRenewal locationRenewal) {}
+            ActorJoinedLocationRenewal locationRenewal,
+            java.util.function.LongSupplier nanoTime) {
+        Services(
+                ZLinkInternalSpotNode spotNode,
+                Function<String, ZLinkSpot<?>> spotResolver,
+                SpotTransportAddressResolver remoteAddressResolver,
+                ZLinkChannelRuntime routedTransport,
+                TransferTransport transferTransport,
+                ZLinkInternalMeshNode canonicalMeshNode,
+                ZLinkMessageSerializer serializer,
+                ZLinkMessageFlowTracer flow,
+                ZLinkActorRuntime actors,
+                ActorJoinedLocationRenewal locationRenewal) {
+            this(
+                    spotNode,
+                    spotResolver,
+                    remoteAddressResolver,
+                    routedTransport,
+                    transferTransport,
+                    canonicalMeshNode,
+                    serializer,
+                    flow,
+                    actors,
+                    locationRenewal,
+                    System::nanoTime);
+        }
+
+        Services {
+            Objects.requireNonNull(nanoTime, "nanoTime");
+        }
+    }
 }

@@ -50,14 +50,15 @@ final class ZLinkRelocationNormalizationRecoveryTest {
         var shared = new ZLinkInMemoryLocationStore();
         var targetStore = new SingleNormalizationFailureStore(shared, ACTOR_ROW);
         var repository = new ZLinkProviderLocationRepository(shared);
-        try (var source =
-                ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, shared, null, false))) {
+        var source = ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, shared, null, false));
+        try {
             awaitReady(source);
             var createdActor =
                     assertInstanceOf(
                             ZLinkActorCreateResult.Created.class,
                             await(source.actorManager().create(ACTOR, "player").submit()));
             assertEquals(SOURCE, createdActor.actor().nodeRid());
+
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             try (var target =
                     ZLinkFrameworkRuntimeTestAccess.start(
@@ -78,6 +79,9 @@ final class ZLinkRelocationNormalizationRecoveryTest {
                 await(targetStore.injected);
                 await(targetStore.normalized);
 
+                source.close();
+                source = null;
+
                 try (var third =
                         ZLinkFrameworkRuntimeTestAccess.start(
                                 options(THIRD, shared, endpoint, true))) {
@@ -90,8 +94,7 @@ final class ZLinkRelocationNormalizationRecoveryTest {
                                     .spot()
                                     .nodeRid());
 
-                    // With the Store healthy again, check steady state, relocation, join, and
-                    // destroy.
+                    // Verify steady state before moving the recovered actor to the third node.
                     var actorAuthority =
                             (ZLinkAuthoritySnapshot)
                                     await(
@@ -107,15 +110,9 @@ final class ZLinkRelocationNormalizationRecoveryTest {
                                                     WAIT))
                                     .toCompletableFuture()
                                     .get(WAIT.toSeconds(), TimeUnit.SECONDS);
-                    var currentHost =
-                            secondRelocation.outcome() == ZLinkFrameworkRelocationOutcome.RELOCATED
-                                    ? third
-                                    : target;
-                    var relocatedActor =
-                            await(currentHost.actorManager().find(ACTOR)).orElseThrow();
+                    var relocatedActor = await(third.actorManager().find(ACTOR)).orElseThrow();
                     var destroyError =
-                            currentHost
-                                    .actorManager()
+                            third.actorManager()
                                     .destroy(relocatedActor)
                                     .toCompletableFuture()
                                     .handle((ignored, error) -> error)
@@ -135,12 +132,17 @@ final class ZLinkRelocationNormalizationRecoveryTest {
                                             secondRelocation.outcome(),
                                             "subsequent relocation should succeed, reason="
                                                     + secondRelocation.reason()),
+                            () -> assertEquals(THIRD, relocatedActor.nodeRid()),
                             () ->
                                     assertNull(
                                             destroyError,
                                             "actor destroy should succeed after store recovery: "
                                                     + destroyError));
                 }
+            }
+        } finally {
+            if (source != null) {
+                source.close();
             }
         }
     }

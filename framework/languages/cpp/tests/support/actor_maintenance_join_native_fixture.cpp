@@ -17,7 +17,7 @@ relay_peer_pair_t::relay_peer_pair_t (
   fw::runtime::mesh::service_object_role_t target_role,
   fw::runtime::stateful::accepted_record_authority_resolver_t authority)
 {
-    source_store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    source_store.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto make = [] (const char *rid, std::uint64_t generation,
                           fw::runtime::mesh::service_object_role_t role,
                           std::future<void> &destroyed) {
@@ -127,7 +127,7 @@ native_intake_fixture_t::native_intake_fixture_t (
   fw::dispatch_options_t dispatch,
   fw::runtime::stateful::accepted_record_authority_resolver_t authority)
 {
-    source_store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    source_store.configure_release_wait (std::chrono::milliseconds::zero ());
     fw::runtime::host::host_options_t options;
     options.core_context = core_context;
     options.mesh.descriptor = {mesh_name,

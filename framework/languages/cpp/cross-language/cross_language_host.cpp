@@ -11,17 +11,22 @@
  * other languages resolve by default. */
 
 #include <zlink/framework.hpp>
+#ifdef ZLINK_CROSS_LANG_WITH_ETCD
+#include <zlink/locations/etcd.hpp>
+#endif
 #include <zlink/locations/redis.hpp>
 #include <zlink/stream_connector.hpp>
 #include <zlink/stream_connector/codecs/auto_codec.hpp>
 
+#include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
-#include "runtime/locations/location_runtime.hpp"
 
 #include <nlohmann/json.hpp>
 #include <zlink/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -935,6 +940,35 @@ std::string g_user_spot_node_rid;
 std::shared_ptr<outage_location_store_t> g_outage_store;
 std::atomic_uint64_t g_outage_instances{0}, g_outage_probe_calls{0};
 std::atomic_uint64_t g_outage_actor_instance{0};
+std::mutex g_outage_probe_marker_mutex;
+std::map<std::string, std::uint64_t> g_outage_probe_markers;
+std::map<std::uint64_t, std::uint64_t> g_outage_probe_instance_calls;
+
+std::uint64_t outage_probe_marker_count (const std::string &marker)
+{
+    std::lock_guard lock (g_outage_probe_marker_mutex);
+    const auto found = g_outage_probe_markers.find (marker);
+    return found == g_outage_probe_markers.end () ? 0 : found->second;
+}
+
+void record_outage_probe_marker (const std::string &marker)
+{
+    std::lock_guard lock (g_outage_probe_marker_mutex);
+    ++g_outage_probe_markers[marker];
+}
+
+std::uint64_t outage_probe_instance_count (std::uint64_t instance_id)
+{
+    std::lock_guard lock (g_outage_probe_marker_mutex);
+    const auto found = g_outage_probe_instance_calls.find (instance_id);
+    return found == g_outage_probe_instance_calls.end () ? 0 : found->second;
+}
+
+void record_outage_probe_instance (std::uint64_t instance_id)
+{
+    std::lock_guard lock (g_outage_probe_marker_mutex);
+    ++g_outage_probe_instance_calls[instance_id];
+}
 
 void user_spot_event (const std::string &line)
 {
@@ -1167,6 +1201,8 @@ class relocation_entry_spot_t final : public fw::entry_spot_t<relocation_actor_t
                                  const user_spot_probe_req_t &request)
     {
         ++g_outage_probe_calls;
+        record_outage_probe_marker (request.marker);
+        record_outage_probe_instance (actor.instance_id);
         return user_spot_probe_res_t{actor.actor_id, std::string (),
                                      std::string (_context.node_rid ().value ()),
                                      actor.state_version, request.marker};
@@ -1285,6 +1321,8 @@ class relocation_user_spot_t final : public fw::spot_t<relocation_actor_t>
                                  const user_spot_probe_req_t &request)
     {
         ++g_outage_probe_calls;
+        record_outage_probe_marker (request.marker);
+        record_outage_probe_instance (actor.instance_id);
         const auto node_rid = std::string (_context.node_rid ().value ());
         user_spot_event ("user-spot-probe-served|nodeRid=" + node_rid + "|actor=" + actor.actor_id);
         return user_spot_probe_res_t{actor.actor_id, _context.spot_id (), node_rid,
@@ -1311,6 +1349,18 @@ class user_spot_discovery_probe_handler_t
     }
 };
 
+fw::result_t<fw::actor_create_result_t> create_join_actor (fw::actor_manager_t &actor_manager,
+                                                           const std::string &actor_id,
+                                                           const std::string &mesh_name)
+{
+    return actor_manager.get_or_create (fw::actor_id_t (actor_id), cross_lang_actor_type)
+      .in_mesh (mesh_name)
+      .creation_request (cross_lang_actor_create_req_t{7, 4})
+      .timeout (std::chrono::seconds (15))
+      .async ()
+      .result ();
+}
+
 class outage_control_t
 {
   public:
@@ -1328,7 +1378,6 @@ class outage_control_t
         _run (option ("outage-run-id")),
         _actor (require ("actor-id"))
     {
-        g_outage_store->events = [&sink] (const std::string &line) { sink.append (line); };
     }
 
     bool run (bool before_join)
@@ -1379,14 +1428,6 @@ class outage_control_t
                 } else if (command == "outage") {
                     g_outage_store->unavailable.store (true);
                     wait ([&] { return g_outage_store->failure_observed.load (); });
-                    wait ([&] {
-                        return _location.observation_status_task ()
-                          .result ()
-                          .value ()
-                          .store_outage_cutoff.has_value ();
-                    });
-                    g_outage_store->set_cutoff (
-                      *_location.observation_status_task ().result ().value ().store_outage_cutoff);
                 } else if (command == "expired") {
                     wait ([&] {
                         const auto lease =
@@ -1394,6 +1435,20 @@ class outage_control_t
                             .result ()
                             .value ();
                         return std::holds_alternative<fw::owner_lease_missing_t> (lease);
+                    });
+                    _expired_instance_probe_calls = outage_probe_instance_count (_instance);
+                    _expired_probe_baseline = true;
+                } else if (command == "renew") {
+                    const auto previous = _location.observation_status_task ()
+                                            .result ()
+                                            .value ()
+                                            .owner_lease_renewed_at;
+                    _recovered_lease = _initial.owner.lease_generation;
+                    g_outage_store->unavailable.store (false);
+                    wait ([&] {
+                        const auto status = _location.observation_status_task ().result ().value ();
+                        return status.owner_lease_healthy && status.owner_lease_renewed_at
+                               && status.owner_lease_renewed_at != previous;
                     });
                 } else if (command == "recover") {
                     g_outage_store->begin_recovery ();
@@ -1409,50 +1464,55 @@ class outage_control_t
                         _recovered_lease = found->token.lease_generation;
                         return true;
                     });
-                    g_outage_store->timing_event ("new-claim",
-                                                  outage_location_store_t::now_nanos ());
                     _sink.append ("outage-recovered-lease|lease="
                                   + std::to_string (_recovered_lease));
                 } else if (command == "release-descriptor") {
                     wait ([&] { return g_outage_store->descriptor_held.load (); });
                     outage_location_store_t::release (g_outage_store->descriptor_released,
                                                       g_outage_store->descriptor_release);
-                    wait ([&] { return g_outage_store->descriptor_delivered.load (); });
-                } else if (command == "release-cas") {
-                    wait ([&] { return g_outage_store->cas_held.load (); });
-                    outage_location_store_t::release (g_outage_store->cas_released,
-                                                      g_outage_store->cas_release);
-                    wait ([&] { return g_outage_store->cas_delivered.load (); });
                 } else if (command == "partial") {
-                    wait ([&] {
-                        return g_outage_store->descriptor_held.load ()
-                               && g_outage_store->cas_held.load ();
-                    });
+                    wait ([&] { return g_outage_store->descriptor_held.load (); });
                     const auto calls = g_outage_probe_calls.load ();
                     const auto reply = probe ("outage-partial");
                     check (!reply
                              && reply.error_kind () == fw::framework_error_kind_t::shutting_down,
                            "partial recovery operation must return ShuttingDown");
                     check (g_outage_probe_calls.load () == calls,
-                           "partial recovery executed an application handler");
-                    _sink.append ("outage-partial|kind=ShuttingDown|handlerCalls=0");
+                           "handler ran while descriptor was pending");
                 } else if (command == "resumed") {
-                    g_outage_store->check_timing ();
-                    check (g_outage_store->cas_submitted_nanos.load () != 0
-                             && g_outage_store->descriptor_delivered.load ()
-                             && g_outage_store->cas_delivered.load (),
-                           "Preserve confirmations missing");
+                    const bool expired = _recovered_lease != _initial.owner.lease_generation;
                     wait ([&] {
                         const auto status = _location.observation_status_task ().result ().value ();
-                        return status.owner_lease_healthy && !status.store_outage_observed_at;
+                        return status.owner_lease_healthy && status.execution_open;
                     });
+                    if (expired) {
+                        check (g_outage_store->descriptor_delivered.load (),
+                               "descriptor not confirmed");
+                        wait ([&] {
+                            const auto row = g_outage_store->repository
+                                               .read_authority_core (g_outage_store->actor_key)
+                                               .result ()
+                                               .value ();
+                            return std::holds_alternative<fw::authority_missing_t> (row);
+                        });
+                        auto created = create_join_actor (_manager, _actor, require ("mesh-name"));
+                        check (created
+                                 && std::holds_alternative<fw::actor_create_created_t> (
+                                   created.value ()),
+                               "expected a fresh Actor after lease loss");
+                    }
+                    const auto token = _location.current_owner_token ();
+                    check (token && token->owner_id == _initial.owner.owner_id
+                             && token->lease_generation == _recovered_lease,
+                           "runtime and Store owner tokens differ");
                     const auto reply = probe ("outage-resumed");
                     check (reply && reply.value ().node_rid == g_user_spot_node_rid,
                            "recovered Actor probe did not execute on source");
                     const auto authority = g_outage_store->authority ();
-                    check (authority.object_generation == _initial.object_generation
-                             && authority.authority_owner_generation
-                                  == _initial.authority_owner_generation
+                    check ((authority.object_generation != _initial.object_generation) == expired
+                             && (expired
+                                 || authority.authority_owner_generation
+                                      == _initial.authority_owner_generation)
                              && authority.owner.owner_id == _initial.owner.owner_id
                              && authority.owner.lease_generation == _recovered_lease,
                            "recovery changed incarnation or did not preserve the new lease");
@@ -1467,16 +1527,16 @@ class outage_control_t
                     check (descriptor != descriptors.items.end ()
                              && descriptor->owner_id == authority.owner.owner_id
                              && descriptor->lease_generation == _recovered_lease,
-                           "descriptor and Preserve did not confirm the recovered lease");
-                    _sink.append ("outage-confirmations|descriptorLease="
-                                  + std::to_string (descriptor->lease_generation)
-                                  + "|preserveLease="
-                                  + std::to_string (authority.owner.lease_generation));
-                    check (g_outage_actor_instance.load () == _instance
-                             && g_outage_instances.load () == _instances,
-                           "recovery recreated the Actor instance");
-                    _sink.append ("outage-resumed|instance=" + std::to_string (_instance)
-                                  + "|creations=" + std::to_string (_instances));
+                           "descriptor and authority did not confirm the recovered lease");
+                    check (expired ? g_outage_actor_instance.load () != _instance
+                                       && g_outage_instances.load () == _instances + 1
+                                   : g_outage_actor_instance.load () == _instance
+                                       && g_outage_instances.load () == _instances,
+                           "unexpected Actor identity after recovery");
+                    _initial = authority;
+                    _sink.append ("outage-resumed|instance="
+                                  + std::to_string (g_outage_actor_instance.load ())
+                                  + "|creations=" + std::to_string (g_outage_instances.load ()));
                 } else if (command == "relocation") {
                     check (before_join, "relocation command reached target controller");
                     ack (sequence, command);
@@ -1501,7 +1561,11 @@ class outage_control_t
                                                       g_outage_store->commit_release);
                 } else if (command == "completed") {
                     // Recovered source/coordinator fence is observed only on .NET; the other sources record Preparing/Captured in authority after https://github.com/zlink-systems/zlink/issues/4718.
-                    const auto reply = probe ("outage-target-response");
+                    const auto response_marker =
+                      g_outage_store->target ? "outage-target-response" : "outage-source-response";
+                    const auto followup_marker =
+                      g_outage_store->target ? "outage-target-followup" : "outage-source-followup";
+                    const auto reply = probe (response_marker);
                     if (!reply) {
                         if (!reply.error ())
                             std::rethrow_exception (reply.exception ());
@@ -1523,9 +1587,23 @@ class outage_control_t
                                                   : reply.value ().node_rid != g_user_spot_node_rid,
                            "relocation target probe executed on unexpected node|node="
                              + reply.value ().node_rid + "|local=" + g_user_spot_node_rid);
-                    const auto followup = probe ("outage-followup");
+                    const auto followup = probe (followup_marker);
                     check (followup && followup.value ().node_rid == reply.value ().node_rid,
                            "followup did not execute on the committed target");
+                    if (!g_outage_store->target && _expired_probe_baseline) {
+                        check (outage_probe_instance_count (_instance)
+                                 == _expired_instance_probe_calls,
+                               "discarded Actor executed after owner lease expiry");
+                    }
+                    if (g_outage_store->target) {
+                        wait ([&] {
+                            return outage_probe_marker_count ("outage-source-response") == 1
+                                   && outage_probe_marker_count ("outage-source-followup") == 1;
+                        });
+                        check (outage_probe_marker_count (response_marker) == 1
+                                 && outage_probe_marker_count (followup_marker) == 1,
+                               "post-commit probe markers did not execute exactly once");
+                    }
                     ack (sequence, command);
                     return false;
                 } else {
@@ -1542,11 +1620,13 @@ class outage_control_t
     }
 
   private:
+    std::uint64_t _expired_instance_probe_calls = 0;
+    bool _expired_probe_baseline = false;
+
     template <class Predicate> void wait (Predicate observed)
     {
         const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (60);
         while (!observed ()) {
-            g_outage_store->check_timing ();
             check (!_stopping.load (), "outage controller is stopping");
             check (std::chrono::steady_clock::now () < deadline, "outage observation timed out");
             std::this_thread::sleep_for (std::chrono::milliseconds (10));
@@ -1558,7 +1638,6 @@ class outage_control_t
         std::uint64_t sequence = 0;
         std::string command;
         while (!_stopping.load ()) {
-            g_outage_store->check_timing ();
             std::ifstream input (_prefix + ".command");
             std::string run, encoded_sequence;
             if (std::getline (input, run, '\t') && std::getline (input, encoded_sequence, '\t')
@@ -1625,6 +1704,32 @@ bool wait_published_placement_weight (fw::service_provider_t &services,
         for (const auto &row : listed.items)
             if (row.rid.to_hex () == rid && row.placement_weight == weight)
                 return true;
+        std::this_thread::sleep_for (std::chrono::milliseconds (25));
+    }
+    return false;
+}
+
+/* Actor placement reads the requester's live discovery observation, which can lag behind the
+ * Location Store publication. Wait until this host's own RID carries the requested weight there. */
+bool wait_observed_placement_weight (fw::service_provider_t &services,
+                                     const std::string &mesh_name,
+                                     int weight,
+                                     const std::atomic_bool *stopping = nullptr)
+{
+    auto &reader = services.get_required<runtime::live_location_reader_t> ();
+    const auto rid = zlink::routing_id_t::from (g_user_spot_node_rid).to_hex ();
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (30);
+    while (std::chrono::steady_clock::now () < deadline) {
+        if (stopping && stopping->load ())
+            return false;
+        const auto observation = reader.mesh_observation (mesh_name);
+        if (observation
+            && std::any_of (observation->sources.begin (), observation->sources.end (),
+                            [&] (const auto &row) {
+                                return row.available () && row.descriptor.rid.to_hex () == rid
+                                       && row.descriptor.placement_weight == weight;
+                            }))
+            return true;
         std::this_thread::sleep_for (std::chrono::milliseconds (25));
     }
     return false;
@@ -2024,11 +2129,17 @@ class user_spot_source_service_t final : public fw::hosted_service_t
                              "published");
                 return;
             }
+            if (!wait_observed_placement_weight (services, _mesh_name, _placement_weight,
+                                                 &_stopping)) {
+                sink.append ("user-spot-source-error|kind=unavailable|placement weight was not "
+                             "observed locally");
+                return;
+            }
             sink.append ("user-spot-source-placement-weight|weight="
                          + std::to_string (_placement_weight));
         }
 
-        auto created = create_join_actor (actor_manager, _actor_id);
+        auto created = create_join_actor (actor_manager, _actor_id, _mesh_name);
         if (!created) {
             sink.append (std::string ("user-spot-source-error|kind=")
                          + error_kind_wire_name (created.error_kind ()) + "|"
@@ -2074,7 +2185,7 @@ class user_spot_source_service_t final : public fw::hosted_service_t
 
         if (_entry_join) {
             const auto restart_actor_id = _actor_id + "-restart";
-            auto second = create_join_actor (actor_manager, restart_actor_id);
+            auto second = create_join_actor (actor_manager, restart_actor_id, _mesh_name);
             sink.append (
               std::string ("entry-join-restart-actor-created|status=")
               + (second && std::holds_alternative<fw::actor_create_created_t> (second.value ())
@@ -2084,16 +2195,6 @@ class user_spot_source_service_t final : public fw::hosted_service_t
         }
     }
 
-    fw::result_t<fw::actor_create_result_t> create_join_actor (fw::actor_manager_t &actor_manager,
-                                                               const std::string &actor_id)
-    {
-        return actor_manager.get_or_create (fw::actor_id_t (actor_id), cross_lang_actor_type)
-          .in_mesh (_mesh_name)
-          .creation_request (cross_lang_actor_create_req_t{7, 4})
-          .timeout (std::chrono::seconds (15))
-          .async ()
-          .result ();
-    }
 
     bool request_user_spot_join (event_sink_t &sink,
                                  fw::actor_client_t &actors,
@@ -2168,20 +2269,65 @@ class user_spot_source_service_t final : public fw::hosted_service_t
     std::thread _worker;
 };
 
-/* Shared Redis Location/Relocation Store wiring: the key-prefix suffixes must
- * match the peer hosts byte-for-byte or the two nodes never see each other. */
+std::vector<std::string> parse_etcd_endpoints (std::string_view raw)
+{
+    std::vector<std::string> endpoints;
+    std::size_t start = 0;
+    while (start <= raw.size ()) {
+        const auto comma = raw.find (',', start);
+        auto part =
+          raw.substr (start, comma == std::string_view::npos ? raw.size () - start : comma - start);
+        while (!part.empty () && (part.front () == ' ' || part.front () == '\t'))
+            part.remove_prefix (1);
+        while (!part.empty () && (part.back () == ' ' || part.back () == '\t'))
+            part.remove_suffix (1);
+        if (!part.empty ())
+            endpoints.emplace_back (part);
+        if (comma == std::string_view::npos)
+            break;
+        start = comma + 1;
+    }
+    if (endpoints.empty ())
+        throw std::invalid_argument ("--etcd-endpoints must contain at least one endpoint");
+    return endpoints;
+}
+
+/* Shared Location/Relocation Store wiring: prefers --etcd-endpoints when
+ * supplied; falls back to Redis otherwise. */
 void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool target)
 {
-    const auto endpoint = require ("redis-endpoint");
-    const auto prefix = option ("redis-key-prefix", "zlink-cross-user-spot-join");
-    auto location =
-      std::make_shared<fw::redis::redis_location_store_t> (fw::redis::redis_location_options_t{
-        .connection_string = endpoint, .key_prefix = prefix + ":location"});
+    const auto etcd_it = host_args.find ("etcd-endpoints");
+    const bool use_etcd = etcd_it != host_args.end ();
+    std::shared_ptr<fw::location_store_t> location;
+    std::string redis_endpoint;
+    std::string redis_prefix;
+    if (use_etcd) {
+#ifdef ZLINK_CROSS_LANG_WITH_ETCD
+        auto endpoints = parse_etcd_endpoints (etcd_it->second);
+        const auto ns_it = host_args.find ("etcd-namespace");
+        if (ns_it == host_args.end () || ns_it->second.empty ())
+            throw std::invalid_argument (
+              "--etcd-namespace is required when --etcd-endpoints is set");
+        location =
+          std::make_shared<fw::etcd::etcd_location_store_t> (fw::etcd::etcd_location_options_t{
+            .endpoints = std::move (endpoints), .key_namespace = ns_it->second});
+#else
+        throw std::runtime_error (
+          "--etcd-endpoints requires building zlink_cpp_cross_language_host with "
+          "-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON");
+#endif
+    } else {
+        redis_endpoint = require ("redis-endpoint");
+        redis_prefix = option ("redis-key-prefix", "zlink-cross-user-spot-join");
+        location =
+          std::make_shared<fw::redis::redis_location_store_t> (fw::redis::redis_location_options_t{
+            .connection_string = redis_endpoint, .key_prefix = redis_prefix + ":location"});
+    }
     if (!option ("outage-control-prefix").empty ()) {
         require ("outage-run-id");
         const auto order = require ("outage-order");
-        if (order != "descriptor-first" && order != "cas-first")
-            throw std::invalid_argument ("invalid outage confirmation order");
+        if (order != "before-expiry" && order != "after-expiry")
+            throw std::invalid_argument ("invalid outage expiry scenario");
         g_outage_store = std::make_shared<outage_location_store_t> (
           location, require ("actor-id"), require ("mesh-name"), require ("node-rid"), target);
         options.add_location_store (g_outage_store);
@@ -2192,14 +2338,15 @@ void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool ta
         locations.owner_lease_ttl = profile.duration ("ttlMs");
         locations.owner_lease_renew_timeout = profile.duration ("renewTimeoutMs");
         locations.store_failure_grace = profile.duration ("storeFailureGraceMs");
-        locations.store_outage_retention = true;
         fw::detail::validate_location_options (locations);
     } else {
         options.add_location_store (location);
     }
-    options.add_relocation_store (
-      std::make_shared<fw::redis::redis_relocation_store_t> (fw::redis::redis_relocation_options_t{
-        .connection_string = endpoint, .key_prefix = prefix + ":relocation"}));
+    if (!use_etcd) {
+        options.add_relocation_store (std::make_shared<fw::redis::redis_relocation_store_t> (
+          fw::redis::redis_relocation_options_t{.connection_string = redis_endpoint,
+                                                .key_prefix = redis_prefix + ":relocation"}));
+    }
 }
 
 int run_login_queue_server (int argc, char **argv)
@@ -2370,6 +2517,10 @@ int main (int argc, char **argv)
                 const auto mesh_name = require ("mesh-name");
                 g_user_spot_node_rid = require ("node-rid");
                 options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
+                const bool late_request_client =
+                  !target && std::getenv ("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS") != nullptr;
+                const bool disable_relocation =
+                  option ("disable-relocation", "0") == "1" || !option ("publish-topic").empty ();
                 configure_user_spot_stores (options, target);
 
                 auto mesh = options.add_route_mesh (mesh_name);
@@ -2382,7 +2533,7 @@ int main (int argc, char **argv)
                    * Spot exists. */
                   .set_placement_weight (100);
                 mesh.channel_name (mesh_name).server ();
-                if (!target && std::getenv ("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS")) {
+                if (late_request_client) {
                     mesh.objects ().client ();
                     return;
                 }
@@ -2405,8 +2556,12 @@ int main (int argc, char **argv)
                 }
                 mesh.add_actor_factory<relocation_actor_t, relocation_actor_factory_t> (
                   cross_lang_actor_type, std::make_shared<relocation_actor_factory_t> (),
-                  [] (auto &factory) {
-                      factory.template preserve_state_with<relocation_actor_adapter_t> ();
+                  [disable_relocation] (auto &factory) {
+                      if (disable_relocation) {
+                          factory.disable_relocation ();
+                      } else {
+                          factory.template preserve_state_with<relocation_actor_adapter_t> ();
+                      }
                   });
                 return;
             }

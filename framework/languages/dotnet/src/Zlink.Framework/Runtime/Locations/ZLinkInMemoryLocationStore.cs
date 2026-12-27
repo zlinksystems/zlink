@@ -28,6 +28,7 @@ internal sealed record ZLinkOwnerLease(
 internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
 {
     public Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
+    public Func<ZLinkAuthorityKey, ValueTask>? AuthorityInvalidatedAsync { get; set; }
 
     private readonly ZLinkStateLane _lane = new();
     private readonly ZLinkStoreId _storeId = ZLinkStoreId.Create();

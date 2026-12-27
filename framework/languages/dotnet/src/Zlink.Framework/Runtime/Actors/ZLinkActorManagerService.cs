@@ -707,6 +707,11 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     ZLinkFrameworkErrorKind.TypeMismatch,
                     $"Actor '{actorId}' does not use type '{actorType}'."
                 );
+            if (authority.State == ZLinkActorAuthorityState.Closing && createOnly)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.AlreadyExists,
+                    $"Actor '{actorId}' already exists."
+                );
             if (
                 current.Allocation.State == ZLinkPlacementAllocationState.Active
                 && authority.State == ZLinkActorAuthorityState.Ready

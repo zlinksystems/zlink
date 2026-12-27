@@ -28,7 +28,7 @@ struct mesh_node_host_service_test_access_t
     {
         service._location_store = std::move (store);
         service._location_runtime = &runtime;
-        service._location_store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        service._location_store->configure_release_wait (std::chrono::milliseconds::zero ());
         mesh_node_descriptor_t descriptor;
         descriptor.mesh_name = "publication-mesh";
         descriptor.rid = zlink::routing_id_t::from ("local");
@@ -50,25 +50,6 @@ struct mesh_node_host_service_test_access_t
             service._published_mesh_nodes.push_back ({descriptor.mesh_name, descriptor.rid});
         }
         service._published_mesh_descriptors.push_back (std::move (descriptor));
-    }
-    static void recovery_descriptors (mesh_node_host_service_t &service,
-                                      location_repository_t &store,
-                                      location_runtime_t &runtime,
-                                      const mesh_node_descriptor_t &descriptor)
-    {
-        service._location_store = std::shared_ptr<location_repository_t> (&store, [] (auto *) {});
-        service._location_runtime = &runtime;
-        service._published_mesh_descriptors.push_back (descriptor);
-        service._published_mesh_nodes.push_back ({descriptor.mesh_name, descriptor.rid});
-        auto other = descriptor;
-        other.rid = zlink::routing_id_t::from ("second-descriptor");
-        EXPECT_EQ (location_write_status_t::stored,
-                   store.update_mesh_node (other, location_write_intent_t::new_claim)
-                     .result ()
-                     .value ()
-                     .status);
-        service._published_mesh_descriptors.push_back (other);
-        service._published_mesh_nodes.push_back ({other.mesh_name, other.rid});
     }
     static bool publication_mutex_available (mesh_node_host_service_t &service)
     {

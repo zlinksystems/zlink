@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/protocol/record_envelope.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "channel-header-v1.pb.h"
 #include "mailbox_claim_fixture.hpp"
 #include "same_owner_claim_controls.hpp"
 #include "../support/network_probe_fixture.hpp"
+#include "../support/opaque_store_startup_fixture.hpp"
 #include "../support/require.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
@@ -22,6 +24,7 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/utils/available_processor_count.hpp"
 #include "test_completion_poller_driver.hpp"
@@ -47,6 +50,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <source_location>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -106,6 +110,21 @@ using namespace zlink::framework::test;
 namespace
 {
 
+// A status query can change between calls. Check the observation that ended the wait.
+template <typename Predicate>
+void require_observation (
+  Predicate predicate,
+  std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now () + 5s,
+  const std::source_location where = std::source_location::current ())
+{
+    bool observed = predicate ();
+    while (!observed && std::chrono::steady_clock::now () < deadline) {
+        std::this_thread::sleep_for (1ms);
+        observed = predicate ();
+    }
+    require (observed, where);
+}
+
 struct slow_send_handler_t
 {
     using message_type = network_probe_message_t;
@@ -136,9 +155,7 @@ void verify_client_server_send_does_not_wait_on_infrastructure_worker ()
     char *arguments[] = {program, nullptr};
     std::thread app_thread ([&] { (void) app.run (1, arguments); });
     const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while (!runtime.snapshot ("slow-send").is_ready && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::sleep_for (1ms);
-    assert (runtime.snapshot ("slow-send").is_ready);
+    require_observation ([&] { return runtime.snapshot ("slow-send").is_ready; }, deadline);
     auto &concrete = dynamic_cast<client_server::client_server_location_runtime_t &> (runtime);
     concrete.stop ();
     concrete.start ();
@@ -146,10 +163,8 @@ void verify_client_server_send_does_not_wait_on_infrastructure_worker ()
     const auto submitted =
       channels.send ("slow-send", network_probe_message_t{}).async ().result ();
     assert (submitted);
-    while (!slow_send_handler_t::completed.load (std::memory_order_acquire)
-           && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::sleep_for (1ms);
-    assert (slow_send_handler_t::completed.load (std::memory_order_acquire));
+    require_observation (
+      [] { return slow_send_handler_t::completed.load (std::memory_order_acquire); }, deadline);
     app.stop ();
     app_thread.join ();
 }
@@ -405,12 +420,12 @@ bool verify_same_owner_blocking_public_api_repro ()
     char *arguments[] = {program, nullptr};
     std::thread app_thread ([&] { (void) app.run (1, arguments); });
     const auto deadline = std::chrono::steady_clock::now () + 10s;
-    while (
-      (!runtime.is_ready ("same-owner-probe-a") || !runtime.is_ready ("actor:same-owner-probe-b"))
-      && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::sleep_for (1ms);
-    assert (runtime.is_ready ("same-owner-probe-a")
-            && runtime.is_ready ("actor:same-owner-probe-b"));
+    require_observation (
+      [&] {
+          return runtime.is_ready ("same-owner-probe-a")
+                 && runtime.is_ready ("actor:same-owner-probe-b");
+      },
+      deadline);
 
     int same_owner_started = 0;
     int different_owner_started = 0;
@@ -467,7 +482,8 @@ bool verify_gated_owner_control ()
     app.add_zlink_framework (
       [location_store] (zlink::framework::zlink_framework_options_t &options) {
           options.configure_locations ().owner_lease_renew_interval = 10ms;
-          options.configure_locations ().owner_lease_fencing_margin = 1ms;
+          options.configure_locations ().owner_lease_fencing_margin =
+            zlink::framework::test::short_owner_lease_fencing_margin;
           options.configure_locations ().polling_interval = 10ms;
           options.add_location_store (location_store);
           options.add_relocation_store (
@@ -494,10 +510,12 @@ bool verify_gated_owner_control ()
         app_thread.join ();
     });
     const auto deadline = std::chrono::steady_clock::now () + 10s;
-    while (!app.is_ready () && app_exit_code.load () == -1
-           && std::chrono::steady_clock::now () < deadline)
+    bool ready = app.is_ready ();
+    while (!ready && app_exit_code.load () == -1 && std::chrono::steady_clock::now () < deadline) {
         std::this_thread::sleep_for (1ms);
-    if (!app.is_ready ()) {
+        ready = app.is_ready ();
+    }
+    if (!ready) {
         const auto state = static_cast<int> (app.runtime_state ());
         stop_app.run ();
         return gated_owner_failure ("app readiness failed: state=" + std::to_string (state)
@@ -908,13 +926,7 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                         auto &runtime =
                           provider.get_required<zlink::framework::client_server_runtime_t> ();
                         std::thread app_thread ([&] { (void) app.run (0, nullptr); });
-                        const auto wait = [] (auto predicate) {
-                            const auto deadline = std::chrono::steady_clock::now () + 5s;
-                            while (!predicate () && std::chrono::steady_clock::now () < deadline)
-                                std::this_thread::sleep_for (1ms);
-                            assert (predicate ());
-                        };
-                        wait ([&] { return runtime.is_ready ("overlap"); });
+                        require_observation ([&] { return runtime.is_ready ("overlap"); });
                         overlap_batch_t batch;
                         std::optional<overlap_wire_reply_t> first;
                         std::optional<overlap_wire_reply_t> second;
@@ -966,14 +978,14 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                         submit (first_request, 1, fail_first, first);
                         if (next_turn) {
                             drain (1);
-                            wait ([] {
+                            require_observation ([] {
                                 std::lock_guard lock (overlap_state_t::mutex);
                                 return overlap_state_t::pipeline_starts == std::vector<int>{1};
                             });
                         }
                         submit (second_request, 2, false, second);
                         drain (next_turn ? 1 : 2);
-                        wait ([] {
+                        require_observation ([] {
                             std::lock_guard lock (overlap_state_t::mutex);
                             return overlap_state_t::completions == std::vector<int>{2};
                         });
@@ -995,11 +1007,11 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                         }
                         if (first)
                             assert (!first->result_for (20ms));
-                        wait ([] { return overlap_scope_t::live == 1; });
+                        require_observation ([] { return overlap_scope_t::live == 1; });
                         assert (overlap_scope_t::destroyed == 1);
                         // A filter waiting before next() has not entered its handler yet.
                         const auto queued_permits = filter_wait ? 1u : 0u;
-                        wait (
+                        require_observation (
                           [&] { return batch.jobs->snapshot ().permits_in_use == queued_permits; });
                         assert (batch.jobs->snapshot ().queued_application_jobs == queued_permits);
                         auto shutdown = app.shutdown ();
@@ -1100,12 +1112,12 @@ void verify_client_server_owner_gate_and_budget ()
     char *arguments[] = {program, nullptr};
     std::thread app_thread ([&] { (void) app.run (1, arguments); });
     const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while ((!runtime.is_ready ("owner-gate-a") || !runtime.is_ready ("owner-gate-b")
-            || !runtime.is_ready ("budget-owner"))
-           && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::sleep_for (1ms);
-    assert (runtime.is_ready ("owner-gate-a") && runtime.is_ready ("owner-gate-b")
-            && runtime.is_ready ("budget-owner"));
+    require_observation (
+      [&] {
+          return runtime.is_ready ("owner-gate-a") && runtime.is_ready ("owner-gate-b")
+                 && runtime.is_ready ("budget-owner");
+      },
+      deadline);
 
     auto first =
       channels.request_to_channel ("owner-gate-a", owner_gate_request_t{}).async<std::string> ();
@@ -1210,9 +1222,8 @@ void verify_client_server_stop_waits_for_record_terminal ()
     char *arguments[] = {program, nullptr};
     std::thread app_thread ([&] { (void) app.run (1, arguments); });
     const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while (!runtime.is_ready ("owner-gate-a") && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::sleep_for (1ms);
-    assert (runtime.is_ready ("owner-gate-a"));
+    require_observation ([&] { return runtime.is_ready ("owner-gate-a"); }, deadline);
+
     auto first =
       channels.request_to_channel ("owner-gate-a", owner_gate_request_t{}).async<std::string> ();
     while (owner_gate_request_handler_t::starts.load (std::memory_order_acquire) == 0
@@ -1917,13 +1928,8 @@ void verify_client_server_metadata_snapshot ()
     char *arguments[] = {program, nullptr};
     std::thread app_thread ([&] { (void) app.run (1, arguments); });
     const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while (!runtime.snapshot ("metadata").is_ready && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::sleep_for (1ms);
-    assert (runtime.snapshot ("metadata").is_ready);
-    while (!runtime.snapshot ("metadata-empty").is_ready
-           && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::sleep_for (1ms);
-    assert (runtime.snapshot ("metadata-empty").is_ready);
+    require_observation ([&] { return runtime.snapshot ("metadata").is_ready; }, deadline);
+    require_observation ([&] { return runtime.snapshot ("metadata-empty").is_ready; }, deadline);
     const auto &framework = provider.get_required<zlink::framework::framework_runtime_t> ();
     verify_invalid_metadata_never_dispatches (
       framework.listener_status (zlink::framework::listener_kind_t::client_server, "metadata")
@@ -2037,19 +2043,23 @@ void verify_client_server_readiness_counts_local_ready_servers ()
     std::thread app_thread (
       [&] { exit_code.store (app.run (1, arguments), std::memory_order_release); });
     const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while (!app.is_ready () && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::sleep_for (1ms);
+    require_observation ([&] { return app.is_ready (); }, deadline);
     assert (app.runtime_state () == zlink::framework::framework_runtime_state_t::serving);
 
-    while (!runtime.snapshot ("client-and-server").is_ready
-           && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::sleep_for (1ms);
-
     for (const auto &test : readiness_cases) {
-        const auto snapshot = runtime.snapshot (test.channel_name);
+        auto snapshot = runtime.snapshot (test.channel_name);
+        if (test.role == zlink::framework::client_server_role_t::client_and_server) {
+            while (!snapshot.is_ready && std::chrono::steady_clock::now () < deadline) {
+                std::this_thread::sleep_for (1ms);
+                snapshot = runtime.snapshot (test.channel_name);
+            }
+        }
         assert (snapshot.local_role == test.role);
         assert (snapshot.ready_target_count == test.ready_target_count);
-        assert (runtime.is_ready (test.channel_name) == test.is_ready);
+        if (test.is_ready)
+            require_observation ([&] { return runtime.is_ready (test.channel_name); }, deadline);
+        else
+            assert (!runtime.is_ready (test.channel_name));
         assert (snapshot.is_ready == test.is_ready);
     }
 
@@ -2202,15 +2212,14 @@ void verify_client_server_runtime_projection_and_observation ()
       [&] { exit_code.store (app.run (1, arguments), std::memory_order_release); });
 
     const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while (!runtime.is_ready ("client-server-runtime-unit")
-           && std::chrono::steady_clock::now () < deadline) {
+    auto after = runtime.snapshot ("client-server-runtime-unit");
+    while (!after.is_ready && std::chrono::steady_clock::now () < deadline) {
         (void) server.drain_monitor_events ();
         const auto server_pump = server.pump_one ().result ().value ();
         assert (server_pump != client_server::client_server_pump_result_t::protocol_error);
         std::this_thread::sleep_for (1ms);
+        after = runtime.snapshot ("client-server-runtime-unit");
     }
-
-    const auto after = runtime.snapshot ("client-server-runtime-unit");
     assert (after.is_ready);
     assert (after.ready_target_count == 1);
     assert (after.targets.size () == 1);
@@ -2281,6 +2290,79 @@ void verify_blocked_caller_holds_no_other_reply (zlink::framework::channel_clien
     assert (blocked_rounds != 0);
 }
 
+// The listener is bound before the initial discovery scan. Hold that scan so the first
+// transport turn cannot repair a positive bind weight before a remote client submits.
+void verify_request_waits_for_startup_publication ()
+{
+    using namespace zlink::framework;
+    task_completion_source_t<void> scanning;
+    task_completion_source_t<void> resume;
+    std::atomic_bool first_scan{true};
+    auto store = std::make_shared<zlink::framework::test::opaque_store::startup_review_store_t> ();
+    store->before_scan = [&] (const store_scan_request_t &request) -> task_t<void> {
+        if (request.prefix.starts_with ("client-server") && first_scan.exchange (false)) {
+            scanning.complete (result_t<void>::success ());
+            co_await resume.task ();
+        }
+    };
+
+    auto server = app_t::create ();
+    server.add_zlink_framework ([store] (zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.handlers ().group ("startup").add<other_owner_request_handler_t> ();
+        auto channel = options.add_client_server_channel ("startup");
+        channel.server ().listen ().add_handler_group ("startup");
+        channel.client ();
+    });
+    auto server_provider = server.advanced ().services ().build_provider ();
+    const auto &locations =
+      server_provider.get_required<zlink::framework::runtime::location_runtime_t> ();
+    const auto &host = server_provider.get_required<framework_runtime_t> ();
+    std::thread server_thread ([&] { (void) server.run (0, nullptr); });
+    scope_exit_t stop_server ([&] {
+        server.request_stop ();
+        server_thread.join ();
+    });
+    scope_exit_t release_scan ([&] { resume.complete (result_t<void>::success ()); });
+    const auto entered = scanning.task ().result_for (5s);
+    require (entered && *entered);
+    require (!locations.owner_lease_usable ());
+    const auto endpoint = host.listener_status (listener_kind_t::client_server, "startup").endpoint;
+
+    auto client = app_t::create ();
+    client.add_zlink_framework ([endpoint] (zlink_framework_options_t &options) {
+        options.add_client_server_channel ("startup").client ().connect (endpoint);
+    });
+    auto provider = client.advanced ().services ().build_provider ();
+    auto &channels = provider.get_required<channel_client_t> ();
+    const auto &runtime = provider.get_required<client_server_runtime_t> ();
+    std::thread client_thread ([&] { (void) client.run (0, nullptr); });
+    scope_exit_t stop_client ([&] {
+        client.request_stop ();
+        client_thread.join ();
+    });
+    require_observation (
+      [&] { return client.is_ready () && runtime.snapshot ("startup").ready_target_count == 1; });
+
+    auto request = channels.request_to_channel ("startup", other_owner_request_t{})
+                     .timeout (5s)
+                     .async<std::string> ();
+    // Without the bind fence Core admits the request while the server is still in reconcile.
+    auto admitted = request.admitted ();
+    require_observation ([&] {
+        const auto snapshot = runtime.snapshot ("startup");
+        return admitted.await_ready ()
+               || (snapshot.ready_target_count == 1 && snapshot.targets.front ().weight == 0);
+    });
+    require (!admitted.result_for (100ms).has_value ());
+    require (!request.await_ready ());
+    require (!locations.owner_lease_usable ());
+    release_scan.run ();
+    const auto reply = request.result_for (5s);
+    require (reply && *reply && reply->value () == "other");
+    require (locations.owner_lease_usable ());
+}
+
 void verify_manual_client_without_location_store_is_admitted_and_answered ()
 {
     auto server = zlink::framework::app_t::create ();
@@ -2322,10 +2404,7 @@ void verify_manual_client_without_location_store_is_admitted_and_answered ()
     char client_program[] = "client-server-no-store-client";
     char *client_arguments[] = {client_program, nullptr};
     std::thread client_thread ([&] { (void) client.run (1, client_arguments); });
-    while (!runtime.is_ready ("no-store-manual") && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::sleep_for (1ms);
-    // Ready means the hello/admit handshake completed.
-    assert (runtime.is_ready ("no-store-manual"));
+    require_observation ([&] { return runtime.is_ready ("no-store-manual"); }, deadline);
     auto reply = channels.request_to_channel ("no-store-manual", other_owner_request_t{})
                    .async<std::string> ();
     const auto result = reply.result_for (10s);
@@ -2611,6 +2690,7 @@ int main (int argc, char **argv)
     verify_invalid_metadata_is_a_protocol_error ();
     verify_client_server_closed_reply_finishes_without_server_lane ();
     verify_sealed_client_server_rejects_request ();
+    verify_request_waits_for_startup_publication ();
     verify_client_server_metadata_snapshot ();
     verify_client_server_send_does_not_wait_on_infrastructure_worker ();
     verify_client_server_owner_gate_and_budget ();

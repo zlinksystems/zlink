@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 
 namespace zlink::framework
@@ -69,7 +70,25 @@ struct location_options_t
     /* Spot mesh name to route mesh channel name, used when the two differ.
      * An unmapped mesh name is used as the route channel name as-is. */
     std::map<std::string, std::string> spot_router_channels;
-    bool store_outage_retention = false;
+    /* Startup-only. A host that can reach neither the Location Store nor another
+     * host stops taking new work after this time. Unset means owner_lease_ttl
+     * plus 30 seconds. */
+    std::optional<std::chrono::milliseconds> owner_isolation_timeout;
 };
+
+namespace detail
+{
+/* The configured owner isolation timeout or its default. */
+inline std::chrono::milliseconds
+effective_owner_isolation_timeout (const location_options_t &options) noexcept
+{
+    constexpr std::chrono::milliseconds after_lease{30000};
+    if (options.owner_isolation_timeout)
+        return *options.owner_isolation_timeout;
+    if (options.owner_lease_ttl > std::chrono::milliseconds::max () - after_lease)
+        return std::chrono::milliseconds::max ();
+    return options.owner_lease_ttl + after_lease;
+}
+}
 
 } // namespace zlink::framework

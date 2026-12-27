@@ -129,6 +129,8 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     void force_close_sessions (stream_close_reason_t reason, std::string_view diagnostic) noexcept;
 
     int shutdown_stop_priority () const noexcept override { return 90; }
+    bool wait_for_accepted_callbacks_until (
+      std::chrono::steady_clock::time_point deadline) noexcept override;
     bool drain_sessions_until (std::chrono::steady_clock::time_point deadline) noexcept override;
     void force_close_sessions () noexcept override;
 

@@ -3,17 +3,18 @@
 
 actor_destroy_scenario() {
   local caller="$1" owner="$2" scenario="$3"
-  local redis_port owner_port caller_port run_id start_file role language port peer
+  local etcd_ns owner_port caller_port run_id start_file role language port peer
   local -A host_pids=()
-  read -r redis_port owner_port caller_port <<<"$(free_port 3)"
+  read -r owner_port caller_port <<<"$(free_port 2)"
   run_id="actor-destroy-${caller}-${owner}-${scenario}"
   start_file="${RUN_DIR}/${run_id}.start"
-  local common=(--mesh-name cross.actor-destroy --redis-endpoint "127.0.0.1:${redis_port}"
-    --redis-key-prefix "zlink-cross-${run_id}" --actor-id "${run_id}"
+  etcd_ns="zlink-cross-${run_id}"
+
+  start_etcd "${run_id}-etcd" "${etcd_ns}" || return 1
+  local common=(--mesh-name cross.actor-destroy --etcd-endpoints "${ETCD_ENDPOINT}"
+    --etcd-namespace "${etcd_ns}" --actor-id "${run_id}"
     --actor-destroy-scenario "${scenario}" --actor-destroy-run-id "${run_id}"
     --start-file "${start_file}")
-
-  start_redis "${run_id}-redis" "${redis_port}" || return 1
   node "${SCRIPT_DIR}/actor_destroy_wire.cjs" "${RUN_DIR}" "${run_id}" \
     "${scenario}" "${owner_port}" "${caller_port}" "${ACTOR_DESTROY_CONTROL_DIR}" \
     >"${RUN_DIR}/${run_id}.wire.log" 2>&1 &

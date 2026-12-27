@@ -3,6 +3,7 @@ using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -1084,4 +1085,1304 @@ public sealed class MaintenanceRuntimeTests
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Authority_exhaustion_during_relocation_ends_in_error_without_restoring_serving(
+        int committedBeforeError
+    )
+    {
+        var restoreServingCalls = 0;
+        var reopenAdmissionCalls = 0;
+        var pass = 0;
+        var operations = CreateRelocationTestOperations(
+            _ =>
+            {
+                pass++;
+                if (committedBeforeError > 0 && pass == 1)
+                    return ValueTask.FromResult(
+                        new ZLinkRelocationWorkloadDrainResult(
+                            Completed: false,
+                            TerminalReason: null,
+                            CommittedUnitCount: (ulong)committedBeforeError,
+                            SourceTerminalized: true,
+                            CommitKnowledge: ZLinkRelocationCommitKnowledge.Committed
+                        )
+                    );
+                return ValueTask.FromException<ZLinkRelocationWorkloadDrainResult>(
+                    new ZLinkAuthorityGenerationExhaustedException("authority generation exhausted")
+                );
+            },
+            () => restoreServingCalls++,
+            () => reopenAdmissionCalls++
+        );
+        using var executor = new ZLinkFrameworkDrainExecutor(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) }
+        );
+        using var drain = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        var hostLifecycle = new ZLinkFrameworkHostLifecycleState();
+        var observedStates = new List<ZLinkFrameworkRuntimeState>();
+        hostLifecycle.Changed += state =>
+        {
+            lock (observedStates)
+                observedStates.Add(state);
+        };
+        using var runtime = new ZLinkFrameworkMaintenanceRuntime(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            drain,
+            hostLifecycle,
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            static _ => ValueTask.FromResult(true),
+            static (_, _) => throw new NotSupportedException()
+        );
+        runtime.MarkServing();
+
+        var result = await runtime.RelocateAsync(
+            new ZLinkFrameworkRelocationOptions
+            {
+                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+            }
+        );
+
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Error, runtime.Status.State);
+        Assert.Equal(0, restoreServingCalls);
+        Assert.Equal(0, reopenAdmissionCalls);
+        var relocatingIndex = observedStates.IndexOf(ZLinkFrameworkRuntimeState.Relocating);
+        Assert.True(relocatingIndex >= 0);
+        Assert.DoesNotContain(
+            ZLinkFrameworkRuntimeState.Serving,
+            observedStates.Skip(relocatingIndex)
+        );
+    }
+
+    [Fact]
+    public async Task Partial_commit_with_terminal_failure_ends_in_error_without_restoring_serving()
+    {
+        var restoreServingCalls = 0;
+        var reopenAdmissionCalls = 0;
+        var workloadCoordinator = new ZLinkRelocationWorkloadCoordinator(
+            static (phase, _) =>
+                ValueTask.FromResult(
+                    phase == ZLinkSpotRelocationPhase.PerActorShells
+                        ? new ZLinkSpotDrainResult(
+                            true,
+                            1,
+                            null,
+                            ZLinkRelocationCommitKnowledge.Committed,
+                            true
+                        )
+                        : new ZLinkSpotDrainResult(
+                            false,
+                            0,
+                            ZLinkFrameworkRelocationReason.RelocationFailed,
+                            ZLinkRelocationCommitKnowledge.NotCommitted,
+                            true
+                        )
+                ),
+            static (_, _) =>
+                ValueTask.FromResult(
+                    new ZLinkActorDrainResult(
+                        true,
+                        null,
+                        0,
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        true
+                    )
+                )
+        );
+        var operations = CreateRelocationTestOperations(
+            control => workloadCoordinator.DrainAsync(control),
+            () => restoreServingCalls++,
+            () => reopenAdmissionCalls++
+        );
+        using var executor = new ZLinkFrameworkDrainExecutor(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) }
+        );
+        using var drain = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        using var runtime = new ZLinkFrameworkMaintenanceRuntime(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            drain,
+            new ZLinkFrameworkHostLifecycleState(),
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            static _ => ValueTask.FromResult(true),
+            static (_, _) => throw new NotSupportedException()
+        );
+        runtime.MarkServing();
+
+        var result = await runtime.RelocateAsync(
+            new ZLinkFrameworkRelocationOptions
+            {
+                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+            }
+        );
+
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Error, runtime.Status.State);
+        Assert.Equal(0, restoreServingCalls);
+        Assert.Equal(0, reopenAdmissionCalls);
+    }
+
+    [Theory]
+    [InlineData("partial_commit")]
+    [InlineData("unknown_commit")]
+    [InlineData("authority_exhaustion")]
+    public async Task Shutdown_after_committed_unit_preserves_draining_without_error_or_serving(
+        string failureKind
+    )
+    {
+        var restoreServingCalls = 0;
+        var reopenAdmissionCalls = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pass = 0;
+        var operations = CreateRelocationTestOperations(
+            async _ =>
+            {
+                pass++;
+                if (failureKind == "authority_exhaustion" && pass == 1)
+                    return new ZLinkRelocationWorkloadDrainResult(
+                        Completed: false,
+                        TerminalReason: null,
+                        CommittedUnitCount: 1,
+                        SourceTerminalized: true,
+                        CommitKnowledge: ZLinkRelocationCommitKnowledge.Committed
+                    );
+                entered.TrySetResult();
+                await release.Task.ConfigureAwait(false);
+                if (failureKind == "authority_exhaustion")
+                    throw new ZLinkAuthorityGenerationExhaustedException(
+                        "authority generation exhausted"
+                    );
+                var unknown = failureKind == "unknown_commit";
+                return new ZLinkRelocationWorkloadDrainResult(
+                    Completed: false,
+                    TerminalReason: ZLinkFrameworkRelocationReason.RelocationFailed,
+                    CommittedUnitCount: 1,
+                    SourceTerminalized: !unknown,
+                    CommitKnowledge: unknown
+                        ? ZLinkRelocationCommitKnowledge.Unknown
+                        : ZLinkRelocationCommitKnowledge.Committed
+                );
+            },
+            () => restoreServingCalls++,
+            () => reopenAdmissionCalls++
+        );
+        using var executor = new ZLinkFrameworkDrainExecutor(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) }
+        );
+        using var drain = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        var hostLifecycle = new ZLinkFrameworkHostLifecycleState();
+        var observedStates = new List<ZLinkFrameworkRuntimeState>();
+        hostLifecycle.Changed += state =>
+        {
+            lock (observedStates)
+                observedStates.Add(state);
+        };
+        using var runtime = new ZLinkFrameworkMaintenanceRuntime(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            drain,
+            hostLifecycle,
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            static _ => ValueTask.FromResult(true),
+            static (_, _) => throw new NotSupportedException()
+        );
+        runtime.MarkServing();
+
+        var relocateTask = runtime
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                }
+            )
+            .AsTask();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var shutdownTask = runtime.ShutdownAsync(TimeSpan.FromSeconds(5)).AsTask();
+        release.TrySetResult();
+
+        var relocateResult = await relocateTask;
+        var shutdownResult = await shutdownTask;
+
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, relocateResult.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.ShutdownRequested, relocateResult.Reason);
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, shutdownResult.Outcome);
+        Assert.Equal(ZLinkFrameworkTerminationReason.None, shutdownResult.Reason);
+        Assert.Equal(0, restoreServingCalls);
+        Assert.Equal(0, reopenAdmissionCalls);
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Error, observedStates);
+        var drainingIndex = observedStates.IndexOf(ZLinkFrameworkRuntimeState.Draining);
+        Assert.True(drainingIndex >= 0);
+        Assert.DoesNotContain(
+            ZLinkFrameworkRuntimeState.Serving,
+            observedStates.Skip(drainingIndex)
+        );
+    }
+
+    [Fact]
+    public async Task Shutdown_during_relocated_admission_seal_prevents_relocated_result()
+    {
+        var sealEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseSeal = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var operations = CreateRelocationTestOperations(
+            static _ =>
+                ValueTask.FromResult(
+                    new ZLinkRelocationWorkloadDrainResult(
+                        Completed: true,
+                        TerminalReason: null,
+                        CommittedUnitCount: 1,
+                        SourceTerminalized: true,
+                        CommitKnowledge: ZLinkRelocationCommitKnowledge.Committed
+                    )
+                ),
+            static () => { },
+            static () => { }
+        ) with
+        {
+            SealRelocatedAdmissions = _ =>
+            {
+                sealEntered.TrySetResult();
+                releaseSeal.Task.GetAwaiter().GetResult();
+            },
+        };
+        using var executor = new ZLinkFrameworkDrainExecutor(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) }
+        );
+        using var drain = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        var hostLifecycle = new ZLinkFrameworkHostLifecycleState();
+        var observedStates = new List<ZLinkFrameworkRuntimeState>();
+        hostLifecycle.Changed += state =>
+        {
+            lock (observedStates)
+                observedStates.Add(state);
+        };
+        using var runtime = new ZLinkFrameworkMaintenanceRuntime(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            drain,
+            hostLifecycle,
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            static _ => ValueTask.FromResult(true),
+            static (_, _) => throw new NotSupportedException()
+        );
+        runtime.MarkServing();
+
+        var relocateTask = runtime
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                }
+            )
+            .AsTask();
+        await sealEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var shutdownTask = runtime.ShutdownAsync(TimeSpan.FromSeconds(5)).AsTask();
+        Assert.Equal(ZLinkFrameworkRuntimeState.Draining, runtime.Status.State);
+        releaseSeal.TrySetResult();
+
+        var relocateResult = await relocateTask;
+        var shutdownResult = await shutdownTask;
+
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, relocateResult.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.ShutdownRequested, relocateResult.Reason);
+        Assert.Equal(
+            ZLinkFrameworkRelocationOutcome.Blocked,
+            runtime.Status.RelocationResult!.Value.Outcome
+        );
+        Assert.Equal(
+            ZLinkFrameworkRelocationReason.ShutdownRequested,
+            runtime.Status.RelocationResult.Value.Reason
+        );
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, shutdownResult.Outcome);
+        Assert.Equal(ZLinkFrameworkTerminationReason.None, shutdownResult.Reason);
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocated, observedStates);
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Error, observedStates);
+        var drainingIndex = observedStates.IndexOf(ZLinkFrameworkRuntimeState.Draining);
+        Assert.True(drainingIndex >= 0);
+        Assert.DoesNotContain(
+            ZLinkFrameworkRuntimeState.Serving,
+            observedStates.Skip(drainingIndex)
+        );
+    }
+
+    [Fact]
+    public async Task Shutdown_after_relocating_descriptor_publication_does_not_enter_relocating()
+    {
+        var publishEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releasePublish = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var drainEntered = false;
+        var operations = CreateRelocationTestOperations(
+            _ =>
+            {
+                drainEntered = true;
+                return ValueTask.FromResult(
+                    new ZLinkRelocationWorkloadDrainResult(
+                        Completed: true,
+                        TerminalReason: null,
+                        CommittedUnitCount: 0,
+                        SourceTerminalized: true,
+                        CommitKnowledge: ZLinkRelocationCommitKnowledge.NotCommitted
+                    )
+                );
+            },
+            static () => { },
+            static () => { }
+        );
+        using var executor = new ZLinkFrameworkDrainExecutor(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) }
+        );
+        using var drain = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        var hostLifecycle = new ZLinkFrameworkHostLifecycleState();
+        var observedStates = new List<ZLinkFrameworkRuntimeState>();
+        hostLifecycle.Changed += state =>
+        {
+            lock (observedStates)
+                observedStates.Add(state);
+        };
+        using var runtime = new ZLinkFrameworkMaintenanceRuntime(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            drain,
+            hostLifecycle,
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            async _ =>
+            {
+                publishEntered.TrySetResult();
+                await releasePublish.Task.ConfigureAwait(false);
+                return true;
+            },
+            static (_, _) => throw new NotSupportedException()
+        );
+        runtime.MarkServing();
+
+        var relocateTask = runtime
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                }
+            )
+            .AsTask();
+        await publishEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var shutdownTask = runtime.ShutdownAsync(TimeSpan.FromSeconds(5)).AsTask();
+        Assert.Equal(ZLinkFrameworkRuntimeState.Draining, runtime.Status.State);
+        releasePublish.TrySetResult();
+
+        var relocateResult = await relocateTask;
+        var shutdownResult = await shutdownTask;
+
+        Assert.False(drainEntered);
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, relocateResult.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.ShutdownRequested, relocateResult.Reason);
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, shutdownResult.Outcome);
+        Assert.Equal(ZLinkFrameworkTerminationReason.None, shutdownResult.Reason);
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocating, observedStates);
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocated, observedStates);
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Error, observedStates);
+    }
+
+    [Theory]
+    [InlineData("partial_commit")]
+    [InlineData("unknown_commit")]
+    [InlineData("authority_exhaustion")]
+    public async Task Error_after_relocation_failure_defers_cleanup_until_shutdown(
+        string failureKind
+    )
+    {
+        var events = new List<(string Event, ZLinkFrameworkRuntimeState State)>();
+        var restoreServingCalls = 0;
+        var reopenAdmissionCalls = 0;
+        ZLinkFrameworkMaintenanceRuntime? runtime = null;
+        void Record(string name)
+        {
+            lock (events)
+                events.Add((name, runtime!.Status.State));
+        }
+
+        var operations = new ZLinkDrainExecutionOperations(
+            HasAutoConnect: true,
+            HasLocationRuntime: true,
+            QuiesceServingChannels: static _ => ValueTask.FromResult(true),
+            MarkDraining: static _ => ValueTask.FromResult(true),
+            RestoreServing: _ =>
+            {
+                restoreServingCalls++;
+                return ValueTask.FromResult(true);
+            },
+            SealApplicationAdmissions: static (_, _) => { },
+            SealRelocatedAdmissions: static _ => { },
+            PublishDrainingToPeers: static () => { },
+            WaitForAcceptedOperations: static () => Task.CompletedTask,
+            WaitForAcceptedActorHandoffs: static _ => Task.CompletedTask,
+            DrainSpots: static (_, _, _, _) =>
+                ValueTask.FromResult(
+                    new ZLinkSpotDrainResult(
+                        true,
+                        0,
+                        null,
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        true
+                    )
+                ),
+            DrainRelocationWorkloads: _ =>
+            {
+                if (failureKind == "authority_exhaustion")
+                    return ValueTask.FromException<ZLinkRelocationWorkloadDrainResult>(
+                        new ZLinkAuthorityGenerationExhaustedException(
+                            "authority generation exhausted"
+                        )
+                    );
+                var unknown = failureKind == "unknown_commit";
+                return ValueTask.FromResult(
+                    new ZLinkRelocationWorkloadDrainResult(
+                        Completed: false,
+                        TerminalReason: ZLinkFrameworkRelocationReason.RelocationFailed,
+                        CommittedUnitCount: 1,
+                        SourceTerminalized: !unknown,
+                        CommitKnowledge: unknown
+                            ? ZLinkRelocationCommitKnowledge.Unknown
+                            : ZLinkRelocationCommitKnowledge.Committed
+                    )
+                );
+            },
+            DrainStreamSessions: static (_, _) => ValueTask.FromResult(true),
+            FreezeOwnerWrites: _ =>
+            {
+                Record("freeze-owner-writes");
+                return ValueTask.CompletedTask;
+            },
+            CleanupOwner: _ =>
+            {
+                Record("cleanup-owner");
+                return ValueTask.CompletedTask;
+            },
+            GetRemainderCounts: static () => new ZLinkDrainRemainderCounts(0, 0, 0, 0),
+            StopRuntime: (_, _, _) =>
+            {
+                Record("stop-runtime");
+                return ValueTask.CompletedTask;
+            },
+            ForceStopRuntime: _ =>
+            {
+                Record("force-stop-runtime");
+                return ValueTask.CompletedTask;
+            },
+            StopAutoConnect: _ =>
+            {
+                Record("stop-auto-connect");
+                return ValueTask.CompletedTask;
+            },
+            StopLocation: _ =>
+            {
+                Record("stop-location");
+                return ValueTask.CompletedTask;
+            },
+            CaptureRelocationFence: static () => new ZLinkRelocationAdmissionFence(1),
+            AcquireRelocationRollback: static _ => new ZLinkRelocationRollbackLease(),
+            ReopenRelocationAdmissions: (_, _) =>
+            {
+                reopenAdmissionCalls++;
+                return true;
+            }
+        );
+        using var executor = new ZLinkFrameworkDrainExecutor(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) },
+            stopMeshMonitoring: () =>
+            {
+                Record("stop-mesh-monitoring");
+                return Task.CompletedTask;
+            }
+        );
+        using var drain = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        runtime = new ZLinkFrameworkMaintenanceRuntime(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            drain,
+            new ZLinkFrameworkHostLifecycleState(),
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            static _ => ValueTask.FromResult(true),
+            static (_, _) => throw new NotSupportedException()
+        );
+        using var disposeRuntime = runtime;
+        runtime.MarkServing();
+
+        var relocateResult = await runtime.RelocateAsync(
+            new ZLinkFrameworkRelocationOptions
+            {
+                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+            }
+        );
+
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, relocateResult.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, relocateResult.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Error, runtime.Status.State);
+        Assert.Equal(0, restoreServingCalls);
+        Assert.Equal(0, reopenAdmissionCalls);
+        Assert.Empty(events);
+
+        var shutdownResult = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, shutdownResult.Outcome);
+        Assert.Equal(ZLinkFrameworkTerminationReason.None, shutdownResult.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Stopped, runtime.Status.State);
+        Assert.Equal(
+            [
+                ("freeze-owner-writes", ZLinkFrameworkRuntimeState.Draining),
+                ("stop-auto-connect", ZLinkFrameworkRuntimeState.Draining),
+                ("cleanup-owner", ZLinkFrameworkRuntimeState.Draining),
+                ("stop-mesh-monitoring", ZLinkFrameworkRuntimeState.Draining),
+                ("stop-runtime", ZLinkFrameworkRuntimeState.Draining),
+                ("stop-location", ZLinkFrameworkRuntimeState.Draining),
+            ],
+            events
+        );
+    }
+
+    [Theory]
+    [InlineData("false")]
+    [InlineData("exception")]
+    public async Task Unconfirmed_serving_rollback_force_stops_before_shutdown(
+        string rollbackFailure
+    )
+    {
+        var events = new List<string>();
+        var restoreServingCalls = 0;
+        var reopenAdmissionCalls = 0;
+        var sealAdmissionCalls = 0;
+        var expectedException = new IOException("serving restore failed");
+        var failures = new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter();
+        var admission = new ZLinkDrainAdmissionGate();
+        var hostLifecycle = new ZLinkFrameworkHostLifecycleState();
+        var observedStates = new List<ZLinkFrameworkRuntimeState>();
+        hostLifecycle.Changed += state =>
+        {
+            lock (observedStates)
+                observedStates.Add(state);
+        };
+        void Record(string name)
+        {
+            lock (events)
+                events.Add(name);
+        }
+
+        var operations = new ZLinkDrainExecutionOperations(
+            HasAutoConnect: true,
+            HasLocationRuntime: true,
+            QuiesceServingChannels: static _ => ValueTask.FromResult(true),
+            MarkDraining: static _ => ValueTask.FromResult(true),
+            RestoreServing: _ =>
+            {
+                Interlocked.Increment(ref restoreServingCalls);
+                return rollbackFailure == "exception"
+                    ? ValueTask.FromException<bool>(expectedException)
+                    : ValueTask.FromResult(false);
+            },
+            SealApplicationAdmissions: (_, _) => Interlocked.Increment(ref sealAdmissionCalls),
+            SealRelocatedAdmissions: static _ => { },
+            PublishDrainingToPeers: static () => { },
+            WaitForAcceptedOperations: static () => Task.CompletedTask,
+            WaitForAcceptedActorHandoffs: static _ => Task.CompletedTask,
+            DrainSpots: static (_, _, _, _) =>
+                ValueTask.FromResult(
+                    new ZLinkSpotDrainResult(
+                        true,
+                        0,
+                        null,
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        true
+                    )
+                ),
+            DrainRelocationWorkloads: static _ =>
+                ValueTask.FromResult(
+                    new ZLinkRelocationWorkloadDrainResult(
+                        Completed: false,
+                        TerminalReason: ZLinkFrameworkRelocationReason.RelocationFailed,
+                        CommittedUnitCount: 0,
+                        SourceTerminalized: true,
+                        CommitKnowledge: ZLinkRelocationCommitKnowledge.NotCommitted
+                    )
+                ),
+            DrainStreamSessions: static (_, _) => ValueTask.FromResult(true),
+            FreezeOwnerWrites: _ =>
+            {
+                Record("freeze-owner-writes");
+                return ValueTask.CompletedTask;
+            },
+            CleanupOwner: _ =>
+            {
+                Record("cleanup-owner");
+                return ValueTask.CompletedTask;
+            },
+            GetRemainderCounts: static () => new ZLinkDrainRemainderCounts(0, 0, 0, 0),
+            StopRuntime: (_, _, _) =>
+            {
+                Record("stop-runtime");
+                return ValueTask.CompletedTask;
+            },
+            ForceStopRuntime: _ =>
+            {
+                Record("force-stop-runtime");
+                return ValueTask.CompletedTask;
+            },
+            StopAutoConnect: _ =>
+            {
+                Record("stop-auto-connect");
+                return ValueTask.CompletedTask;
+            },
+            StopLocation: _ =>
+            {
+                Record("stop-location");
+                return ValueTask.CompletedTask;
+            },
+            CaptureRelocationFence: static () => new ZLinkRelocationAdmissionFence(1),
+            AcquireRelocationRollback: static _ => new ZLinkRelocationRollbackLease(),
+            ReopenRelocationAdmissions: (_, _) =>
+            {
+                Interlocked.Increment(ref reopenAdmissionCalls);
+                return true;
+            }
+        );
+        using var executor = new ZLinkFrameworkDrainExecutor(
+            failures,
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) },
+            stopMeshMonitoring: () =>
+            {
+                Record("stop-mesh-monitoring");
+                return Task.CompletedTask;
+            }
+        );
+        using var telemetrySubmission = new ZLinkTelemetrySubmission();
+        var logger = new RecordingMaintenanceLogger();
+        using var drain = new ZLinkDrainCoordinator(
+            admission,
+            executor,
+            telemetrySubmission: telemetrySubmission
+        );
+        using var runtime = new ZLinkFrameworkMaintenanceRuntime(
+            failures,
+            drain,
+            hostLifecycle,
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            static _ => ValueTask.FromResult(true),
+            static (_, _) => throw new NotSupportedException(),
+            logger: logger,
+            telemetrySubmission: telemetrySubmission
+        );
+        runtime.MarkServing();
+        Assert.False(telemetrySubmission.Current.Retired);
+
+        var relocateResult = await runtime.RelocateAsync(
+            new ZLinkFrameworkRelocationOptions
+            {
+                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+            }
+        );
+        MessageFlowDeliveryTests.WaitForDelivery();
+
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, relocateResult.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, relocateResult.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Stopped, runtime.Status.State);
+        Assert.False(runtime.Status.IsReady);
+        Assert.False(runtime.Status.AcceptingWork);
+        Assert.Equal(
+            ZLinkFrameworkTerminationOutcome.ForceStopped,
+            runtime.Status.TerminationResult?.Outcome
+        );
+        Assert.Equal(
+            ZLinkFrameworkTerminationReason.TeardownFailed,
+            runtime.Status.TerminationResult?.Reason
+        );
+        Assert.True(telemetrySubmission.Current.Retired);
+        Assert.Equal(1, logger.CountPrefix("zlink.runtime.host.termination_changed"));
+        Assert.Equal(1, restoreServingCalls);
+        Assert.Equal(0, reopenAdmissionCalls);
+        Assert.Equal(1, sealAdmissionCalls);
+        Assert.True(admission.IsDraining);
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Error, observedStates);
+        var relocatingIndex = observedStates.IndexOf(ZLinkFrameworkRuntimeState.Relocating);
+        Assert.True(relocatingIndex >= 0);
+        Assert.DoesNotContain(
+            ZLinkFrameworkRuntimeState.Serving,
+            observedStates.Skip(relocatingIndex)
+        );
+        Assert.Equal(
+            [
+                "stop-mesh-monitoring",
+                "stop-auto-connect",
+                "force-stop-runtime",
+                "cleanup-owner",
+                "stop-location",
+            ],
+            events
+        );
+        if (rollbackFailure == "exception")
+            Assert.Same(expectedException, Assert.Single(failures.Failures));
+        else
+            Assert.Empty(failures.Failures);
+
+        var shutdownResult = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
+        MessageFlowDeliveryTests.WaitForDelivery();
+
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, shutdownResult.Outcome);
+        Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, shutdownResult.Reason);
+        Assert.Equal(5, events.Count);
+        Assert.True(telemetrySubmission.Current.Retired);
+        Assert.Equal(1, logger.CountPrefix("zlink.runtime.host.termination_changed"));
+    }
+
+    [Fact]
+    public async Task Shutdown_during_retiring_publication_rollback_failure_owns_single_termination()
+    {
+        var events = new List<string>();
+        var observedStates = new List<ZLinkFrameworkRuntimeState>();
+        var observedStatuses = new List<ZLinkFrameworkRuntimeStatus>();
+        var publishEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releasePublish = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var stoppedEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseStoppedLog = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var telemetrySubmission = new ZLinkTelemetrySubmission();
+        var retiredDuringStopLocation = true;
+        var logger = new RecordingMaintenanceLogger();
+        var failures = new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter();
+        var admission = new ZLinkDrainAdmissionGate();
+        var hostLifecycle = new ZLinkFrameworkHostLifecycleState();
+        hostLifecycle.Changed += state =>
+        {
+            lock (observedStates)
+                observedStates.Add(state);
+            if (state == ZLinkFrameworkRuntimeState.Stopped)
+            {
+                stoppedEntered.TrySetResult();
+                Assert.True(releaseStoppedLog.Task.Wait(TimeSpan.FromSeconds(5)));
+            }
+        };
+        void Record(string name)
+        {
+            lock (events)
+                events.Add(name);
+        }
+
+        var operations = new ZLinkDrainExecutionOperations(
+            HasAutoConnect: true,
+            HasLocationRuntime: true,
+            QuiesceServingChannels: static _ => ValueTask.FromResult(true),
+            MarkDraining: static _ => ValueTask.FromResult(true),
+            RestoreServing: static _ => ValueTask.FromResult(true),
+            SealApplicationAdmissions: static (_, _) => { },
+            SealRelocatedAdmissions: static _ => { },
+            PublishDrainingToPeers: static () => { },
+            WaitForAcceptedOperations: static () => Task.CompletedTask,
+            WaitForAcceptedActorHandoffs: static _ => Task.CompletedTask,
+            DrainSpots: static (_, _, _, _) =>
+                ValueTask.FromResult(
+                    new ZLinkSpotDrainResult(
+                        true,
+                        0,
+                        null,
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        true
+                    )
+                ),
+            DrainRelocationWorkloads: static _ =>
+                ValueTask.FromResult(
+                    new ZLinkRelocationWorkloadDrainResult(
+                        Completed: true,
+                        TerminalReason: null,
+                        CommittedUnitCount: 0,
+                        SourceTerminalized: true,
+                        CommitKnowledge: ZLinkRelocationCommitKnowledge.NotCommitted
+                    )
+                ),
+            DrainStreamSessions: static (_, _) => ValueTask.FromResult(true),
+            FreezeOwnerWrites: _ =>
+            {
+                Record("freeze-owner-writes");
+                return ValueTask.CompletedTask;
+            },
+            CleanupOwner: _ =>
+            {
+                Record("cleanup-owner");
+                return ValueTask.CompletedTask;
+            },
+            GetRemainderCounts: static () => new ZLinkDrainRemainderCounts(0, 0, 0, 0),
+            StopRuntime: (_, _, _) =>
+            {
+                Record("stop-runtime");
+                return ValueTask.CompletedTask;
+            },
+            ForceStopRuntime: _ =>
+            {
+                Record("force-stop-runtime");
+                return ValueTask.CompletedTask;
+            },
+            StopAutoConnect: _ =>
+            {
+                Record("stop-auto-connect");
+                return ValueTask.CompletedTask;
+            },
+            StopLocation: _ =>
+            {
+                Record("stop-location");
+                retiredDuringStopLocation = telemetrySubmission.Current.Retired;
+                return ValueTask.CompletedTask;
+            }
+        );
+        using var executor = new ZLinkFrameworkDrainExecutor(
+            failures,
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) },
+            stopMeshMonitoring: () =>
+            {
+                Record("stop-mesh-monitoring");
+                return Task.CompletedTask;
+            }
+        );
+        using var drain = new ZLinkDrainCoordinator(
+            admission,
+            executor,
+            telemetrySubmission: telemetrySubmission
+        );
+        using var runtime = new ZLinkFrameworkMaintenanceRuntime(
+            failures,
+            drain,
+            hostLifecycle,
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            async _ =>
+            {
+                publishEntered.TrySetResult();
+                return await releasePublish.Task.ConfigureAwait(false);
+            },
+            static (_, _) => throw new NotSupportedException(),
+            logger: logger,
+            telemetrySubmission: telemetrySubmission
+        );
+        runtime.MarkServing();
+        Assert.False(telemetrySubmission.Current.Retired);
+
+        var relocateTask = runtime
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                }
+            )
+            .AsTask();
+        await publishEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        var shutdownTask = runtime.ShutdownAsync(TimeSpan.FromSeconds(5)).AsTask();
+        Assert.Equal(ZLinkFrameworkRuntimeState.Draining, runtime.Status.State);
+        var shutdownDeadline = runtime.Status.Deadline;
+        Assert.NotNull(shutdownDeadline);
+
+        var observerReady = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var observationCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var observerTask = Task.Run(async () =>
+        {
+            await foreach (
+                var observed in runtime
+                    .ObserveAsync(observationCancellation.Token)
+                    .ConfigureAwait(false)
+            )
+            {
+                observerReady.TrySetResult();
+                lock (observedStatuses)
+                    observedStatuses.Add(observed.Status);
+                if (observed.Status.State == ZLinkFrameworkRuntimeState.Stopped)
+                    break;
+            }
+        });
+        await observerReady.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        var rollbackFailure = new ZLinkRetiringPublicationRollbackException([
+            new InvalidOperationException("descriptor rollback failed"),
+        ]);
+        releasePublish.TrySetException(rollbackFailure);
+
+        await stoppedEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(retiredDuringStopLocation);
+        Assert.False(telemetrySubmission.Current.Retired);
+        Assert.Equal(0, logger.CountPrefix("zlink.runtime.host.termination_changed"));
+
+        releaseStoppedLog.TrySetResult();
+        var relocateResult = await relocateTask;
+        var shutdownResult = await shutdownTask;
+        await observerTask.WaitAsync(TimeSpan.FromSeconds(5));
+        MessageFlowDeliveryTests.WaitForDelivery();
+
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, relocateResult.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.ShutdownRequested, relocateResult.Reason);
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, shutdownResult.Outcome);
+        Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, shutdownResult.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Stopped, runtime.Status.State);
+        Assert.Null(runtime.Status.Deadline);
+        Assert.Equal(
+            ZLinkFrameworkRelocationReason.ShutdownRequested,
+            runtime.Status.RelocationResult?.Reason
+        );
+        Assert.Equal(
+            ZLinkFrameworkTerminationOutcome.ForceStopped,
+            runtime.Status.TerminationResult?.Outcome
+        );
+        Assert.Equal(
+            ZLinkFrameworkTerminationReason.TeardownFailed,
+            runtime.Status.TerminationResult?.Reason
+        );
+        Assert.Equal(
+            [
+                "stop-mesh-monitoring",
+                "stop-auto-connect",
+                "force-stop-runtime",
+                "cleanup-owner",
+                "stop-location",
+            ],
+            events
+        );
+        Assert.Equal(1, logger.CountPrefix("zlink.runtime.host.termination_changed"));
+        Assert.True(telemetrySubmission.Current.Retired);
+        Assert.Same(rollbackFailure, Assert.Single(failures.Failures));
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocating, observedStates);
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Relocated, observedStates);
+        Assert.DoesNotContain(ZLinkFrameworkRuntimeState.Error, observedStates);
+        var drainingIndex = observedStates.IndexOf(ZLinkFrameworkRuntimeState.Draining);
+        Assert.True(drainingIndex >= 0);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Stopped, observedStates[^1]);
+        Assert.DoesNotContain(
+            ZLinkFrameworkRuntimeState.Serving,
+            observedStates.Skip(drainingIndex)
+        );
+        lock (observedStatuses)
+        {
+            Assert.Contains(
+                observedStatuses,
+                status =>
+                    status.State == ZLinkFrameworkRuntimeState.Draining
+                    && status.Deadline == shutdownDeadline
+                    && status.RelocationResult?.Reason
+                        == ZLinkFrameworkRelocationReason.ShutdownRequested
+                    && status.TerminationResult is null
+            );
+            Assert.Contains(
+                observedStatuses,
+                status =>
+                    status.State == ZLinkFrameworkRuntimeState.Stopped
+                    && status.Deadline is null
+                    && status.TerminationResult
+                        == new ZLinkFrameworkTerminationResult(
+                            ZLinkFrameworkTerminationOutcome.ForceStopped,
+                            ZLinkFrameworkTerminationReason.TeardownFailed
+                        )
+            );
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Late_serving_rollback_after_timeout_force_stops_without_reopening_admissions(
+        bool skipTimerCallbacks
+    )
+    {
+        var clock = new ControllableTimeProvider();
+        var events = new List<string>();
+        var restoreServingCalls = 0;
+        var reopenAdmissionCalls = 0;
+        var sealAdmissionCalls = 0;
+        var restoreEntered = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseRestore = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var admission = new ZLinkDrainAdmissionGate();
+        var failures = new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter();
+        void Record(string name)
+        {
+            lock (events)
+                events.Add(name);
+        }
+
+        var operations = new ZLinkDrainExecutionOperations(
+            HasAutoConnect: true,
+            HasLocationRuntime: true,
+            QuiesceServingChannels: static _ => ValueTask.FromResult(true),
+            MarkDraining: static _ => ValueTask.FromResult(true),
+            RestoreServing: async token =>
+            {
+                Interlocked.Increment(ref restoreServingCalls);
+                restoreEntered.TrySetResult(token);
+                return await releaseRestore.Task.ConfigureAwait(false);
+            },
+            SealApplicationAdmissions: (_, _) => Interlocked.Increment(ref sealAdmissionCalls),
+            SealRelocatedAdmissions: static _ => { },
+            PublishDrainingToPeers: static () => { },
+            WaitForAcceptedOperations: static () => Task.CompletedTask,
+            WaitForAcceptedActorHandoffs: static _ => Task.CompletedTask,
+            DrainSpots: static (_, _, _, _) =>
+                ValueTask.FromResult(
+                    new ZLinkSpotDrainResult(
+                        true,
+                        0,
+                        null,
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        true
+                    )
+                ),
+            DrainRelocationWorkloads: static _ =>
+                ValueTask.FromResult(
+                    new ZLinkRelocationWorkloadDrainResult(
+                        Completed: false,
+                        TerminalReason: ZLinkFrameworkRelocationReason.RelocationFailed,
+                        CommittedUnitCount: 0,
+                        SourceTerminalized: true,
+                        CommitKnowledge: ZLinkRelocationCommitKnowledge.NotCommitted
+                    )
+                ),
+            DrainStreamSessions: static (_, _) => ValueTask.FromResult(true),
+            FreezeOwnerWrites: _ =>
+            {
+                Record("freeze-owner-writes");
+                return ValueTask.CompletedTask;
+            },
+            CleanupOwner: _ =>
+            {
+                Record("cleanup-owner");
+                return ValueTask.CompletedTask;
+            },
+            GetRemainderCounts: static () => new ZLinkDrainRemainderCounts(0, 0, 0, 0),
+            StopRuntime: (_, _, _) =>
+            {
+                Record("stop-runtime");
+                return ValueTask.CompletedTask;
+            },
+            ForceStopRuntime: _ =>
+            {
+                Record("force-stop-runtime");
+                return ValueTask.CompletedTask;
+            },
+            StopAutoConnect: _ =>
+            {
+                Record("stop-auto-connect");
+                return ValueTask.CompletedTask;
+            },
+            StopLocation: _ =>
+            {
+                Record("stop-location");
+                return ValueTask.CompletedTask;
+            },
+            CaptureRelocationFence: static () => new ZLinkRelocationAdmissionFence(1),
+            AcquireRelocationRollback: static _ => new ZLinkRelocationRollbackLease(),
+            ReopenRelocationAdmissions: (_, _) =>
+            {
+                Interlocked.Increment(ref reopenAdmissionCalls);
+                return true;
+            }
+        );
+        using var executor = new ZLinkFrameworkDrainExecutor(
+            failures,
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(1) },
+            stopMeshMonitoring: () =>
+            {
+                Record("stop-mesh-monitoring");
+                return Task.CompletedTask;
+            },
+            timeProvider: clock
+        );
+        using var telemetrySubmission = new ZLinkTelemetrySubmission();
+        var logger = new RecordingMaintenanceLogger();
+        using var drain = new ZLinkDrainCoordinator(
+            admission,
+            executor,
+            telemetrySubmission: telemetrySubmission
+        );
+        using var runtime = new ZLinkFrameworkMaintenanceRuntime(
+            failures,
+            drain,
+            new ZLinkFrameworkHostLifecycleState(),
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            static _ => ValueTask.FromResult(true),
+            static (_, _) => throw new NotSupportedException(),
+            logger: logger,
+            telemetrySubmission: telemetrySubmission
+        );
+        runtime.MarkServing();
+        Assert.False(telemetrySubmission.Current.Retired);
+
+        var relocateTask = runtime
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                }
+            )
+            .AsTask();
+        var restoreToken = await restoreEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        if (skipTimerCallbacks)
+        {
+            clock.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(2));
+            Assert.False(restoreToken.IsCancellationRequested);
+        }
+        else
+        {
+            clock.AdvanceMonotonic(TimeSpan.FromSeconds(2));
+            Assert.True(restoreToken.IsCancellationRequested);
+        }
+        releaseRestore.TrySetResult(true);
+
+        var relocateResult = await relocateTask;
+        MessageFlowDeliveryTests.WaitForDelivery();
+
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, relocateResult.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, relocateResult.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Stopped, runtime.Status.State);
+        Assert.False(runtime.Status.IsReady);
+        Assert.False(runtime.Status.AcceptingWork);
+        Assert.Equal(
+            ZLinkFrameworkTerminationOutcome.ForceStopped,
+            runtime.Status.TerminationResult?.Outcome
+        );
+        Assert.Equal(
+            ZLinkFrameworkTerminationReason.TeardownFailed,
+            runtime.Status.TerminationResult?.Reason
+        );
+        Assert.True(telemetrySubmission.Current.Retired);
+        Assert.Equal(1, logger.CountPrefix("zlink.runtime.host.termination_changed"));
+        Assert.Equal(1, restoreServingCalls);
+        Assert.Equal(0, reopenAdmissionCalls);
+        Assert.Equal(1, sealAdmissionCalls);
+        Assert.True(admission.IsDraining);
+        Assert.Empty(failures.Failures);
+        Assert.Equal(
+            [
+                "stop-mesh-monitoring",
+                "stop-auto-connect",
+                "force-stop-runtime",
+                "cleanup-owner",
+                "stop-location",
+            ],
+            events
+        );
+
+        var shutdownResult = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
+        MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, shutdownResult.Outcome);
+        Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, shutdownResult.Reason);
+        Assert.Equal(5, events.Count);
+        Assert.True(telemetrySubmission.Current.Retired);
+        Assert.Equal(1, logger.CountPrefix("zlink.runtime.host.termination_changed"));
+    }
+
+    private sealed class RecordingMaintenanceLogger
+        : Microsoft.Extensions.Logging.ILogger<ZLinkFrameworkMaintenanceRuntime>
+    {
+        private readonly List<string> _messages = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            var message = formatter(state, exception);
+            lock (_messages)
+                _messages.Add(message);
+        }
+
+        internal int CountPrefix(string prefix)
+        {
+            lock (_messages)
+                return _messages.Count(message =>
+                    message.StartsWith(prefix, StringComparison.Ordinal)
+                );
+        }
+    }
+
+    private static ZLinkDrainExecutionOperations CreateRelocationTestOperations(
+        Func<
+            ZLinkRelocationWorkloadDrainControl,
+            ValueTask<ZLinkRelocationWorkloadDrainResult>
+        > drainWorkloads,
+        Action onRestoreServing,
+        Action onReopenAdmissions
+    ) =>
+        new(
+            HasAutoConnect: false,
+            HasLocationRuntime: false,
+            QuiesceServingChannels: static _ => ValueTask.FromResult(true),
+            MarkDraining: static _ => ValueTask.FromResult(true),
+            RestoreServing: _ =>
+            {
+                onRestoreServing();
+                return ValueTask.FromResult(true);
+            },
+            SealApplicationAdmissions: static (_, _) => { },
+            SealRelocatedAdmissions: static _ => { },
+            PublishDrainingToPeers: static () => { },
+            WaitForAcceptedOperations: static () => Task.CompletedTask,
+            WaitForAcceptedActorHandoffs: static _ => Task.CompletedTask,
+            DrainSpots: static (_, _, _, _) =>
+                ValueTask.FromResult(
+                    new ZLinkSpotDrainResult(
+                        true,
+                        0,
+                        null,
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        true
+                    )
+                ),
+            DrainRelocationWorkloads: drainWorkloads,
+            DrainStreamSessions: static (_, _) => ValueTask.FromResult(true),
+            FreezeOwnerWrites: static _ => ValueTask.CompletedTask,
+            CleanupOwner: static _ => ValueTask.CompletedTask,
+            GetRemainderCounts: static () => new ZLinkDrainRemainderCounts(0, 0, 0, 0),
+            StopRuntime: static (_, _, _) => ValueTask.CompletedTask,
+            ForceStopRuntime: static _ => ValueTask.CompletedTask,
+            StopAutoConnect: static _ => ValueTask.CompletedTask,
+            StopLocation: static _ => ValueTask.CompletedTask,
+            CaptureRelocationFence: static () => new ZLinkRelocationAdmissionFence(1),
+            AcquireRelocationRollback: static _ => new ZLinkRelocationRollbackLease(),
+            ReopenRelocationAdmissions: (_, _) =>
+            {
+                onReopenAdmissions();
+                return true;
+            }
+        );
 }

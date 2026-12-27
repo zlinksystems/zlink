@@ -7,6 +7,12 @@ internal delegate void ZLinkBackendRequestCallback(
     IReadOnlyList<Message> reply
 );
 
+internal delegate void ZLinkBackendTerminalRequestCallback(
+    RequestResult result,
+    int failureErrno,
+    IReadOnlyList<Message> reply
+);
+
 internal interface IZLinkBackendSpotNode : IAsyncDisposable
 {
     Zlink.Framework.Runtime.Service.ZLinkManagedMeshNode RequestOperations { get; }
@@ -26,6 +32,8 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
     // Logical Multicast target failures are observed at the MeshNode, where
     // the target RID and Core submit result are still available. Backends
     // without routed MeshNode support keep the default no-op.
+    void SetDefaultRequestTimeout(TimeSpan timeout) { }
+
     void SetLogicalMulticastDispatchErrors(ZLinkDispatchErrorReporter reporter, string meshName) { }
 
     // Spec 30 §14 step 1: the host's shutdown admission seal is followed by
@@ -755,7 +763,7 @@ internal interface IZLinkBackendSpotMessageFollower
         byte messageFollowHopCount,
         ulong deadlineUnixMs,
         IReadOnlyList<Message> parts,
-        ZLinkBackendRequestCallback callback,
+        ZLinkBackendTerminalRequestCallback callback,
         SendFlags flags,
         TimeSpan? timeout,
         Pb.MetadataFrame? metadata

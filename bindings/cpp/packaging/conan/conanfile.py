@@ -13,7 +13,7 @@ required_conan_version = ">=2.1"
 
 class ZlinkCppConan(ConanFile):
     name = "zlink-cpp"
-    version = "1.34.4"
+    version = "1.34.5"
     package_type = "static-library"
     license = "MPL-2.0"
     homepage = "https://github.com/zlinksystems/zlink"

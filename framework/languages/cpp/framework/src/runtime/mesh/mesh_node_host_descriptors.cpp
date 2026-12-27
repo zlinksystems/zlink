@@ -78,7 +78,8 @@ bool mesh_node_host_service_t::write_mesh_descriptor_state (
         std::vector<mesh_node_descriptor_t> descriptors;
         {
             std::lock_guard lock (_descriptor_publish_mutex);
-            owner = current_location_owner ();
+            owner =
+              _location_runtime ? _location_runtime->descriptor_publication_owner () : std::nullopt;
             if (!_location_store || !owner)
                 return _published_mesh_descriptors.empty ();
             descriptors = _published_mesh_descriptors;
@@ -91,9 +92,10 @@ bool mesh_node_host_service_t::write_mesh_descriptor_state (
             location_page_request_t page;
             bool found = false;
             do {
-                auto listed = infrastructure_result ([&] {
-                                  return _location_store->list_mesh_nodes (current.mesh_name, page);
-                              }).value ();
+                auto listed =
+                  infrastructure_result ([&] {
+                      return _location_store->list_mesh_nodes_core (current.mesh_name, page);
+                  }).value ();
                 const auto stored = std::find_if (
                   listed.items.begin (), listed.items.end (),
                   [&] (const mesh_node_descriptor_t &candidate) {
@@ -125,12 +127,14 @@ bool mesh_node_host_service_t::write_mesh_descriptor_state (
                 if (current.descriptor_revision == std::numeric_limits<std::uint64_t>::max ())
                     return false;
                 current.state = state;
+                const auto intent = current.owner_id == owner->owner_id
+                                      ? location_write_intent_t::renew
+                                      : location_write_intent_t::rejoin;
                 current.owner_id = owner->owner_id;
                 current.lease_generation = owner->lease_generation;
                 ++current.descriptor_revision;
                 const auto written = infrastructure_result ([&] {
-                                         return _location_store->update_mesh_node (
-                                           current, location_write_intent_t::renew);
+                                         return _location_store->update_mesh_node (current, intent);
                                      }).value ();
                 if (written.status != location_write_status_t::stored)
                     return false;
@@ -291,6 +295,8 @@ task_t<bool> mesh_node_host_service_t::write_mesh_descriptors (
       _location_runtime ? _location_runtime->descriptor_publication_owner () : std::nullopt;
     if (!owner)
         co_return descriptors.empty ();
+    if (_routing_id_taken.load (std::memory_order_acquire))
+        co_return false;
     std::vector<task_t<bool>> publications;
     bool complete = true;
     for (const auto &original : descriptors) {
@@ -320,6 +326,7 @@ task_t<bool> mesh_node_host_service_t::write_mesh_descriptors (
             complete = false;
             continue;
         }
+        const bool rejoins = !first_publication && descriptor.owner_id != owner->owner_id;
         descriptor.owner_id = owner->owner_id;
         descriptor.lease_generation = owner->lease_generation;
         if (!first_publication
@@ -330,9 +337,11 @@ task_t<bool> mesh_node_host_service_t::write_mesh_descriptors (
         if (!first_publication)
             ++descriptor.descriptor_revision;
         auto publication = _location_runtime->descriptor_write_confirmed (
-          [store = _location_store, descriptor, first_publication,
+          [this, store = _location_store, descriptor, first_publication, rejoins,
            write_intent = first_publication ? mesh_new_claim_intent (_registrations, descriptor)
                                             : location_write_intent_t::renew] {
+              if (rejoins)
+                  return rejoin_descriptor (descriptor);
               return continue_task<location_write_result_t> (
                 store->update_mesh_node (descriptor, write_intent),
                 [first_publication] (location_write_result_t result) {
@@ -373,6 +382,26 @@ task_t<bool> mesh_node_host_service_t::write_mesh_descriptors (
     // The callback owns every descriptor continuation, including after a rejection.
     co_return published.value () && !cancellation.stop_requested ()
       && !_descriptor_stop.stop_requested ();
+}
+
+// Records the owner ID that this host uses in a replaced Store (Location runtime §5.1).
+task_t<location_write_result_t>
+mesh_node_host_service_t::rejoin_descriptor (mesh_node_descriptor_t descriptor)
+{
+    auto written =
+      co_await _location_store->update_mesh_node (descriptor, location_write_intent_t::rejoin);
+    if (written.status != location_write_status_t::rejected_conflict)
+        co_return written;
+    // Another process holds this RID. A Fixed RID waits until that one may be replaced.
+    if (mesh_new_claim_intent (_registrations, descriptor)
+        == location_write_intent_t::fixed_rid_new_claim)
+        written = co_await _location_store->update_mesh_node (
+          descriptor, location_write_intent_t::fixed_rid_new_claim);
+    else if (!_routing_id_taken.exchange (true, std::memory_order_acq_rel) && _routing_id_lost)
+        _routing_id_lost ();
+    if (written.status == location_write_status_t::rejected_conflict)
+        written.status = location_write_status_t::waiting;
+    co_return written;
 }
 
 mesh_node_descriptor_t *

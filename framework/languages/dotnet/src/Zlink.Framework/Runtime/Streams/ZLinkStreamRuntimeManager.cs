@@ -175,6 +175,9 @@ internal sealed class ZLinkStreamRuntimeManager(
                     registration.NetworkOptions
                 )
             );
+            // Prepare the receive poller during startup so backend creation failures fail
+            // StartAsync before the host publishes Serving or enters Running.
+            runtime.PrepareReceivePoller();
             // Host relocation §3 and location runtime §5: keep receive and monitor loops stopped
             // while Preparing. ZLinkFrameworkRuntime starts them once Running and owner admission
             // is open; Core retains monitor and packet events queued after bind.

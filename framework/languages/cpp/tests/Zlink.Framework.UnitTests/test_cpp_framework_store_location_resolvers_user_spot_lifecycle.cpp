@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/json.hpp>
+#include "../support/owner_lease_options.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
 #include "../support/location_reclaim_clock.hpp"
@@ -274,7 +275,7 @@ descriptor_owner_lease_result_t run_descriptor_owner_lease_selection (
     std::shared_ptr<owner_lease_time_store_t> observed_store;
     if (lease_view) {
         provider_location_repository_t seeder (*inner);
-        seeder.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        seeder.configure_release_wait (std::chrono::milliseconds::zero ());
         const auto claimed =
           seeder.claim_owner_lease ("stale-target-owner", std::chrono::seconds (30))
             .result ()
@@ -326,7 +327,8 @@ descriptor_owner_lease_result_t run_descriptor_owner_lease_selection (
     descriptor_owner_lease_client_t *client = nullptr;
     app.add_zlink_framework ([&] (zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (public_store);
         options.add_relocation_store (relocation_store);
         options.add_route_mesh ("lease-target-mesh")
@@ -515,7 +517,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, PublicSpotManagerUsesLocationReserva
 
     app.add_zlink_framework ([&] (zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         auto node = options.add_route_mesh ("spot-mesh");
         node.set_object_role (zlink::framework::object_role_t::server)
@@ -546,7 +549,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, SuccessiveUserSpotAcceptsItsCurrentA
 
     app.add_zlink_framework ([&] (zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         options.add_route_mesh ("spot-fence-mesh")
           .set_object_role (zlink::framework::object_role_t::server)
@@ -633,7 +637,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ContextOnlySpotFactoryReceivesExactF
 
     app.add_zlink_framework ([&] (zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         auto node = options.add_route_mesh ("context-mesh");
         node.set_object_role (zlink::framework::object_role_t::server)

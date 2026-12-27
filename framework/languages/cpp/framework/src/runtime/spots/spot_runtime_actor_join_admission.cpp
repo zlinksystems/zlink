@@ -246,18 +246,22 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
         std::uint64_t target_spot_authority_owner_generation) -> task_t<spot_actor_join_result_t> {
         auto state = self._state;
         auto [host_state, seal_state] = co_await state->lane.run_task ([&] {
-            return std::pair{std::pair{state->host_draining (), state->root_services},
-                             std::pair{state->native_node, state->drain_flag}};
+            return std::pair{
+              std::pair{state->host_relocation_admission_rejection (), state->root_services},
+              std::tuple{state->native_node, state->drain_flag, state->host_lifecycle}};
         });
-        auto [draining, services] = std::move (host_state);
-        auto [native_node, bound_seal] = std::move (seal_state);
+        auto [rejected, services] = std::move (host_state);
+        auto [native_node, bound_seal, host_lifecycle] = std::move (seal_state);
         const auto native = native_node.lock ();
         const auto admission_seal =
           native ? native->_options.mesh.shutdown_admission_seal : bound_seal;
-        if (draining || (admission_seal && admission_seal->load (std::memory_order_acquire)))
+        if (!rejected && admission_seal && admission_seal->load (std::memory_order_acquire))
+            rejected = framework_error_kind_t::shutting_down;
+        if (rejected)
             co_return result_t<spot_actor_join_result_t>::failure (
-              framework_error_kind_t::shutting_down,
-              "spot node is draining and rejects new actor admission");
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects new actor admission"
+                           : "spot node is relocating and rejects new actor admission");
         if (transfer_id.empty () || actor_ref_access_t::empty (actor_ref))
             co_return result_t<spot_actor_join_result_t>::failure (
               framework_error_kind_t::protocol_error,
@@ -370,6 +374,8 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                                      std::chrono::milliseconds admission_timeout,
                                      coordinator_t coordinator,
                                      std::shared_ptr<std::atomic_bool> admission_seal,
+                                     std::shared_ptr<std::atomic_bool> bound_seal,
+                                     std::function<host_lifecycle_snapshot_t ()> host_lifecycle,
                                      result_t<spot_actor_join_result_t> &outcome)
             {
                 return target->run_serial_task ("spot-actor-admission", [=, &outcome] () mutable {
@@ -378,16 +384,16 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                                       : admission->join (target->spot_instance.get (),
                                                          actor_ref.actor_id ().value (), request,
                                                          *target->channel_runtime->serializers);
-                    return execute (std::move (state), std::move (target), std::move (response),
-                                    request.size (), std::move (actor_factory),
-                                    std::move (store_actor), std::move (transfer_id),
-                                    std::move (source_spot_id), std::move (target_spot_id),
-                                    actor_type_from_authority_only, completion_operation_id_high,
-                                    completion_operation_id_low, actor_authority_owner_generation,
-                                    actor_node_generation, expected_owner_lease_generation,
-                                    target_spot_generation, target_spot_authority_owner_generation,
-                                    admission_timeout, std::move (coordinator),
-                                    std::move (admission_seal), outcome);
+                    return execute (
+                      std::move (state), std::move (target), std::move (response), request.size (),
+                      std::move (actor_factory), std::move (store_actor), std::move (transfer_id),
+                      std::move (source_spot_id), std::move (target_spot_id),
+                      actor_type_from_authority_only, completion_operation_id_high,
+                      completion_operation_id_low, actor_authority_owner_generation,
+                      actor_node_generation, expected_owner_lease_generation,
+                      target_spot_generation, target_spot_authority_owner_generation,
+                      admission_timeout, std::move (coordinator), std::move (admission_seal),
+                      std::move (bound_seal), std::move (host_lifecycle), outcome);
                 });
             }
 
@@ -411,6 +417,8 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                                          std::chrono::milliseconds admission_timeout,
                                          coordinator_t coordinator,
                                          std::shared_ptr<std::atomic_bool> admission_seal,
+                                         std::shared_ptr<std::atomic_bool> bound_seal,
+                                         std::function<host_lifecycle_snapshot_t ()> host_lifecycle,
                                          result_t<spot_actor_join_result_t> &outcome)
             {
                 if (!response.accepted) {
@@ -444,8 +452,28 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                   .source_node_generation = actor_node_generation,
                   .source_owner_lease_generation = expected_owner_lease_generation,
                   .admission_reply = response.reply};
+                auto relocation_rejection =
+                  [state, bound_seal = std::move (bound_seal),
+                   host_lifecycle =
+                     std::move (host_lifecycle)] () -> std::optional<framework_error_kind_t> {
+                    if ((bound_seal && bound_seal->load (std::memory_order_acquire))
+                        || state->stopping.load (std::memory_order_acquire))
+                        return framework_error_kind_t::shutting_down;
+                    if (host_lifecycle) {
+                        const auto phase = host_lifecycle ().phase;
+                        if (phase == framework_runtime_state_t::draining)
+                            return framework_error_kind_t::shutting_down;
+                        if (phase == framework_runtime_state_t::relocating
+                            || phase == framework_runtime_state_t::relocated)
+                            return framework_error_kind_t::unavailable;
+                    }
+                    if (state->relocation_admission_sealed.load (std::memory_order_acquire))
+                        return framework_error_kind_t::unavailable;
+                    return std::nullopt;
+                };
                 const auto accepted = co_await coordinator->try_add_admission_async (
-                  transfer_id, std::move (approval), displaced, discarded, admission_seal.get ());
+                  transfer_id, std::move (approval), displaced, discarded, admission_seal.get (),
+                  std::move (relocation_rejection));
                 if (!accepted) {
                     outcome = detail::propagate_failure<spot_actor_join_result_t> (
                       accepted, "remote actor reservation failed");
@@ -485,7 +513,7 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
           completion_operation_id_high, completion_operation_id_low,
           actor_authority_owner_generation, actor_node_generation, expected_owner_lease_generation,
           target_spot_generation, target_spot_authority_owner_generation, admission_timeout,
-          coordinator, admission_seal, outcome));
+          coordinator, admission_seal, bound_seal, host_lifecycle, outcome));
         if (!ran)
             co_return detail::propagate_failure<spot_actor_join_result_t> (
               ran, "remote actor admission failed");

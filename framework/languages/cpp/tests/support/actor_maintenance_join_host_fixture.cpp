@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "owner_lease_options.hpp"
 #include "actor_maintenance_join_host_fixture.hpp"
 #include "actor_maintenance_join_actors.hpp"
 #include "public_host_runtime_test_access.hpp"
@@ -55,8 +56,12 @@ class room_state_t final : public fw::spot_relocation_adapter_t<room_t>
         EXPECT_TRUE (fw::detail::capture_current_serial_turn ());
         co_return std::vector<std::byte>{std::byte{1}};
     }
-    fw::task_t<void> restore (room_t &, std::vector<std::byte>, std::stop_token) override
+    fw::task_t<void> restore (room_t &room, std::vector<std::byte>, std::stop_token) override
     {
+        if (room.observations->reject_room_restore) {
+            room.observations->room_restore_rejected.complete (fw::result_t<void>::success ());
+            throw std::runtime_error ("injected Spot restore failure");
+        }
         co_return;
     }
 };
@@ -171,8 +176,16 @@ void configure (host_t &host,
     if (owner_lease_renew_interval >= std::chrono::seconds (10)) {
         options.configure_locations ().owner_lease_ttl =
           owner_lease_renew_interval * 2 + options.configure_locations ().owner_lease_renew_timeout;
+        options.configure_locations ().owner_isolation_timeout =
+          options.configure_locations ().owner_lease_ttl + owner_lease_renew_interval
+          + std::chrono::seconds (30);
     }
-    options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    const auto isolation = options.configure_locations ().owner_isolation_timeout.value_or (
+      options.configure_locations ().owner_lease_ttl + std::chrono::seconds (30));
+    const auto required_margin =
+      std::chrono::milliseconds ((isolation.count () + 2'000'000 + 1998) / 1999);
+    options.configure_locations ().owner_lease_fencing_margin =
+      std::max (zlink::framework::test::short_owner_lease_fencing_margin, required_margin);
     options.add_location_store (store);
     options.add_relocation_store (relocations);
     auto mesh = options.add_route_mesh (mesh_name);

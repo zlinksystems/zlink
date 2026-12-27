@@ -449,44 +449,78 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                             const protocol::relocation_prepare_t &prepare) override
     {
         const auto key = relocation_authority_key (target);
+        const location_owner_token_t target_owner{
+          prepare.target.target_owner_id,
+          static_cast<std::int64_t> (prepare.target.target_owner_lease_generation)};
+        const auto is_same_fence = [&] (const authority_snapshot_t &current) {
+            return current.object_generation == target.object_generation
+                   && current.authority_owner_generation == target.authority_owner_generation
+                   && same_owner (current.owner, target_owner);
+        };
+        const auto is_normalized = [&] (const authority_snapshot_t &current) {
+            return is_same_fence (current)
+                   && (!current.aggregate || !current.aggregate->relocation);
+        };
+        const auto matches_relocation = [&] (const authority_snapshot_t &current) {
+            if (!is_same_fence (current) || !current.aggregate || !current.aggregate->relocation)
+                return false;
+            const auto &record = *current.aggregate->relocation;
+            const auto &durable_target = current.aggregate->encoded.at ("relocation").at ("target");
+            return record.relocation_id
+                     == authority_aggregate_codec::wire_uuid (prepare.relocation.high,
+                                                              prepare.relocation.low)
+                   && (record.phase == "committed" || record.phase == "completed")
+                   && authority_aggregate_codec::number (durable_target, "attemptGeneration")
+                        == prepare.target_attempt_generation;
+        };
         const auto read =
           infrastructure_result ([&] { return _store->read_authority (key); }).value ();
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-        if (!snapshot || snapshot->object_generation != target.object_generation
-            || snapshot->authority_owner_generation != target.authority_owner_generation)
+        if (!snapshot)
             return false;
-        if (!snapshot->aggregate || !snapshot->aggregate->relocation)
+        if (is_normalized (*snapshot))
             return true;
-        const auto &record = *snapshot->aggregate->relocation;
-        const auto &durable_target = snapshot->aggregate->encoded.at ("relocation").at ("target");
-        if (record.relocation_id
-              != authority_aggregate_codec::wire_uuid (prepare.relocation.high,
-                                                       prepare.relocation.low)
-            || (record.phase != "committed" && record.phase != "completed")
-            || authority_aggregate_codec::number (durable_target, "attemptGeneration")
-                 != prepare.target_attempt_generation
-            || !same_owner (snapshot->owner, {prepare.target.target_owner_id,
-                                              static_cast<std::int64_t> (
-                                                prepare.target.target_owner_lease_generation)}))
+        if (!matches_relocation (*snapshot))
             return false;
         auto completed = *snapshot;
-        if (record.phase != "completed") {
+        if (completed.aggregate->relocation->phase != "completed") {
             auto state = completed.aggregate->encoded.at ("relocation");
             state["phase"] = "completed";
             const auto marked = infrastructure_result ([&] {
                                     return write_relocation (key, completed, std::move (state));
                                 }).value ();
-            const auto *stored = std::get_if<authority_stored_t> (&marked);
-            if (!stored)
-                return false;
-            completed = stored->snapshot;
+            if (const auto *stored = std::get_if<authority_stored_t> (&marked)) {
+                completed = stored->snapshot;
+            } else {
+                const auto *conflict = std::get_if<authority_conflict_t> (&marked);
+                const auto *current =
+                  conflict ? std::get_if<authority_snapshot_t> (&conflict->current) : nullptr;
+                if (current && is_normalized (*current))
+                    return true;
+                if (!current || !matches_relocation (*current)
+                    || current->aggregate->relocation->phase != "completed")
+                    return false;
+                completed = *current;
+            }
         }
         const auto result =
           infrastructure_result ([&] {
               return preserve_source (key, completed,
                                       relocation_authority_fence_t::from_prepare (target, prepare));
           }).value ();
-        return std::holds_alternative<authority_stored_t> (result);
+        if (std::holds_alternative<authority_stored_t> (result))
+            return true;
+        const auto *conflict = std::get_if<authority_conflict_t> (&result);
+        if (!conflict)
+            return false;
+        if (const auto *current = std::get_if<authority_snapshot_t> (&conflict->current))
+            return is_normalized (*current);
+        if (std::holds_alternative<authority_missing_t> (conflict->current))
+            return false;
+        const auto rechecked =
+          infrastructure_result ([&] { return _store->read_authority (key); }).value ();
+        const auto *latest = std::get_if<authority_snapshot_t> (&rechecked);
+        return latest != nullptr && is_normalized (*latest);
     }
 
     std::optional<std::vector<relocation_participant_identity_t>>

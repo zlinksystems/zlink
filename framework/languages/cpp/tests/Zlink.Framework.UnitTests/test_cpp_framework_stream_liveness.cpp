@@ -1,16 +1,283 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/streams/session_liveness.hpp"
+#include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/disconnect_rid.hpp"
 #include <zlink/Contracts/Errors/errors.hpp>
 #include "runtime/dispatch/application_job_queue.hpp"
 #include <zlink/framework/contracts/streams/stream.hpp>
 #include <boost/asio.hpp>
+#include <array>
+#include <deque>
 #include <iostream>
 #include <thread>
 using namespace std::chrono_literals;
 using zlink::framework::runtime::session_liveness_t;
+namespace
+{
+using session = session_liveness_t;
+using point = session::clock_t::time_point;
+using reason = zlink::framework::stream_close_reason_t;
+using decision = session::decision_t;
+using peer = std::shared_ptr<session>;
+
+struct reader_fixture_t
+{
+    peer a = std::make_shared<session> (point ());
+    peer b = std::make_shared<session> (point ());
+    std::deque<peer> input;
+    session::reader_t reader;
+    zlink::framework::runtime::session_expiry_queue_t<session> expiry;
+    std::size_t active = 2;
+    int closes = 0;
+    int visits = 0;
+
+    decision notify (const peer &target, point now, std::optional<point> released = {})
+    {
+        const auto action =
+          expiry.evaluate (target, *target, reader, now, [this] { return active; }, released);
+        if (action == decision::heartbeat_timeout || action == decision::idle_timeout) {
+            const auto why = action == decision::heartbeat_timeout ? reason::heartbeat_timeout
+                                                                   : reason::idle_timeout;
+            if (target->try_terminate (why))
+                ++closes;
+        }
+        return action;
+    }
+
+    static constexpr auto budget =
+      zlink::framework::runtime::dispatch_limits::receive_batch_messages;
+    std::size_t
+    receive (point start, std::size_t capacity = budget, std::chrono::milliseconds step = 0ms)
+    {
+        expiry.begin_turn ();
+        std::size_t read = 0;
+        auto now = start;
+        auto cut = point::min ();
+        const auto visit = [&] (auto weak, point due) {
+            ++visits;
+            if (auto target = weak.lock ())
+                notify (target, now, due);
+        };
+        while (read < capacity) {
+            if (input.empty ()) {
+                cut = now;
+                break;
+            }
+            expiry.advance (now, visit);
+            input.front ()->record_inbound (now);
+            input.pop_front ();
+            ++read;
+            if (expiry.record_frame (now))
+                break;
+            now += step;
+        }
+        expiry.finish_turn (cut, visit);
+        expiry.advance (now, visit);
+        return read;
+    }
+
+    void busy (point start, std::size_t frames = budget)
+    {
+        input.insert (input.end (), frames, b);
+        receive (start, frames);
+    }
+};
+
+bool check_reader_turns ()
+{
+    const auto due = point () + 5s;
+    bool ok = true;
+    const auto check = [&] (bool passed, const char *name) {
+        std::cout << (passed ? "PASS " : "FAIL ") << name << '\n';
+        ok &= passed;
+    };
+    {
+        reader_fixture_t f;
+        f.receive (due - 1ms);
+        f.input.push_back (f.a);
+        f.notify (f.a, due + 1ms);
+        const bool open = !f.closes;
+        f.receive (due + 2ms);
+        check (open && !f.closes && f.a->last_inbound == due + 2ms && f.expiry.empty (),
+               "reader notification after empty observation");
+    }
+    {
+        reader_fixture_t f;
+        f.receive (due - 1ms);
+        f.b->record_inbound (due - 1ms);
+        const std::array pending{f.b, f.a};
+        auto now = due - 1ms;
+        for (const auto &target : pending) {
+            f.notify (target, now);
+            if (target == f.b) {
+                now = due;
+                f.input.push_back (f.a);
+                now += 1ms;
+            }
+        }
+        const bool open = !f.closes;
+        f.receive (due + 2ms);
+        check (open && !f.closes && f.a->last_inbound == due + 2ms,
+               "reader deadline during pending work");
+    }
+    {
+        reader_fixture_t f;
+        f.input.insert (f.input.end (), 64, f.b);
+        f.input.push_back (f.a);
+        const auto first = f.receive (due);
+        f.notify (f.a, due);
+        const bool open = !f.closes;
+        const auto second = f.receive (due + 1ms);
+        check (first == 64 && open && second == 1 && !f.closes && f.a->last_inbound == due + 1ms
+                 && f.expiry.empty (),
+               "reader pong across batches");
+    }
+    {
+        reader_fixture_t f;
+        f.active = 2;
+        f.busy (due);
+        f.notify (f.a, due);
+        f.active = 8;
+        f.notify (f.a, due);
+        f.busy (due + 1ms, 1);
+        f.busy (due + 2ms, 62);
+        const bool open = !f.closes && !f.visits;
+        f.input.insert (f.input.end (), 64, f.b);
+        const auto last = f.receive (due + 3ms);
+        const bool closed =
+          last == 1 && f.closes == 1 && f.a->forced () == reason::heartbeat_timeout;
+        f.busy (due + 3ms);
+        f.notify (f.a, due + 3ms);
+        check (open && closed && f.closes == 1 && f.visits == 1 && f.expiry.empty (),
+               "reader complete frame limit");
+    }
+    {
+        reader_fixture_t f;
+        f.active = 4;
+        f.a = std::make_shared<session> (
+          point (), zlink::framework::detail::stream_liveness_options_t{.idle_timeout = 5s});
+        f.busy (due);
+        f.notify (f.a, due);
+        const bool open = !f.closes;
+        f.receive (due + 1ms);
+        f.notify (f.a, due + 1ms);
+        check (open && f.closes == 1 && f.a->forced () == reason::heartbeat_timeout
+                 && f.expiry.empty (),
+               "reader empty before frame limit");
+        reader_fixture_t quiet;
+        quiet.receive (due - 1ms);
+        quiet.notify (quiet.a, due);
+        const bool immediate = !quiet.closes && quiet.expiry.poll_timeout (true, due) == 0ms;
+        if (immediate)
+            quiet.receive (due);
+        check (immediate && quiet.closes == 1 && quiet.a->forced () == reason::heartbeat_timeout
+                 && quiet.expiry.poll_timeout (true, due) == -1ms,
+               "reader probes quiet socket immediately");
+        reader_fixture_t silent;
+        silent.receive (due);
+        silent.notify (silent.a, due);
+        silent.notify (silent.a, due);
+        check (silent.closes == 1 && silent.a->forced () == reason::heartbeat_timeout,
+               "reader silent at first empty observation");
+    }
+    {
+        reader_fixture_t f;
+        f.reader.observe_permit (false);
+        f.receive (due);
+        const auto ping = f.notify (f.a, due + 250ms);
+        f.reader.observe_permit (true, due + 500ms);
+        f.receive (due + 1s);
+        const auto next = f.notify (f.a, due + 1s);
+        f.receive (due + 5499ms);
+        f.notify (f.a, due + 5499ms);
+        const bool open = !f.closes;
+        f.receive (due + 5500ms);
+        f.notify (f.a, due + 5500ms);
+        check (ping == decision::send_heartbeat && next == decision::send_heartbeat && open
+                 && f.closes == 1 && f.a->forced () == reason::heartbeat_timeout,
+               "reader permit resume and ping phase");
+    }
+    {
+        reader_fixture_t f;
+        f.active = 2;
+        f.busy (due - 1ms);
+        f.notify (f.a, due);
+        f.busy (due + 1ms);
+        const bool open = !f.closes && !f.visits;
+        f.busy (due + 2ms);
+        check (open && f.closes == 1 && f.visits == 1,
+               "reader excludes frames before the deadline");
+    }
+    {
+        reader_fixture_t f;
+        f.active = 4;
+        f.busy (due);
+        f.notify (f.a, due);
+        f.active = 2;
+        auto c = std::make_shared<session> (point () + 1ms);
+        f.busy (due + 1ms);
+        f.notify (c, due + 1ms);
+        f.busy (due + 2ms);
+        const bool earlier =
+          !f.a->forced () && c->forced () == reason::heartbeat_timeout && f.visits == 1;
+        f.input.push_back (f.a);
+        f.receive (due + 3ms);
+        check (earlier && !f.a->forced () && f.closes == 1 && f.visits == 2 && f.expiry.empty (),
+               "reader earliest frame limit and refreshed deadline");
+    }
+    {
+        reader_fixture_t f;
+        f.input.insert (f.input.end (), 12, f.b);
+        f.receive (due - 5ms, 12, 1ms);
+        f.notify (f.a, due + 7ms);
+        f.busy (due + 8ms);
+        f.busy (due + 9ms, 56);
+        const bool open = !f.closes && !f.visits;
+        f.busy (due + 10ms, 1);
+        check (open && f.closes == 1 && f.visits == 1, "reader deadline inside a batch");
+    }
+    {
+        reader_fixture_t f;
+        f.busy (due);
+        f.notify (f.a, due);
+        f.reader.observe_permit (false);
+        const bool waiting = f.expiry.poll_timeout (false, due) == -1ms;
+        f.reader.observe_permit (true, due + 1s);
+        f.busy (due + 1s);
+        check (waiting && !f.closes && f.visits == 1 && f.expiry.empty ()
+                 && f.a->expiry_due (f.reader) == due + 6s,
+               "reader discards a paused deadline");
+    }
+    {
+        reader_fixture_t f;
+        f.busy (due);
+        f.notify (f.a, due);
+        f.input.insert (f.input.end (), 63, f.b);
+        f.input.push_back (f.a);
+        f.receive (due + 1ms);
+        check (!f.closes && f.visits == 1 && f.expiry.empty () && f.a->last_inbound == due + 1ms,
+               "reader refresh on the final allowed frame");
+    }
+    {
+        reader_fixture_t f;
+        f.notify (f.a, point ());
+        f.busy (due, 40);
+        f.active = 4;
+        f.busy (due + 1ms, 40);
+        f.notify (f.a, due + 2ms);
+        f.busy (due + 3ms, 47);
+        const bool open = !f.closes;
+        f.busy (due + 4ms, 1);
+        check (open && f.closes == 1 && f.a->forced () == reason::heartbeat_timeout,
+               "reader counts from the deadline across delayed notifications");
+    }
+    return ok;
+}
+}
 int main (int, char **)
 {
+    if (!check_reader_turns ())
+        return 1;
     int disconnect_attempts = 0;
     zlink::framework::runtime::disconnect_rid_if_present ([&] {
         ++disconnect_attempts;

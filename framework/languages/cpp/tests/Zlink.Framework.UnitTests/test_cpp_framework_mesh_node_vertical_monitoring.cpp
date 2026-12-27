@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/owner_lease_options.hpp"
 #include "../support/mesh_node_vertical_cases.hpp"
 #include "../support/allocation_counter.hpp"
 #include <zlink.hpp>
@@ -551,7 +552,8 @@ void verify_snapshot_activation_counts ()
         // Match the in-memory host fixtures' lease and publication cadence.
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().polling_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
         options.add_relocation_store (
           std::make_shared<fw::runtime::in_memory_relocation_store_t> ());

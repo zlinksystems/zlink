@@ -75,8 +75,6 @@ void app_t::_apply_zlink_framework ()
     options.apply ();
     const bool has_public_location_store =
       _state->services.contains (std::type_index (typeid (location_store_t)));
-    const bool has_public_relocation_store =
-      _state->services.contains (std::type_index (typeid (relocation_store_t)));
     detail::configure_app_store_repositories (_state.get ());
     const auto actor_location_observer = std::make_shared<runtime::actor_location_observer_t> ();
     const auto actor_mesh_name = std::make_shared<std::string> ();
@@ -97,8 +95,8 @@ void app_t::_apply_zlink_framework ()
     auto channel_runtime_manager = detail::channel_runtime_manager_t::from (_state->zlink);
     channel_runtime_manager.initialize_route_channels (_state->zlink);
     auto mesh_node_registrations = detail::mesh_node_runtime_t::registrations (_state->zlink);
-    detail::validate_object_store_configuration (mesh_node_registrations, has_public_location_store,
-                                                 has_public_relocation_store);
+    detail::validate_object_store_configuration (mesh_node_registrations,
+                                                 has_public_location_store);
     const auto stream_snapshot = detail::stream_runtime_t::from (_state->zlink).snapshots ();
     const auto live_locations = location_provider.get<runtime::live_location_reader_t> ();
     auto queue_settings = runtime::admission_queue::configure (
@@ -129,8 +127,12 @@ void app_t::_apply_zlink_framework ()
     assembly.bind_spot_runtime (mesh, monitoring_state);
     assembly.register_spot_services (mesh);
     const auto location_owner = detail::location_owner_node_rid (mesh_node_registrations);
-    if (location_runtime)
+    if (location_runtime) {
+        location_runtime->configure_host (std::any_of (
+          mesh_node_registrations.begin (), mesh_node_registrations.end (),
+          [] (const auto &node) { return node->object_role == object_role_t::server; }));
         add_hosted_service (std::make_unique<runtime::location_host_service_t> (location_owner));
+    }
     std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_nodes;
     const auto callback_registrations = mesh_node_registrations;
     runtime::mesh_node_host_service_t *mesh_node_service = nullptr;

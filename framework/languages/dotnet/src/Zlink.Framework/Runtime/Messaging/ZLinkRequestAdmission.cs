@@ -59,8 +59,17 @@ internal sealed class ZLinkRequestAdmission
         }
     }
 
-    private bool TryFail(Exception failure) =>
-        ObserveCompletion() is TaskCompletionSource pending && pending.TrySetException(failure);
+    private bool TryFail(Exception failure)
+    {
+        if (
+            ObserveCompletion() is not TaskCompletionSource pending
+            || !pending.TrySetException(failure)
+        )
+            return false;
+        // A caller awaiting the request consumes only Reply.
+        _ = pending.Task.Exception;
+        return true;
+    }
 
     internal bool IsAdmitted =>
         Volatile.Read(ref _completion) switch
@@ -107,20 +116,27 @@ internal sealed class ZLinkRequestAdmission
         try
         {
             reply = execute(state, admission);
+            // Once transport/mailbox has completed admission, execution owns the reply.
+            if (admission.IsAdmitted)
+                return new ZLinkRequest<TReply>(admission.Admitted, reply);
         }
         catch (Exception error)
         {
-            return new ZLinkRequest<TReply>(
-                admission.Admitted,
-                ObserveAsync(ValueTask.FromException<TReply>(error), admission)
-            );
+            reply = ValueTask.FromException<TReply>(error);
         }
-        // Once transport/mailbox has completed admission, the existing async
-        // execution owns the reply without a further admission observer.
-        reply = admission.IsAdmitted ? reply : ObserveAsync(reply, admission);
-        return new ZLinkRequest<TReply>(admission.Admitted, reply);
+        var observed = ObserveAsync(reply, admission);
+        // A caller may stop at a failed Admitted and never await Reply.
+        if (!observed.IsCompletedSuccessfully)
+            _ = observed.ContinueWith(
+                static task => _ = task.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted
+                    | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+        return new ZLinkRequest<TReply>(admission.Admitted, new ValueTask<TReply>(observed));
 
-        static async ValueTask<TReply> ObserveAsync(
+        static async Task<TReply> ObserveAsync(
             ValueTask<TReply> completion,
             ZLinkRequestAdmission admission
         )

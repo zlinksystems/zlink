@@ -8,10 +8,16 @@ producer/consumer 방향을 각각 한 스테이지로 나눠 실제 wire로 검
 
 ```bash
 cd framework/languages/cpp/cross-language
-ZLINK_CPP_BUILD_DIR=../build-redis-vcpkg ./run_cross_language_smoke.sh
+ZLINK_CPP_BUILD_DIR=../build-etcd-vcpkg ./run_cross_language_smoke.sh
 ```
 
+- C++ 호스트 구성(etcd 포함):
+  `cmake --preset linux-ninja-cross-language-etcd -B <build-dir>`
+  (또는 `-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=ON`)
 - C++ 호스트 타깃: `cmake --build <build-dir> --target zlink_cpp_cross_language_host`
+- `build-xlang.sh`는 STREAM kind 6(`zlink_kind6`) 전용이므로 etcd/gRPC와 `zlink_cpp_cross_language_host`를 켜지 않는다.
+- 저장소 지원 범위: `actor-destroy`, `login-admission-queue`, `spot-publish`(16셀 전체), `remote-actor-create`(4셀 전체), `user-spot-join`, `entry-spot-join`, `relocation`, `outage-relocation`, `sealed-join`의 모든 셀이 etcd를 사용한다. C++ 호스트는 `preserve_state`/`recreate` 경로에서도 etcd location store를 단독으로 사용한다.
+- `entry-spot-join`의 모든 셀은 개별 선택자 또는 묶음 선택자로 실행하며, etcd 저장소의 descriptor와 Actor 할당 fence를 `entry_join_store_fence_etcd`로 직접 확인한다.
 - .NET 피어: `framework/languages/dotnet/cross-language/Zlink.Framework.TestHost` (`dotnet run`)
 - Node 피어: `node_peer_host.js` (Node workspace의 배포된 `packages/*/dist` 사용)
 - 실행 로그를 남기려면 `ZLINK_CPP_CROSS_KEEP_RUN_DIR=1`

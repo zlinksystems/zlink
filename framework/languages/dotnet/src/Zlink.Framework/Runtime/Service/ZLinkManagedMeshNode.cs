@@ -31,6 +31,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 {
     internal Action<ZLinkExecutionRight.PeerConnection>? PeerReadyCallback { get; set; }
     internal Action<ZLinkExecutionRight.PeerConnection>? PeerClosedCallback { get; set; }
+    internal Action<string, RoutingId, ulong>? PeerOwnerPrefetchCallback { get; set; }
     internal Func<ZLinkExecutionRight.StoreNews?>? ReadDirectStoreNews { get; set; }
     internal Func<ZLinkExecutionRight.Confirmation?>? ReadPendingProbeConfirmation { get; set; }
     internal Action<
@@ -364,6 +365,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     public long RelocationPayloadChunkLimit { get; set; } = 256 * 1024;
     public long RelocationInFlightPayloadBudget { get; set; } = 16 * 1024 * 1024;
     public long RelocationNodeInFlightPayloadBudget { get; set; }
+    internal TimeSpan DefaultRequestTimeout { get; set; } = DefaultServiceRequestTimeout;
+
     public TimeSpan? ReceiveTimeout { get; set; }
 
     public void SetRoutingId(RoutingId routingId)
@@ -5769,14 +5772,21 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             new ObservedSpotAuthorityKey(targetNodeRid, targetSpotId),
             out var localAuthority
         );
-        Func<Task<bool>>? targetAdmission = null;
+        if (messageFollowRoute is { } followRoute)
+        {
+            if (!TryValidateMessageFollowRoute(followRoute, out localAuthority))
+                return SubmitResult.InvalidState;
+            hasLocalAuthority = true;
+        }
+        SpotTargetAdmission? spotTargetAdmission = null;
         if (
             !TryAcceptDirectSpot(
                 targetSpotId,
                 targetSpotGeneration,
                 hasLocalAuthority ? localAuthority : null,
                 readyRoute?.Authority.OwnerId,
-                out var spot
+                out var spot,
+                exactGeneration: messageFollowRoute is not null
             )
         )
         {
@@ -5795,30 +5805,66 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 return SubmitResult.Ok;
             }
             if (
-                !request
-                || operation is null
+                readyRoute is not null
                 || !hasLocalAuthority
-                || spot is null
-                || messageFollowRoute is not null
-                || readyRoute is not null
+                || spot is not { IsActive: true }
+                || !TryAcceptStagedSpotIngress(
+                    spot,
+                    ZLinkPlacementObjectKind.UserSpot,
+                    targetSpotId,
+                    targetSpotGeneration,
+                    localAuthority,
+                    instanceOwnerId: null,
+                    exactGeneration: messageFollowRoute is not null,
+                    requestAdmission: requestAdmission,
+                    reject: error =>
+                    {
+                        if (operation is { } pending)
+                        {
+                            if (error is not null)
+                            {
+                                var failure = ClassifySpotStoreReadFailure(error);
+                                ReportSpotRejection(
+                                    targetSpotId,
+                                    _routingId,
+                                    true,
+                                    failure.ErrorCode,
+                                    ZLinkDispatchErrorSurface.SpotRoute,
+                                    error
+                                );
+                                _ = CompleteManagedOperationAsync(
+                                    pending,
+                                    failure.Result,
+                                    failure.FailureErrno,
+                                    []
+                                );
+                            }
+                            else
+                                _ = CompleteManagedOperationAsync(
+                                    pending,
+                                    RequestResult.NotFound,
+                                    0,
+                                    []
+                                );
+                        }
+                        else
+                            ReportSpotRejection(
+                                targetSpotId,
+                                _routingId,
+                                false,
+                                Pb.FrameworkErrorCode.SpotGenerationStale,
+                                ZLinkDispatchErrorSurface.SpotRoute,
+                                error
+                            );
+                    },
+                    cancellationToken: operation?.Token ?? _stop?.Token ?? CancellationToken.None,
+                    requestDeadline: operation?.Deadline,
+                    readyInstanceRoute: null,
+                    out spotTargetAdmission
+                )
             )
                 return SubmitResult.NotFound;
-            targetAdmission = ConfirmSpotTargetIngress(
-                targetSpotId,
-                targetSpotGeneration,
-                localAuthority,
-                operation.Token
-            );
-            if (targetAdmission is null)
-                return SubmitResult.NotFound;
         }
-        // Message Follow retains the original incarnation's authority fence.
-        if (
-            messageFollowRoute is not null
-            && hasLocalAuthority
-            && localAuthority.AuthorityOwnerGeneration != spot.AuthorityOwnerGeneration
-        )
-            return SubmitResult.NotFound;
         if (!hasLocalAuthority)
             localAuthority = new ObservedAuthority(
                 _lifecycleGeneration,
@@ -5848,18 +5894,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 return SubmitResult.Ok;
             };
         }
-        SpotTargetAdmission? spotTargetAdmission = null;
-        if (targetAdmission is not null)
-        {
-            var pending = operation!;
-            spotTargetAdmission = new SpotTargetAdmission(
-                targetAdmission,
-                () => _ = CompleteManagedOperationAsync(pending, RequestResult.NotFound, 0, []),
-                requestAdmission
-            );
-        }
         if (readyRoute is not null)
-            spotTargetAdmission = AdmitBehindEntering(targetSpotId, readyRoute);
+            spotTargetAdmission ??= AdmitBehindEntering(targetSpotId, readyRoute);
         var retained = CloneParts(parts);
         var record = new MeshReceiveRecord(
             request ? MeshRecordKind.SpotRequest : MeshRecordKind.SpotSend,
@@ -5883,6 +5919,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             targetNodeGeneration: localAuthority.TargetNodeGeneration,
             authorityOwnerGeneration: localAuthority.AuthorityOwnerGeneration,
             ownerLeaseGeneration: localAuthority.OwnerLeaseGeneration,
+            messageFollowHopCount: messageFollowRoute?.MessageFollowHopCount ?? 0,
             replyRouteId: request ? operation?.OperationId.Low ?? 0 : 0,
             deadlineUnixMs: request
                 ? messageFollowRoute?.DeadlineUnixMs
@@ -5898,7 +5935,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             MailboxKey.ForSpot(spot, MeshReadyDomains.Application),
             record,
             retained,
-            requestAdmission: targetAdmission is null ? requestAdmission : null
+            requestAdmission: spotTargetAdmission?.Admission is null ? requestAdmission : null
         );
         return SubmitResult.Ok;
     }
@@ -5947,51 +5984,131 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ReadyInstanceRoute: readyInstanceRoute
         );
 
-    private bool TryAcceptStagedInstanceSpotSend(
+    private TimeSpan? ReadIngressDeadline(ZLinkMultipartPayloadView payload)
+    {
+        if (payload.Count == 0)
+            return null;
+        try
+        {
+            var header = ZLinkEnvelopeCodec.DecodeHeader(payload, validateFlow: false);
+            if (
+                !ZLinkClientServerReplyQueue.TryParseDeadline(header.DeadlineText, out var deadline)
+            )
+                return null;
+            var remaining = deadline - _deadlineTimeProvider.GetUtcNow();
+            return remaining > TimeSpan.Zero ? _deadlineClock.Elapsed + remaining : null;
+        }
+        catch (ZLinkEnvelopeProtocolException)
+        {
+            // Spec 06 §5 applies the receiving node's default to an unreadable header.
+            return null;
+        }
+    }
+
+    private bool TryAcceptStagedSpotIngress(
         ZLinkManagedSpot spot,
-        ZLinkServiceWireCodec.StatefulRecord stateful,
-        RoutingId sourceRid,
+        ZLinkPlacementObjectKind objectKind,
+        string targetSpotId,
+        ulong targetSpotGeneration,
         ObservedAuthority authority,
         string? instanceOwnerId,
+        bool exactGeneration,
+        ZLinkRequestAdmission? requestAdmission,
+        Action<Exception?> reject,
+        CancellationToken cancellationToken,
+        TimeSpan? requestDeadline,
+        Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute,
         out SpotTargetAdmission? admission
     )
     {
+        var read = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var confirm = ConfirmSpotTargetIngress(
-            stateful.TargetSpotId,
-            stateful.TargetSpotGeneration,
+            targetSpotId,
+            targetSpotGeneration,
             authority,
-            _stop?.Token ?? CancellationToken.None,
-            ZLinkPlacementObjectKind.InstanceSpot
+            read.Token,
+            objectKind
         );
         if (confirm is null)
         {
+            read.Dispose();
             admission = null;
             return IsPublishedTarget();
         }
 
+        async Task<bool> ConfirmAsync()
+        {
+            using (read)
+            {
+                // Spec 06 §5: queue time counts against the caller's deadline. The node default
+                // starts at the Store read and never limits initialization or the handler.
+                var remaining = requestDeadline is { } due
+                    ? due - _deadlineClock.Elapsed
+                    : DefaultRequestTimeout;
+                if (remaining <= TimeSpan.Zero)
+                    throw new TimeoutException(
+                        "Spot request expired before authority verification."
+                    );
+                read.CancelAfter(remaining);
+                try
+                {
+                    read.Token.ThrowIfCancellationRequested();
+                    var accepted = await confirm().WaitAsync(read.Token).ConfigureAwait(false);
+                    read.Token.ThrowIfCancellationRequested();
+                    return accepted || IsPublishedTarget();
+                }
+                catch (OperationCanceledException error)
+                    when (read.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+                    )
+                {
+                    throw new TimeoutException("Spot authority Store read timed out.", error);
+                }
+            }
+        }
+
         admission = new SpotTargetAdmission(
-            async () => await confirm().ConfigureAwait(false) || IsPublishedTarget(),
-            () =>
-                ReportReadyInstanceSpotRejection(
-                    stateful.TargetSpotId,
-                    sourceRid,
-                    request: false,
-                    Pb.FrameworkErrorCode.SpotMoving
-                ),
-            ReadyInstanceRoute: stateful.ReadyInstanceRoute
+            ConfirmAsync,
+            reject,
+            requestAdmission,
+            readyInstanceRoute,
+            TargetSpot: spot
         );
         return true;
 
         // Publication can advance while ingress resolves staging or reads the Store.
         bool IsPublishedTarget() =>
             TryAcceptDirectSpot(
-                stateful.TargetSpotId,
-                stateful.TargetSpotGeneration,
+                targetSpotId,
+                targetSpotGeneration,
                 authority,
                 instanceOwnerId,
                 out var current,
-                exactGeneration: true
+                exactGeneration: exactGeneration
             ) && ReferenceEquals(current, spot);
+    }
+
+    private static bool TryValidateMessageFollowRoute(
+        SpotMessageFollowRoute route,
+        out ObservedAuthority authority
+    )
+    {
+        if (
+            route.OperationId == default
+            || route.TargetNodeGeneration == 0
+            || route.AuthorityOwnerGeneration == 0
+            || route.OwnerLeaseGeneration == 0
+            || route.MessageFollowHopCount is 0 or > 8
+        )
+        {
+            authority = default;
+            return false;
+        }
+        authority = new ObservedAuthority(
+            route.TargetNodeGeneration,
+            route.AuthorityOwnerGeneration,
+            route.OwnerLeaseGeneration
+        );
+        return true;
     }
 
     private bool MatchesInstanceSpotOwner(string? ownerId) =>
@@ -6049,19 +6166,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         peer = null!;
         if (messageFollowRoute is { } messageFollowRouteValue)
         {
-            if (
-                messageFollowRouteValue.OperationId == default
-                || messageFollowRouteValue.TargetNodeGeneration == 0
-                || messageFollowRouteValue.AuthorityOwnerGeneration == 0
-                || messageFollowRouteValue.OwnerLeaseGeneration == 0
-                || messageFollowRouteValue.MessageFollowHopCount is 0 or > 8
-            )
+            if (!TryValidateMessageFollowRoute(messageFollowRouteValue, out authority))
                 return SubmitResult.InvalidState;
-            authority = new ObservedAuthority(
-                messageFollowRouteValue.TargetNodeGeneration,
-                messageFollowRouteValue.AuthorityOwnerGeneration,
-                messageFollowRouteValue.OwnerLeaseGeneration
-            );
         }
         else if (
             !_observedSpotAuthorities.TryGetValue(
@@ -9710,7 +9816,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     Array.Empty<Message>()
                 );
             else if (instanceReadyRoute)
-                ReportReadyInstanceSpotRejection(
+                ReportSpotRejection(
                     stateful.TargetSpotId,
                     sourceRid,
                     request,
@@ -9738,13 +9844,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 stateful.MessageFollowHopCount == 0
                     ? stateful.ReadyInstanceRoute?.Authority.OwnerId
                     : null;
+            var exactGeneration = stateful.MessageFollowHopCount != 0;
             var accepted = TryAcceptDirectSpot(
                 stateful.TargetSpotId,
                 stateful.TargetSpotGeneration,
                 authority,
                 instanceOwnerId,
                 out var spot,
-                exactGeneration: instanceReadyRoute && stateful.MessageFollowHopCount != 0
+                exactGeneration: exactGeneration
             );
             // A committed source retains this Spot until its Follow admissions drain.
             if (instanceReadyRoute && !request && spot?.InstanceSpotFollowRoute is { } lookup)
@@ -9765,53 +9872,96 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     return false;
                 accepted = false;
             }
-            else if (
-                !accepted
-                && instanceReadyRoute
-                && !request
-                && spot is { IsActive: true }
-                && spot.LifecycleGeneration == stateful.TargetSpotGeneration
-                && MatchesInstanceSpotOwner(instanceOwnerId)
-            )
-                accepted = TryAcceptStagedInstanceSpotSend(
-                    spot,
-                    stateful,
-                    sourceRid,
-                    authority,
-                    instanceOwnerId,
-                    out spotTargetAdmission
-                );
+            else if (!accepted && spot is { IsActive: true })
+            {
+                if (instanceReadyRoute)
+                {
+                    if (
+                        !request
+                        && spot.LifecycleGeneration == stateful.TargetSpotGeneration
+                        && MatchesInstanceSpotOwner(instanceOwnerId)
+                    )
+                        accepted = TryAcceptStagedSpotIngress(
+                            spot,
+                            ZLinkPlacementObjectKind.InstanceSpot,
+                            stateful.TargetSpotId,
+                            stateful.TargetSpotGeneration,
+                            authority,
+                            instanceOwnerId,
+                            exactGeneration: true,
+                            requestAdmission: null,
+                            reject: error =>
+                                ReportSpotRejection(
+                                    stateful.TargetSpotId,
+                                    sourceRid,
+                                    false,
+                                    Pb.FrameworkErrorCode.SpotMoving,
+                                    error: error
+                                ),
+                            cancellationToken: _stop?.Token ?? CancellationToken.None,
+                            requestDeadline: null,
+                            readyInstanceRoute: stateful.ReadyInstanceRoute,
+                            out spotTargetAdmission
+                        );
+                }
+                else
+                {
+                    accepted = TryAcceptStagedSpotIngress(
+                        spot,
+                        ZLinkPlacementObjectKind.UserSpot,
+                        stateful.TargetSpotId,
+                        stateful.TargetSpotGeneration,
+                        authority,
+                        instanceOwnerId: null,
+                        exactGeneration: exactGeneration,
+                        requestAdmission: null,
+                        reject: error =>
+                        {
+                            if (!request)
+                                ReportSpotRejection(
+                                    stateful.TargetSpotId,
+                                    sourceRid,
+                                    false,
+                                    Pb.FrameworkErrorCode.SpotGenerationStale,
+                                    ZLinkDispatchErrorSurface.SpotRoute,
+                                    error
+                                );
+                            else if (error is not null)
+                            {
+                                var failure = ClassifySpotStoreReadFailure(error);
+                                ReportSpotRejection(
+                                    stateful.TargetSpotId,
+                                    sourceRid,
+                                    true,
+                                    failure.ErrorCode,
+                                    ZLinkDispatchErrorSurface.SpotRoute,
+                                    error
+                                );
+                                Reply(
+                                    failure.Result,
+                                    (uint)failure.FailureErrno,
+                                    Array.Empty<Message>()
+                                );
+                            }
+                            else
+                                Reply(
+                                    RequestResult.Conflict,
+                                    (uint)Pb.FrameworkErrorCode.SpotGenerationStale,
+                                    Array.Empty<Message>()
+                                );
+                        },
+                        cancellationToken: _stop?.Token ?? CancellationToken.None,
+                        requestDeadline: request ? ReadIngressDeadline(rawPayload) : null,
+                        readyInstanceRoute: null,
+                        out spotTargetAdmission
+                    );
+                }
+            }
 
             var hasTargetSpot = spot is not null;
             var localOwnerLeaseGeneration = checked(
                 (ulong)Volatile.Read(ref _localOwnerLeaseGeneration)
             );
-            if (
-                !accepted
-                && request
-                && hasTargetSpot
-                && !instanceReadyRoute
-                && stateful.MessageFollowHopCount == 0
-                && ConfirmSpotTargetIngress(
-                    stateful.TargetSpotId,
-                    stateful.TargetSpotGeneration,
-                    authority,
-                    _stop?.Token ?? CancellationToken.None
-                )
-                    is { } confirmation
-            )
-            {
-                spotTargetAdmission = new SpotTargetAdmission(
-                    confirmation,
-                    () =>
-                        Reply(
-                            RequestResult.Conflict,
-                            (uint)Pb.FrameworkErrorCode.SpotGenerationStale,
-                            Array.Empty<Message>()
-                        )
-                );
-                accepted = true;
-            }
 
             if (!accepted)
             {
@@ -9824,12 +9974,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         hasTargetSpot && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
                             ? Pb.FrameworkErrorCode.SpotGenerationStale
                             : Pb.FrameworkErrorCode.SpotMoving;
-                    ReportReadyInstanceSpotRejection(
-                        stateful.TargetSpotId,
-                        sourceRid,
-                        request,
-                        failureCode
-                    );
+                    ReportSpotRejection(stateful.TargetSpotId, sourceRid, request, failureCode);
                     if (request)
                         Reply(RequestResult.Conflict, (uint)failureCode, Array.Empty<Message>());
                     return false;
@@ -10048,7 +10193,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             wire,
                             _stop?.Token ?? CancellationToken.None,
                             _ =>
-                                ReportReadyInstanceSpotRejection(
+                                ReportSpotRejection(
                                     targetSpotId,
                                     sourceRid,
                                     request: false,
@@ -10066,29 +10211,54 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
-    private void ReportReadyInstanceSpotRejection(
+    private static (
+        RequestResult Result,
+        int FailureErrno,
+        Pb.FrameworkErrorCode ErrorCode
+    ) ClassifySpotStoreReadFailure(Exception error) =>
+        error is TimeoutException
+            ? (RequestResult.TimedOut, 0, Pb.FrameworkErrorCode.WorkerTimedOut)
+            : (
+                RequestResult.InternalError,
+                (int)Pb.FrameworkErrorCode.RouteNotConnected,
+                Pb.FrameworkErrorCode.RouteNotConnected
+            );
+
+    private void ReportSpotRejection(
         string targetSpotId,
         RoutingId sourceRid,
         bool request,
-        Pb.FrameworkErrorCode failureCode
+        Pb.FrameworkErrorCode failureCode,
+        ZLinkDispatchErrorSurface surface = ZLinkDispatchErrorSurface.InstanceSpot,
+        Exception? error = null
     )
     {
+        var kind = request ? ZLinkDispatchMessageKind.Request : ZLinkDispatchMessageKind.Send;
+        const ZLinkDispatchErrorReason reason = ZLinkDispatchErrorReason.StaleTarget;
+        if (!request)
+            ZLinkRuntimeMetrics.RecordMessageDropped(
+                _meshName,
+                ZLinkTraceFormat.SurfaceKey(surface),
+                ZLinkTraceFormat.MessageKindKey(kind),
+                ZLinkTraceFormat.DispatchReasonKey(reason)
+            );
         if (_logicalMulticastDispatchErrors is { Enabled: true } reporter)
             reporter.Report(
                 new ZLinkDispatchFailure(
-                    ZLinkDispatchErrorSurface.InstanceSpot,
-                    request ? ZLinkDispatchMessageKind.Request : ZLinkDispatchMessageKind.Send,
-                    ZLinkDispatchErrorReason.StaleTarget,
+                    surface,
+                    kind,
+                    reason,
                     request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
                     PacketName: null,
                     SpotId: targetSpotId,
                     SourceRid: sourceRid.ToString(),
-                    Exception: ZLinkRequestFailureMapper.CreateCompletionException(
-                        RequestResult.Conflict,
-                        (int)failureCode,
-                        "Ready Instance Spot owner fence"
-                    ),
-                    MeshName: _logicalMulticastMeshName
+                    Exception: error
+                        ?? ZLinkRequestFailureMapper.CreateCompletionException(
+                            RequestResult.Conflict,
+                            (int)failureCode,
+                            "Spot authority verification"
+                        ),
+                    MeshName: _meshName
                 )
             );
     }
@@ -10991,12 +11161,37 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         WireCommand command,
         ZLinkServiceWireCodec.AdmissionRecord admission,
         SendOperation? admissionResponse
-    ) =>
-        RunState(() =>
-            ProcessAdmissionCore(sourceRid, routeGeneration, command, admission, admissionResponse)
+    )
+    {
+        var prefetchLifecycleGeneration = RunState(() =>
+            ProcessAdmissionUnderLock(
+                sourceRid,
+                routeGeneration,
+                command,
+                admission,
+                admissionResponse
+            )
         );
+        if (prefetchLifecycleGeneration != 0)
+            PeerOwnerPrefetchCallback?.Invoke(_meshName, sourceRid, prefetchLifecycleGeneration);
+    }
 
     internal void ProcessAdmissionCore(
+        RoutingId sourceRid,
+        ulong routeGeneration,
+        WireCommand command,
+        ZLinkServiceWireCodec.AdmissionRecord admission,
+        SendOperation? admissionResponse
+    ) =>
+        _ = ProcessAdmissionUnderLock(
+            sourceRid,
+            routeGeneration,
+            command,
+            admission,
+            admissionResponse
+        );
+
+    private ulong ProcessAdmissionUnderLock(
         RoutingId sourceRid,
         ulong routeGeneration,
         WireCommand command,
@@ -11008,7 +11203,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             $"mesh_peer_admission_received local={_routingId} peer={sourceRid} command={command} endpoint={admission.AdvertisedEndpoint} lifecycle={admission.LifecycleGeneration} revision={admission.DescriptorRevision}"
         );
         if (command == WireCommand.Hello && _peerAdmissionSealed?.Invoke() == true)
-            return;
+            return 0;
         if (!string.Equals(admission.MeshName, _meshName, StringComparison.Ordinal))
         {
             ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -11016,12 +11211,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
             SubmitAdmissionRejection(admissionResponse, Pb.RejectReason.TopologyMismatch);
             Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
-            return;
+            return 0;
         }
 
         Peer peer;
         ZLinkServiceAdmissionDecision decision;
         var admissionCompleted = false;
+        ulong prefetchLifecycleGeneration = 0;
         {
             // A RID has one logical peer object. The record names it by RID,
             // or an intent without a RID by the endpoint it advertises.
@@ -11054,7 +11250,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     $"mesh_peer_admission_rejected local={_routingId} peer={sourceRid} reason=stale_{command.ToString().ToLowerInvariant()} endpoint={admission.AdvertisedEndpoint}"
                 );
                 Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
-                return;
+                return 0;
             }
 
             peer = matchedPeer ?? new Peer(checked(++_nextIntent));
@@ -11102,7 +11298,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
                 SubmitAdmissionRejection(admissionResponse, Pb.RejectReason.IdentityMismatch);
                 Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
-                return;
+                return 0;
             }
             // The handshake belongs to the Core route that delivered this
             // record (Core ROUTER §10.1); its generation is the epoch of the
@@ -11172,7 +11368,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 }
                 else
                     _channelSelection.PrepareRouterTargets(_peersByRid);
-                return;
+                return 0;
             }
 
             decision = ZLinkServiceAdmissionGuard.Evaluate(peer.Admission, command, admission);
@@ -11188,7 +11384,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     Pb.RejectReason.DescriptorRevisionStale
                 );
                 Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
-                return;
+                return 0;
             }
             // Repeated descriptors preserve their connection and liveness
             // epoch (service-wire §5). An idempotent Admit can finish a pending
@@ -11222,6 +11418,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
             // Local admission permits ingress (Mesh Node §7). Remote ADMIT
             // makes this selected route ready for senders (Transport Liveness §5).
+            var wasAdmitted = peer.Admitted;
             if (
                 command == WireCommand.Admit
                 || peer.Admitted && command is WireCommand.Hello or WireCommand.Update
@@ -11245,6 +11442,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 Publish(MeshMonitorEventKind.PeerConnecting, peerRid: sourceRid);
             }
             admissionCompleted = peer.Admitted;
+            if (
+                admissionCompleted
+                && peer.LifecycleGeneration != 0
+                && (command == WireCommand.Admit || !wasAdmitted)
+            )
+                prefetchLifecycleGeneration = peer.LifecycleGeneration;
         }
 
         if (command == WireCommand.Hello)
@@ -11271,6 +11474,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"mesh_peer_admission_accepted local={_routingId} peer={sourceRid} command={command} endpoint={admission.AdvertisedEndpoint} lifecycle={admission.LifecycleGeneration} revision={admission.DescriptorRevision}"
             );
+        return prefetchLifecycleGeneration;
     }
 
     private void RejectPeerAdmissionUnderLock(Peer peer)

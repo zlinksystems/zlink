@@ -183,6 +183,7 @@ export class ZLinkEntrySpotActivation {
     this.timers.setExecutionBarrier(executionBarrier);
     this.workerRuntime = options.workerRuntime ?? new ZLinkWorkerRuntime();
     this.context = createEntrySpotContext({
+      serialExecutor: this.spotSerialExecutor,
       spotId: String(options.nativeSpot.routingId),
       objectGeneration: entrySpotGeneration(options.nativeSpot),
       nodeRid: options.nodeRid,
@@ -290,14 +291,23 @@ export class ZLinkEntrySpotActivation {
       : this.packetDispatch.send(this.spotId, packetName, payload, context);
   }
 
-  dispatchPacketEncoded(
+  dispatchPacketEncoded<TPrepared = unknown>(
     packetName: string | undefined,
     decodePayload: (messageType?: Type) => unknown,
     context: { readonly channelName: string; readonly contentType?: string },
-    returnResponse: boolean
+    returnResponse: boolean,
+    prepareReply?: (response: unknown) => TPrepared,
+    sendReply?: (reply: TPrepared) => void
   ): Promise<unknown> {
     return returnResponse
-      ? this.packetDispatch.requestEncoded(this.spotId, packetName, decodePayload, context)
+      ? this.packetDispatch.requestEncoded(
+          this.spotId,
+          packetName,
+          decodePayload,
+          context,
+          prepareReply,
+          sendReply
+        )
       : this.packetDispatch.sendEncoded(this.spotId, packetName, decodePayload, context);
   }
 

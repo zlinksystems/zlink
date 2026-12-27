@@ -290,6 +290,7 @@ export class ZLinkSpotActivationLifecycle {
       objectKind === 'user_spot'
         ? createSpotContext({
             ...common,
+            serialExecutor,
             handlers,
             relocationReady: this.contextRelocationReady(() => activation),
             ensureOperationAllowed: () => activation?.ensureContextOperationAllowed(),
@@ -676,6 +677,7 @@ export class ZLinkSpotActivationLifecycle {
     let lifecycleStarted = false;
     const createdInTerm = this.options.admission?.captureExecutionTerm();
     const context = createSpotContext({
+      serialExecutor,
       meshName,
       spotId,
       objectGeneration: spotGeneration,
@@ -805,6 +807,7 @@ export class ZLinkSpotActivationLifecycle {
     let activation: ZLinkSpotActivation | undefined;
     const createdInTerm = this.options.admission?.captureExecutionTerm();
     const context = createSpotContext({
+      serialExecutor,
       meshName,
       spotId,
       objectGeneration: objectGeneration,

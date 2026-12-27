@@ -9,6 +9,7 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/timers/timer_runtime.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -171,7 +172,8 @@ TEST (LocalCallbackCause, PublicUserSpotOnCreatePreservesEmptyApplicationExcepti
     app.add_zlink_framework ([store] (zf::zlink_framework_options_t &options) {
         options.configure_dispatch ().message_flow (zf::message_flow_log_mode_t::detailed);
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         options.add_route_mesh ("callback-cause")
           .set_object_role (zf::object_role_t::server)
@@ -208,7 +210,8 @@ void verify_actor_callback_cause (bool factory_failure)
     auto app = zf::app_t::create ();
     app.add_zlink_framework ([factory_failure] (zf::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (std::make_shared<zf::runtime::in_memory_location_store_t> ());
         options.add_route_mesh ("callback-cause")
           .set_object_role (zf::object_role_t::server)

@@ -66,7 +66,7 @@ bool verify_fanout_snapshot_state_owner ()
     serializer_registry_t serializers;
     handler_registry_t handlers;
     runtime::in_memory_location_repository_t store;
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     runtime::location_runtime_t locations (store);
     channel_snapshot_t channel;
     channel.name = "state-owner";

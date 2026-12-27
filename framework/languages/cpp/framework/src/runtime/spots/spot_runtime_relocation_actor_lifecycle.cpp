@@ -574,7 +574,8 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
   std::shared_ptr<void> actor_instance,
   std::function<void (void *, const actor_ref_t &)> update_actor_ref,
   std::chrono::steady_clock::time_point deadline,
-  std::optional<std::uint64_t> expected_source_membership_epoch)
+  std::optional<std::uint64_t> expected_source_membership_epoch,
+  std::shared_ptr<void> leave_scope)
 {
     const auto state = _state;
     spot_node_runtime_t owner (state);
@@ -667,11 +668,43 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
     if (update_actor_ref)
         update_actor_ref (actor_instance.get (), committed);
     if (leave)
-        leave ({});
+        leave ([leave_scope = std::move (leave_scope)] (result_t<void>) {});
     co_return result_t<actor_ref_t>::success (committed);
 }
 
 } // namespace detail
+
+namespace
+{
+struct leave_actor_scope_t
+{
+    std::shared_ptr<detail::spot_node_builder_state_t> node;
+    explicit leave_actor_scope_t (std::shared_ptr<detail::spot_node_builder_state_t> owner) :
+        node (std::move (owner))
+    {
+    }
+    ~leave_actor_scope_t ()
+    {
+        if (!node)
+            return;
+        auto finish = [owner = node] {
+            if (owner->active_leave_actors > 0)
+                --owner->active_leave_actors;
+            if (owner->active_leave_actors != 0)
+                return;
+            auto waiters = std::exchange (owner->leave_actor_drain_waiters, {});
+            for (auto &waiter : waiters)
+                waiter->complete (result_t<void>::success ());
+        };
+        if (node->lane.is_on_lane ()) {
+            finish ();
+            return;
+        }
+        const auto lane = node;
+        (void) lane->lane.try_post (std::move (finish));
+    }
+};
+} // namespace
 
 task_t<actor_ref_t> spot_context_t::leave_actor_erased (
   std::shared_ptr<detail::spot_context_state_t> state,
@@ -711,6 +744,7 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
         std::shared_ptr<void> instance;
         bool follows_turn = false;
         leave_acceptance_t acceptance = leave_acceptance_t::already_left;
+        std::optional<framework_error_kind_t> rejected;
         std::uint64_t source_membership_epoch = 0;
     };
     const auto admission =
@@ -739,8 +773,11 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                        generation != node->actor_generations.end ()
                        && generation->second != actor_ref.object_generation ()) {
                 result.acceptance = leave_acceptance_t::stale_generation;
+            } else if (const auto rejected = node->host_relocation_admission_rejection ()) {
+                result.rejected = rejected;
             } else {
                 result.acceptance = leave_acceptance_t::accepted;
+                ++node->active_leave_actors;
                 if (const auto epoch = node->actor_membership_epochs.find (key);
                     epoch != node->actor_membership_epochs.end ())
                     result.source_membership_epoch = epoch->second;
@@ -748,6 +785,12 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
             return result;
         })
         .get ();
+    if (admission.rejected) {
+        co_return result_t<actor_ref_t>::failure (
+          *admission.rejected, *admission.rejected == framework_error_kind_t::shutting_down
+                                 ? "spot node is draining and rejects actor leave"
+                                 : "spot node is relocating and rejects actor leave");
+    }
     if (admission.acceptance == leave_acceptance_t::not_in_source) {
         co_return result_t<actor_ref_t>::failure (framework_error_kind_t::not_found,
                                                   "actor is not joined to this SPOT");
@@ -763,16 +806,17 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                                     state->spot_id, actor_ref.actor_id ().value ());
         co_return result_t<actor_ref_t>::success (actor_ref);
     }
+    auto admitted_scope = std::make_shared<leave_actor_scope_t> (node);
     const auto start = [node, actor_ref, actor_type, source_spot_id = state->spot_id,
                         expected_source_membership_epoch = admission.source_membership_epoch,
                         instance = admission.instance
                                      ? admission.instance
                                      : std::shared_ptr<void> (std::shared_ptr<void>{}, actor),
-                        update_actor_ref = std::move (update_actor_ref)] {
+                        update_actor_ref = std::move (update_actor_ref), admitted_scope] {
         return detail::spot_node_runtime_t (node).return_actor_to_entry_spot (
           actor_ref, actor_type, source_spot_id, instance, update_actor_ref,
           std::chrono::steady_clock::now () + actor_join_call_t::default_timeout,
-          expected_source_membership_epoch);
+          expected_source_membership_epoch, admitted_scope);
     };
     if (!admission.follows_turn)
         co_return co_await start ();
@@ -785,20 +829,22 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
     auto context = detail::capture_ambient_context ();
     context.wait_owner = {};
     runtime::serial_execution_queue_t::run_after_turn (
-      turn, [node, actor_ref, source_spot_id = state->spot_id, context, start] {
+      turn, [node, actor_ref, source_spot_id = state->spot_id, context, start,
+             admitted_scope = std::move (admitted_scope)] () mutable {
           detail::serial_turn_scope_t no_turn (nullptr);
           const auto ambient = detail::enter_ambient_context (context, false);
           auto leaving = start ();
-          detail::observe_task_completion (
-            leaving, [node, actor_ref, source_spot_id] (const result_t<actor_ref_t> &left) {
-                report_spot_dispatch_trace (
-                  node, message_flow_outcome_t::completed, dispatch_error_surface_t::spot_actor,
-                  dispatch_message_kind_t::actor_request,
-                  left ? "actor_leave_deferred_complete" : "actor_leave_deferred_failed", {},
-                  source_spot_id, actor_ref.actor_id ().value (), {},
-                  left ? message_flow_result_t::succeeded : message_flow_result_t::failed,
-                  std::nullopt, {}, left.exception ());
-            });
+          detail::observe_task_completion (leaving, [node, actor_ref, source_spot_id,
+                                                     admitted_scope = std::move (admitted_scope)] (
+                                                      const result_t<actor_ref_t> &left) {
+              report_spot_dispatch_trace (
+                node, message_flow_outcome_t::completed, dispatch_error_surface_t::spot_actor,
+                dispatch_message_kind_t::actor_request,
+                left ? "actor_leave_deferred_complete" : "actor_leave_deferred_failed", {},
+                source_spot_id, actor_ref.actor_id ().value (), {},
+                left ? message_flow_result_t::succeeded : message_flow_result_t::failed,
+                std::nullopt, {}, left.exception ());
+          });
       });
     co_return result_t<actor_ref_t>::success (actor_ref);
 }

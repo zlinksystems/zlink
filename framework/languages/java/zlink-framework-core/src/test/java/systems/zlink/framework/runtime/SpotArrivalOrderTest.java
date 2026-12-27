@@ -34,8 +34,8 @@ import java.util.logging.Logger;
 
 /**
  * The messages for one Spot enter its queue in the order its node received them, and one that
- * cannot be read ends alone (06-spot-address-messaging §5 and §10). An Instance Spot message reads
- * the authority of its Spot, and a User Spot message reads the owner of its sender.
+ * cannot be read ends alone (06-spot-address-messaging §5 and §10). A Ready Spot message reads the
+ * owner of its sender, and a cold Instance Spot message reads the authority of its Spot.
  */
 final class SpotArrivalOrderTest {
     private static final String MESH = "arrival-order";
@@ -205,7 +205,7 @@ final class SpotArrivalOrderTest {
                             targetOptions,
                             ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
                                     new ZLinkJavaBackendAdapterFactory(),
-                                    node -> instance ? node : holdingSourceReads(node)));
+                                    this::holdingSourceReads));
             ZLinkFrameworkRuntime connected = null;
             try {
                 connected = ZLinkFrameworkRuntimeTestAccess.start(sourceOptions);
@@ -339,8 +339,7 @@ final class SpotArrivalOrderTest {
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
-            return key.value().equals("authority\0spot\0" + hosts.spotId)
-                            || key.value().equals("authority\0spot\0" + hosts.missingId)
+            return key.value().equals("authority\0spot\0" + hosts.missingId)
                     ? hosts.held.read(() -> delegate.read(key, cancellation))
                     : delegate.read(key, cancellation);
         }

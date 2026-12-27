@@ -1218,7 +1218,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         recoveredBackend.queuedTerminals.stream()
                                 .anyMatch(CompletableFuture::isCompletedExceptionally),
                         "first Actor handler must not run before final setup even when its executor"
-                            + " drains immediately");
+                                + " drains immediately");
             if (failHandler) {
                 assertFalse(
                         handlerTerminal.isDone(),
@@ -1228,11 +1228,11 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                 assertFalse(
                         recoveredBackend.operations.contains("replay-request:5"),
                         "the next Spot record must remain behind the pending handler terminal in"
-                            + " its own FIFO");
+                                + " its own FIFO");
                 assertTrue(
                         recoveredBackend.operations.contains("actor-push"),
                         "the independent Actor FIFO must progress while that Spot terminal is"
-                            + " pending");
+                                + " pending");
                 handlerTerminal.completeExceptionally(
                         new systems.zlink.framework.errors.ZLinkFrameworkException(
                                 systems.zlink.framework.errors.ZLinkFrameworkErrorKind.REJECTED,
@@ -1247,7 +1247,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         recoveredBackend.queuedTerminals.stream()
                                 .anyMatch(CompletableFuture::isCompletedExceptionally),
                         "the original accepted handler terminal must remain failed after its error"
-                            + " relay");
+                                + " relay");
             }
 
             assertTrue(
@@ -1292,7 +1292,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                     recoveredBackend.operations.indexOf("actor-push")
                             > recoveredBackend.operations.indexOf("timers"),
                     "the independent Actor lane must execute only after final publication opens"
-                        + " handlers");
+                            + " handlers");
             assertEquals(failHandler ? 0 : 1, stagedReplies.size());
             if (!failHandler) assertArrayEquals(new byte[] {9}, stagedReplies.getFirst());
             assertEquals(failHandler ? 1 : 0, stagedFailures.get());

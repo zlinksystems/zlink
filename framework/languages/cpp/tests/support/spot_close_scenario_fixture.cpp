@@ -10,6 +10,7 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/timers/timer_runtime.hpp"
+#include "owner_lease_options.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -798,6 +799,19 @@ class scenario_client_t final : public zf::hosted_service_t
                               std::chrono::system_clock::now () + 1s, cancelled.get_token ())
                 .result ();
             actual["closeSucceeded"] = result && result.value ();
+            return;
+        }
+        if (act == "closeAllSpotsCancelledDuringClosing") {
+            std::stop_source cancelled;
+            current ().observe_entry_closing = true;
+            current ().entry_closing_blocks = true;
+            current ().entry_closing_cancel_source = cancelled;
+            auto runtime =
+              zf::detail::spot_node_runtime_t::from (_app->advanced ().zlink (), mesh_name);
+            actual["allClosed"] =
+              runtime->close_all_spots (std::chrono::steady_clock::now () + 5s,
+                                        std::chrono::system_clock::now () + 5s, cancelled);
+            actual["entrySawCancellation"] = current ().entry_saw_cancellation.load ();
             return;
         }
         if (act == "shutdownEntryClosing") {
@@ -1612,7 +1626,8 @@ nlohmann::json run_scenario (const nlohmann::json &scenario, std::string &failur
         zf::detail::dispatch_options_access_t::set_observer_for_tests (
           options.configure_dispatch (), observe_diagnostics);
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         options.add_relocation_store (relocations);
         options.add_route_mesh (mesh_name)

@@ -13,7 +13,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -91,7 +90,7 @@ final class ZLinkDeferredActorJoinScope {
             ACTIVE_HANDLER_SCOPES.add(state);
         }
         local.set(state);
-        return new Scope(local, previous, state, actorScope);
+        return new Scope(local, previous, state);
     }
 
     static void register(
@@ -173,7 +172,7 @@ final class ZLinkDeferredActorJoinScope {
                     "Actor join defer is only valid in an open Framework handler scope");
         }
         synchronized (state) {
-            if (state.sealed) {
+            if (state.intents == null) {
                 throw failure(
                         ZLinkFrameworkErrorKind.NOT_CONFIGURED,
                         "Actor join handler registration scope is closed");
@@ -184,23 +183,21 @@ final class ZLinkDeferredActorJoinScope {
                         "Actor join defer must target a local Actor allowed by the current"
                                 + " handler");
             }
-            for (int intentIndex = 0; intentIndex < state.intents.size(); intentIndex++) {
-                if (state.intents.get(intentIndex).actorId.equals(actorId)) {
+            for (Intent intent : state.intents) {
+                if (intent.actorId.equals(actorId)) {
                     throw failure(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
                             "Actor already has a pending membership transition");
                 }
             }
-            Intent intent = new Intent(state, actorId, operation, () -> {}, releaseClaim);
-            state.intents.add(intent);
+            Supplier<CompletionStage<Void>> join = () -> neutralize(operation, releaseClaim);
             if (actorMailbox == null) {
+                state.intents.add(new Intent(actorId, join::get, releaseClaim));
                 return;
             }
             CompletableFuture<Boolean> activation = new CompletableFuture<>();
             CompletionStage<Void> barrier;
             try {
-                // Release the membership claim inside the mailbox turn, before the
-                // mailbox can admit the next Actor handler.
                 barrier =
                         actorMailbox.apply(
                                 () ->
@@ -208,21 +205,29 @@ final class ZLinkDeferredActorJoinScope {
                                                 .thenCompose(
                                                         active ->
                                                                 active
-                                                                        ? neutralize(
-                                                                                intent, operation)
+                                                                        ? join.get()
                                                                         : CompletableFuture
                                                                                 .completedFuture(
                                                                                         null)));
             } catch (RuntimeException error) {
-                state.releaseClaim(intent);
+                releaseClaim.run();
                 throw error;
             }
-            intent.operation =
-                    () -> {
-                        activation.complete(true);
-                        return barrier.exceptionally(error -> intent.apply(null, error));
-                    };
-            intent.discard = () -> activation.complete(false);
+            state.intents.add(
+                    new Intent(
+                            actorId,
+                            () -> {
+                                activation.complete(true);
+                                barrier.exceptionally(
+                                        error -> {
+                                            releaseClaim.run();
+                                            return null;
+                                        });
+                            },
+                            () -> {
+                                releaseClaim.run();
+                                activation.complete(false);
+                            }));
         }
     }
 
@@ -230,40 +235,29 @@ final class ZLinkDeferredActorJoinScope {
         return new ZLinkFrameworkException(kind, message);
     }
 
-    /**
-     * Runs one intent's membership operation and absorbs its outcome so a single failing join can
-     * neither fail the handler's terminal reply nor stall the intents registered after it. The
-     * join's own completion -- accepted, rejected or failed -- still reaches the caller through
-     * {@code onJoinCompleted}; this only stops it from also becoming the dispatch stage's outcome.
-     */
+    /** The Actor owns completion and releases its claim before the next mailbox turn. */
     private static CompletionStage<Void> neutralize(
-            Intent intent, Supplier<CompletionStage<Void>> execute) {
-        try {
-            CompletionStage<Void> operation = execute.get();
-            if (operation != null) {
-                return operation.handle(intent);
-            }
-        } catch (RuntimeException error) {
-            intent.owner.releaseClaim(intent);
-            return CompletableFuture.completedFuture(null);
-        }
-        intent.owner.releaseClaim(intent);
-        return CompletableFuture.completedFuture(null);
+            Supplier<CompletionStage<Void>> execute, Runnable releaseClaim) {
+        return CompletableFuture.completedFuture(null)
+                .thenCompose(ignored -> execute.get())
+                .handle(
+                        (ignored, error) -> {
+                            releaseClaim.run();
+                            return null;
+                        });
     }
 
     static final class Scope implements AutoCloseable {
         private final ThreadLocal<Object> local;
         private final Object previous;
         private final State state;
-        private final boolean actorScope;
         private boolean closed;
         private boolean finished;
 
-        private Scope(ThreadLocal<Object> local, Object previous, State state, boolean actorScope) {
+        private Scope(ThreadLocal<Object> local, Object previous, State state) {
             this.local = local;
             this.previous = previous;
             this.state = state;
-            this.actorScope = actorScope;
         }
 
         CompletionStage<Void> finish(
@@ -278,12 +272,8 @@ final class ZLinkDeferredActorJoinScope {
             return handler.handle((ignored, error) -> error)
                     .thenCompose(
                             error -> {
-                                synchronized (state) {
-                                    state.sealed = true;
-                                }
-                                removeActiveScope();
+                                state.settle(error == null);
                                 if (error != null) {
-                                    state.discardIntents();
                                     CompletionStage<Void> observed =
                                             failureObserver == null
                                                     ? CompletableFuture.completedFuture(null)
@@ -292,19 +282,6 @@ final class ZLinkDeferredActorJoinScope {
                                             nothing ->
                                                     CompletableFuture.failedFuture(unwrap(error)));
                                 }
-                                // Handler and Join completions are independent. Activate in
-                                // registration order even after a Join fails, so later Actors'
-                                // reserved activation latches are not left pending.
-                                CompletionStage<Void> tail =
-                                        CompletableFuture.completedFuture(null);
-                                for (Intent intent : List.copyOf(state.intents)) {
-                                    tail = tail.thenCompose(nothing -> intent.operation.get());
-                                }
-                                // Handler completion and deferred membership completion
-                                // are separate terminals. Barrier-backed intents were
-                                // reserved during registration, so activating their
-                                // latches here is enough to place them before application
-                                // turns that were already waiting on the Actor lane.
                                 return CompletableFuture.completedFuture(null);
                             });
         }
@@ -316,22 +293,12 @@ final class ZLinkDeferredActorJoinScope {
             }
             closed = true;
             if (!finished) {
-                state.sealed = true;
-                removeActiveScope();
-                state.discardIntents();
+                state.settle(false);
             }
             if (previous == null) {
                 local.remove();
             } else {
                 local.set(previous);
-            }
-        }
-
-        private void removeActiveScope() {
-            if (actorScope) {
-                ACTIVE_ACTOR_SCOPES.remove(state.actorKey, state);
-            } else {
-                ACTIVE_HANDLER_SCOPES.remove(state);
             }
         }
     }
@@ -340,8 +307,7 @@ final class ZLinkDeferredActorJoinScope {
         private final Object runtimeScope;
         private final ActorScopeKey actorKey;
         private final Predicate<String> actorAllowed;
-        private final List<Intent> intents = new ArrayList<>();
-        private volatile boolean sealed;
+        private List<Intent> intents = new ArrayList<>();
         private boolean finishStarted;
 
         private State(Object runtimeScope, ActorScopeKey actorKey, Predicate<String> actorAllowed) {
@@ -362,45 +328,26 @@ final class ZLinkDeferredActorJoinScope {
             return actorKey == null || actorKey.equals(candidateActorKey);
         }
 
-        private void releaseClaim(Intent intent) {
-            intents.remove(intent);
-            intent.releaseClaim.run();
-        }
-
-        private void discardIntents() {
-            for (Intent intent : List.copyOf(intents)) {
-                intent.discard.run();
-                releaseClaim(intent);
+        void settle(boolean activate) {
+            List<Intent> pending;
+            synchronized (this) {
+                if (intents == null) return;
+                pending = intents;
+                intents = null;
+            }
+            if (actorKey == null) {
+                ACTIVE_HANDLER_SCOPES.remove(this);
+            } else {
+                ACTIVE_ACTOR_SCOPES.remove(actorKey, this);
+            }
+            // Open the reserved barriers in registration order. Each Actor owns its own turn.
+            for (Intent intent : pending) {
+                (activate ? intent.activate : intent.discard).run();
             }
         }
     }
 
-    private static final class Intent implements BiFunction<Void, Throwable, Void> {
-        private final State owner;
-        private final String actorId;
-        private final Runnable releaseClaim;
-        private Supplier<CompletionStage<Void>> operation;
-        private Runnable discard;
-
-        private Intent(
-                State owner,
-                String actorId,
-                Supplier<CompletionStage<Void>> operation,
-                Runnable discard,
-                Runnable releaseClaim) {
-            this.owner = owner;
-            this.actorId = actorId;
-            this.operation = () -> neutralize(this, operation);
-            this.discard = discard;
-            this.releaseClaim = releaseClaim;
-        }
-
-        @Override
-        public Void apply(Void ignored, Throwable error) {
-            owner.releaseClaim(this);
-            return null;
-        }
-    }
+    private record Intent(String actorId, Runnable activate, Runnable discard) {}
 
     private record ActorScopeKey(Object runtimeScope, Object actorIncarnation, String actorId) {}
 

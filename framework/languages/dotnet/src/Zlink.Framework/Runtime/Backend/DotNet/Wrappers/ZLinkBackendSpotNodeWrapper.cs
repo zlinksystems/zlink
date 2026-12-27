@@ -105,6 +105,8 @@ internal sealed class ZLinkBackendSpotNodeWrapper
 
     public void SetFlowTracer(ZLinkMessageFlowTracer flow) => _node.SetFlowTracer(flow);
 
+    public void SetDefaultRequestTimeout(TimeSpan timeout) => _node.DefaultRequestTimeout = timeout;
+
     public void SetLogicalMulticastDispatchErrors(
         ZLinkDispatchErrorReporter reporter,
         string meshName
@@ -132,6 +134,8 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         RoutingId sourceNodeRid,
         ulong sourceNodeGeneration
     ) => _pump.ResolveRequestSourceFence(sourceNodeRid, sourceNodeGeneration);
+
+    public bool HasRequestSourceAcceptance => _pump.HasRequestSourceAcceptance;
 
     public void SetRequestSourceAcceptance(IZLinkBackendRequestSourceAcceptance acceptance) =>
         _pump.SetRequestSourceAcceptance(acceptance);

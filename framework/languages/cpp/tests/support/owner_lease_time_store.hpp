@@ -4,6 +4,7 @@
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -50,7 +51,8 @@ class owner_lease_time_store_t final : public location_store_t
         if (inject_owner_time) {
             if (auto *found = std::get_if<store_found_t> (&result)) {
                 if (_lease_view == lease_view_t::clock_advanced)
-                    found->value.store_now += _store_clock_advance;
+                    found->value.store_now +=
+                      std::chrono::system_clock::duration (_store_clock_advance.load ());
                 else if (_lease_view == lease_view_t::missing_expiry)
                     found->value.expires_at.reset ();
                 else
@@ -95,7 +97,7 @@ class owner_lease_time_store_t final : public location_store_t
 
     void advance_store_clock (std::chrono::system_clock::duration elapsed)
     {
-        _store_clock_advance += elapsed;
+        _store_clock_advance.fetch_add (elapsed.count ());
     }
 
   private:
@@ -108,7 +110,8 @@ class owner_lease_time_store_t final : public location_store_t
     unsigned _authority_reads_before_owner = 0;
     unsigned _watched_authority_reads = 0;
     bool _owner_read_in_expected_order = false;
-    std::chrono::system_clock::duration _store_clock_advance{};
+    // A running host reads this view while the test moves its clock.
+    std::atomic<std::chrono::system_clock::rep> _store_clock_advance{0};
 };
 
 } // namespace zlink::framework::tests

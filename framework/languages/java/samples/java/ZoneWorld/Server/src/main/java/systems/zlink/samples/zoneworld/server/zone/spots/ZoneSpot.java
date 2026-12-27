@@ -35,6 +35,8 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
     private final ZLinkActorClient actorClient;
     private final SampleTopology topology;
     final Map<String, PlayerActor> residents = new HashMap<>();
+    // Projection copy for rendering and border sync. PlayerActor owns the authoritative position.
+    private final Map<String, Messages.PlayerView> positions = new HashMap<>();
     private final Map<String, Messages.EnterZoneReq> pendingJoins = new HashMap<>();
     private final Map<String, BorderSnapshot> borderSnapshots = new HashMap<>();
     private ZLinkTimer tickTimer;
@@ -110,6 +112,10 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
         }
         actor.applyAtZone(join.x(), join.y(), context.spotId(), join.isBot());
         residents.put(actor.actorId(), actor);
+        positions.put(
+                actor.actorId(),
+                new Messages.PlayerView(
+                        actor.actorId(), join.x(), join.y(), context.spotId(), join.isBot()));
         census.record(context.spotId(), residents.size());
         System.out.println(
                 "zone actor joined zone="
@@ -160,7 +166,9 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
 
     private void removeLeavingActor(PlayerActor actor) {
         if (actor == testD1LeavingPlayer) testD1LeavingPlayer = null;
-        residents.remove(actor.actorId(), actor);
+        if (residents.remove(actor.actorId(), actor)) {
+            positions.remove(actor.actorId());
+        }
         census.record(context.spotId(), residents.size());
         System.out.println(
                 "zone actor left zone=" + context.spotId() + " actor=" + actor.actorId());
@@ -168,7 +176,9 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
 
     @Override
     public CompletionStage<Void> onDisconnectActor(PlayerActor actor) {
-        residents.remove(actor.actorId(), actor);
+        if (residents.remove(actor.actorId(), actor)) {
+            positions.remove(actor.actorId());
+        }
         census.record(context.spotId(), residents.size());
         System.out.println(
                 "zone actor disconnected zone=" + context.spotId() + " actor=" + actor.actorId());
@@ -282,14 +292,12 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
         if (!decision.zoneChanged()) {
             actor.updatePosition(targetX, targetY);
             census.record(context.spotId(), residents.size());
-            context.outbound()
+            return context.outbound()
                     .sendToSpot(
                             context.spotId(),
                             new Messages.UpdatePositionMsg(
                                     actor.actorId(), targetX, targetY, actor.isBot()))
                     .submit();
-            if (actor.isBot()) return CompletableFuture.completedFuture(null);
-            return actor.send(new Messages.ZoneStateNotify(context.spotId(), tick, statePlayers()));
         }
         // --8<-- [end:doc-zw-move]
 
@@ -347,10 +355,15 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
     }
 
     public void applyPosition(Messages.UpdatePositionMsg update) {
-        PlayerActor actor = residents.get(update.playerId());
-        if (actor != null) {
-            actor.updatePosition(update.x(), update.y());
-        }
+        positions.computeIfPresent(
+                update.playerId(),
+                (playerId, existing) ->
+                        new Messages.PlayerView(
+                                playerId,
+                                update.x(),
+                                update.y(),
+                                context.spotId(),
+                                update.isBot()));
     }
 
     public CompletionStage<Void> deliverState(
@@ -411,17 +424,7 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
     }
 
     public List<Messages.PlayerView> statePlayers() {
-        Map<String, Messages.PlayerView> players = new HashMap<>();
-        for (PlayerActor actor : residents.values()) {
-            players.put(
-                    actor.actorId(),
-                    new Messages.PlayerView(
-                            actor.actorId(),
-                            actor.x(),
-                            actor.y(),
-                            context.spotId(),
-                            actor.isBot()));
-        }
+        Map<String, Messages.PlayerView> players = new HashMap<>(positions);
         for (BorderSnapshot snapshot : borderSnapshots.values()) {
             for (Messages.PlayerView player : snapshot.players()) {
                 players.putIfAbsent(player.playerId(), player);
@@ -439,19 +442,14 @@ public final class ZoneSpot implements ZLinkSpot<PlayerActor> {
         CompletionStage<Void> published = CompletableFuture.completedFuture(null);
         for (String target : ZoneWorldSpec.adjacentZones(context.spotId())) {
             List<Messages.PlayerView> border =
-                    residents.values().stream()
+                    positions.values().stream()
                             .filter(
-                                    actor ->
+                                    player ->
                                             ZoneWorldSpec.inBorderBand(
-                                                    actor.x(), actor.y(), context.spotId(), target))
-                            .map(
-                                    actor ->
-                                            new Messages.PlayerView(
-                                                    actor.actorId(),
-                                                    actor.x(),
-                                                    actor.y(),
+                                                    player.x(),
+                                                    player.y(),
                                                     context.spotId(),
-                                                    actor.isBot()))
+                                                    target))
                             .sorted(
                                     Comparator.comparing(
                                             Messages.PlayerView::playerId,

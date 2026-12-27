@@ -142,6 +142,25 @@ internal sealed class ZLinkMeshCompletionTable
         );
     }
 
+    public SubmitResult RegisterRequestBeforeSubmit(
+        MeshOperationId correlationId,
+        ZLinkBackendTerminalRequestCallback callback,
+        Func<MeshOperationId, SubmitResult> submit
+    )
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return RegisterBeforeSubmit(
+            correlationId,
+            (record, parts) =>
+                callback(
+                    MapResult(record.TerminalResult, record.FailureErrno),
+                    record.FailureErrno,
+                    parts
+                ),
+            submit
+        );
+    }
+
     private bool Unregister(MeshOperationId correlationId)
     {
         PendingCompletion? pending;

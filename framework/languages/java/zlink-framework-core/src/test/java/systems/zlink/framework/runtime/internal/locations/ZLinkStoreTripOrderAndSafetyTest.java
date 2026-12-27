@@ -107,7 +107,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
                 0,
                 recording.readsBeforeFirstWrite(ACTOR_STORE_KEY),
                 "captureSource with already-read snapshot must not re-read the same authority key;"
-                    + " ops="
+                        + " ops="
                         + recording.ops);
     }
 
@@ -771,7 +771,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
             assertTrue(
                     conflictSeen.get(),
                     "expected attempt 1 to fail with ZLinkStoreWriteConflict due to isolation"
-                        + " marker");
+                            + " marker");
             var raw =
                     (ZLinkStoreReadFound)
                             await(base.read(new ZLinkStoreKey(ACTOR_STORE_KEY), PROVIDER_OPEN));

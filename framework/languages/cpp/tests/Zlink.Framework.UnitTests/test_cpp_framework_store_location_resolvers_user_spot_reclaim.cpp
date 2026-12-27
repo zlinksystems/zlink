@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/json.hpp>
+#include "../support/owner_lease_options.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/host_readiness.hpp"
@@ -132,6 +133,13 @@ class generated_user_spot_collision_client_t final : public zlink::framework::ho
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &services) override
     {
         try {
+            const auto &locations =
+              services.get_required<zlink::framework::runtime::location_runtime_t> ();
+            const auto ready_deadline =
+              std::chrono::steady_clock::now () + std::chrono::seconds (5);
+            while (!locations.owner_lease_usable ()
+                   && std::chrono::steady_clock::now () < ready_deadline)
+                std::this_thread::yield ();
             auto &manager = services.get_required<zlink::framework::spot_manager_t> ();
             const auto collision = zlink::framework::spot_id_t ("user:spot-collision-node:1");
             auto occupied = manager.get_or_create (collision, "occupied")
@@ -203,6 +211,12 @@ class source_cleanup_client_t final : public zlink::framework::hosted_service_t
 
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &services) override
     {
+        const auto &locations =
+          services.get_required<zlink::framework::runtime::location_runtime_t> ();
+        const auto ready_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+        while (!locations.owner_lease_usable ()
+               && std::chrono::steady_clock::now () < ready_deadline)
+            std::this_thread::yield ();
         auto &manager = services.get_required<zlink::framework::spot_manager_t> ();
         const auto result =
           manager.get_or_create (zlink::framework::spot_id_t ("source-cleanup"), "failing")
@@ -434,7 +448,7 @@ static void verify_actor_candidate_owner_leases (
             options.configure_locations ().owner_lease_renew_interval =
               std::chrono::milliseconds (10);
             options.configure_locations ().owner_lease_fencing_margin =
-              std::chrono::milliseconds (1);
+              zlink::framework::test::short_owner_lease_fencing_margin;
             options.add_location_store (store);
             options.add_route_mesh ("actor-lease-mesh")
               .set_object_role (fw::object_role_t::server)
@@ -529,8 +543,10 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ActorCandidatesRequireLiveDescriptor
 class ended_user_reclaim_client_t final : public zlink::framework::hosted_service_t
 {
   public:
-    ended_user_reclaim_client_t (zlink::framework::app_t &app, std::atomic_int &factories) :
-        app (&app), factories (&factories)
+    ended_user_reclaim_client_t (zlink::framework::app_t &app,
+                                 std::atomic_int &factories,
+                                 zlink::framework::location_reclaim_test_access_t clock) :
+        app (&app), factories (&factories), clock (std::move (clock))
     {
     }
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &services) override
@@ -547,8 +563,6 @@ class ended_user_reclaim_client_t final : public zlink::framework::hosted_servic
         namespace fw = zlink::framework;
         namespace rt = fw::runtime;
         auto &repository = services.get_required<fw::location_repository_t> ();
-        fw::location_reclaim_test_access_t clock;
-        clock.bind (repository);
         auto &manager = services.get_required<fw::spot_manager_t> ();
         const auto before = std::get<fw::authority_snapshot_t> (
           repository.read_authority (rt::spot_authority_key ("ended-user")).result ().value ());
@@ -580,7 +594,7 @@ class ended_user_reclaim_client_t final : public zlink::framework::hosted_servic
           repository.read_authority (rt::spot_authority_key ("ended-user")).result ().value ());
         EXPECT_EQ (before.store_version, during_wait.store_version);
         EXPECT_EQ (factories->load (), 0);
-        clock.advance (std::chrono::seconds (15));
+        clock.advance (std::chrono::seconds (35));
         const auto created = manager.get_or_create (fw::spot_id_t ("ended-user"), "room")
                                .in_mesh ("factory-mesh")
                                .timeout (std::chrono::seconds (3))
@@ -606,6 +620,7 @@ class ended_user_reclaim_client_t final : public zlink::framework::hosted_servic
   private:
     zlink::framework::app_t *app;
     std::atomic_int *factories;
+    zlink::framework::location_reclaim_test_access_t clock;
 
   private:
     std::jthread _worker;
@@ -624,6 +639,9 @@ static void verify_ended_user_recreation (bool provider, unsigned policy)
                    std::make_shared<rt::provider_location_repository_t> (*opaque))
                : std::static_pointer_cast<fw::location_repository_t> (
                    std::make_shared<rt::in_memory_location_repository_t> ());
+    fw::location_reclaim_test_access_t clock;
+    clock.bind (*opaque);
+    clock.bind (*repository);
     const auto owner = std::get<fw::owner_lease_claimed_t> (
                          repository->claim_owner_lease ("ended-user-old", 60s).result ().value ())
                          .token;
@@ -675,7 +693,7 @@ static void verify_ended_user_recreation (bool provider, unsigned policy)
         constexpr auto final_lease_ttl = 1ms;
         ASSERT_TRUE (std::holds_alternative<fw::owner_lease_renewed_t> (
           repository->renew_owner_lease (owner, final_lease_ttl).result ().value ()));
-        std::this_thread::sleep_for (final_lease_ttl);
+        clock.advance_store (final_lease_ttl);
         rt::live_location_reader_t reader (*repository);
         ASSERT_FALSE (reader.owner_available (owner).result ().value ());
     } else {
@@ -689,7 +707,8 @@ static void verify_ended_user_recreation (bool provider, unsigned policy)
       fw::service_lifetime_t::singleton);
     app.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        // The Store clock advances by the release wait; the running host's lease must outlive it.
+        options.configure_locations ().owner_lease_ttl = 600s;
         options.add_location_store (opaque);
         options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
         auto request = options.add_route_mesh ("request-mesh");
@@ -728,7 +747,7 @@ static void verify_ended_user_recreation (bool provider, unsigned policy)
                     factory.disable_relocation ();
             });
     });
-    auto client = std::make_unique<ended_user_reclaim_client_t> (app, factories);
+    auto client = std::make_unique<ended_user_reclaim_client_t> (app, factories, clock);
     auto *observed = client.get ();
     app.add_hosted_service (std::move (client));
     EXPECT_EQ (app.run (0, nullptr), 0);
@@ -768,7 +787,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
       zlink::framework::service_lifetime_t::singleton);
     app.add_zlink_framework ([&] (zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (public_store);
         auto node = options.add_route_mesh ("spot-collision-mesh");
         node.set_object_role (zlink::framework::object_role_t::server)
@@ -811,7 +831,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
       zlink::framework::service_lifetime_t::singleton);
     app.add_zlink_framework ([&] (zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (public_store);
         auto node = options.add_route_mesh ("source-cleanup-mesh");
         node.set_object_role (zlink::framework::object_role_t::server)

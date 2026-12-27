@@ -5,7 +5,9 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/actor_transfer_coordinator.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/stateful/stateful_object_runtime.hpp"
 #include <zlink/Contracts/Core/routing_id.hpp>
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -18,6 +20,7 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -366,5 +369,295 @@ void verify_message_follow_route_admission_and_suppression ()
     const auto expired = coordinator.try_acquire_message_follow ("player:expired-message-follow", 7,
                                                                  1, 0, source_fence);
     assert (!expired && expired.error_kind () == framework_error_kind_t::unavailable);
+
+    // Spot fences share the same suppression registry and key on kind plus all fence fields.
+    spots::message_follow_suppression_registry_t spot_registry;
+    const auto spot_source = runtime::protocol::spot_route_fence_t{
+      "shared-id", 7, zlink::routing_id_t::from ("node-a").to_bytes (), 11, 13, 17};
+    const auto spot_target = runtime::protocol::spot_route_fence_t{
+      "shared-id", 7, zlink::routing_id_t::from ("node-b").to_bytes (), 12, 16, 18};
+    const auto actor_same_id_source = runtime::protocol::actor_route_fence_t{
+      "shared-id", 7, zlink::routing_id_t::from ("node-a").to_bytes (), 11, 13, 17};
+    const auto actor_same_id_target = runtime::protocol::actor_route_fence_t{
+      "shared-id", 7, zlink::routing_id_t::from ("node-b").to_bytes (), 12, 16, 18};
+    const spots::message_follow_suppression_key_t spot_key{spot_source, spot_target};
+    const spots::message_follow_suppression_key_t actor_same_id_key{actor_same_id_source,
+                                                                    actor_same_id_target};
+    auto diff_target_lease = spot_target;
+    ++diff_target_lease.owner_lease_generation;
+    const spots::message_follow_suppression_key_t diff_lease_key{spot_source, diff_target_lease};
+    spot_registry.retain (spot_key);
+    spot_registry.retain (actor_same_id_key);
+    spot_registry.retain (diff_lease_key);
+    assert (spot_registry.size () == 3);
+    assert (spot_registry.try_begin (spot_key));
+    assert (!spot_registry.try_begin (spot_key));
+    assert (spot_registry.try_begin (actor_same_id_key));
+    assert (spot_registry.try_begin (diff_lease_key));
+    assert (spot_registry.abort (spot_key));
+    assert (spot_registry.try_begin (spot_key));
+    assert (spot_registry.mark_sent (spot_key));
+    assert (!spot_registry.try_begin (spot_key));
+    spot_registry.erase (spot_key);
+    assert (spot_registry.size () == 2);
+
+    // Stateful follow-only seals must reclaim suppression keys on expiry,
+    // full remnant replacement, and partial SpotWide aggregate replacement.
+    namespace stateful = runtime::stateful;
+    const auto make_spot_follow_runtime = [] (stateful::stateful_object_runtime_t &objects,
+                                              const std::string &spot_id,
+                                              const std::string &actor_id = {}) {
+        objects.replace_placement_candidates ({{.mesh_name = "follow-mesh",
+                                                .node_id = "node-a",
+                                                .stable_types = {"room", "member"},
+                                                .active_capacity = 16,
+                                                .pending_capacity = 16}});
+        const auto created_spot = objects.begin_create ({.kind = stateful::object_kind_t::user_spot,
+                                                         .key = spot_id,
+                                                         .stable_type = "room",
+                                                         .mesh_name = "follow-mesh"});
+        assert (created_spot.status == stateful::create_status_t::reserved);
+        assert (objects.commit_create (created_spot.attempt) == stateful::stateful_error_t::none);
+        std::vector<stateful::object_ref_t> participants{created_spot.object};
+        stateful::object_ref_t actor_ref;
+        if (!actor_id.empty ()) {
+            const auto created_actor =
+              objects.begin_create ({.kind = stateful::object_kind_t::actor,
+                                     .key = actor_id,
+                                     .stable_type = "member",
+                                     .mesh_name = "follow-mesh"});
+            assert (created_actor.status == stateful::create_status_t::reserved);
+            assert (objects.commit_create (created_actor.attempt)
+                    == stateful::stateful_error_t::none);
+            actor_ref = created_actor.object;
+            participants.push_back (actor_ref);
+        }
+        const auto sealed = objects.try_seal_relocation_aggregate (participants).result ().value ();
+        assert (sealed.error == stateful::stateful_error_t::none);
+        const protocol::request_source_fence_t fence{
+          "owner-a", 17, zlink::routing_id_t::from ("node-a").to_bytes (), 11};
+        const auto boundary = objects.begin_relocation_boundary (sealed.seal.token, {}, fence);
+        assert (boundary.first == stateful::stateful_error_t::none);
+        assert (objects.finalize_relocation_cutover (sealed.seal.token).result ().value ()
+                == stateful::stateful_error_t::none);
+        const protocol::spot_route_fence_t src{spot_id,
+                                               created_spot.object.object_generation,
+                                               fence.node_routing_id,
+                                               fence.node_generation,
+                                               created_spot.object.authority_owner_generation,
+                                               fence.lease_generation};
+        const protocol::spot_route_fence_t dst{spot_id,
+                                               created_spot.object.object_generation,
+                                               zlink::routing_id_t::from ("node-b").to_bytes (),
+                                               12,
+                                               created_spot.object.authority_owner_generation + 1,
+                                               18};
+        return std::tuple{created_spot.object, actor_ref, sealed.seal.token, src, dst};
+    };
+
+    // 1. Expiry via maintenance_runtime's callback reclaims keys, rejects re-registration
+    //    and late completion on the same expired seal, permits new notifications on a new
+    //    seal after replacement/re-relocation, and is lifetime-safe.
+    std::function<void ()> dangling_expiry;
+    {
+        stateful::stateful_object_runtime_t objects;
+        const auto [spot, unused_actor, token, src, dst] =
+          make_spot_follow_runtime (objects, "expiring-spot");
+        (void) unused_actor;
+        assert (objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+        assert (objects.message_follow_suppression_size () == 1);
+        assert (
+          objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
+        assert (!objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+
+        auto expire = objects.message_follow_expiry_callback (token);
+        assert (expire);
+        expire ();
+        assert (objects.message_follow_suppression_size () == 0);
+        // Same expired seal must reject re-registration and keep suppression registry empty.
+        assert (!objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+        assert (objects.message_follow_suppression_size () == 0);
+        // Late completions after expiry must return false and leave the registry empty.
+        assert (
+          !objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
+        assert (
+          !objects.complete_message_follow_notification (spot, src, dst, false).result ().value ());
+        assert (objects.message_follow_suppression_size () == 0);
+
+        // Replacement and re-relocation produce a new seal that accepts notifications again.
+        auto returned = spot;
+        returned.authority_owner_generation = spot.authority_owner_generation + 2;
+        stateful::frozen_object_state_t returned_state;
+        returned_state.owner = returned;
+        returned_state.stable_type = "room";
+        assert (objects.restore_relocation (returned_state, returned, {"restore-after-expiry", 1})
+                  .result ()
+                  .value ()
+                == stateful::stateful_error_t::none);
+        assert (objects.commit_relocation_restore (returned, {"restore-after-expiry", 1})
+                == stateful::stateful_error_t::none);
+        const auto re_sealed =
+          objects.try_seal_relocation_aggregate ({returned}).result ().value ();
+        assert (re_sealed.error == stateful::stateful_error_t::none);
+        assert (re_sealed.seal.token != token);
+        const protocol::request_source_fence_t re_fence{
+          "owner-a", 17, zlink::routing_id_t::from ("node-a").to_bytes (), 11};
+        const auto re_boundary =
+          objects.begin_relocation_boundary (re_sealed.seal.token, {}, re_fence);
+        assert (re_boundary.first == stateful::stateful_error_t::none);
+        assert (objects.finalize_relocation_cutover (re_sealed.seal.token).result ().value ()
+                == stateful::stateful_error_t::none);
+        const protocol::spot_route_fence_t re_src{returned.key,
+                                                  returned.object_generation,
+                                                  re_fence.node_routing_id,
+                                                  re_fence.node_generation,
+                                                  returned.authority_owner_generation,
+                                                  re_fence.lease_generation};
+        const protocol::spot_route_fence_t re_dst{returned.key,
+                                                  returned.object_generation,
+                                                  zlink::routing_id_t::from ("node-b").to_bytes (),
+                                                  12,
+                                                  returned.authority_owner_generation + 1,
+                                                  18};
+        assert (objects.try_begin_message_follow_notification (returned, re_src, re_dst)
+                  .result ()
+                  .value ());
+        assert (objects.message_follow_suppression_size () == 1);
+        dangling_expiry = std::move (expire);
+    }
+    dangling_expiry ();
+
+    // 1b. Delivery started before expiry, expiry runs, post-expiry forward succeeds:
+    //     try_begin and late completions on the expired seal are rejected with size 0.
+    {
+        stateful::stateful_object_runtime_t objects;
+        const auto [spot, unused_actor, token, src, dst] =
+          make_spot_follow_runtime (objects, "expiring-inflight-spot");
+        (void) unused_actor;
+        assert (objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+        assert (objects.message_follow_suppression_size () == 1);
+
+        auto expire = objects.message_follow_expiry_callback (token);
+        assert (expire);
+        expire ();
+        assert (objects.message_follow_suppression_size () == 0);
+
+        auto dst_post_expiry = dst;
+        ++dst_post_expiry.authority_owner_generation;
+        assert (!objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+        assert (!objects.try_begin_message_follow_notification (spot, src, dst_post_expiry)
+                   .result ()
+                   .value ());
+        assert (objects.message_follow_suppression_size () == 0);
+
+        assert (
+          !objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
+        assert (
+          !objects.complete_message_follow_notification (spot, src, dst, false).result ().value ());
+        assert (objects.message_follow_suppression_size () == 0);
+    }
+
+    // 2. Single-object remnant replacement (restore_relocation) reclaims keys.
+    {
+        stateful::stateful_object_runtime_t objects;
+        const auto [spot, unused_actor, token, src, dst] =
+          make_spot_follow_runtime (objects, "replaced-spot");
+        (void) unused_actor;
+        (void) token;
+        assert (objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+        assert (
+          objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
+        assert (objects.message_follow_suppression_size () == 1);
+
+        auto returned = spot;
+        returned.authority_owner_generation = spot.authority_owner_generation + 2;
+        stateful::frozen_object_state_t frozen;
+        frozen.owner = returned;
+        frozen.stable_type = "room";
+        assert (
+          objects.restore_relocation (frozen, returned, {"restore-single", 1}).result ().value ()
+          == stateful::stateful_error_t::none);
+        assert (objects.message_follow_suppression_size () == 0);
+        assert (
+          !objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
+        assert (objects.message_follow_suppression_size () == 0);
+    }
+
+    // 3. Full SpotWide aggregate remnant replacement (restore_relocation_aggregate) reclaims keys.
+    {
+        stateful::stateful_object_runtime_t objects;
+        const auto [spot, actor, token, src, dst] =
+          make_spot_follow_runtime (objects, "wide-replaced-spot", "wide-replaced-actor");
+        (void) token;
+        assert (objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+        assert (
+          objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
+        assert (objects.message_follow_suppression_size () == 1);
+
+        auto returned_spot = spot;
+        returned_spot.authority_owner_generation = spot.authority_owner_generation + 2;
+        auto returned_actor = actor;
+        returned_actor.authority_owner_generation = actor.authority_owner_generation + 2;
+        stateful::frozen_object_state_t spot_state;
+        spot_state.owner = returned_spot;
+        spot_state.stable_type = "room";
+        stateful::frozen_object_state_t actor_state;
+        actor_state.owner = returned_actor;
+        actor_state.stable_type = "member";
+        assert (objects
+                  .restore_relocation_aggregate ({spot_state, actor_state},
+                                                 {returned_spot, returned_actor},
+                                                 {"restore-aggregate-full", 2})
+                  .result ()
+                  .value ()
+                == stateful::stateful_error_t::none);
+        assert (objects.message_follow_suppression_size () == 0);
+        assert (
+          !objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
+        assert (objects.message_follow_suppression_size () == 0);
+    }
+
+    // 4. Partial SpotWide aggregate replacement reclaims the replaced Spot's key
+    //    while keeping the unreplaced Actor's seal active (still moving).
+    {
+        stateful::stateful_object_runtime_t objects;
+        const auto [spot, actor, token, src, dst] =
+          make_spot_follow_runtime (objects, "wide-partial-spot", "wide-partial-actor");
+        (void) token;
+        assert (objects.try_begin_message_follow_notification (spot, src, dst).result ().value ());
+        assert (
+          objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
+        assert (objects.message_follow_suppression_size () == 1);
+
+        auto returned_spot = spot;
+        returned_spot.authority_owner_generation = spot.authority_owner_generation + 2;
+        stateful::object_ref_t new_actor{
+          stateful::object_kind_t::actor, "wide-new-actor", 1, 1, "follow-mesh", "node-a"};
+        stateful::frozen_object_state_t spot_state;
+        spot_state.owner = returned_spot;
+        spot_state.stable_type = "room";
+        stateful::frozen_object_state_t new_actor_state;
+        new_actor_state.owner = new_actor;
+        new_actor_state.stable_type = "member";
+        assert (objects
+                  .restore_relocation_aggregate ({spot_state, new_actor_state},
+                                                 {returned_spot, new_actor},
+                                                 {"restore-aggregate-partial", 3})
+                  .result ()
+                  .value ()
+                == stateful::stateful_error_t::none);
+        assert (objects.message_follow_suppression_size () == 0);
+        assert (
+          !objects.complete_message_follow_notification (spot, src, dst, true).result ().value ());
+        assert (objects.message_follow_suppression_size () == 0);
+        const auto remaining = objects.inventory_async ().result ().value ();
+        const auto still_actor =
+          std::find_if (remaining.begin (), remaining.end (), [&] (const auto &entry) {
+              return entry.owner.kind == stateful::object_kind_t::actor
+                     && entry.owner.key == actor.key;
+          });
+        assert (still_actor != remaining.end ());
+        assert (still_actor->state == stateful::object_state_t::moving);
+    }
 }
 }

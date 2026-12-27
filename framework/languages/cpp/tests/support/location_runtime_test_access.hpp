@@ -7,6 +7,29 @@
 
 namespace zlink::framework::runtime
 {
+struct execution_right_test_access_t
+{
+    // Before the first event: the times of two clocks do not compare.
+    static void clock (execution_right_t &right,
+                       std::function<execution_right_t::clock_t::time_point ()> now)
+    {
+        const std::lock_guard lock (right._mutex);
+        right._now = std::move (now);
+    }
+
+    // Closes the host without a discard, as between a claim and its publication.
+    static void withdraw_publication (execution_right_t &right)
+    {
+        {
+            const std::lock_guard lock (right._mutex);
+            if (right._lease)
+                right._lease->published = false;
+        }
+        // Any event judges again.
+        right.lease_lost ({});
+    }
+};
+
 struct location_runtime_test_access_t
 {
     static task_t<void> drain_repository_operations (location_runtime_t &runtime)
@@ -26,24 +49,28 @@ struct location_runtime_test_access_t
         pending.result ().value ();
     }
 
-    using outage_t = location_runtime_t::store_outage_t;
     using time_point = std::chrono::steady_clock::time_point;
 
+    static execution_right_t &right (location_runtime_t &runtime)
+    {
+        return runtime._execution->right;
+    }
+
+    // One clock for the heartbeat and for the execution right.
     static void clock (location_runtime_t &runtime, std::function<time_point ()> now)
     {
+        execution_right_test_access_t::clock (right (runtime), [now] {
+            return execution_right_t::clock_t::time_point (now ().time_since_epoch ());
+        });
         *runtime._lease_now = std::move (now);
     }
 
-    static void communication_failure (location_runtime_t &runtime)
+    // Judges at the current time, as the deadline timer does, and waits until the lane applied it.
+    static execution_right_t::decision_t decide (location_runtime_t &runtime)
     {
-        runtime._lane
-          ->run_checked ([&] { runtime.observe_store_outage_on_lane ((*runtime._lease_now) ()); })
-          .get ();
-    }
-
-    static bool outage_discarded (const location_runtime_t &runtime)
-    {
-        return runtime.observation_status_task ().result ().value ().store_outage_discarded;
+        const auto decision = right (runtime).decision ();
+        runtime._lane->run_sync ([] {});
+        return decision;
     }
 
     static void accept (location_runtime_t &runtime,
@@ -51,26 +78,19 @@ struct location_runtime_test_access_t
                         std::chrono::system_clock::time_point expires_at,
                         std::chrono::system_clock::time_point store_now,
                         time_point started_at,
-                        bool renewal,
-                        std::shared_ptr<outage_t> requested_outage = {})
+                        bool renewal)
     {
         auto attempt = std::make_shared<location_runtime_t::heartbeat_attempt_t> (
           &runtime, started_at, time_point::max (),
           std::weak_ptr<location_runtime_t::heartbeat_owner_t>{});
-        attempt->requested_outage = std::move (requested_outage);
-        location_runtime_t::heartbeat_accept (attempt, std::move (token), expires_at, store_now,
-                                              started_at, renewal)
+        location_runtime_t::lease_request_t request (runtime._execution);
+        location_runtime_t::heartbeat_accept (attempt, request.settle (), std::move (token),
+                                              expires_at, store_now, renewal)
           .result ()
           .value ();
     }
 
-    template <class Runtime, class Publisher>
-    static void publisher (Runtime &runtime, Publisher publish)
-    {
-        if constexpr (requires { runtime._descriptor_publisher = std::move (publish); })
-            runtime._descriptor_publisher = std::move (publish);
-    }
-
+    // One renewal of the heartbeat loop.
     static void heartbeat (location_runtime_t &runtime,
                            time_point started_at,
                            std::function<void ()> submitted = {})
@@ -78,6 +98,7 @@ struct location_runtime_test_access_t
         auto owner = std::make_shared<location_runtime_t::heartbeat_owner_t> ();
         auto attempt = std::make_shared<location_runtime_t::heartbeat_attempt_t> (
           &runtime, started_at, started_at + runtime._options.owner_lease_renew_timeout, owner);
+        owner->current = attempt;
         auto pending = location_runtime_t::heartbeat_renew_once_async (attempt);
         if (submitted)
             submitted ();
@@ -89,6 +110,7 @@ struct location_runtime_test_access_t
         auto owner = std::make_shared<location_runtime_t::heartbeat_owner_t> ();
         auto attempt = std::make_shared<location_runtime_t::heartbeat_attempt_t> (
           &runtime, started_at, started_at + runtime._options.owner_lease_renew_timeout, owner);
+        owner->current = attempt;
         co_await location_runtime_t::heartbeat_renew_once_async (attempt);
     }
 
@@ -107,59 +129,6 @@ struct location_runtime_test_access_t
     static auto snapshot (const location_runtime_t &runtime)
     {
         return std::atomic_load_explicit (runtime._owner_lease.get (), std::memory_order_acquire);
-    }
-
-    static bool publication_confirmed (location_runtime_t &runtime,
-                                       const std::shared_ptr<outage_t> &episode,
-                                       std::chrono::milliseconds timeout)
-    {
-        const auto pending = runtime._lane->run_task ([episode] {
-            if (!episode->publication)
-                return task_t<bool> (result_t<bool>::success (false));
-            return detail::project_task_terminal<bool> (
-              *episode->publication, [] (const result_t<bool> &result) { return result; });
-        });
-        const auto result = pending.result_for (timeout);
-        return result && *result && result->value ();
-    }
-
-    template <class Episode>
-    static bool recovery_terminal (location_runtime_t &runtime,
-                                   const std::shared_ptr<Episode> &episode,
-                                   std::chrono::milliseconds timeout)
-    {
-        const auto deadline = std::chrono::steady_clock::now () + timeout;
-        const auto pending = runtime._lane->run_checked ([&] { return episode->recovery; }).get ();
-        if (!pending)
-            return true;
-        const auto result = pending->result_for (timeout);
-        if (!result)
-            return false;
-        // Failed passes retain the episode for the next renew or its original T.
-        if (!*result && !episode->discarded.load (std::memory_order_acquire))
-            return true;
-        // Aggregate completion precedes finish_execution_recovery's lane post.
-        return wait_on_lane (
-          runtime,
-          [&] {
-              return snapshot (runtime)->outage != episode
-                     || episode->owner->stop.load (std::memory_order_acquire);
-          },
-          deadline);
-    }
-
-    static void confirm (location_runtime_t &runtime,
-                         time_point started_at,
-                         std::function<void ()> submitted = {})
-    {
-        auto owner = std::make_shared<location_runtime_t::heartbeat_owner_t> ();
-        auto attempt = std::make_shared<location_runtime_t::heartbeat_attempt_t> (
-          &runtime, started_at, started_at + runtime._options.owner_lease_renew_timeout, owner);
-        std::string failure;
-        auto pending = location_runtime_t::heartbeat_confirm (attempt, failure);
-        if (submitted)
-            submitted ();
-        pending.result ().value ();
     }
 
     // Runs the heartbeat on the given clock. The wait before each renewal receives the
@@ -246,21 +215,14 @@ struct location_runtime_test_access_t
         }
     }
 
+    // Whether the next renewal starts without waiting for its interval.
+    static bool renewal_requested (location_runtime_t &runtime)
+    {
+        const auto heartbeat = std::atomic_load (&runtime._heartbeat_state);
+        const std::lock_guard lock (heartbeat->gate);
+        return heartbeat->renew_now;
+    }
+
     static state_lane_t &lane (location_runtime_t &runtime) { return *runtime._lane; }
-    static void set_deadline (location_runtime_t &runtime,
-                              std::chrono::steady_clock::time_point deadline)
-    {
-        runtime._lane
-          ->run_checked ([&] {
-              runtime.update_owner_lease_on_lane (
-                [&] (auto &lease) { lease.admission_deadline = deadline; });
-          })
-          .get ();
-    }
-    static bool usable_at (const location_runtime_t &runtime,
-                           std::chrono::steady_clock::time_point now)
-    {
-        return location_runtime_t::owner_lease_usable (*snapshot (runtime), now);
-    }
 };
 } // namespace zlink::framework::runtime

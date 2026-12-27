@@ -392,7 +392,7 @@ struct route_mesh_runtime_service_t::state_t
         try {
             location_page_request_t page;
             for (;;) {
-                auto listed = location_store->list_mesh_nodes (mesh_name_for (hub), page);
+                auto listed = location_store->list_mesh_nodes_core (mesh_name_for (hub), page);
                 const auto &result = detail::task_result_access_t::read (listed);
                 if (!result)
                     return;

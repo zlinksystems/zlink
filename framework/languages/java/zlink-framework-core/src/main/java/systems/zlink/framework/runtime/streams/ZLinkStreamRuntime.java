@@ -74,6 +74,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -86,6 +87,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -1320,6 +1322,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 || !state.closeScheduled().compareAndSet(false, true)) {
             return;
         }
+        logSessionEnd(state, "local", "bound_session_replaced");
         sendSessionClosing(state.stream(), state.routingId());
         try {
             state.stream().disconnectPeer(state.routingId());
@@ -1351,7 +1354,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         private final ZLinkStreamConnectTokenVerification connectTokenVerification;
         private String boundEndpoint;
         private volatile boolean closed;
-        private volatile boolean livenessWakePending;
+        private final TreeMap<Long, Set<SessionState>> deadlines = new TreeMap<>();
+        private volatile long minNextDeadlineNanos = Long.MAX_VALUE;
+        private long totalFramesRead;
+        private long receiveStartNanos = Long.MAX_VALUE;
+        private volatile long nextConfirmation;
+        private int activeConnectionCount;
+        private final TreeMap<Long, Set<PendingExpiry>> pendingExpiry = new TreeMap<>();
         private final java.util.concurrent.atomic.AtomicReference<
                         CompletableFuture<ZLinkApplicationJobQueue.Permit>>
                 pendingAcquire = new java.util.concurrent.atomic.AtomicReference<>();
@@ -1390,13 +1399,21 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkApplicationJobQueue.Permit first = granted;
             while (!isClosed()) {
                 try {
-                    boolean readable = first != null || stream.waitForReceive();
+                    boolean probe = nextConfirmation != 0;
+                    long attemptStartNanos = probe ? nanoTime.getAsLong() : 0;
+                    boolean readable =
+                            first != null
+                                    || (probe
+                                            ? stream.waitForReadable(Duration.ZERO)
+                                            : stream.waitForReceive());
                     if (isClosed()) {
                         break;
                     }
-                    if (!readable && livenessWakePending) {
+                    if (!readable && !probe && nextConfirmation != 0) {
                         // A wake can race a poll result that contained only a completion.
+                        attemptStartNanos = nanoTime.getAsLong();
                         readable = stream.waitForReadable(Duration.ZERO);
+                        probe = true;
                     }
                     if (readable) {
                         var reserved = first;
@@ -1404,9 +1421,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         if (!receiveBatch(reserved)) {
                             return;
                         }
-                    }
-                    if (livenessWakePending) {
-                        inStateLane(this::checkLivenessOnLane).forEach(Runnable::run);
+                    } else if (probe) {
+                        confirmExpiry(attemptStartNanos);
                     }
                 } catch (RuntimeException | Error failure) {
                     if (!isClosed()) {
@@ -1428,7 +1444,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         private boolean receiveBatch(ZLinkApplicationJobQueue.Permit first) {
             ZLinkReceiveBatchBudget batch = new ZLinkReceiveBatchBudget();
             while (batch.canReceiveNext()) {
-                boolean resumed = first != null;
                 ZLinkApplicationJobQueue.Permit permit = first;
                 first = null;
                 if (permit == null) {
@@ -1447,18 +1462,26 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 ZLinkBackendStreamReceived received = null;
                 boolean transferred = false;
                 try {
-                    if (resumed) {
-                        inStateLane(
-                                () -> {
-                                    permitResumedNanos = nanoTime.getAsLong();
-                                    return null;
-                                });
+                    long attemptStartNanos = beginReceive();
+                    try {
+                        if (attemptStartNanos >= minNextDeadlineNanos) {
+                            inStateLane(() -> promoteDue(attemptStartNanos));
+                        }
+                        received = stream.recv();
+                    } finally {
+                        finishReceive(received != null);
                     }
-                    received = stream.recv();
                     if (received == null) {
+                        if (nextConfirmation != 0) {
+                            confirmExpiry(attemptStartNanos);
+                        }
                         break;
                     }
                     transferred = processReceived(received, permit, batch);
+                    long target = nextConfirmation;
+                    if (target != 0 && totalFramesRead >= target) {
+                        confirmExpiry(null);
+                    }
                 } finally {
                     if (!transferred) {
                         if (received != null) {
@@ -1469,6 +1492,47 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 }
             }
             return true;
+        }
+
+        private synchronized long beginReceive() {
+            receiveStartNanos = nanoTime.getAsLong();
+            return receiveStartNanos;
+        }
+
+        private void finishReceive(boolean read) {
+            synchronized (this) {
+                if (read) totalFramesRead++;
+                if (read || nextConfirmation == 0) {
+                    receiveStartNanos = Long.MAX_VALUE;
+                    return;
+                }
+            }
+            inStateLane(
+                    () -> {
+                        long start = receiveStartNanos;
+                        receiveStartNanos = Long.MAX_VALUE;
+                        var deferred = new ArrayList<PendingExpiry>();
+                        for (var group : pendingExpiry.values()) {
+                            for (var pending : group) {
+                                if (pending.deadlineNanos() > start) deferred.add(pending);
+                            }
+                        }
+                        for (var pending : deferred) {
+                            var state = pending.state();
+                            long target = pending.targetFrameCount();
+                            removePending(pending);
+                            indexConfirmation(
+                                    state,
+                                    pending.heartbeat(),
+                                    pending.deadlineNanos(),
+                                    target - 1);
+                        }
+                        return null;
+                    });
+        }
+
+        private synchronized long framesAtDeadline(long deadline) {
+            return totalFramesRead + (receiveStartNanos < deadline ? 1 : 0);
         }
 
         private ZLinkApplicationJobQueue.Permit acquirePermit() {
@@ -1483,54 +1547,159 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
             if (permit == null) {
                 inStateLane(
-                                () -> {
-                                    if (permitGrants.get() != grantsBefore) {
-                                        return List.<Runnable>of();
-                                    }
-                                    permitResumedNanos = WAITING_FOR_PERMIT;
-                                    return checkLivenessOnLane();
-                                })
-                        .forEach(Runnable::run);
+                        () -> {
+                            if (permitGrants.get() == grantsBefore) {
+                                permitResumedNanos = WAITING_FOR_PERMIT;
+                            }
+                            return null;
+                        });
             }
             return permit;
         }
 
         private void resumeTurn(ZLinkApplicationJobQueue.Permit granted) {
-            permitGrants.incrementAndGet();
+            try {
+                inStateLane(
+                        () -> {
+                            permitGrants.incrementAndGet();
+                            permitResumedNanos = nanoTime.getAsLong();
+                            while (!pendingExpiry.isEmpty()) {
+                                var group = pendingExpiry.firstEntry().getValue();
+                                var state = group.iterator().next().state();
+                                state.cancelLivenessTimer();
+                                scheduleSessionLiveness(state, permitResumedNanos);
+                            }
+                            return null;
+                        });
+            } catch (RuntimeException | Error failure) {
+                granted.abandonReservation();
+                throw failure;
+            }
             runTurn(granted);
         }
 
-        private boolean requestLivenessCheckOnLane() {
-            if (livenessWakePending) {
-                return false;
+        private void indexDeadline(SessionState state, long deadline) {
+            if (state.serials().admissionSealed() || state.deadlineNanos == deadline) return;
+            removeDeadline(state);
+            if (deadline != Long.MAX_VALUE) {
+                state.deadlineNanos = deadline;
+                deadlines.computeIfAbsent(deadline, ignored -> new HashSet<>()).add(state);
+                minNextDeadlineNanos = Math.min(minNextDeadlineNanos, deadline);
             }
-            livenessWakePending = true;
-            return true;
         }
 
-        private List<Runnable> checkLivenessOnLane() {
-            if (!livenessWakePending) {
-                return List.of();
+        private void removeDeadline(SessionState state) {
+            if (state.deadlineNanos == Long.MAX_VALUE) return;
+            var group = deadlines.get(state.deadlineNanos);
+            group.remove(state);
+            if (group.isEmpty()) {
+                deadlines.remove(state.deadlineNanos);
+                minNextDeadlineNanos = deadlines.isEmpty() ? Long.MAX_VALUE : deadlines.firstKey();
             }
-            livenessWakePending = false;
-            Map<RoutingId, SessionState> streamSessions = sessions.get(streamNode.name());
-            if (streamSessions == null || closed) {
-                return List.of();
-            }
-            long now = nanoTime.getAsLong();
-            List<Runnable> actions = new ArrayList<>();
-            for (SessionState state : streamSessions.values()) {
-                // The timer releases its existing slot when it hands the check to the reader.
-                if (state.livenessTimer != null || state.serials().admissionSealed()) {
-                    continue;
-                }
-                int reason = state.expiryReason(now);
-                if (reason != 0) {
-                    if (sealSessionOnLane(state)) {
-                        actions.add(() -> closeExpiredSession(state, reason));
+            state.deadlineNanos = Long.MAX_VALUE;
+        }
+
+        private boolean promoteDue(long now) {
+            boolean wake = pendingExpiry.isEmpty();
+            while (now >= minNextDeadlineNanos && !deadlines.isEmpty()) {
+                var group = deadlines.pollFirstEntry();
+                minNextDeadlineNanos = deadlines.isEmpty() ? Long.MAX_VALUE : deadlines.firstKey();
+                for (var state : group.getValue()) {
+                    state.deadlineNanos = Long.MAX_VALUE;
+                    if (state.serials().admissionSealed()) continue;
+                    long heartbeatRemaining = state.inboundRemainingNanos(now);
+                    long idleRemaining = state.idleRemainingNanos(now);
+                    if (heartbeatRemaining <= 0 && state.pendingHeartbeat == null) {
+                        awaitConfirmation(state, true, now + heartbeatRemaining);
                     }
-                } else if (scheduleNextLiveness(state, now)) {
-                    actions.add(() -> sendHeartbeatPing(state));
+                    if (idleRemaining <= 0 && state.pendingIdle == null) {
+                        awaitConfirmation(state, false, now + idleRemaining);
+                    }
+                    indexDeadline(state, state.nextDeadline(now));
+                }
+            }
+            return wake && !pendingExpiry.isEmpty();
+        }
+
+        private void awaitConfirmation(SessionState state, boolean heartbeat, long deadline) {
+            long budget = 64L * activeConnectionCount;
+            indexConfirmation(state, heartbeat, deadline, framesAtDeadline(deadline) + budget);
+        }
+
+        private void indexConfirmation(
+                SessionState state, boolean heartbeat, long deadline, long target) {
+            var pending = new PendingExpiry(state, heartbeat, deadline, target);
+            if (heartbeat) {
+                state.pendingHeartbeat = pending;
+            } else {
+                state.pendingIdle = pending;
+            }
+            pendingExpiry.computeIfAbsent(target, ignored -> new HashSet<>()).add(pending);
+            updateConfirmationTarget();
+        }
+
+        private void updateConfirmationTarget() {
+            nextConfirmation = pendingExpiry.isEmpty() ? 0 : pendingExpiry.firstKey();
+        }
+
+        private void removePending(SessionState state) {
+            removePending(state.pendingHeartbeat);
+            removePending(state.pendingIdle);
+            removeDeadline(state);
+        }
+
+        private void removePending(PendingExpiry pending) {
+            if (pending == null) return;
+            var group = pendingExpiry.get(pending.targetFrameCount());
+            group.remove(pending);
+            if (group.isEmpty()) pendingExpiry.remove(pending.targetFrameCount());
+            pending.clear();
+            updateConfirmationTarget();
+        }
+
+        private void resumeLiveness(SessionState state) {
+            if (state.livenessTimer != null) {
+                state.livenessTimer.cancel(false);
+                state.livenessTimer = null;
+            }
+            scheduleSessionLiveness(state, nanoTime.getAsLong());
+        }
+
+        private void confirmExpiry(Long emptyAttemptStart) {
+            inStateLane(() -> confirmExpiryOnLane(emptyAttemptStart)).forEach(Runnable::run);
+        }
+
+        private List<Runnable> confirmExpiryOnLane(Long emptyAttemptStart) {
+            List<Runnable> actions = new ArrayList<>();
+            List<SessionState> expired = new ArrayList<>();
+            long now = nanoTime.getAsLong();
+            var groups = pendingExpiry.entrySet().iterator();
+            while (groups.hasNext()) {
+                var group = groups.next();
+                if (emptyAttemptStart == null && group.getKey() > totalFramesRead) {
+                    break;
+                }
+                var pendingItems = group.getValue().iterator();
+                while (pendingItems.hasNext()) {
+                    PendingExpiry pending = pendingItems.next();
+                    if (emptyAttemptStart != null && pending.deadlineNanos() > emptyAttemptStart) {
+                        continue;
+                    }
+                    pendingItems.remove();
+                    SessionState state = pending.state();
+                    pending.clear();
+                    expired.add(state);
+                }
+                if (group.getValue().isEmpty()) {
+                    groups.remove();
+                }
+            }
+            updateConfirmationTarget();
+            for (SessionState state : expired) {
+                int reason = state.expiryReason(now);
+                if (reason != 0 && sealSessionOnLane(state, now)) {
+                    state.cancelLivenessTimer();
+                    actions.add(() -> closeExpiredSession(state, reason));
                 }
             }
             return actions;
@@ -1622,6 +1791,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             boolean messageTooLarge = failure instanceof ZLinkStreamMessageTooLargeException;
             String reason = messageTooLarge ? "EMSGSIZE" : "malformed STREAM frame";
             SessionState session = sealSessionAdmission(streamNode, routingId);
+            if (session != null) logSessionEnd(session, "protocol", reason);
             try {
                 sendSessionClosing(
                         stream, routingId, ZLinkSessionClosingControl.PROTOCOL_ERROR, reason);
@@ -1694,6 +1864,17 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
     }
 
+    private record PendingExpiry(
+            SessionState state, boolean heartbeat, long deadlineNanos, long targetFrameCount) {
+        void clear() {
+            if (heartbeat) {
+                state.pendingHeartbeat = null;
+            } else {
+                state.pendingIdle = null;
+            }
+        }
+    }
+
     CompletionStage<Void> dispatchToSession(
             StreamNodeRegistration streamNode,
             RoutingId routingId,
@@ -1746,10 +1927,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         () -> {
                             SessionState current = findSessionState(streamNode.name(), routingId);
                             if (current != null) {
-                                current.markInboundReceived(nanoTime.getAsLong());
-                                if (dispatchHeader.kind() != ZLinkStreamMessageKind.CONTROL) {
-                                    current.markApplicationReceived();
-                                }
+                                current.markInboundReceived(
+                                        nanoTime.getAsLong(),
+                                        dispatchHeader.kind() != ZLinkStreamMessageKind.CONTROL);
                             }
                             return current;
                         });
@@ -1893,8 +2073,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             if (receivedState == null) {
                 inStateLane(
                         () -> {
-                            state.markInboundReceived(nanoTime.getAsLong());
-                            state.markApplicationReceived();
+                            state.markInboundReceived(nanoTime.getAsLong(), true);
                             return null;
                         });
             }
@@ -2219,7 +2398,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     private boolean sealSessionOnLane(SessionState state) {
+        return sealSessionOnLane(state, nanoTime.getAsLong());
+    }
+
+    private boolean sealSessionOnLane(SessionState state, long now) {
         if (!state.serials().sealAdmission()) return false;
+        boolean wake = state.reader.promoteDue(now);
+        state.reader.removePending(state);
+        state.reader.activeConnectionCount--;
+        if (wake && state.reader.nextConfirmation != 0) state.stream().wakeReceive();
         if (state.actorRuntime() != null) state.actorRuntime().retireBoundSessionPushes();
         if (!state.routeEstablished) state.serials().discardPending();
         state.routeClosing.complete(null);
@@ -2267,6 +2454,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         if (state == null) {
             return;
         }
+        int observedCode = nativeCode;
         Optional<ZLinkDisconnectReason> disconnectReason = Optional.empty();
         if (event == MonitorEventType.DISCONNECTED) {
             int reasonValue = nativeCode;
@@ -2279,6 +2467,16 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             // DISCONNECTED carries a reason, not an errno. Preserve the existing close metric.
             nativeCode = 0;
         }
+        logSessionEnd(
+                state,
+                "transport",
+                event
+                        + " code="
+                        + observedCode
+                        + " disconnectReason="
+                        + disconnectReason.map(Enum::name).orElse("unknown")
+                        + " message="
+                        + message);
         recordSessionClosed(state, nativeCode == 0 ? "transport_error" : "protocol_error");
         ZLinkStreamError error =
                 new ZLinkStreamError(
@@ -2350,8 +2548,11 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         () -> {
                             var ledger = sessionAdmissions.get(streamNode.name());
                             if (!ledger.finish(routingId, admission) || draining) return null;
+                            boolean wake = state.reader.promoteDue(nanoTime.getAsLong());
                             sessions.computeIfAbsent(streamNode.name(), ignored -> new HashMap<>())
                                     .put(routingId, state);
+                            state.reader.activeConnectionCount++;
+                            if (wake) state.stream().wakeReceive();
                             ZLinkRuntimeMetrics.add(
                                     ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_ACTIVE
                                             .metricName(),
@@ -2550,6 +2751,32 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 "STREAM session creation error reply failed: ");
     }
 
+    private void logSessionEnd(SessionState state, String source, String reason) {
+        try {
+            ZLinkTelemetryOwner.log(
+                    flow.telemetryHost(),
+                    LOGGER,
+                    Level.FINE,
+                    () ->
+                            "STREAM end utc="
+                                    + java.time.Instant.now()
+                                    + " stream="
+                                    + state.streamNode.name()
+                                    + " sessionId="
+                                    + state.context().sessionId()
+                                    + " source="
+                                    + source
+                                    + " reason="
+                                    + reason
+                                    + " lastInboundMs="
+                                    + TimeUnit.NANOSECONDS.toMillis(
+                                            nanoTime.getAsLong() - state.lastInboundNanos),
+                    null);
+        } catch (RuntimeException ignored) {
+            // Diagnostics must not prevent session cleanup.
+        }
+    }
+
     private static void recordSessionClosed(SessionState state, String reason) {
         if (!state.closeMetricRecorded().compareAndSet(false, true)) {
             return;
@@ -2573,6 +2800,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             RoutingId routingId) {
         long connectedNanos = nanoTime.getAsLong();
         ZLinkSessionSerialExecutor serials = new ZLinkSessionSerialExecutor(serialExecutor);
+        AtomicReference<SessionState> sessionState = new AtomicReference<>();
         ZLinkSessionActorsRuntime sessionActors =
                 actors == null && !streamSessionRelayAttached.getOrDefault(streamNode.name(), false)
                         ? null
@@ -2615,6 +2843,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         compressionCodec,
                         flow,
                         () -> {
+                            SessionState current = sessionState.get();
+                            if (current != null) {
+                                logSessionEnd(current, "local", "session_close");
+                            }
                             sendSessionClosing(stream, routingId);
                             return CompletableFuture.completedFuture(null);
                         },
@@ -2646,17 +2878,20 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         "stream session must expose the context provided by the runtime: "
                                 + streamNode.sessionType().getName());
             }
-            return new SessionState(
-                    streamNode,
-                    session,
-                    context,
-                    receiveLoops.get(streamNode.name()),
-                    routingId,
-                    ownerNodeRid,
-                    ownerNode,
-                    sessionActors,
-                    connectedNanos,
-                    nanoTime.getAsLong());
+            SessionState state =
+                    new SessionState(
+                            streamNode,
+                            session,
+                            context,
+                            receiveLoops.get(streamNode.name()),
+                            routingId,
+                            ownerNodeRid,
+                            ownerNode,
+                            sessionActors,
+                            connectedNanos,
+                            nanoTime.getAsLong());
+            sessionState.set(state);
+            return state;
         } catch (RuntimeException | Error failure) {
             try {
                 context.closeReplyRetries();
@@ -2720,11 +2955,14 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                         : null);
         if (sealed == null) return;
         recordSessionClosed(sealed, "transport_error");
+        String errorMessage = failure.getMessage();
         ZLinkStreamError error =
                 new ZLinkStreamError(
-                        ZLinkStreamSessionError.TRANSPORT_ERROR,
-                        failure.getMessage(),
-                        Optional.empty());
+                        ZLinkStreamSessionError.TRANSPORT_ERROR, errorMessage, Optional.empty());
+        logSessionEnd(
+                sealed,
+                "route",
+                failure.getClass().getName() + (errorMessage == null ? "" : ": " + errorMessage));
         disconnectSession(sealed, () -> transportErrorDisconnectSessionStage(sealed, error));
     }
 
@@ -2850,6 +3088,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             return null;
                         });
         for (SessionState state : closing) {
+            logSessionEnd(state, "local", notifyServer ? "server_shutdown" : "transport_teardown");
             CompletionStage<Void> notification =
                     notifyServer
                             ? sendSessionClosing(state.stream(), state.routingId())
@@ -2979,36 +3218,48 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
     private void scheduleSessionLiveness(SessionState state, long now) {
         long pingDelay = state.pingRemainingNanos(now);
-        long expiryDelay =
-                Math.min(state.inboundRemainingNanos(now), state.idleRemainingNanos(now));
-        boolean wakeReader = expiryDelay <= pingDelay;
+        long delay = pingDelay;
+        long deadline = state.nextDeadline(now);
+        state.reader.indexDeadline(state, deadline);
+        if (deadline != Long.MAX_VALUE) {
+            delay = Math.min(delay, deadline - now);
+        }
+        // A grant starts a full receive interval. Keep the next check within that interval.
+        if (state.reader.permitResumedNanos == StreamReceiveLoop.WAITING_FOR_PERMIT) {
+            if (state.heartbeatTimeoutNanos > 0) {
+                delay = Math.min(delay, state.heartbeatTimeoutNanos);
+            }
+            if (state.idleTimeoutNanos > 0) {
+                delay = Math.min(delay, state.idleTimeoutNanos);
+            }
+        }
+        long generation = ++state.timerGeneration;
         state.livenessTimer =
                 livenessExecutor.schedule(
-                        () -> onSessionLivenessTimer(state, wakeReader),
-                        Math.max(0, wakeReader ? expiryDelay : pingDelay),
+                        () -> onSessionLivenessTimer(state, generation),
+                        Math.max(0, delay),
                         TimeUnit.NANOSECONDS);
     }
 
-    private void onSessionLivenessTimer(SessionState state, boolean wakeReader) {
+    private void onSessionLivenessTimer(SessionState state, long generation) {
         Runnable action =
                 inStateLane(
                         () -> {
                             if (findSessionState(state.streamNode.name(), state.routingId())
                                             != state
-                                    || state.serials().admissionSealed()) {
+                                    || state.serials().admissionSealed()
+                                    || state.timerGeneration != generation) {
                                 return null;
                             }
                             state.livenessTimer = null;
-                            if (wakeReader
-                                    && state.reader.permitResumedNanos
-                                            != StreamReceiveLoop.WAITING_FOR_PERMIT) {
-                                return state.reader.requestLivenessCheckOnLane()
-                                        ? state.stream()::wakeReceive
-                                        : null;
-                            }
-                            return scheduleNextLiveness(state, nanoTime.getAsLong())
-                                    ? () -> sendHeartbeatPing(state)
-                                    : null;
+                            long now = nanoTime.getAsLong();
+                            boolean wake = state.reader.promoteDue(now);
+                            boolean ping = scheduleNextLiveness(state, now);
+                            boolean wakeReaderNow = wake;
+                            return () -> {
+                                if (wakeReaderNow) state.stream().wakeReceive();
+                                if (ping) sendHeartbeatPing(state);
+                            };
                         });
         if (action != null) {
             action.run();
@@ -3026,6 +3277,12 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     private void closeExpiredSession(SessionState state, int reason) {
+        logSessionEnd(
+                state,
+                "local",
+                reason == ZLinkSessionClosingControl.HEARTBEAT_TIMEOUT
+                        ? "heartbeat_timeout"
+                        : "idle_timeout");
         sendSessionClosing(
                 state.stream(),
                 state.routingId(),
@@ -3189,6 +3446,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         private final long idleTimeoutNanos;
         private long lastHeartbeatPhaseNanos;
         private ScheduledFuture<?> livenessTimer;
+        private long timerGeneration;
+        private long deadlineNanos = Long.MAX_VALUE;
+        private PendingExpiry pendingHeartbeat;
+        private PendingExpiry pendingIdle;
         private final ZLinkSession session;
         private final ZLinkStreamSessionContextState context;
         private final StreamReceiveLoop reader;
@@ -3204,7 +3465,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         private final CompletableFuture<Void> routeClosing = new CompletableFuture<>();
         private boolean routeEstablished;
         private long lastApplicationNanos;
-        private long lastInboundNanos;
+        private volatile long lastInboundNanos;
 
         SessionState(
                 StreamNodeRegistration streamNode,
@@ -3297,6 +3558,14 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             return reader.inboundRemainingNanos(now, lastApplicationNanos, idleTimeoutNanos);
         }
 
+        long nextDeadline(long now) {
+            long heartbeatRemaining =
+                    pendingHeartbeat == null ? inboundRemainingNanos(now) : Long.MAX_VALUE;
+            long idleRemaining = pendingIdle == null ? idleRemainingNanos(now) : Long.MAX_VALUE;
+            long remaining = Math.min(heartbeatRemaining, idleRemaining);
+            return remaining == Long.MAX_VALUE ? Long.MAX_VALUE : now + remaining;
+        }
+
         int expiryReason(long now) {
             if (inboundRemainingNanos(now) <= 0) {
                 return ZLinkSessionClosingControl.HEARTBEAT_TIMEOUT;
@@ -3305,6 +3574,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
 
         void cancelLivenessTimer() {
+            reader.removePending(this);
             if (livenessTimer != null) {
                 livenessTimer.cancel(false);
                 livenessTimer = null;
@@ -3315,12 +3585,17 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             return closeMetricRecorded;
         }
 
-        void markApplicationReceived() {
-            lastApplicationNanos = lastInboundNanos;
-        }
-
-        void markInboundReceived(long receivedNanos) {
+        void markInboundReceived(long receivedNanos, boolean application) {
+            if (serials().admissionSealed()) return;
             lastInboundNanos = receivedNanos;
+            if (application) lastApplicationNanos = receivedNanos;
+            if (pendingHeartbeat != null || (application && pendingIdle != null)) {
+                reader.removePending(pendingHeartbeat);
+                if (application) reader.removePending(pendingIdle);
+                reader.resumeLiveness(this);
+            } else {
+                reader.indexDeadline(this, nextDeadline(receivedNanos));
+            }
         }
     }
 

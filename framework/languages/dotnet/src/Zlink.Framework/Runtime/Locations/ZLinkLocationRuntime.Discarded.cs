@@ -201,9 +201,9 @@ internal sealed partial class ZLinkLocationRuntime
         var unfinishedKeys = applied.Unfinished!;
         if (effectiveKeys.Count == 0)
             return unfinishedKeys;
-        if (_store.AuthorityObservedAsync is { } observe)
+        if (_store.AuthorityInvalidatedAsync is { } invalidate)
             foreach (var key in effectiveKeys)
-                await observe(key, null).ConfigureAwait(false);
+                await invalidate(key).ConfigureAwait(false);
         if (HasPendingIsolatedCreation is { } pending)
             foreach (var key in effectiveKeys)
                 if (

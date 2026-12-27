@@ -127,7 +127,7 @@ void verify_actor_source_creation ()
     state->object_role = object_role_t::client;
     auto repository = std::make_unique<creation_source_repository_t> ();
     auto &store = *repository;
-    store.configure_reclaim_margin (0ms);
+    store.configure_release_wait (0ms);
     std::mutex timer_mutex;
     service_collection_t services;
     services.add_singleton<detail::delay_owner_t> (
@@ -388,7 +388,7 @@ void verify_creation_terminal_operation_isolation ()
     verify_actor_source_creation ();
     using namespace zlink::framework;
     auto store = std::make_shared<zlink::framework::runtime::in_memory_location_repository_t> ();
-    store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store->configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claimed = std::get<owner_lease_claimed_t> (
       store->claim_owner_lease ("terminal-owner", std::chrono::seconds (15)).result ().value ());
     mesh_node_descriptor_t target{
@@ -477,7 +477,7 @@ void verify_typed_capacity_retry_uses_second_candidate ()
 {
     using namespace zlink::framework;
     auto store = std::make_shared<zlink::framework::runtime::in_memory_location_repository_t> ();
-    store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store->configure_release_wait (std::chrono::milliseconds::zero ());
     const auto first_owner = std::get<owner_lease_claimed_t> (
                                store->claim_owner_lease ("capacity-first", 15s).result ().value ())
                                .token;

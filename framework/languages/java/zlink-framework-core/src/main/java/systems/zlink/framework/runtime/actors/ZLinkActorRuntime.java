@@ -234,6 +234,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     private final ZLinkInternalSpotNode spotNode;
+    private final java.util.function.LongSupplier joinNanoTime;
     volatile String meshName;
     private final ConcurrentHashMap<
                     String, systems.zlink.framework.runtime.internal.metrics.ZLinkPopulationMetrics>
@@ -842,6 +843,40 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             BiFunction<Supplier<Boolean>, Runnable, CompletionStage<Void>>>
                     admission,
             Executor serialExecutor) {
+        this(
+                spotNode,
+                factories,
+                transferAdapters,
+                defaultRequestTimeout,
+                messageFollowDuration,
+                locationOptions,
+                serializer,
+                handlerFactory,
+                defaultStreamCodec,
+                admission,
+                serialExecutor,
+                System::nanoTime);
+    }
+
+    // The sibling host package uses this constructor to pass its internal test clock. The
+    // runtime package is not exported by this module, so this does not expand the public contract.
+    public ZLinkActorRuntime(
+            ZLinkInternalSpotNode spotNode,
+            Map<String, Class<? extends ZLinkActorFactory>> factories,
+            Map<String, Class<? extends ZLinkActorRelocationAdapter<?>>> transferAdapters,
+            Duration defaultRequestTimeout,
+            Duration messageFollowDuration,
+            ZLinkLocationOptions locationOptions,
+            ZLinkMessageSerializer serializer,
+            ZLinkHandlerActivator handlerFactory,
+            ZLinkStreamCodec defaultStreamCodec,
+            BiFunction<
+                            ZLinkBackendObject,
+                            ZLinkBackendAdmissionKey,
+                            BiFunction<Supplier<Boolean>, Runnable, CompletionStage<Void>>>
+                    admission,
+            Executor serialExecutor,
+            java.util.function.LongSupplier joinNanoTime) {
         if (serializer == null) {
             throw new ZLinkConfigurationException("serializer is required");
         }
@@ -849,6 +884,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             throw new ZLinkConfigurationException("handlerFactory is required");
         }
         this.spotNode = spotNode;
+        this.joinNanoTime = Objects.requireNonNull(joinNanoTime, "joinNanoTime");
         this.dispatches =
                 new ZLinkActorDispatchSerials(
                         this,
@@ -995,7 +1031,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                 : ZLinkFrameworkErrorKind
                                                                         .ALREADY_EXISTS,
                                                         "Actor was destroyed in this turn and can"
-                                                            + " be created after the turn ends: "
+                                                                + " be created after the turn ends: "
                                                                 + actorId))
                                         : submitAdmittedCreate(
                                                 actorId,
@@ -2754,7 +2790,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                     ZLinkFrameworkErrorKind
                                                                             .UNAVAILABLE,
                                                                     "Actor is sealed for"
-                                                                        + " relocation: "
+                                                                            + " relocation: "
                                                                             + actorId);
                                                         }
                                                         context.state.closeDestroyAdmission(
@@ -3946,13 +3982,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                                 .UNAVAILABLE,
                                                                         target == null
                                                                                 ? "Message Follow"
-                                                                                      + " has no"
-                                                                                      + " current"
-                                                                                      + " first-target"
-                                                                                      + " route"
+                                                                                        + " has no"
+                                                                                        + " current"
+                                                                                        + " first-target"
+                                                                                        + " route"
                                                                                 : "Message Follow"
-                                                                                      + " loop"
-                                                                                      + " detected"));
+                                                                                        + " loop"
+                                                                                        + " detected"));
                                                     }
                                                     return spotNode.forwardMessageFollowActor(
                                                             header, target, parts);
@@ -5259,7 +5295,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     CompletableFuture.failedFuture(
                                             new IllegalStateException(
                                                     "relocation source Actor context is"
-                                                        + " unavailable: "
+                                                            + " unavailable: "
                                                             + actorId)))
                             : new RelocationSourceCheck(actor, context, null);
                 });
@@ -5808,7 +5844,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     serializer,
                     flow,
                     ZLinkActorRuntime.this,
-                    ZLinkActorRuntime.this::renewActorJoinedLocation);
+                    ZLinkActorRuntime.this::renewActorJoinedLocation,
+                    joinNanoTime);
         }
 
         private ZLinkActorSpotJoinCall.Request encodeJoinRequest(Object request) {

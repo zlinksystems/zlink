@@ -245,10 +245,18 @@ selected ZW-G2 && { if is_zone_rid "$rid2"; then pass ZW-G2-rid; else fail ZW-G2
 selected ZW-G5 && pass ZW-G5
 
 client_ids=(ZW-A1 ZW-A2 ZW-A3 ZW-A4 ZW-A5 ZW-B1 ZW-B2 ZW-B3 ZW-B5 ZW-B6 ZW-B7 ZW-C1 ZW-C4 ZW-D1 ZW-E1 ZW-E2 ZW-E3 ZW-E4 ZW-E6 ZW-F1 ZW-F3 ZW-F4)
+d1_published=0
 for id in "${client_ids[@]}"; do
   selected "$id" || continue
-  if ! run_client "$id"; then fail "$id" "client-visible scenario failed; inspect client/role logs"; fi
+  if run_client "$id"; then
+    [[ "$id" != ZW-D1 ]] || d1_published=1
+  else
+    fail "$id" "client-visible scenario failed; inspect client/role logs"
+  fi
 done
+if selected ZW-D2 && ! selected ZW-D1; then
+  if run_client ZW-D1; then d1_published=1; fi
+fi
 selected ZW-G2 && { run_client ZW-G2 || fail ZW-G2 "reverse-start operations failed"; }
 
 run_with_stop() {
@@ -283,10 +291,46 @@ if selected ZW-E5; then
   fi
 fi
 
-checks_all() { local id=$1 pattern=$2; shift 2; selected "$id" || return 0; local log; for log in "$@"; do grep -q "$pattern" "$LOG_DIR/$log" || { fail "$id" "missing '$pattern' in $log"; return; }; done; pass "$id"; }
-checks_all ZW-D1-subscribers 'fanout subscriber received announcement' zone-node-1.log zone-node-2.log
-checks_all ZW-D1-spots 'zone spot: announcement delivered' zone-node-1.log zone-node-2.log
-selected ZW-D2 && { grep -q 'fanout subscriber received announcement' "$LOG_DIR/zone-node-3.log" && pass ZW-D2 || fail ZW-D2 "third subscriber missed publish"; }
+announcement_id=""
+if [[ -f "$LOG_DIR/client.log" ]]; then
+  announcement_id="$(sed -nE 's/^d1 announcementId=(.+)$/\1/p' "$LOG_DIR/client.log" | tail -1)"
+fi
+announcement_logged() {
+  local log=$1 pattern=$2
+  [[ -f "$LOG_DIR/$log" ]] && awk -v pattern="$pattern" -v id="id=$announcement_id" '
+    index($0, pattern) { for (i = 1; i <= NF; i++) if ($i == id) found = 1 }
+    END { exit !found }
+  ' "$LOG_DIR/$log"
+}
+checks_announcement() {
+  local id=$1 pattern=$2; shift 2
+  selected "$id" || return 0
+  if [[ -z "$announcement_id" ]]; then
+    fail "$id" 'D1 announcementId was not printed'
+    return
+  fi
+  local log
+  for log in "$@"; do
+    announcement_logged "$log" "$pattern" || {
+      fail "$id" "missing '$pattern' for D1 announcement id=$announcement_id in $log"
+      return
+    }
+  done
+  pass "$id"
+}
+checks_announcement ZW-D1-subscribers 'fanout subscriber received announcement' \
+  zone-node-1.log zone-node-2.log
+checks_announcement ZW-D1-spots 'zone spot: announcement delivered' \
+  zone-node-1.log zone-node-2.log
+selected ZW-D2 && {
+  if [[ "$d1_published" != 1 || -z "$announcement_id" ]]; then
+    fail ZW-D2 'D1 announcement was not published'
+  elif announcement_logged zone-node-3.log 'fanout subscriber received announcement'; then
+    pass ZW-D2
+  else
+    fail ZW-D2 'third subscriber missed D1 announcement'
+  fi
+}
 
 if selected ZW-F1; then
   bots="$(grep -ho 'bot spawned. bot=[a-z0-9-]*' "$LOG_DIR"/zone-node-[12].log | sort -u | wc -l)"

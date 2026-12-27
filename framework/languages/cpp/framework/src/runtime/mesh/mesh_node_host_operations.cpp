@@ -82,7 +82,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         for (const auto &registration : _registrations) {
             if (!registration || !registration->spot_state)
                 continue;
-            const auto error = registration->spot_state->local_creation_admission_error ();
+            const auto error = registration->spot_state->host_relocation_admission_rejection ();
             if (error == framework_error_kind_t::shutting_down) {
                 denied = error;
                 break;
@@ -137,6 +137,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     };
 
     const auto authority_key = actor_authority_key (actor_id.value ());
+    _location_store->require_admission ();
     live_location_reader_t reader (*_location_store);
     const auto renew_timeout = _location_runtime
                                  ? _location_runtime->options ().owner_lease_renew_timeout
@@ -281,6 +282,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                                               stable_type, actor_id, target),
           .capacity_bundle = {.actor_slots = 1},
           .operation_deadline = operation_deadline};
+        const auto attempt =
+          _location_runtime ? _location_runtime->begin_creation () : object_creation_t{};
         const auto owns_live =
           make_target_owns_live (location_owner_token_t{target.owner_id, target.lease_generation});
         const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
@@ -361,7 +364,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         const auto local_result = co_await await_result (create_local_actor (
           target_runtime, target, actor_id, stable_type, std::move (request_body),
           request_content_type, timeout, key, winner->fence, operation, operation_deadline,
-          reserved_outcome.value ().tracked));
+          reserved_outcome.value ().tracked, attempt));
         if (!local_result) {
             bool outcome_unconfirmed = false;
             try {

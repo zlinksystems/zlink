@@ -34,7 +34,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
   const object_reservation_fence_t &fence,
   const creation_operation_identity_t &operation,
   std::chrono::system_clock::time_point operation_deadline,
-  unconfirmed_reservation_tracker_t::handle_t tracked)
+  unconfirmed_reservation_tracker_t::handle_t tracked,
+  object_creation_t attempt)
 {
     const auto owns_live = make_target_owns_live (fence.target.owner);
     const auto cleanup = _location_runtime ? _location_runtime->discarded_reservation_cleanup ()
@@ -46,7 +47,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
         return result_t<actor_create_result_t>::failure (kind, "Actor creation was interrupted");
     };
     if (const auto interrupted =
-          mesh_node_host_service_detail::creation_interruption (operation_deadline)) {
+          mesh_node_host_service_detail::creation_interruption (attempt, operation_deadline)) {
         const bool confirmed =
           co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
         if (!confirmed && !owns_live ())
@@ -67,7 +68,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
         admission_error = error;
     }
     if (const auto interrupted =
-          mesh_node_host_service_detail::creation_interruption (operation_deadline)) {
+          mesh_node_host_service_detail::creation_interruption (attempt, operation_deadline)) {
         const bool confirmed =
           co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
         if (!confirmed && !owns_live ())
@@ -84,7 +85,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
       stable_type, std::string (actor_id.value ()), fence.object_generation,
       fence.authority_owner_generation));
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
-          operation_deadline, created.exception ())) {
+          attempt, operation_deadline, created.exception ())) {
         const bool confirmed =
           co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
         if (created)
@@ -115,8 +116,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
       std::move (content_type)));
     if (!submitted || !submitted.value ()) {
         const auto failure = submitted ? submitted.value ().exception () : submitted.exception ();
-        const auto interrupted =
-          mesh_node_host_service_detail::creation_interruption (operation_deadline, failure);
+        const auto interrupted = mesh_node_host_service_detail::creation_interruption (
+          attempt, operation_deadline, failure);
         const bool confirmed =
           co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
         node->settle_application_actor_creation (created.value (), false);
@@ -150,7 +151,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
       joining->task (), ops, _location_store, node, std::move (activation_admission), _serializers,
       deadline, target, created.value (), std::move (actor_id), std::move (stable_type),
       reserve_key, fence, std::move (creating_snapshot), operation, operation_deadline,
-      std::move (tracked));
+      std::move (tracked), attempt);
     // The caller's deadline does not cancel the target's Store settlement.
     co_return co_await observe_until (std::move (creation), deadline);
 }

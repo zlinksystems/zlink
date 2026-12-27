@@ -3,6 +3,8 @@
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
 #include <atomic>
+#include <chrono>
+#include "runtime/host/app_test_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
@@ -319,6 +321,9 @@ TEST (PrestartCall, ActorAndLogicalPublishUseNormalResultsDuringHostedStartup)
         auto &actor = provider.template get_required<actor_client_t> ();
         auto &publisher = provider.template get_required<spot_publisher_client_t> ();
         EXPECT_TRUE (logical_call.async ().result ());
+        const auto published = detail::app_test_access_t::startup_publication (app).result_for (
+          std::chrono::seconds (5));
+        EXPECT_TRUE (published && *published && published->value ());
         // A missing Actor follows ordinary lookup after runtime start.
         EXPECT_EQ (
           actor.send (actor_id_t ("actor"), std::string ("x")).async ().result ().error_kind (),

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_spot_turn.hpp"
 #include "../support/m6c_task.hpp"
@@ -305,7 +306,8 @@ void configure_host_relocation_app (
        routing_id = std::move (routing_id)] (
         zlink::framework::zlink_framework_options_t &options) {
           options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-          options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+          options.configure_locations ().owner_lease_fencing_margin =
+            zlink::framework::test::short_owner_lease_fencing_margin;
           options.add_location_store (location_store);
           options.add_relocation_store (relocation_store);
           options.configure_locations ().polling_interval =

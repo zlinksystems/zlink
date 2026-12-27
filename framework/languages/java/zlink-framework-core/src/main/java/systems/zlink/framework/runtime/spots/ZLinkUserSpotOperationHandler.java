@@ -726,10 +726,10 @@ final class ZLinkUserSpotOperationHandler
                                                                                                             closeConflict(
                                                                                                                     FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                                                                                                     "User Spot"
-                                                                                                                        + " authority"
-                                                                                                                        + " changed"
-                                                                                                                        + " before"
-                                                                                                                        + " Closing"));
+                                                                                                                            + " authority"
+                                                                                                                            + " changed"
+                                                                                                                            + " before"
+                                                                                                                            + " Closing"));
                                                                                         }
                                                                                         return authorityStore
                                                                                                 .compareExchange(
@@ -749,10 +749,10 @@ final class ZLinkUserSpotOperationHandler
                                                                                                                 throw closeConflict(
                                                                                                                         FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                                                                                                         "User Spot"
-                                                                                                                            + " authority"
-                                                                                                                            + " changed"
-                                                                                                                            + " before"
-                                                                                                                            + " Closing");
+                                                                                                                                + " authority"
+                                                                                                                                + " changed"
+                                                                                                                                + " before"
+                                                                                                                                + " Closing");
                                                                                                             }
                                                                                                             return recordClosing(
                                                                                                                             key,
@@ -1103,7 +1103,7 @@ final class ZLinkUserSpotOperationHandler
                                                     throw closeConflict(
                                                             FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                                             "User Spot authority changed while"
-                                                                + " closing");
+                                                                    + " closing");
                                                 }
                                             });
                         })
@@ -1314,8 +1314,8 @@ final class ZLinkUserSpotOperationHandler
                                                                 : CompletableFuture.failedFuture(
                                                                         createMoving(
                                                                                 "User Spot"
-                                                                                    + " reservation"
-                                                                                    + " changed")));
+                                                                                        + " reservation"
+                                                                                        + " changed")));
                             }
                             finishReservation(reservation);
                             var readySnapshot =

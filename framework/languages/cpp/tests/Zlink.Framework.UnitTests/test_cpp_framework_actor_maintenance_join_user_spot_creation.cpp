@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
@@ -47,7 +48,8 @@ TEST (ActorDirectRequest, CachedIdReachesRecreatedActorOnTheSameOwner)
     ASSERT_TRUE (previous.value ());
     auto &options = caller.app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (store);
     options.add_relocation_store (relocations);
     caller.app.logging ().use_file ("recreated-client.flow");
@@ -159,7 +161,7 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
     const bool retained = scenario == user_spot_authority_case_t::expired_retained;
     auto inner = std::make_shared<in_memory_location_store_t> ();
     provider_location_repository_t original (*inner);
-    original.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    original.configure_release_wait (std::chrono::milliseconds::zero ());
     constexpr auto owner_lease_ttl = 60s;
     const auto claimed =
       original.claim_owner_lease ("expired-ready-owner", owner_lease_ttl).result ();
@@ -219,8 +221,9 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
         ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (committed.value ()));
     }
     std::shared_ptr<fw::location_store_t> view = inner;
+    std::shared_ptr<fw::tests::owner_lease_time_store_t> clock;
     if (!creating) {
-        auto clock = std::make_shared<fw::tests::owner_lease_time_store_t> (
+        clock = std::make_shared<fw::tests::owner_lease_time_store_t> (
           *inner, owner.owner_id,
           fw::tests::owner_lease_time_store_t::lease_view_t::clock_advanced);
         clock->advance_store_clock (owner_lease_ttl + 1s);
@@ -231,13 +234,20 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
         ASSERT_NE (lease, nullptr);
         ASSERT_TRUE (lease->value.expires_at);
         EXPECT_LT (*lease->value.expires_at, lease->value.store_now);
-        view = std::move (clock);
+        view = clock;
     }
     auto evidence = std::make_shared<observations_t> ();
     host_t host;
     // Only the state-preserving case has an eligible placement target.
     configure (host, evidence, first_rid, view, std::make_shared<in_memory_relocation_store_t> (),
                default_follow_duration, 1, retained, entry_kind_t::member, retained ? 1 : 0);
+    {
+        auto &locations = host.app.add_zlink_framework ().configure_locations ();
+        locations.owner_lease_ttl = 180s;
+        locations.owner_isolation_timeout = 210s;
+        locations.owner_lease_fencing_margin =
+          std::chrono::milliseconds ((210'000 + 2'000'000 + 1998) / 1999);
+    }
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -266,7 +276,8 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
         ASSERT_TRUE (std::holds_alternative<fw::authority_snapshot_t> (unchanged.value ()));
         EXPECT_EQ (std::get<fw::authority_snapshot_t> (unchanged.value ()).store_version,
                    std::get<fw::authority_snapshot_t> (observed.value ()).store_version);
-        reclaim_clock.advance (15s);
+        reclaim_clock.advance_monotonic (35s);
+        clock->advance_store_clock (35s);
     }
     const auto result = services.get_required<fw::spot_manager_t> ()
                           .get_or_create (request.key.global_id, room_type)
@@ -403,11 +414,19 @@ void ended_actor_creation (bool exclusive, bool has_target)
     host_t host;
     configure (host, evidence, first_rid, store, std::make_shared<in_memory_relocation_store_t> (),
                default_follow_duration, 0, false, entry_kind_t::member, has_target ? 1 : 0);
+    {
+        auto &locations = host.app.add_zlink_framework ().configure_locations ();
+        locations.owner_lease_ttl = 180s;
+        locations.owner_isolation_timeout = 210s;
+        locations.owner_lease_fencing_margin =
+          std::chrono::milliseconds ((210'000 + 2'000'000 + 1998) / 1999);
+    }
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
     auto &repository = services.get_required<fw::location_repository_t> ();
     fw::location_reclaim_test_access_t clock;
+    clock.bind (*store);
     clock.bind (repository);
     auto &actors = services.get_required<fw::actor_manager_t> ();
     const auto create = [&] {
@@ -426,7 +445,7 @@ void ended_actor_creation (bool exclusive, bool has_target)
     EXPECT_EQ (std::get<fw::authority_snapshot_t> (original.read_authority (key).result ().value ())
                  .store_version,
                before.store_version);
-    clock.advance (15s);
+    clock.advance (fw::location_reclaim_test_access_t::default_wait);
     const auto created = create ();
     const auto after = original.read_authority (key).result ().value ();
     if (has_target) {

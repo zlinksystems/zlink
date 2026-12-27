@@ -1496,6 +1496,8 @@ internal abstract partial class ZLinkSpotActivation
 
     internal bool HasRelocationBarrier => _serial.HasRelocationBarrier;
 
+    internal bool HasAnyBarrier => _serial.HasAnyBarrier;
+
     internal bool HasClosingSeal => _serial.HasClosingSeal;
 
     internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;
@@ -2803,7 +2805,7 @@ internal abstract partial class ZLinkSpotActivation
     internal static bool SubmitSpotMessageFollowRequest(
         ZLinkBackendRouteReceived received,
         ZLinkSpotMessageFollow.AdmissionLease admission,
-        Func<ZLinkBackendRequestCallback, bool> submit
+        Func<ZLinkBackendTerminalRequestCallback, bool> submit
     )
     {
         ArgumentNullException.ThrowIfNull(received);
@@ -2812,16 +2814,24 @@ internal abstract partial class ZLinkSpotActivation
         try
         {
             var accepted = submit(
-                (result, parts) =>
+                (result, failureErrno, parts) =>
                 {
                     try
                     {
                         if (
-                            result == RequestResult.Ok
-                            && RemainingRequestTimeout(received, DateTimeOffset.UtcNow)
-                                != TimeSpan.Zero
+                            RemainingRequestTimeout(received, DateTimeOffset.UtcNow)
+                            != TimeSpan.Zero
                         )
-                            _ = received.Reply(parts);
+                        {
+                            if (result == RequestResult.Ok)
+                                _ = received.Reply(parts);
+                            else
+                                _ = received.TryReplyTerminal(
+                                    result,
+                                    (uint)Math.Max(failureErrno, 0),
+                                    out _
+                                );
+                        }
                     }
                     finally
                     {

@@ -1,10 +1,33 @@
 using System.Diagnostics;
+using System.Reflection;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 
 namespace Zlink.Framework.UnitTests;
 
 public sealed class BackendAdapterFactoryTests
 {
+    [Fact]
+    public async Task MonitoringAdapter_Uses_Stream_Queue_Budget_Only_For_Stream_Sockets()
+    {
+        var adapter = new ZLinkDotNetMonitoringBackendAdapter();
+        var streamSocket = CreateSocket<IStreamSocket>();
+        await using var stream = new ZLinkBackendStreamSocketWrapper(
+            streamSocket,
+            node: null!,
+            new ZLinkMeshCompletionTable(),
+            ownsNode: false
+        );
+
+        await using (adapter.OpenSocketMonitor(stream))
+            AssertMonitorCall(streamSocket, expectedBytes: 134_217_728UL);
+
+        await AssertDefaultMonitorCallAsync<IDealerSocket>(adapter);
+        await AssertDefaultMonitorCallAsync<IRouterSocket>(adapter);
+        await AssertDefaultMonitorCallAsync<IPubSocket>(adapter);
+        await AssertDefaultMonitorCallAsync<ISubSocket>(adapter);
+    }
+
     [Fact]
     public async Task BackendFactory_Returns_Binding_Sockets_Through_Runtime_Context()
     {
@@ -276,6 +299,56 @@ public sealed class BackendAdapterFactoryTests
         var endpoint = $"inproc://stream-backend-{Guid.NewGuid():N}";
         wrapper.Bind(endpoint);
         Assert.Equal(endpoint, wrapper.GetLastEndpoint());
+    }
+
+    private static async Task AssertDefaultMonitorCallAsync<TSocket>(
+        ZLinkDotNetMonitoringBackendAdapter adapter
+    )
+        where TSocket : class, IAsyncDisposable
+    {
+        var socket = CreateSocket<TSocket>();
+        await using var monitor = adapter.OpenSocketMonitor(socket);
+        AssertMonitorCall(socket, expectedBytes: null);
+    }
+
+    private static TSocket CreateSocket<TSocket>()
+        where TSocket : class
+    {
+        var socket = DispatchProxy.Create<TSocket, MonitorSocketProxy>();
+        ((MonitorSocketProxy)(object)socket).Monitor = DispatchProxy.Create<
+            ISocketMonitor,
+            MonitorSocketProxy
+        >();
+        return socket;
+    }
+
+    private static void AssertMonitorCall<TSocket>(TSocket socket, ulong? expectedBytes)
+        where TSocket : class
+    {
+        var proxy = (MonitorSocketProxy)(object)socket;
+        Assert.Equal(expectedBytes is null ? 1 : 2, proxy.Arguments!.Length);
+        Assert.Equal(SocketEvent.All, proxy.Arguments[0]);
+        Assert.Equal(expectedBytes, proxy.Arguments.Length == 2 ? proxy.Arguments[1] : null);
+    }
+
+    public class MonitorSocketProxy : DispatchProxy
+    {
+        public object?[]? Arguments { get; private set; }
+        public ISocketMonitor? Monitor { get; set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == nameof(ISocket.MonitorOpen))
+            {
+                Arguments = args;
+                return Monitor ?? DispatchProxy.Create<ISocketMonitor, MonitorSocketProxy>();
+            }
+
+            var resultType = targetMethod?.ReturnType;
+            return resultType is null || resultType == typeof(void) ? null
+                : resultType.IsValueType ? Activator.CreateInstance(resultType)
+                : null;
+        }
     }
 
     [Fact]

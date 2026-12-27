@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -29,13 +30,14 @@ namespace zlink::framework::runtime
 class in_memory_location_store_t final : public location_store_t
 {
     friend struct in_memory_store_continuation_test_access_t;
+    friend struct framework::location_reclaim_test_access_t;
 
   public:
     task_t<store_read_result_t> read (store_key_t key) override
     {
         validate_key (key.value);
         return _lane.run_task ([this, key = std::move (key)] {
-            const auto now = std::chrono::system_clock::now ();
+            const auto now = _store_now ();
             expire (key.value, now);
             const auto found = _values.find (key.value);
             if (found == _values.end ())
@@ -49,7 +51,7 @@ class in_memory_location_store_t final : public location_store_t
     {
         validate_location_write (request, validate_key);
         return _lane.run_task ([this, request = std::move (request)] () mutable {
-            const auto now = std::chrono::system_clock::now ();
+            const auto now = _store_now ();
             const auto live_value = [&] (const store_key_t &key) -> const store_value_t * {
                 const auto found = _values.find (key.value);
                 if (found == _values.end () || expired (found->second, now))
@@ -143,7 +145,7 @@ class in_memory_location_store_t final : public location_store_t
                 if (_snapshots.size () >= max_scan_snapshots)
                     _snapshots.erase (_snapshots.begin ());
                 snapshot_id = ++_next_snapshot;
-                const auto now = std::chrono::system_clock::now ();
+                const auto now = _store_now ();
                 scan_snapshot_t snapshot{now, {}};
                 for (auto iterator = _values.begin (); iterator != _values.end ();) {
                     if (expired (iterator->second, now)) {
@@ -238,6 +240,8 @@ class in_memory_location_store_t final : public location_store_t
                ^ static_cast<std::uint64_t> (source ());
     }
 
+    std::function<std::chrono::system_clock::time_point ()> _store_now{
+      std::chrono::system_clock::now};
     state_lane_t _lane;
     std::map<std::string, store_value_t> _values;
     std::map<std::uint64_t, scan_snapshot_t> _snapshots;

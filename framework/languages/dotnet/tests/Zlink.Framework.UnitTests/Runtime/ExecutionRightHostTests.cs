@@ -2194,6 +2194,12 @@ public sealed class ExecutionRightHostTests
             set => inner.AuthorityObservedAsync = value;
         }
 
+        public Func<ZLinkAuthorityKey, ValueTask>? AuthorityInvalidatedAsync
+        {
+            get => inner.AuthorityInvalidatedAsync;
+            set => inner.AuthorityInvalidatedAsync = value;
+        }
+
         public void BindStoreObserver(
             Action<ZLinkStoreId, DateTimeOffset> storeAnswered,
             Action storeChanged

@@ -108,7 +108,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
         for (const auto &registration : _registrations) {
             if (!registration || !registration->spot_state)
                 continue;
-            const auto error = registration->spot_state->local_creation_admission_error ();
+            const auto error = registration->spot_state->host_relocation_admission_rejection ();
             if (error == framework_error_kind_t::shutting_down) {
                 denied = error;
                 break;

@@ -1836,8 +1836,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                             ZLinkFrameworkErrorKind
                                                                                                                     .UNAVAILABLE,
                                                                                                             "User Spot"
-                                                                                                                + " authority"
-                                                                                                                + " is unavailable");
+                                                                                                                    + " authority"
+                                                                                                                    + " is unavailable");
                                                                                                 }
                                                                                                 return existing;
                                                                                             });
@@ -1872,8 +1872,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                     ZLinkFrameworkErrorKind
                                                                                             .UNAVAILABLE,
                                                                                     "User Spot"
-                                                                                        + " authority"
-                                                                                        + " is unavailable");
+                                                                                            + " authority"
+                                                                                            + " is unavailable");
                                                                         }
                                                                         return existing;
                                                                     });
@@ -3620,7 +3620,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                     ZLinkFrameworkErrorKind
                                                                             .UNAVAILABLE,
                                                                     "Cold activation target is not"
-                                                                        + " the current owner"));
+                                                                            + " the current owner"));
                                                 })
                                         .whenComplete(
                                                 (route, failure) ->
@@ -3654,9 +3654,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                 ZLinkFrameworkErrorKind
                                                                                                         .UNAVAILABLE,
                                                                                                 "Cold activation"
-                                                                                                    + " target"
-                                                                                                    + " descriptor"
-                                                                                                    + " is missing"));
+                                                                                                        + " target"
+                                                                                                        + " descriptor"
+                                                                                                        + " is missing"));
                                                 var request =
                                                         new ZLinkObjectReservationRequest(
                                                                 ZLinkPlacementObjectKind
@@ -3754,10 +3754,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                             : ZLinkFrameworkErrorKind
                                                                                                                     .UNAVAILABLE,
                                                                                                     "Instance"
-                                                                                                        + " cold"
-                                                                                                        + " activation"
-                                                                                                        + " reservation"
-                                                                                                        + " was refused"));
+                                                                                                            + " cold"
+                                                                                                            + " activation"
+                                                                                                            + " reservation"
+                                                                                                            + " was refused"));
                                                                 });
                                             });
                         })
@@ -7177,11 +7177,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                                     stored)) {
                                                                                                         throw new IllegalStateException(
                                                                                                                 "Instance"
-                                                                                                                    + " Spot"
-                                                                                                                    + " Reincarnate"
-                                                                                                                    + " Ready"
-                                                                                                                    + " fence"
-                                                                                                                    + " changed");
+                                                                                                                        + " Spot"
+                                                                                                                        + " Reincarnate"
+                                                                                                                        + " Ready"
+                                                                                                                        + " fence"
+                                                                                                                        + " changed");
                                                                                                     }
                                                                                                     var
                                                                                                             publishedRoute =
@@ -7293,12 +7293,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                                         .failedFuture(
                                                                                                                                 new IllegalStateException(
                                                                                                                                         "Instance"
-                                                                                                                                            + " Spot"
-                                                                                                                                            + " Reincarnate"
-                                                                                                                                            + " failure"
-                                                                                                                                            + " cleanup"
-                                                                                                                                            + " fence"
-                                                                                                                                            + " changed"));
+                                                                                                                                                + " Spot"
+                                                                                                                                                + " Reincarnate"
+                                                                                                                                                + " failure"
+                                                                                                                                                + " cleanup"
+                                                                                                                                                + " fence"
+                                                                                                                                                + " changed"));
                                                                                                             }
                                                                                                             var
                                                                                                                     currentActivation =
@@ -7387,12 +7387,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                                                                 .ZLinkAuthorityDeleted)) {
                                                                                                                                     throw new IllegalStateException(
                                                                                                                                             "Instance"
-                                                                                                                                                + " Spot"
-                                                                                                                                                + " Reincarnate"
-                                                                                                                                                + " failure"
-                                                                                                                                                + " Delete"
-                                                                                                                                                + " fence"
-                                                                                                                                                + " changed");
+                                                                                                                                                    + " Spot"
+                                                                                                                                                    + " Reincarnate"
+                                                                                                                                                    + " failure"
+                                                                                                                                                    + " Delete"
+                                                                                                                                                    + " fence"
+                                                                                                                                                    + " changed");
                                                                                                                                 }
                                                                                                                                 return false;
                                                                                                                             });

@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
   ZLinkFrameworkErrorKind,
-  ZLinkFrameworkRuntimeState
+  ZLinkFrameworkRuntimeState,
+  ZLinkSpotKind
 } = require('../../packages/framework/dist');
 const {
   ZLinkActorPlacementCoordinator
@@ -21,6 +22,166 @@ const {
 const {
   ZLinkUnconfirmedReservationTracker
 } = require('../../packages/framework/dist/runtime/locations/target-creation-settlement');
+const {
+  encodeActorAuthorityIdentity
+} = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
+
+const ACTOR_ID = 'alice';
+const ACTOR_TYPE = 'player';
+
+function authoritySnapshot(state, stableType = ACTOR_TYPE, objectGeneration = 1n) {
+  const owner = { ownerId: 'owner', leaseGeneration: 3n };
+  return {
+    kind: 'snapshot',
+    objectGeneration,
+    authorityOwnerGeneration: 1n,
+    ownerId: owner.ownerId,
+    ownerLeaseGeneration: owner.leaseGeneration,
+    storeVersion: { value: `version-${state}` },
+    pendingCreation: state === 'creating' ? { reservationId: 'reservation-1' } : undefined,
+    payload: encodeActorAuthorityIdentity({
+      actorType: stableType,
+      actor: {
+        actorId: ACTOR_ID,
+        objectGeneration,
+        meshName: 'play',
+        nodeRid: 'target'
+      },
+      meshName: 'play',
+      ownerNodeGeneration: 4n,
+      owner,
+      state,
+      spotId: 'entry',
+      spotGeneration: 4n,
+      spotKind: ZLinkSpotKind.Entry
+    }),
+    allocation: {
+      state: state === 'creating' ? 'reserved' : 'active',
+      objectKind: 'actor',
+      stableType,
+      descriptor: { meshName: 'play', rid: 'target' },
+      descriptorLifecycleGeneration: 4n,
+      capacity: { actors: 1, spots: 0 }
+    }
+  };
+}
+
+function createCoordinator(
+  readAuthority,
+  onCreate = () => assert.fail('unexpected remote creation')
+) {
+  return new ZLinkActorPlacementCoordinator({
+    store: {
+      async readAuthority() {
+        return readAuthority();
+      },
+      async reserve() {
+        assert.fail('only the target may reserve an Actor');
+      },
+      async releaseEndedReservation() {
+        assert.fail('a live owner still holds the reservation');
+      }
+    },
+    target: async () => ({
+      meshName: 'play',
+      nodeRid: 'target',
+      nodeGeneration: 4n,
+      entrySpotId: 'entry',
+      owner: { ownerId: 'owner', leaseGeneration: 3n },
+      isLocal: false,
+      sourceNodeRid: 'source',
+      sourceNodeGeneration: 1n
+    }),
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    remoteCreate: async () => {
+      onCreate();
+      return {
+        terminalResult: RequestResult.Ok,
+        failureCode: ServiceWireFrameworkErrorCode.none,
+        tail: {
+          kind: 'actorCreate',
+          createResult: 'created',
+          actor: { actorId: ACTOR_ID, generation: 2n, nodeRid: 'target' }
+        }
+      };
+    }
+  });
+}
+
+function createActor(coordinator, timeoutMs = 1000) {
+  return coordinator.create(ACTOR_ID, ACTOR_TYPE, true, 'play', Buffer.from('{}'), timeoutMs);
+}
+
+test('Actor Create returns AlreadyExists immediately for a live Closing record', async (t) => {
+  let readCalls = 0;
+  const scheduledDelays = [];
+  const originalSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, delay, ...args) => {
+    scheduledDelays.push(delay);
+    return originalSetTimeout(fn, delay, ...args);
+  });
+  const coordinator = createCoordinator(() => {
+    readCalls += 1;
+    return authoritySnapshot('closing');
+  });
+  await assert.rejects(
+    () => createActor(coordinator, 1000),
+    (error) => error.kind === ZLinkFrameworkErrorKind.AlreadyExists
+  );
+  assert.equal(readCalls, 1);
+  assert.deepEqual(scheduledDelays, [1000]);
+});
+
+test('Actor Create waits for Creating to become Ready or Missing', async () => {
+  for (const nextState of ['ready', 'missing']) {
+    const observedStates = [];
+    let state = 'creating';
+    const coordinator = createCoordinator(
+      () => {
+        observedStates.push(state);
+        if (state === 'creating') {
+          state = nextState;
+          return authoritySnapshot('creating');
+        }
+        if (state === 'missing') return { kind: 'missing' };
+        return authoritySnapshot('ready', ACTOR_TYPE, nextState === 'missing' ? 2n : 1n);
+      },
+      () => {
+        assert.equal(state, 'missing');
+        observedStates.push('remoteCreate');
+        state = 'ready';
+      }
+    );
+
+    if (nextState === 'ready') {
+      await assert.rejects(
+        () => createActor(coordinator),
+        (error) => error.kind === ZLinkFrameworkErrorKind.AlreadyExists
+      );
+      assert.deepEqual(observedStates, ['creating', 'ready']);
+    } else {
+      const result = await createActor(coordinator);
+      assert.equal(result.status, 'created');
+      assert.equal(result.actor.objectGeneration, 2n);
+      assert.deepEqual(observedStates, ['creating', 'missing', 'remoteCreate', 'ready']);
+    }
+  }
+});
+
+test('Actor Create returns TypeMismatch for a different type in every record state', async () => {
+  for (const state of ['creating', 'ready', 'closing']) {
+    const coordinator = createCoordinator(() => authoritySnapshot(state, 'spectator'));
+
+    await assert.rejects(
+      () => createActor(coordinator),
+      (error) => error.kind === ZLinkFrameworkErrorKind.TypeMismatch
+    );
+  }
+});
 
 test('Actor create caller returns at its deadline while remote create reply is delayed', async () => {
   const timeoutMs = 40;

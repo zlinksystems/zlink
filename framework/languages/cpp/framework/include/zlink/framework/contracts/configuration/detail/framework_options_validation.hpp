@@ -23,26 +23,64 @@ inline void validate_dispatch_options (const dispatch_options_t &options)
     }
 }
 
-inline void validate_location_options (const location_options_t &options)
+/* Location runtime section 5. Each relation is computed without overflow, and its error
+ * names it. The duration sums need more than 63 bits, so they use unsigned values. */
+inline void validate_owner_lease_relations (const location_options_t &options)
 {
-    using namespace std::chrono_literals;
-    if (options.owner_lease_renew_interval <= 0ms || options.owner_lease_ttl <= 0ms
-        || options.polling_interval <= 0ms || options.store_failure_grace <= 0ms
-        || options.owner_lease_fencing_margin <= 0ms || options.owner_lease_renew_timeout <= 0ms) {
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "location lease, polling, failure-grace, fencing, and renewal "
-                                     "durations must be greater than zero");
-    }
+    const auto count = [] (std::chrono::milliseconds value) {
+        return static_cast<std::uint64_t> (value.count ());
+    };
     const auto maximum_renewal_duration =
       std::max (options.owner_lease_renew_interval, options.owner_lease_renew_timeout);
     const auto fenced_lease_lifetime = options.owner_lease_ttl - options.owner_lease_fencing_margin;
     if (maximum_renewal_duration >= fenced_lease_lifetime
         || options.owner_lease_renew_timeout >= fenced_lease_lifetime - maximum_renewal_duration) {
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "maximum owner lease renewal interval or timeout plus timeout "
-                                     "must be shorter "
-                                     "than the fenced lease lifetime");
+        throw framework_exception_t (
+          framework_error_kind_t::protocol_error,
+          "max(owner_lease_renew_interval, owner_lease_renew_timeout) + owner_lease_renew_timeout "
+          "must be shorter than owner_lease_ttl - owner_lease_fencing_margin");
     }
+
+    const auto margin = count (options.owner_lease_fencing_margin);
+    const auto isolation = count (effective_owner_isolation_timeout (options));
+    // 0.0005 * (isolation + margin) + 1000 <= margin, multiplied by 2000. The division rounds up,
+    // which keeps the relation exact because the margin is a whole number of milliseconds.
+    if ((isolation + 2'000'000 + 1998) / 1999 > margin) {
+        throw framework_exception_t (
+          framework_error_kind_t::protocol_error,
+          "0.0005 * (owner_isolation_timeout + owner_lease_fencing_margin) + 1 second must not "
+          "exceed owner_lease_fencing_margin");
+    }
+
+    // 10 seconds bound the renewals that postpone an expiry, and 5 seconds are the RouteMesh probe
+    // interval. The first relation bounds the interval plus twice the timeout below 2^64.
+    constexpr std::uint64_t fixed_delay = 10'000 + 5'000;
+    const auto takeover = isolation + margin;
+    const auto lease_lifetime = count (options.owner_lease_ttl);
+    const auto renewal =
+      count (options.owner_lease_renew_interval) + 2 * count (options.owner_lease_renew_timeout);
+    if (takeover <= fixed_delay || takeover - fixed_delay <= lease_lifetime
+        || takeover - fixed_delay - lease_lifetime <= renewal) {
+        throw framework_exception_t (
+          framework_error_kind_t::protocol_error,
+          "(10 seconds + owner_lease_renew_timeout + owner_lease_ttl) + "
+          "(owner_lease_renew_interval + owner_lease_renew_timeout + 5 seconds) must be shorter "
+          "than owner_isolation_timeout + owner_lease_fencing_margin");
+    }
+}
+
+inline void validate_location_options (const location_options_t &options)
+{
+    using namespace std::chrono_literals;
+    if (options.owner_lease_renew_interval <= 0ms || options.owner_lease_ttl <= 0ms
+        || options.polling_interval <= 0ms || options.store_failure_grace <= 0ms
+        || options.owner_lease_fencing_margin <= 0ms || options.owner_lease_renew_timeout <= 0ms
+        || effective_owner_isolation_timeout (options) <= 0ms) {
+        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                     "location lease, polling, failure-grace, fencing, renewal, "
+                                     "and isolation durations must be greater than zero");
+    }
+    validate_owner_lease_relations (options);
     if (options.route_cache_max_age < 0ms || options.message_follow_duration < 0ms) {
         throw framework_exception_t (
           framework_error_kind_t::protocol_error,

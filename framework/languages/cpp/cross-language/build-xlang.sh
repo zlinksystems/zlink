@@ -128,13 +128,16 @@ PYNU
     cmake --build "$XLANG_RUN_DIR/udp-issuer" --parallel "$BUILD_PARALLEL" --target install
     cd framework/languages/cpp
     triplet="${ZLINK_VCPKG_TRIPLET:-x64-linux-zlink-release}"
+    # zlink_kind6 does not use zlink_cpp_cross_language_host or etcd; configure
+    # zlink_cpp_cross_language_host with --preset linux-ninja-cross-language-etcd
+    # (-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON).
     cmake --preset linux-ninja-release -B "$XLANG_RUN_DIR/cpp" \
       -DVCPKG_TARGET_TRIPLET="$triplet" -DVCPKG_HOST_TRIPLET="$triplet" \
       -DVCPKG_OVERLAY_TRIPLETS="$PWD/cmake/vcpkg-triplets" \
       -DCMAKE_CXX_COMPILER_LAUNCHER="${ZLINK_COMPILER_LAUNCHER:-}" \
       -DCMAKE_PROJECT_zlink_framework_cpp_INCLUDE="$here/kind6.cmake" \
       -DVCPKG_INSTALL_OPTIONS="--x-buildtrees-root=$XLANG_RUN_DIR/vcpkg-buildtrees;--x-packages-root=$XLANG_RUN_DIR/vcpkg-packages" \
-      -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=ON \
+      -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF \
       -DZLINK_FRAMEWORK_CPP_BUILD_TESTS=OFF -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF
     cmake --build "$XLANG_RUN_DIR/cpp" --parallel "$BUILD_PARALLEL" \
       --target zlink_kind6

@@ -945,7 +945,7 @@ TEST (CppFrameworkFanoutSubscription, PumpTicksSilentPublisherAndReconnectsAtDea
     fw::serializer_registry_t serializers;
     fw::handler_registry_t handlers;
     rt::in_memory_location_repository_t store;
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     rt::location_runtime_t locations (store);
     fw::channel_snapshot_t channel;
     channel.name = "silent-pub";
@@ -1001,7 +1001,7 @@ TEST (CppFrameworkFanoutSubscription, PausedSubscriberFreezesDeadlineAndResumesR
     fw::serializer_registry_t serializers;
     fw::handler_registry_t handlers;
     rt::in_memory_location_repository_t store;
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     rt::location_runtime_t locations (store);
     fw::channel_snapshot_t channel;
     channel.name = "paused-pub";

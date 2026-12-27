@@ -42,15 +42,17 @@ PYTHON
 }
 
 run_login_queue_cell() {
-  local spot="$1" stream="$2" connector="$3" redis="$4"
-  local redis_prefix="cross-login-queue-${RUN_DIR##*/}-${spot}-${stream}-${connector}"
+  local spot="$1" stream="$2" connector="$3" etcd_endpoints="$4"
+  local etcd_ns="cross-login-queue-${RUN_DIR##*/}-${spot}-${stream}-${connector}"
   local RUN_DIR="${ZLINK_LOGIN_QUEUE_DIR}"
   local mesh_a mesh_b stream_a stream_b pid_a pid_b connector_pid
   read -r mesh_a mesh_b stream_a stream_b <<<"$(free_port 4)"
   [[ -n "${stream_b}" ]] || return 1
   local endpoint_a="ws://127.0.0.1:${stream_a}" endpoint_b="ws://127.0.0.1:${stream_b}"
-  local common=(--mesh-name cross.login-admission-queue --redis-endpoint "${redis}"
-    --redis-key-prefix "${redis_prefix}")
+  local clock_endpoint="${etcd_endpoints%%,*}"
+  start_etcd_clock login-queue-clock "${clock_endpoint}" "${etcd_ns}" || return
+  local common=(--mesh-name cross.login-admission-queue --etcd-endpoints "${etcd_endpoints}"
+    --etcd-namespace "${etcd_ns}")
   local launch
   for launch in "${spot}:object-server:${mesh_a}:${stream_a}" "${stream}:object-client:${mesh_b}:${stream_b}"; do
     local language role mesh_port stream_port
@@ -101,12 +103,10 @@ stage_login_admission_queue() {
   export ZLINK_LOGIN_QUEUE_KEY
   export ZLINK_LOGIN_QUEUE_LOCAL_LIMIT=8 ZLINK_LOGIN_QUEUE_GLOBAL_LIMIT=1
   export ZLINK_LOGIN_QUEUE_TIMEOUT_MS=30000
-  local redis="${ZLINK_REDIS_TEST_ENDPOINT:-}" result=0 ran=0 spot stream connector server label cell log
-  if [[ -z "${redis}" ]]; then
-    local redis_port
-    redis_port="$(free_port)" || return
-    start_redis login-queue-redis "${redis_port}" || return
-    redis="127.0.0.1:${redis_port}"
+  local etcd_endpoints="${ZLINK_ETCD_TEST_ENDPOINT:-}" result=0 ran=0 spot stream connector server label cell log pid
+  if [[ -z "${etcd_endpoints}" ]]; then
+    start_etcd_container login-queue-etcd || return
+    etcd_endpoints="${ETCD_ENDPOINT}"
   fi
   while read -r spot stream connector; do
     local cell="${spot} ${stream} ${connector}"
@@ -119,7 +119,7 @@ stage_login_admission_queue() {
     if [[ "${spot}" != "${stream}" ]]; then server="${spot}+${stream}"; fi
     export ZLINK_LOGIN_QUEUE_DIR="${RUN_DIR}/${server}-${connector}"
     mkdir "${ZLINK_LOGIN_QUEUE_DIR}" || return
-    if run_login_queue_cell "${spot}" "${stream}" "${connector}" "${redis}"; then
+    if run_login_queue_cell "${spot}" "${stream}" "${connector}" "${etcd_endpoints}"; then
       label=PASS
     else
       label=FAIL
@@ -133,7 +133,14 @@ stage_login_admission_queue() {
     fi
     echo "${label} login-admission-queue ${server} ${connector} ${ZLINK_LOGIN_QUEUE_DIR}"
     touch "${ZLINK_LOGIN_QUEUE_DIR}/release"       "${ZLINK_LOGIN_QUEUE_DIR}/object-server.stop" "${ZLINK_LOGIN_QUEUE_DIR}/object-client.stop"
-    stop_all keep-redis
+    stop_all keep-etcd
+    for pid in "${ETCD_CLOCK_PIDS[@]}"; do
+      kill "${pid}" >/dev/null 2>&1 || true
+    done
+    for pid in "${ETCD_CLOCK_PIDS[@]}"; do
+      wait "${pid}" >/dev/null 2>&1 || true
+    done
+    ETCD_CLOCK_PIDS=()
   done <<'MATRIX'
 java java java
 java java node

@@ -212,6 +212,9 @@ bool raw_mesh_node_owner_t::disconnect_peer_owned (
         if (!expected_routing_id.empty ()) {
             std::lock_guard socket_lock (*_socket_mutex);
             try {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                _peer_disconnect_calls.fetch_add (1, std::memory_order_relaxed);
+#endif
                 _router->disconnect_rid (zlink::routing_id_t::from (expected_routing_id));
             }
             catch (...) {
@@ -226,6 +229,9 @@ bool raw_mesh_node_owner_t::disconnect_peer_owned (
                 // Remove the configured endpoint after terminating the current
                 // RID. Otherwise the binding may reconnect the same stale
                 // endpoint. This step must still run when the RID index is stale.
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                _peer_disconnect_calls.fetch_add (1, std::memory_order_relaxed);
+#endif
                 _router->disconnect (endpoint);
             }
             catch (...) {

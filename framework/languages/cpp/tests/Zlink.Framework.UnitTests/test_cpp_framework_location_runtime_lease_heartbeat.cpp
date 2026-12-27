@@ -127,13 +127,11 @@ TEST (ZLinkFrameworkLocationRuntime, ReceiveAdmissionDoesNotJoinBusyLocationLane
     entered.get_future ().wait ();
     auto admission = std::async (std::launch::async, [&] {
         const auto token = runtime.current_owner_token ();
-        const auto pending = runtime.current_owner_token_task ();
-        if (!token || !pending.await_ready ())
+        const auto publication = runtime.descriptor_publication_owner ();
+        if (!token || !publication)
             return false;
-        const auto task_token = pending.result ().value ();
-        return runtime.owner_lease_usable () && task_token.has_value ()
-               && task_token->owner_id == token->owner_id
-               && task_token->lease_generation == token->lease_generation
+        return runtime.owner_lease_usable () && publication->owner_id == token->owner_id
+               && publication->lease_generation == token->lease_generation
                && runtime.owner_lease_healthy () && runtime.owner_lease_renewed_at ().has_value ();
     });
     const auto status = admission.wait_for (admission_observation_timeout);
@@ -144,23 +142,24 @@ TEST (ZLinkFrameworkLocationRuntime, ReceiveAdmissionDoesNotJoinBusyLocationLane
     EXPECT_FALSE (runtime.owner_lease_usable ());
 }
 
-TEST (ZLinkFrameworkLocationRuntime, AdmissionSnapshotPreservesStrictExpiryAndRelease)
+TEST (ZLinkFrameworkLocationRuntime, AdmissionEndsWithTheHeartbeatAndWithTheRelease)
 {
     using access_t = zlink::framework::runtime::location_runtime_test_access_t;
+    auto now = std::chrono::steady_clock::now ();
     in_memory_location_repository_t store;
     location_runtime_t runtime (store, {}, "owner-admission-expiry");
+    access_t::clock (runtime, [&] { return now; });
     EXPECT_FALSE (runtime.owner_lease_usable ());
     runtime.renew_owner_lease_once ();
     auto previous = access_t::snapshot (runtime);
-    const auto deadline = std::chrono::steady_clock::now ();
-    access_t::set_deadline (runtime, deadline);
-    EXPECT_TRUE (access_t::usable_at (runtime, deadline - std::chrono::steady_clock::duration (1)));
-    EXPECT_FALSE (access_t::usable_at (runtime, deadline));
-    EXPECT_FALSE (
-      access_t::usable_at (runtime, deadline + std::chrono::steady_clock::duration (1)));
+    // One interval and one timeout without another attempt show that this host was stalled.
+    now +=
+      runtime.options ().owner_lease_renew_interval + runtime.options ().owner_lease_renew_timeout;
+    EXPECT_TRUE (runtime.owner_lease_usable ());
+    now += std::chrono::steady_clock::duration (1);
     EXPECT_FALSE (runtime.owner_lease_usable ());
     EXPECT_FALSE (runtime.current_owner_token ().has_value ());
-    runtime.renew_owner_lease_once ();
+    access_t::heartbeat (runtime, now);
     EXPECT_TRUE (runtime.owner_lease_usable ());
     EXPECT_NE (previous, access_t::snapshot (runtime));
     EXPECT_TRUE (runtime.cleanup_owner ());
@@ -200,6 +199,110 @@ TEST (ZLinkFrameworkLocationRuntime, RejectsLeaseRenewalWindowOverflow)
     options.owner_lease_renew_timeout = std::chrono::milliseconds (1);
     EXPECT_THROW (zlink::framework::detail::validate_location_options (options),
                   zlink::framework::framework_exception_t);
+}
+
+// Which relation of Location runtime section 5 the options break.
+enum class lease_relation_t
+{
+    none,
+    renewal_retry,
+    store_clock_error,
+    expiry_news
+};
+
+lease_relation_t broken_relation (const location_options_t &options)
+{
+    try {
+        zlink::framework::detail::validate_location_options (options);
+    }
+    catch (const zlink::framework::framework_exception_t &error) {
+        const std::string_view reason = error.what ();
+        if (reason.find ("max(owner_lease_renew_interval, owner_lease_renew_timeout)")
+            != std::string_view::npos)
+            return lease_relation_t::renewal_retry;
+        if (reason.find ("0.0005 * (owner_isolation_timeout") != std::string_view::npos)
+            return lease_relation_t::store_clock_error;
+        if (reason.find ("(10 seconds + owner_lease_renew_timeout + owner_lease_ttl)")
+            != std::string_view::npos)
+            return lease_relation_t::expiry_news;
+        ADD_FAILURE () << "the error names no relation: " << reason;
+    }
+    return lease_relation_t::none;
+}
+
+TEST (ZLinkFrameworkLocationRuntime, EachLeaseRelationHoldsUpToItsBoundary)
+{
+    using namespace std::chrono_literals;
+    location_options_t options;
+    // 5 s + 3 s < TTL - 5 s
+    options.owner_lease_ttl = 13s;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::renewal_retry);
+    options.owner_lease_ttl = 13s + 1ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+
+    // 0.0005 * (isolation + 5 s) + 1 s <= 5 s
+    options = {};
+    options.owner_isolation_timeout = 7'995'000ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+    options.owner_isolation_timeout = 7'995'001ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::store_clock_error);
+
+    // The same relation from the other side: 0.0005 * (60 s + 1031 ms) + 1 s = 1030.5155 ms
+    options = {};
+    options.owner_lease_fencing_margin = 1030ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::store_clock_error);
+    options.owner_lease_fencing_margin = 1031ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+
+    // 43 s + 13 s < isolation + 5 s
+    options = {};
+    options.owner_isolation_timeout = 51s;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::expiry_news);
+    options.owner_isolation_timeout = 51s + 1ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+}
+
+TEST (ZLinkFrameworkLocationRuntime, LeaseRelationsDoNotOverflow)
+{
+    using namespace std::chrono_literals;
+    constexpr auto longest = std::chrono::milliseconds::max ();
+    location_options_t options;
+    options.owner_lease_ttl = longest - 30s - 1ms;
+    EXPECT_EQ (zlink::framework::detail::effective_owner_isolation_timeout (options),
+               longest - 1ms);
+    options.owner_lease_ttl = longest;
+    EXPECT_EQ (zlink::framework::detail::effective_owner_isolation_timeout (options), longest);
+    EXPECT_EQ (broken_relation (options), lease_relation_t::store_clock_error);
+    options.owner_lease_fencing_margin = longest / 1000;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+    options.owner_lease_renew_interval = longest / 4;
+    options.owner_lease_renew_timeout = longest / 4;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::expiry_news);
+
+    options = {};
+    options.owner_lease_ttl = longest;
+    options.owner_isolation_timeout = longest;
+    options.owner_lease_fencing_margin = longest - 9s;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+    options.owner_isolation_timeout = 1ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::expiry_news);
+}
+
+TEST (ZLinkFrameworkLocationRuntime, OwnerIsolationTimeoutDefaultsToTheLeaseAndThirtySeconds)
+{
+    using namespace std::chrono_literals;
+    using zlink::framework::detail::effective_owner_isolation_timeout;
+    location_options_t options;
+    EXPECT_EQ (effective_owner_isolation_timeout (options), 60s);
+    options.owner_lease_ttl = 45s;
+    EXPECT_EQ (effective_owner_isolation_timeout (options), 75s);
+    options.owner_isolation_timeout = 100s;
+    EXPECT_EQ (effective_owner_isolation_timeout (options), 100s);
+    for (const auto invalid : {0ms, -1ms}) {
+        options.owner_isolation_timeout = invalid;
+        EXPECT_THROW (zlink::framework::detail::validate_location_options (options),
+                      zlink::framework::framework_exception_t);
+    }
 }
 
 class timed_renew_repository_t final : public in_memory_location_repository_t
@@ -396,5 +499,48 @@ TEST (ZLinkFrameworkLocationRuntime, HostShutdownDiscardsLateHeartbeatStoreCompl
     runtime::shutdown_handler_coroutine_executor ();
     EXPECT_NO_THROW (store.complete_renew (owner_lease_stale_t{}));
     EXPECT_EQ (renewed_at, location.owner_lease_renewed_at ());
+}
+
+TEST (ZLinkFrameworkLocationRuntime, ManualRenewAfterStaleDoesNotReclaimLease)
+{
+    using namespace zlink::framework;
+    class stale_renew_repository_t final : public in_memory_location_repository_t
+    {
+      public:
+        task_t<owner_lease_claim_result_t>
+        claim_owner_lease (std::string owner_id, std::chrono::milliseconds ttl) override
+        {
+            ++claim_calls;
+            return in_memory_location_repository_t::claim_owner_lease (std::move (owner_id), ttl);
+        }
+
+        task_t<owner_lease_renew_result_t>
+        renew_owner_lease (location_owner_token_t owner, std::chrono::milliseconds ttl) override
+        {
+            ++renew_calls;
+            if (fail_renew_stale)
+                co_return owner_lease_stale_t{};
+            co_return co_await in_memory_location_repository_t::renew_owner_lease (
+              std::move (owner), ttl);
+        }
+
+        std::atomic<int> claim_calls{0};
+        std::atomic<int> renew_calls{0};
+        std::atomic<bool> fail_renew_stale{false};
+    } store;
+
+    location_runtime_t runtime (store, {}, "owner-manual-stale");
+    const auto initial = runtime.renew_owner_lease_once ();
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (initial));
+    ASSERT_EQ (1, store.claim_calls.load ());
+    ASSERT_TRUE (runtime.current_owner_token ().has_value ());
+
+    store.fail_renew_stale = true;
+    const auto stale = runtime.renew_owner_lease_once ();
+    EXPECT_TRUE (std::holds_alternative<owner_lease_stale_t> (stale));
+    EXPECT_EQ (1, store.renew_calls.load ());
+    EXPECT_EQ (1, store.claim_calls.load ());
+    EXPECT_FALSE (runtime.current_owner_token ().has_value ());
+    EXPECT_FALSE (runtime.owner_lease_usable ());
 }
 } // namespace

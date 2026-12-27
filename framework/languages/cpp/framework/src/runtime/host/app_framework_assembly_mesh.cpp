@@ -104,14 +104,6 @@ void app_state_t::framework_assembly_t::bind_spot_runtime (
             spot_runtime.set_message_follow_duration (
               options.location_options ().message_follow_duration);
             if (_state->services.contains (
-                  std::type_index (typeid (runtime::stateful::relocation_store_port_t)))) {
-                auto &relocations =
-                  provider.get_required<runtime::stateful::relocation_store_port_t> ();
-                spot_runtime.bind_relocation_store (
-                  std::shared_ptr<runtime::stateful::relocation_store_port_t> (
-                    &relocations, [] (auto *) noexcept {}));
-            }
-            if (_state->services.contains (
                   std::type_index (typeid (runtime::stateful::authority_relocation_port_t)))) {
                 auto &authority =
                   provider.get_required<runtime::stateful::authority_relocation_port_t> ();
@@ -188,18 +180,12 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
         auto provider = _state->services.build_provider ();
 
         std::shared_ptr<runtime::stateful::authority_relocation_port_t> relocation_authority;
-        std::shared_ptr<runtime::stateful::relocation_store_port_t> relocation_store;
         std::shared_ptr<runtime::stateful::aggregate_authority_port_t>
           aggregate_relocation_authority;
         if (_state->services.contains (
-              std::type_index (typeid (runtime::stateful::authority_relocation_port_t)))
-            && _state->services.contains (
-              std::type_index (typeid (runtime::stateful::relocation_store_port_t)))) {
+              std::type_index (typeid (runtime::stateful::authority_relocation_port_t)))) {
             relocation_authority = std::shared_ptr<runtime::stateful::authority_relocation_port_t> (
               &provider.get_required<runtime::stateful::authority_relocation_port_t> (),
-              [] (auto *) noexcept {});
-            relocation_store = std::shared_ptr<runtime::stateful::relocation_store_port_t> (
-              &provider.get_required<runtime::stateful::relocation_store_port_t> (),
               [] (auto *) noexcept {});
             aggregate_relocation_authority =
               std::make_shared<runtime::stateful::public_aggregate_authority_adapter_t> (
@@ -210,7 +196,7 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
             if (location_runtime)
                 mesh_node->configure_session_route_owner (
                   [location_runtime] { return location_runtime->current_owner_token (); });
-            if (relocation_authority && relocation_store) {
+            if (relocation_authority) {
                 const auto location_options = options.location_options ();
                 runtime::stateful::relocation_limits_t relocation_limits;
                 relocation_limits.outbound_units = location_options.max_active_outbound_relocations;
@@ -229,9 +215,8 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
                   location_options.relocation_cutover_wait_timeout;
                 relocation_limits.message_follow_duration =
                   location_options.message_follow_duration;
-                mesh_node->configure_relocation_runtime (relocation_authority, relocation_store,
-                                                         aggregate_relocation_authority,
-                                                         relocation_limits);
+                mesh_node->configure_relocation_runtime (
+                  relocation_authority, {}, aggregate_relocation_authority, relocation_limits);
             }
             mesh_node->configure_bound_session_relocation_resolver (
               [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (

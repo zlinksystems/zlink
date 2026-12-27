@@ -53,8 +53,8 @@ public final class BingoClientScenario {
                         .toCompletableFuture()
                         .join();
         ensure(observerAuth.getActorId().equals("observer"));
-        // Register observer waits before subscribing so the join snapshot and reward push cannot
-        // race with player-2 starting the draw loop.
+        // Register the join snapshot wait before subscribing so the initial observation push
+        // cannot arrive before the wait is armed.
         var observationState =
                 observer.waitFor(SampleNames.ObservationStatePacket)
                         .where(
@@ -65,15 +65,6 @@ public final class BingoClientScenario {
                                                 .getRoomId()
                                                 .equals(client1Match.getRoomId()))
                         .submit(Messages.BingoObservationStateNotify.class);
-        var rewardAnnounced =
-                observer.waitFor(SampleNames.RewardAnnouncedPacket)
-                        .where(
-                                Messages.BingoRewardAnnouncedNotify.class,
-                                message ->
-                                        message.payload()
-                                                .getRoomId()
-                                                .equals(client1Match.getRoomId()))
-                        .submit(Messages.BingoRewardAnnouncedNotify.class);
         Messages.ObserveBingoEventsRes observed =
                 observer.request(BingoMessages.observeBingoEventsReq(client1Match.getRoomId()))
                         .submit(Messages.ObserveBingoEventsRes.class)
@@ -157,6 +148,17 @@ public final class BingoClientScenario {
                                 player ->
                                         player.getActorId().equals(client2Auth.getActorId())
                                                 && player.getCardCount() == 9));
+        // Register end, draw, and reward waits before submitting player-1's card so the timer
+        // only covers the draw loop and reward push while still preventing any race.
+        var rewardAnnounced =
+                observer.waitFor(SampleNames.RewardAnnouncedPacket)
+                        .where(
+                                Messages.BingoRewardAnnouncedNotify.class,
+                                message ->
+                                        message.payload()
+                                                .getRoomId()
+                                                .equals(client1Match.getRoomId()))
+                        .submit(Messages.BingoRewardAnnouncedNotify.class);
         var client1Ended =
                 client1.waitFor(SampleNames.GameEndedPacket)
                         .submit(Messages.BingoGameEndedNotify.class);

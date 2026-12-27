@@ -161,7 +161,9 @@ class mesh_node_runtime_t
            host::public_host_runtime_t::native_spot_target_t native_spot_target = {},
            runtime::mesh::service_mailbox_t::application_dispatch_t relocation_resume = {});
     static void request_stop (const std::shared_ptr<mesh_node_runtime_t> &node);
-    void stop ();
+    void disable_shutdown_linger () noexcept;
+    void
+    stop (std::optional<std::chrono::steady_clock::time_point> shutdown_deadline = std::nullopt);
     void cancel_pending_dispatch_waits () noexcept;
     void signal_dispatch_activity ();
     void bind_serializers (serializer_registry_t &serializers) noexcept;
@@ -187,7 +189,7 @@ class mesh_node_runtime_t
       host::instance_spot_activation_materializer_t materializer);
     void configure_relocation_runtime (
       std::shared_ptr<runtime::stateful::authority_relocation_port_t> authority,
-      std::shared_ptr<runtime::stateful::relocation_store_port_t> relocations,
+      std::shared_ptr<runtime::stateful::relocation_store_port_t> relocations = {},
       std::shared_ptr<runtime::stateful::aggregate_authority_port_t> aggregate_authority = {},
       runtime::stateful::relocation_limits_t relocation_limits = {});
     task_t<runtime::stateful::relocation_result_t>
@@ -350,7 +352,8 @@ class mesh_node_runtime_t
       std::uint64_t owner_lease_generation = 0,
       std::optional<runtime::protocol::actor_message_header_t::bound_session_source_t>
         bound_session_source = std::nullopt,
-      std::uint64_t node_generation = 0);
+      std::uint64_t node_generation = 0,
+      bool blocks_drain = true);
     zlink::context_t &native_context ();
     host::public_host_runtime_t &native_node ();
     result_t<actor_ref_t>
@@ -400,7 +403,8 @@ class mesh_node_runtime_t
       std::chrono::milliseconds timeout,
       bool await_remote_admission = false,
       std::optional<bound_session_relay_source_t> bound_session_source = std::nullopt,
-      runtime::protocol::actor_route_fence_t stale_route = {});
+      runtime::protocol::actor_route_fence_t stale_route = {},
+      bool blocks_drain = true);
     request_task_t<std::optional<zlink::message_t>>
     relay_application_actor (const actor_ref_t &actor,
                              const runtime::messaging::envelope_header_t &header,
@@ -417,7 +421,8 @@ class mesh_node_runtime_t
       runtime::protocol::wire_operation_id_t operation,
       std::uint64_t reply_route_id,
       bool await_remote_admission = false,
-      std::optional<bound_session_relay_source_t> bound_session_source = std::nullopt);
+      std::optional<bound_session_relay_source_t> bound_session_source = std::nullopt,
+      bool blocks_drain = true);
     request_task_t<runtime::protocol::stream_bind_reply_tail_t>
     bind_application_actor_session (const actor_ref_t &actor,
                                     const zlink::routing_id_t &session_rid,
@@ -428,11 +433,13 @@ class mesh_node_runtime_t
      * unwind before the first resume (arguments must survive suspension). */
     task_t<void> retire_application_actor_session (runtime::stateful::stream_binding_t binding,
                                                    zlink::routing_id_t session_rid,
-                                                   std::chrono::milliseconds timeout);
+                                                   std::chrono::milliseconds timeout,
+                                                   bool accept_only = false);
 
     task_t<void> notify_application_actor_disconnected (const actor_ref_t &actor,
                                                         runtime::stateful::stream_binding_t binding,
-                                                        std::chrono::milliseconds timeout);
+                                                        std::chrono::milliseconds timeout,
+                                                        bool accept_only = false);
     result_t<operation_completion_t>
     wait_for_completion (const host::pending_operation_t &operation,
                          std::chrono::milliseconds timeout,
@@ -552,6 +559,8 @@ class mesh_node_runtime_t
                                            const zlink::routing_id_t &expected_routing_id,
                                            const std::string &endpoint);
 
+    friend struct mesh_node_runtime_session_relocation_test_access_t;
+
     struct session_relocation_checkpoint_t
     {
         runtime::stateful::object_ref_t source;
@@ -642,7 +651,14 @@ class mesh_node_runtime_t
     make_session_relocation_abort (const session_relocation_checkpoint_t &checkpoint) const;
     task_t<bool>
     abort_bound_sessions (const std::vector<session_relocation_checkpoint_t> &checkpoints);
+    task_t<bool> abort_bound_sessions_with (
+      std::vector<session_relocation_checkpoint_t> checkpoints,
+      std::function<task_t<bool> (const zlink::routing_id_t &,
+                                  const runtime::protocol::session_relocation_route_t &)>
+        send_route);
     task_t<void> abort_relocation_session_routes (session_relocation_seal_outcome_t &session_seal);
+    task_t<void>
+    clear_relocation_session_terminals (session_relocation_seal_outcome_t &session_seal);
 
     struct peer_callback_gate_t
     {

@@ -2472,7 +2472,7 @@ public sealed partial class RelocationRuntimeTests
                 (ulong)DateTimeOffset.UtcNow.AddSeconds(-1).ToUnixTimeMilliseconds()
             )
         );
-        ZLinkBackendRequestCallback? callback = null;
+        ZLinkBackendTerminalRequestCallback? callback = null;
         Assert.True(
             ZLinkSpotActivation.SubmitSpotMessageFollowRequest(
                 expired,
@@ -2485,9 +2485,222 @@ public sealed partial class RelocationRuntimeTests
             )
         );
         Assert.NotNull(callback);
-        callback!(RequestResult.Ok, [new Message((ReadOnlySpan<byte>)new byte[] { 3 })]);
+        var latePart = new Message((ReadOnlySpan<byte>)new byte[] { 3 });
+        callback!(RequestResult.Ok, 0, [latePart]);
 
         Assert.Equal(0, replyCount);
+        Assert.True(MessageTestAssertions.IsDisposed(latePart));
+        Assert.Equal((0, 0L), messageFollow.AdmissionSnapshot());
+    }
+
+    [Fact]
+    public void SpotMessageFollowRejectedSubmitRepliesUnavailableBeforeDisposingIngress()
+    {
+        using var services = CreateRuntimeServices();
+        var runtime = CreateBareRuntime(services);
+        var messageFollow = new ZLinkSpotMessageFollow(
+            RoutingId.From("target-node"),
+            5,
+            11,
+            12,
+            7,
+            8,
+            new ZLinkLocationOwnerToken("source-owner", 3),
+            new ZLinkLocationOwnerToken("target-owner", 4),
+            Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(30),
+            new ZLinkBoundedIngressAdmission(1, 64)
+        );
+        Assert.True(messageFollow.TryAcquire(64, out var lease));
+        var header = ZLinkClientCallCodec.CreateEnvelope(
+            TimeProvider.System,
+            ZLinkMessageKind.Request,
+            "mesh",
+            "Ping"
+        );
+        var request = ZLinkEnvelopeCodec.EncodeParts(
+            header,
+            new { Value = 1 },
+            typeof(object),
+            null
+        );
+        var payload = request[0];
+        ZLinkEnvelopeHeader? replyHeader = null;
+        var replies = 0;
+        var received = new ZLinkBackendRouteReceived(
+            request,
+            RoutingId.From("caller-node"),
+            "source-spot",
+            7,
+            parts =>
+            {
+                replies++;
+                replyHeader = ZLinkEnvelopeCodec.DecodeHeader(parts);
+                return SubmitResult.Ok;
+            },
+            operationId: new MeshOperationId(1, 5)
+        );
+
+        Assert.False(
+            ZLinkSpotActivation.SubmitSpotMessageFollowRequest(received, lease!, static _ => false)
+        );
+        ZLinkSpotActivationDispatcher.RejectApplicationRouteForRelocation(
+            received,
+            "mesh",
+            runtime
+        );
+
+        Assert.Equal(1, replies);
+        Assert.Equal("unavailable", replyHeader?.ErrorCode);
+        Assert.True(request.All(MessageTestAssertions.IsDisposed));
+        Assert.Equal((0, 0L), messageFollow.AdmissionSnapshot());
+    }
+
+    [Fact]
+    public void SpotMessageFollowExpiredFailureDisposesPartsIngressAndAdmissionWithoutReply()
+    {
+        var messageFollow = new ZLinkSpotMessageFollow(
+            RoutingId.From("target-node"),
+            5,
+            11,
+            12,
+            7,
+            8,
+            new ZLinkLocationOwnerToken("source-owner", 3),
+            new ZLinkLocationOwnerToken("target-owner", 4),
+            Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(30),
+            new ZLinkBoundedIngressAdmission(1, 64)
+        );
+        Assert.True(messageFollow.TryAcquire(64, out var lease));
+        var payload = new Message((ReadOnlySpan<byte>)new byte[] { 1 });
+        var replyCount = 0;
+        var received = new ZLinkBackendRouteReceived(
+            [payload],
+            RoutingId.From("caller-node"),
+            "source-spot",
+            7,
+            _ =>
+            {
+                replyCount++;
+                return SubmitResult.Ok;
+            },
+            operationId: new MeshOperationId(1, 6),
+            deadlineUnixMs: checked(
+                (ulong)DateTimeOffset.UtcNow.AddSeconds(-1).ToUnixTimeMilliseconds()
+            ),
+            terminalReply: (_, _) =>
+            {
+                replyCount++;
+                return SubmitResult.Ok;
+            }
+        );
+        ZLinkBackendTerminalRequestCallback? callback = null;
+
+        Assert.True(
+            ZLinkSpotActivation.SubmitSpotMessageFollowRequest(
+                received,
+                lease!,
+                candidate =>
+                {
+                    callback = candidate;
+                    return true;
+                }
+            )
+        );
+        var latePart = new Message((ReadOnlySpan<byte>)new byte[] { 2 });
+        callback!(
+            RequestResult.InternalError,
+            (int)Pb.FrameworkErrorCode.RouteNotConnected,
+            [latePart]
+        );
+
+        Assert.Equal(0, replyCount);
+        Assert.True(MessageTestAssertions.IsDisposed(payload));
+        Assert.True(MessageTestAssertions.IsDisposed(latePart));
+        Assert.Equal((0, 0L), messageFollow.AdmissionSnapshot());
+    }
+
+    [Theory]
+    [InlineData(
+        RequestResult.InternalError,
+        (int)Pb.FrameworkErrorCode.RouteNotConnected,
+        ZLinkFrameworkErrorKind.Unavailable
+    )]
+    [InlineData(RequestResult.TimedOut, 0, ZLinkFrameworkErrorKind.DeadlineExceeded)]
+    [InlineData(RequestResult.Conflict, -1, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(
+        RequestResult.Conflict,
+        (int)Pb.FrameworkErrorCode.SpotGenerationStale,
+        ZLinkFrameworkErrorKind.InvalidOperation
+    )]
+    public void SpotMessageFollowForwardsTerminalFailureAndFailureCode(
+        RequestResult result,
+        int failureErrno,
+        ZLinkFrameworkErrorKind expectedKind
+    )
+    {
+        var messageFollow = new ZLinkSpotMessageFollow(
+            RoutingId.From("target-node"),
+            5,
+            11,
+            12,
+            7,
+            8,
+            new ZLinkLocationOwnerToken("source-owner", 3),
+            new ZLinkLocationOwnerToken("target-owner", 4),
+            Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(30),
+            new ZLinkBoundedIngressAdmission(1, 64)
+        );
+        Assert.True(messageFollow.TryAcquire(64, out var lease));
+        RequestResult? forwardedResult = null;
+        uint? forwardedCode = null;
+        ZLinkFrameworkErrorKind? publicKind = null;
+        var started = Stopwatch.GetTimestamp();
+        var received = new ZLinkBackendRouteReceived(
+            [new Message((ReadOnlySpan<byte>)new byte[] { 1 })],
+            RoutingId.From("caller-node"),
+            "source-spot",
+            7,
+            static _ => SubmitResult.Ok,
+            operationId: new MeshOperationId(1, 4),
+            deadlineUnixMs: checked(
+                (ulong)DateTimeOffset.UtcNow.AddSeconds(30).ToUnixTimeMilliseconds()
+            ),
+            terminalReply: (terminal, code) =>
+            {
+                forwardedResult = terminal;
+                forwardedCode = code;
+                publicKind = Assert
+                    .IsType<ZLinkFrameworkException>(
+                        ZLinkRequestFailureMapper.CreateCompletionException(
+                            terminal,
+                            checked((int)code),
+                            "Message Follow"
+                        )
+                    )
+                    .Kind;
+                return SubmitResult.Ok;
+            }
+        );
+        ZLinkBackendTerminalRequestCallback? callback = null;
+
+        Assert.True(
+            ZLinkSpotActivation.SubmitSpotMessageFollowRequest(
+                received,
+                lease!,
+                candidate =>
+                {
+                    callback = candidate;
+                    return true;
+                }
+            )
+        );
+
+        callback!(result, failureErrno, []);
+
+        Assert.Equal(result, forwardedResult);
+        Assert.Equal((uint)Math.Max(failureErrno, 0), forwardedCode);
+        Assert.Equal(expectedKind, publicKind);
+        Assert.True(Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(1));
         Assert.Equal((0, 0L), messageFollow.AdmissionSnapshot());
     }
 

@@ -167,9 +167,12 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
               now);
         }
         const bool application = command.layer == "application";
-        // Only application records can claim an ended admission for their route generation.
-        const auto admitted = _topology.claim_ingress_peer (
-          {source_rid.data (), source_rid.size ()}, route_generation, application);
+        // Only application records and ACKs can claim an ended admission for their route
+        // generation. The Store time in an ACK stays true after its connection has ended.
+        const bool acknowledgment = header.kind == protocol::service_command_t::kLivenessAck;
+        const auto admitted =
+          _topology.claim_ingress_peer ({source_rid.data (), source_rid.size ()}, route_generation,
+                                        application || acknowledgment);
         if (!admitted) {
             if (mesh_trace_enabled ())
                 trace_mesh ("record-drop reason=route-not-admitted kind="
@@ -183,8 +186,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             if (_liveness.received (*admitted->liveness, now))
                 _liveness.receive_drained (now);
         }
-        if (header.kind == protocol::service_command_t::kLivenessProbe
-            || header.kind == protocol::service_command_t::kLivenessAck) {
+        if (header.kind == protocol::service_command_t::kLivenessProbe || acknowledgment) {
             const auto record = protocol::service_liveness (control);
             std::array<std::uint8_t, sizeof (received->route_generation ())> connection_id;
             detail::backend::encode_route_connection_id (received->route_generation (),
@@ -198,15 +200,19 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                     return reject ();
                 const auto submitted = submit_header_only (
                   received->source_routing_id,
-                  protocol::encode_liveness (protocol::service_command_t::kLivenessAck,
-                                             record.probe_id));
+                  protocol::encode_liveness_ack (
+                    record.probe_id, _options.store_time ? _options.store_time () : std::nullopt));
                 if (submitted == send_start_state_t::terminated)
                     return reject ();
             } else {
-                (void) _lane.run_sync ([this, &received, &connection_id, &record, now] {
-                    return _liveness.acknowledge_owned (received->source_routing_id, connection_id,
-                                                        record.probe_id, now);
-                });
+                const auto confirmation =
+                  _lane.run_sync ([this, &received, &connection_id, &record, now] {
+                      return _liveness.acknowledge_owned (received->source_routing_id,
+                                                          connection_id, record.probe_id, now);
+                  });
+                if (_options.probe_acknowledged)
+                    _options.probe_acknowledged (received->source_routing_id, connection_id,
+                                                 confirmation.value_or (0), record.store_time);
             }
             return raw_mesh_pump_result_t::infrastructure;
         }

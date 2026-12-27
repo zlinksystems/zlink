@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/owner_lease_options.hpp"
 
 #include <gtest/gtest.h>
 #include "../support/host_lifecycle_remote_create_spot.hpp"
@@ -823,7 +824,8 @@ struct creation_host_t
               options.add_location_store (store);
               options.add_relocation_store (relocations);
               options.configure_locations ().owner_lease_renew_interval = 10ms;
-              options.configure_locations ().owner_lease_fencing_margin = 1ms;
+              options.configure_locations ().owner_lease_fencing_margin =
+                zlink::framework::test::short_owner_lease_fencing_margin;
               options.configure_locations ().polling_interval = 10ms;
               auto mesh = options.add_route_mesh ("creation");
               mesh.set_object_role (object_role_t::server)
@@ -1104,30 +1106,34 @@ TEST (LocalCreationAdmissionTest, MapsRelocatingRelocatedAndDrainingPerSpec)
     };
 
     // Serving and open -> allowed.
-    EXPECT_FALSE (state.local_creation_admission_error ().has_value ());
+    EXPECT_FALSE (state.host_relocation_admission_rejection ().has_value ());
+
+    state.relocation_admission_sealed.store (true);
+    EXPECT_EQ (state.host_relocation_admission_rejection (), framework_error_kind_t::unavailable);
+    state.relocation_admission_sealed.store (false);
 
     // Relocating -> Unavailable (even if drain flag is also set).
     phase = framework_runtime_state_t::relocating;
-    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::unavailable);
+    EXPECT_EQ (state.host_relocation_admission_rejection (), framework_error_kind_t::unavailable);
     drain->store (true, std::memory_order_release);
-    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::unavailable);
+    EXPECT_EQ (state.host_relocation_admission_rejection (), framework_error_kind_t::unavailable);
 
     // Relocated -> Unavailable (even if drain flag is also set).
     phase = framework_runtime_state_t::relocated;
-    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::unavailable);
+    EXPECT_EQ (state.host_relocation_admission_rejection (), framework_error_kind_t::unavailable);
 
     // Draining -> ShuttingDown.
     drain->store (false, std::memory_order_release);
     phase = framework_runtime_state_t::draining;
-    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::shutting_down);
+    EXPECT_EQ (state.host_relocation_admission_rejection (), framework_error_kind_t::shutting_down);
 
     // Stopping or drain flag without relocation phase -> ShuttingDown.
     phase = framework_runtime_state_t::serving;
     drain->store (true, std::memory_order_release);
-    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::shutting_down);
+    EXPECT_EQ (state.host_relocation_admission_rejection (), framework_error_kind_t::shutting_down);
     drain->store (false, std::memory_order_release);
     state.stopping.store (true, std::memory_order_release);
-    EXPECT_EQ (state.local_creation_admission_error (), framework_error_kind_t::shutting_down);
+    EXPECT_EQ (state.host_relocation_admission_rejection (), framework_error_kind_t::shutting_down);
 }
 
 namespace
@@ -1226,7 +1232,7 @@ TEST (RepositoryCreationContractTest, InMemoryReserveChecksTerminalMissingAndOmi
     EXPECT_FALSE (stores_creation_request_record (placement_object_kind_t::instance_spot));
 
     in_memory_location_repository_t repo;
-    repo.configure_reclaim_margin (0ms);
+    repo.configure_release_wait (0ms);
     const auto owner =
       std::get<owner_lease_claimed_t> (repo.claim_owner_lease ("owner-mem", 30s).result ().value ())
         .token;
@@ -1280,7 +1286,7 @@ TEST (RepositoryCreationContractTest, InMemoryReserveChecksTerminalMissingAndOmi
 TEST (RepositoryCreationContractTest, InMemoryCompleteCreationOmitsExpiredTerminalWithoutThrowing)
 {
     in_memory_location_repository_t repo;
-    repo.configure_reclaim_margin (0ms);
+    repo.configure_release_wait (0ms);
     const auto owner =
       std::get<owner_lease_claimed_t> (repo.claim_owner_lease ("owner-exp", 30s).result ().value ())
         .token;
@@ -1507,7 +1513,7 @@ class creation_reserve_repository_t : public in_memory_location_repository_t
 class commit_then_lose_response_repository_t final : public creation_reserve_repository_t
 {
   public:
-    commit_then_lose_response_repository_t () { configure_reclaim_margin (0ms); }
+    commit_then_lose_response_repository_t () { configure_release_wait (0ms); }
 
     std::atomic_bool lose_next_completed_write{false};
     std::atomic_int complete_creation_calls{0};
@@ -2034,7 +2040,7 @@ TEST (TargetReservationTest,
 {
     for (const bool lose_during_subscribe : {false, true}) {
         auto backing = std::make_shared<in_memory_location_repository_t> ();
-        backing->configure_reclaim_margin (0ms);
+        backing->configure_release_wait (0ms);
         const auto claimed = backing->claim_owner_lease ("reg-owner-2", 30s).result ().value ();
         const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
         ASSERT_EQ (backing
@@ -2192,7 +2198,7 @@ TEST (TargetReservationTest, ActorCreateSendsZeroRepliesWhenLeaseEndsAtSettlemen
 {
     for (const bool lose_during_subscribe : {false, true}) {
         auto backing = std::make_shared<in_memory_location_repository_t> ();
-        backing->configure_reclaim_margin (0ms);
+        backing->configure_release_wait (0ms);
         const auto claimed = backing->claim_owner_lease ("actor-reg-owner", 30s).result ().value ();
         const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
 
@@ -2271,8 +2277,9 @@ TEST (TargetReservationTest, ActorCreateSendsZeroRepliesWhenLeaseEndsAtSettlemen
         std::atomic_bool finished{false};
         zlink::framework::runtime::mesh_node_host_service_detail::
           execute_actor_create_operation_target (
-            node, backing, registration, req, {0x01}, unconfirmed_reservation_tracker_t::create (),
-            [owner] { return owner; }, [&live] { return live.load (std::memory_order_acquire); },
+            node, backing, registration, {}, req, {0x01},
+            unconfirmed_reservation_tracker_t::create (), [owner] { return owner; },
+            [&live] { return live.load (std::memory_order_acquire); },
             [&live, &unsubscribed,
              lose_during_subscribe] (owner_lease_ended_listener_t) -> std::function<void ()> {
                 if (lose_during_subscribe)
@@ -2589,7 +2596,7 @@ void check_remote_actor_creation (actor_recovery_t stage)
     std::atomic_bool finished{false};
     zlink::framework::runtime::mesh_node_host_service_detail::
       execute_actor_create_operation_target (
-        node, store, registration, req, {0x01}, unconfirmed_reservation_tracker_t::create (),
+        node, store, registration, {}, req, {0x01}, unconfirmed_reservation_tracker_t::create (),
         get_owner, lease_usable, subscribe, {},
         [&] (runtime::host::actor_create_operation_result_t result) {
             reply = result.reply;

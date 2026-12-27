@@ -428,6 +428,9 @@ internal sealed partial class ZLinkFrameworkRuntime
             await PrepareInboundSpotAggregateCoreAsync(stage, spotParticipant, cancellationToken)
                 .ConfigureAwait(false);
 
+            await SendRelocationSessionRoutesBeforeCallbacksAsync(stage, cancellationToken)
+                .ConfigureAwait(false);
+
             if (Volatile.Read(ref stage.RelocationReadyDelivered) == 0)
             {
                 await stage
@@ -477,8 +480,9 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
 
         // Published means queue publication is complete: restore, replay,
-        // catalog, and the ready callback. Admission opens from the
-        // publish path and session route convergence remains asynchronous.
+        // catalog, and the ready callback. Command 44 is submitted after queue
+        // merge and regular-route switch and before lifecycle callbacks and
+        // dispatch opening.
     }
 
     internal static async ValueTask OpenTargetAdmissionOnceAsync(
@@ -503,6 +507,26 @@ internal sealed partial class ZLinkFrameworkRuntime
                 $"Target SPOT '{stage.Spot.Activation.SpotId}' lost its staging admission seal."
             );
         Volatile.Write(ref stage.AdmissionOpened, 1);
+    }
+
+    internal async ValueTask SendRelocationSessionRoutesBeforeCallbacksAsync(
+        TargetStage stage,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            Volatile.Read(ref stage.AuthorityPublished) == 0
+            || Volatile.Read(ref stage.SessionRoutesConverged) != 0
+        )
+            return;
+        if (stage.ActorStates.Count == 0)
+        {
+            Volatile.Write(ref stage.SessionRoutesConverged, 1);
+            return;
+        }
+        if (!stage.TryBeginSessionRouteConvergence())
+            return;
+        await ConvergeRelocationSessionRoutesAsync(stage, cancellationToken).ConfigureAwait(false);
     }
 
     internal void ScheduleRelocationSessionRouteConvergence(TargetStage stage)
@@ -539,7 +563,11 @@ internal sealed partial class ZLinkFrameworkRuntime
             var handoffId = stage.Envelope.AggregateId.ToString("N");
             foreach (var actorState in stage.ActorStates)
             {
-                await ConvergeRelocationSessionRouteAsync(actorState, handoffId, cancellationToken)
+                _ = await CommitSessionRouteBestEffortAsync(
+                        actorState,
+                        handoffId,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
             }
             Volatile.Write(ref stage.SessionRoutesConverged, 1);
@@ -548,37 +576,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             stage.EndSessionRouteConvergence();
         }
-    }
-
-    private async ValueTask ConvergeRelocationSessionRouteAsync(
-        ZLinkActorRuntimeState actorState,
-        string handoffId,
-        CancellationToken cancellationToken
-    )
-    {
-        bool commit;
-        try
-        {
-            commit = await CommitCompletedSessionRouteAsync(
-                    actorState,
-                    handoffId,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        catch (ZLinkFrameworkException exception)
-            when (exception.Kind == ZLinkFrameworkErrorKind.InvalidOperation)
-        {
-            // The session owner fenced this commit against a replaced binding
-            // identity: a late ACK must never commit, so the route is
-            // terminal for this handoff.
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"relocation_session_route_fenced actor={actorState.ActorId} handoff={handoffId}"
-            );
-            return;
-        }
-        if (!commit)
-            return;
     }
 
     internal static async ValueTask PublishCatalogBeforeNormalizationAsync(

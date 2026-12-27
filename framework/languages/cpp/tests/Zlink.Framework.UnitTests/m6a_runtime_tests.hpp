@@ -54,6 +54,7 @@ void verify_liveness_expired_deadline_does_not_pause ();
 void verify_liveness_backlog_does_not_expire_a_paused_peer ();
 void verify_liveness_route_end_starts_the_first_reads_over ();
 void verify_liveness_reuses_probe_and_fences_reconnect ();
+void verify_liveness_confirmation_replaces_the_outstanding_probe ();
 void verify_liveness_physical_close (bool receive, bool replacement);
 void verify_liveness_without_selected_route ();
 #if !defined(_WIN32)

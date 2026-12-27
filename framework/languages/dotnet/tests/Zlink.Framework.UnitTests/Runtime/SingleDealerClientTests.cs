@@ -333,36 +333,26 @@ public sealed class SingleDealerClientTests
 
         // Live end-to-end: bind 0.0.0.0 with unroutable advertise host + manual 127.0.0.1:<port>.
         // Merged connection must use the manual endpoint (not AdvertiseHost) and count as 1.
-        int port;
-        using (
-            var probe = new Socket(
-                AddressFamily.InterNetwork,
-                System.Net.Sockets.SocketType.Stream,
-                ProtocolType.Tcp
-            )
-        )
-        {
-            probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            port = ((IPEndPoint)probe.LocalEndPoint!).Port;
-        }
-
-        var services = new ServiceCollection();
-        services.AddSingleton(new NamedTag("loopback-local"));
-        services.AddZLinkFramework(options =>
-        {
-            options.DisableImplicitHandlerAutoRegistration();
-            var ch = options.AddClientServerChannel("work");
-            ch.Server()
-                .Listen(port)
-                .SetBindHost("0.0.0.0")
-                .SetAdvertiseHost("unroutable-advertise-host.invalid")
-                .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
-            ch.Client().Connect($"tcp://127.0.0.1:{port}");
-        });
-
-        await using var provider = services.BuildServiceProvider();
-        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
+        // Probe IPAddress.Any to match the server bind host and retry only on EADDRINUSE.
+        var (_, provider, runtime) = await StartOnAvailablePortAsync(
+            IPAddress.Any,
+            (port, services) =>
+            {
+                services.AddSingleton(new NamedTag("loopback-local"));
+                services.AddZLinkFramework(options =>
+                {
+                    options.DisableImplicitHandlerAutoRegistration();
+                    var ch = options.AddClientServerChannel("work");
+                    ch.Server()
+                        .Listen(port)
+                        .SetBindHost("0.0.0.0")
+                        .SetAdvertiseHost("unroutable-advertise-host.invalid")
+                        .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
+                    ch.Client().Connect($"tcp://127.0.0.1:{port}");
+                });
+            }
+        );
+        await using var _ = provider;
         try
         {
             var transport = runtime.GetClientServerClientRuntime("work");
@@ -999,18 +989,7 @@ public sealed class SingleDealerClientTests
     public async Task Monitoring_ManualUnknownRidOmitted_DefaultWeight100_AndRecoversOnLocalhostRestart()
     {
         // Reserve an ephemeral port so we can restart the server on localhost:<port>.
-        int port;
-        using (
-            var probe = new Socket(
-                AddressFamily.InterNetwork,
-                System.Net.Sockets.SocketType.Stream,
-                ProtocolType.Tcp
-            )
-        )
-        {
-            probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            port = ((IPEndPoint)probe.LocalEndPoint!).Port;
-        }
+        var port = NextFreePort();
         var localhostEndpoint = $"tcp://localhost:{port}";
 
         var clientServices = new ServiceCollection();
@@ -1316,26 +1295,29 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task TwoManualEndpointsForSameProcessServer_DeduplicateToFirstRegistered_AndMigrateOnRemoval()
     {
-        var port = NextFreePort();
+        var (port, provider, runtime) = await StartOnAvailablePortAsync(
+            IPAddress.Loopback,
+            (candidatePort, services) =>
+            {
+                var first = $"tcp://127.0.0.1:{candidatePort}";
+                var second = $"tcp://localhost:{candidatePort}";
+                services.AddSingleton(new NamedTag("local"));
+                services.AddZLinkFramework(options =>
+                {
+                    options.DisableImplicitHandlerAutoRegistration();
+                    var channel = options.AddClientServerChannel("work");
+                    channel
+                        .Server()
+                        .Listen(candidatePort)
+                        .SetBindHost("127.0.0.1")
+                        .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
+                    channel.Client().Connect(first).Connect(second);
+                });
+            }
+        );
         var firstManual = $"tcp://127.0.0.1:{port}";
         var secondManual = $"tcp://localhost:{port}";
-
-        var services = new ServiceCollection();
-        services.AddSingleton(new NamedTag("local"));
-        services.AddZLinkFramework(options =>
-        {
-            options.DisableImplicitHandlerAutoRegistration();
-            var channel = options.AddClientServerChannel("work");
-            channel
-                .Server()
-                .Listen(port)
-                .SetBindHost("127.0.0.1")
-                .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
-            channel.Client().Connect(firstManual).Connect(secondManual);
-        });
-        await using var provider = services.BuildServiceProvider();
-        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
+        await using var _ = provider;
         try
         {
             var transport = runtime.GetClientServerClientRuntime("work");
@@ -1492,10 +1474,6 @@ public sealed class SingleDealerClientTests
             return;
 
         await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
-        var port = NextFreePort();
-        var boundEndpoint = $"tcp://127.0.0.1:{port}";
-        var failingManual = $"tcp://localhost:{port}";
-
         var serverServices = new ServiceCollection();
         serverServices.AddSingleton(new NamedTag("srv"));
         serverServices.AddZLinkFramework(options =>
@@ -1504,13 +1482,17 @@ public sealed class SingleDealerClientTests
             options
                 .AddClientServerChannel("work")
                 .Server()
-                .Listen(port)
+                .Listen(0)
                 .SetBindHost("127.0.0.1")
                 .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
         });
         await using var server = serverServices.BuildServiceProvider();
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
         await serverRuntime.StartAsync(CancellationToken.None);
+        var boundEndpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+            .Endpoint!;
+        var failingManual = $"tcp://localhost:{new Uri(boundEndpoint).Port}";
 
         await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         var spyContext = new InterceptingDealerRuntimeContext(
@@ -1577,8 +1559,6 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task DisconnectedAutomaticTarget_PrefersNewDescriptorRidOverStaleMonitorRid()
     {
-        var port = NextFreePort();
-        var serverEndpoint = $"tcp://127.0.0.1:{port}";
         var oldRid = RoutingId.From(Guid.NewGuid());
         var newRid = RoutingId.From(Guid.NewGuid());
 
@@ -1590,13 +1570,16 @@ public sealed class SingleDealerClientTests
             options
                 .AddClientServerChannel("work")
                 .Server()
-                .Listen(port)
+                .Listen(0)
                 .SetBindHost("127.0.0.1")
                 .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
         });
         await using var server = serverServices.BuildServiceProvider();
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
         await serverRuntime.StartAsync(CancellationToken.None);
+        var serverEndpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+            .Endpoint!;
 
         await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         var errors = new ZLinkRuntimeErrorSink();
@@ -1666,8 +1649,6 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task InFlightImmediateRequest_InterruptedByClientShutdown_FailsWithShuttingDown()
     {
-        var port = NextFreePort();
-        var serverEndpoint = $"tcp://127.0.0.1:{port}";
         var gate = new HoldGate();
 
         var serverServices = new ServiceCollection();
@@ -1679,24 +1660,27 @@ public sealed class SingleDealerClientTests
             options
                 .AddClientServerChannel("work")
                 .Server()
-                .Listen(port)
+                .Listen(0)
                 .SetBindHost("127.0.0.1")
                 .AddRequestHandler<HeldEchoHandler, EchoReq, EchoRep>();
         });
         await using var server = serverServices.BuildServiceProvider();
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-
-        var clientServices = new ServiceCollection();
-        clientServices.AddZLinkFramework(options =>
-            options.AddClientServerChannel("work").Client().Connect(serverEndpoint)
-        );
-        await using var client = clientServices.BuildServiceProvider();
-        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-
         await serverRuntime.StartAsync(CancellationToken.None);
-        await clientRuntime.StartAsync(CancellationToken.None);
         try
         {
+            var serverEndpoint = serverRuntime
+                .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+                .Endpoint!;
+
+            var clientServices = new ServiceCollection();
+            clientServices.AddZLinkFramework(options =>
+                options.AddClientServerChannel("work").Client().Connect(serverEndpoint)
+            );
+            await using var client = clientServices.BuildServiceProvider();
+            var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+
+            await clientRuntime.StartAsync(CancellationToken.None);
             var transport = clientRuntime.GetClientServerClientRuntime("work");
             await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
 
@@ -2592,9 +2576,44 @@ public sealed class SingleDealerClientTests
         }
     }
 
-    private static int NextFreePort()
+    private const int MaxBindPortAttempts = 8;
+
+    private static async Task<(
+        int Port,
+        ServiceProvider Provider,
+        ZLinkFrameworkRuntime Runtime
+    )> StartOnAvailablePortAsync(IPAddress bindAddress, Action<int, IServiceCollection> configure)
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        for (var attempt = 1; ; attempt++)
+        {
+            var port = NextFreePort(bindAddress);
+            var services = new ServiceCollection();
+            configure(port, services);
+            var provider = services.BuildServiceProvider();
+            try
+            {
+                var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+                await runtime.StartAsync(CancellationToken.None);
+                return (port, provider, runtime);
+            }
+            catch (ZlinkBindException ex)
+                when (ex.Result == ZlinkBindException.ErrorCode.AddrInUse
+                    && attempt < MaxBindPortAttempts
+                )
+            {
+                await provider.DisposeAsync();
+            }
+            catch
+            {
+                await provider.DisposeAsync();
+                throw;
+            }
+        }
+    }
+
+    private static int NextFreePort(IPAddress? bindAddress = null)
+    {
+        using var listener = new TcpListener(bindAddress ?? IPAddress.Loopback, 0);
         listener.Start();
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }

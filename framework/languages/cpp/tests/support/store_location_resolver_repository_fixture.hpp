@@ -104,7 +104,7 @@ class test_location_repository_t : public zlink::framework::location_repository_
   public:
     test_location_repository_t ()
     {
-        _inner.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+        _inner.configure_release_wait (std::chrono::milliseconds::zero ());
     }
 
     bool fail_authority_queries = false;
@@ -137,6 +137,13 @@ class test_location_repository_t : public zlink::framework::location_repository_
                           zlink::framework::location_page_request_t page = {}) override
     {
         return _inner.list_mesh_nodes (std::move (mesh_name), std::move (page));
+    }
+
+    zlink::framework::task_t<
+      zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t>>
+    list_all_mesh_nodes_core (zlink::framework::location_page_request_t page = {}) override
+    {
+        return _inner.list_all_mesh_nodes_core (std::move (page));
     }
 
     zlink::framework::task_t<zlink::framework::location_write_result_t>

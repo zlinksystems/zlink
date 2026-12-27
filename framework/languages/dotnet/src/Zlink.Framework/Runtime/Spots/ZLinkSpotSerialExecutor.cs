@@ -1430,6 +1430,9 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         Volatile.Read(ref _relocationBarrier)
             is { Kind: ZLinkExecutionSealKind.Close or ZLinkExecutionSealKind.Quiescent };
 
+    // Lock-free snapshot for any active Close, Quiescent, or Relocation barrier.
+    internal bool HasAnyBarrier => Volatile.Read(ref _relocationBarrier) is not null;
+
     internal long LastApplicationWorkCompletedAt =>
         Volatile.Read(ref _lastApplicationWorkCompletedAt);
 

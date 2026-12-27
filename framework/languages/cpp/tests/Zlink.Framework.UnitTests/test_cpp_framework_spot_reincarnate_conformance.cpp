@@ -11,6 +11,7 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include <gtest/gtest.h>
+#include "../support/owner_lease_options.hpp"
 #include "../support/cpp_source_root.hpp"
 #include "../support/telemetry_observation.hpp"
 #include <nlohmann/json.hpp>
@@ -1205,7 +1206,8 @@ void configure_app (zf::app_t &app,
               }
           });
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         options.add_relocation_store (relocations);
         options.add_route_mesh (mesh)

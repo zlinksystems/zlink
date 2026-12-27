@@ -305,7 +305,7 @@ std::uint64_t mesh_node_runtime_t::active_application_callbacks () const noexcep
 
 std::size_t mesh_node_runtime_t::pending_transport_operations () const noexcept
 {
-    return _node ? _node->pending_operation_count () : 0;
+    return _node ? _node->pending_drain_operation_count () : 0;
 }
 
 std::uint64_t mesh_node_runtime_t::active_completion_waiters () const noexcept

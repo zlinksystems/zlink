@@ -12,6 +12,8 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -47,6 +49,25 @@ struct order_handler_t
     }
 };
 
+struct acknowledgment_t
+{
+    std::vector<std::uint8_t> node_routing_id;
+    std::vector<std::uint8_t> connection_id;
+    std::uint64_t confirmation;
+    std::optional<framework::runtime::store_time_t> store_time;
+
+    bool operator== (const acknowledgment_t &) const = default;
+};
+
+struct peer_change_t
+{
+    std::vector<std::uint8_t> node_routing_id;
+    std::vector<std::uint8_t> connection_id;
+    bool ready;
+
+    bool operator== (const peer_change_t &) const = default;
+};
+
 class EndedRouteClaim : public testing::Test
 {
   protected:
@@ -57,10 +78,34 @@ class EndedRouteClaim : public testing::Test
     const std::string id = "ended-route-" + std::to_string (next_id++);
     std::shared_ptr<zlink::context_t> context = std::make_shared<zlink::context_t> ();
     const mesh::service_node_descriptor_t remote = descriptor (id + "-source");
-    mesh::raw_mesh_node_owner_t node{framework::test::runtime_failure_options (
-                                       mesh::raw_mesh_node_options_t{descriptor (id + "-target")}),
-                                     context};
+    // The Store time this host reports, and the ACKs it hands to its Location runtime. Only the
+    // test thread receives.
+    std::optional<framework::runtime::store_time_t> own_store_time;
+    std::vector<acknowledgment_t> acknowledgments;
+    std::vector<peer_change_t> peer_changes;
+    mesh::raw_mesh_node_owner_t node{node_options (), context};
     std::uint64_t ended_generation = 0;
+
+    mesh::raw_mesh_node_options_t node_options ()
+    {
+        auto options = framework::test::runtime_failure_options (
+          mesh::raw_mesh_node_options_t{descriptor (id + "-target")});
+        options.store_time = [this] { return own_store_time; };
+        options.probe_acknowledged =
+          [this] (const std::vector<std::uint8_t> &node_routing_id,
+                  std::span<const std::uint8_t> connection_id, std::uint64_t confirmation,
+                  const std::optional<framework::runtime::store_time_t> &store_time) {
+              acknowledgments.push_back ({node_routing_id,
+                                          {connection_id.begin (), connection_id.end ()},
+                                          confirmation,
+                                          store_time});
+          };
+        options.peer_changed = [this] (const std::vector<std::uint8_t> &node_routing_id,
+                                       const std::vector<std::uint8_t> &connection_id, bool ready) {
+            peer_changes.push_back ({node_routing_id, connection_id, ready});
+        };
+        return options;
+    }
 
     void SetUp () override
     {
@@ -80,6 +125,40 @@ class EndedRouteClaim : public testing::Test
           .message (zlink::message_t::from (
             wire::encode_control_record (wire::encode_route_mesh_admission (kind, remote))))
           .submit ();
+    }
+
+    static framework::runtime::store_time_t store_time (std::chrono::milliseconds at)
+    {
+        return {{{std::byte{7}}}, std::chrono::system_clock::time_point (at)};
+    }
+
+    void send_liveness (zlink::dealer_socket_t &source, std::vector<std::uint8_t> head)
+    {
+        source.send ()
+          .message (zlink::message_t::from (wire::encode_control_record (std::move (head))))
+          .submit ();
+    }
+
+    // The next probe or ACK of the node. It also sends its admission records, which are skipped.
+    std::optional<wire::liveness_record_t> receive_liveness (zlink::dealer_socket_t &source)
+    {
+        const auto deadline = now () + 5s;
+        do {
+            zlink::received_t received;
+            if (source.recv (received, zlink::recv_flags_t::dontwait) != 0) {
+                std::this_thread::yield ();
+                continue;
+            }
+            framework::service::v1::ServiceRecord record;
+            if (wire::parse_service_record_head (
+                  wire::record_octets (
+                    wire::decode_record (received.parts (), wire::record_kind_t::service).head),
+                  record)
+                && (record.has_liveness_probe () || record.has_liveness_ack ()))
+                return wire::service_liveness (record);
+        } while (now () < deadline);
+        ADD_FAILURE () << "Expected a liveness record";
+        return std::nullopt;
     }
 
     void send_order (zlink::dealer_socket_t &source)
@@ -343,6 +422,98 @@ TEST_F (EndedRouteClaim, DropsHandshakeFromEndedRoute)
         EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
         EXPECT_FALSE (node.topology ().peer (remote.node_routing_id));
     }
+}
+
+TEST_F (EndedRouteClaim, ConnectionIsReportedWhenItBecomesReadyAndWhenItEnds)
+{
+    zlink::dealer_socket_t source (*context);
+    connect (source);
+    EXPECT_TRUE (peer_changes.empty ());
+    ASSERT_NO_FATAL_FAILURE (admit (source));
+    const auto connection_id = node.topology ().peer (remote.node_routing_id)->connection_id;
+    const peer_change_t became_ready{remote.node_routing_id, connection_id, true};
+    EXPECT_EQ (peer_changes, (std::vector<peer_change_t>{became_ready}));
+    ASSERT_NO_FATAL_FAILURE (end (source));
+    EXPECT_EQ (peer_changes, (std::vector<peer_change_t>{
+                               became_ready, {remote.node_routing_id, connection_id, false}}));
+}
+
+TEST_F (EndedRouteClaim, AcknowledgmentCarriesTheStoreTimeOfThisHost)
+{
+    zlink::dealer_socket_t source (*context);
+    connect (source);
+    ASSERT_NO_FATAL_FAILURE (admit (source));
+    std::uint64_t probe_id = 0;
+    for (const auto &current : {std::optional<framework::runtime::store_time_t>{},
+                                std::optional{store_time (5s)}, std::optional{store_time (6s)}}) {
+        own_store_time = current;
+        send_liveness (source,
+                       wire::encode_liveness (wire::service_command_t::kLivenessProbe, ++probe_id));
+        EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
+        const auto ack = receive_liveness (source);
+        ASSERT_TRUE (ack);
+        EXPECT_EQ (ack->kind, wire::service_command_t::kLivenessAck);
+        EXPECT_EQ (ack->probe_id, probe_id);
+        EXPECT_EQ (ack->store_time, current);
+    }
+    EXPECT_TRUE (acknowledgments.empty ());
+}
+
+TEST_F (EndedRouteClaim, EveryAcknowledgmentReachesTheLocationRuntimeWithItsConfirmation)
+{
+    zlink::dealer_socket_t source (*context);
+    connect (source);
+    ASSERT_NO_FATAL_FAILURE (admit (source));
+    const auto connection_id = node.topology ().peer (remote.node_routing_id)->connection_id;
+    const auto acknowledge = [&] (std::uint64_t probe_id, const auto &news) {
+        acknowledgments.clear ();
+        send_liveness (source, wire::encode_liveness_ack (probe_id, news));
+        EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
+        EXPECT_EQ (acknowledgments.size (), 1u);
+        return acknowledgments.empty () ? acknowledgment_t{} : acknowledgments.front ();
+    };
+    const auto expected = [&] (std::uint64_t confirmation, const auto &news) {
+        return acknowledgment_t{remote.node_routing_id, connection_id, confirmation, news};
+    };
+    const auto news = [] (std::chrono::milliseconds at) { return std::optional{store_time (at)}; };
+
+    const auto tick = node.tick_liveness (now ()).result ();
+    ASSERT_TRUE (tick);
+    ASSERT_EQ (tick.value ().probes.size (), 1u);
+    const auto before_stall = tick.value ().probes.front ().probe_id;
+
+    node.confirm_peer (remote.node_routing_id, connection_id, 3, now ());
+    ASSERT_EQ (receive_liveness (source).value ().probe_id, before_stall);
+    const auto confirming = receive_liveness (source);
+    ASSERT_TRUE (confirming);
+    EXPECT_EQ (confirming->kind, wire::service_command_t::kLivenessProbe);
+    EXPECT_NE (confirming->probe_id, before_stall);
+
+    // The late ACK confirms nothing, but the Store time in it counts.
+    EXPECT_EQ (acknowledge (before_stall, news (1s)), expected (0, news (1s)));
+    EXPECT_EQ (acknowledge (confirming->probe_id, news (2s)), expected (3, news (2s)));
+    // The same ACK again, and one of a peer that has no Store time.
+    EXPECT_EQ (acknowledge (confirming->probe_id, news (2s)), expected (0, news (2s)));
+    const std::optional<framework::runtime::store_time_t> none;
+    EXPECT_EQ (acknowledge (confirming->probe_id, none), expected (0, none));
+}
+
+TEST_F (EndedRouteClaim, AcknowledgmentFromEndedAdmittedRouteKeepsItsStoreTime)
+{
+    zlink::dealer_socket_t source (*context);
+    connect (source);
+    ASSERT_NO_FATAL_FAILURE (admit (source));
+    const auto connection_id = node.topology ().peer (remote.node_routing_id)->connection_id;
+    node.confirm_peer (remote.node_routing_id, connection_id, 3, now ());
+    const auto probe = receive_liveness (source);
+    ASSERT_TRUE (probe);
+    send_liveness (source, wire::encode_liveness_ack (probe->probe_id, store_time (4s)));
+    ASSERT_NO_FATAL_FAILURE (end (source));
+
+    EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
+    EXPECT_EQ (acknowledgments, (std::vector<acknowledgment_t>{
+                                  {remote.node_routing_id, connection_id, 0, store_time (4s)}}));
+    EXPECT_FALSE (node.topology ().peer (remote.node_routing_id));
 }
 
 TEST_F (EndedRouteClaim, DropsReplyRelayFromEndedAdmittedRoute)

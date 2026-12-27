@@ -119,7 +119,9 @@ switch, the one that comes from the placement of §4.4. This limit counts the ex
 the Framework adds. Notification posts decided by the binding and posts to a scheduler or coroutine
 dispatcher chosen by the application are recorded separately, and §4.4 does not change the execution
 context chosen by the caller. The real round trip includes these post costs in its switches and latency. Owner turns run FIFO, so a caller that submits 100 requests back to
-back gets all 100 into the binding in submit order.
+back gets all 100 into the binding in submit order. This order does not cover a
+send that has to find the location of a global Spot or Actor; such a send follows the ordering rule of
+[Submit and Completion §4](01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary).
 
 The Send completion boundary is defined by
 [Submit and completion §4](01-submit-and-completion.en.md#4-one-way-submit--the-admission-boundary).

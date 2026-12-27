@@ -95,6 +95,7 @@ set(unittests
     unittest_asio_closing_connections
     unittest_asio_listener_accept_drain
     unittest_accepted_handshake_term
+    unittest_close_linger
     unittest_asio_write_turn_policy
     unittest_asio_transport_writev_lifetime
     unittest_control_runtime

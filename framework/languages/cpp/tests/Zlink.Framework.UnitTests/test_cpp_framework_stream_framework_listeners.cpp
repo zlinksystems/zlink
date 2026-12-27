@@ -357,6 +357,41 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
     using zlink::framework::detail::stream_header_flags_t;
     using zlink::framework::detail::stream_message_kind_t;
 
+    zlink::framework::service_collection_t monitor_budget_services;
+    zlink::framework::handler_registry_t monitor_budget_handlers;
+    zlink::framework::serializer_registry_t monitor_budget_serializers;
+    zlink::framework::zlink_builder_t monitor_budget_zlink =
+      zlink::framework::test::runtime_failure_builder ();
+    zlink::framework::zlink_framework_options_t monitor_budget_options (
+      monitor_budget_services, monitor_budget_handlers, monitor_budget_serializers,
+      monitor_budget_zlink);
+    monitor_budget_options.add_stream_node ("stream-monitor-budget")
+      .bind (loopback_tcp_any_port)
+      .register_session ("stream-monitor-budget-session");
+    monitor_budget_options.apply ();
+    auto monitor_budget_provider = monitor_budget_services.build_provider ();
+    auto monitor_budget_context = std::make_shared<zlink::context_t> ();
+    sample_session_t monitor_budget_session;
+    auto monitor_budget_listeners =
+      std::make_shared<zlink::framework::runtime::listener_status_registry_t> ();
+    auto monitor_budget_runtime =
+      zlink::framework::detail::stream_runtime_t::from (monitor_budget_zlink);
+    zlink::framework::runtime::stream_host_service_t monitor_budget_host (
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
+      monitor_budget_runtime, monitor_budget_runtime.snapshots (),
+      {{"stream-monitor-budget-session",
+        [&monitor_budget_session] (zlink::framework::service_provider_t &)
+          -> zlink::framework::packet_stream_session_t & { return monitor_budget_session; }}},
+      std::chrono::milliseconds{30'000}, nullptr, {}, monitor_budget_listeners, {}, {},
+      monitor_budget_context);
+    monitor_budget_host.start (monitor_budget_provider);
+    const bool monitor_budget_applied =
+      monitor_budget_context->core_hwm_budget_snapshot ().monitor_queue_applied_hwm_bytes ()
+      == 134'217'728ULL * 2ULL;
+    monitor_budget_host.stop ();
+    if (!monitor_budget_applied)
+        return 336;
+
 #ifdef ZLINK_FRAMEWORK_STREAM_TEST_WITH_OPENSSL
     zlink::framework::service_collection_t mutual_tls_services;
     zlink::framework::handler_registry_t mutual_tls_handlers;

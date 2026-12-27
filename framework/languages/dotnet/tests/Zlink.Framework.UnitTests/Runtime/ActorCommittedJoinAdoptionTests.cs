@@ -844,6 +844,12 @@ public sealed class ActorCommittedJoinAdoptionTests
         var releaseNormalization = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var joinRequestEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseJoinRequest = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var completion = new TaskCompletionSource<ZLinkActorJoinCompletion>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -851,6 +857,11 @@ public sealed class ActorCommittedJoinAdoptionTests
         var completionCount = 0;
         var state = new RecoveryState
         {
+            BeforeTargetActorJoin = async () =>
+            {
+                joinRequestEntered.TrySetResult();
+                await releaseJoinRequest.Task.WaitAsync(Wait);
+            },
             OnJoinedActor = nodeName =>
             {
                 if (string.Equals(nodeName, "target", StringComparison.Ordinal))
@@ -913,6 +924,24 @@ public sealed class ActorCommittedJoinAdoptionTests
             .Timeout(Wait)
             .Async<string>();
         Assert.Equal("scheduled", scheduled);
+        // Spec 03-spot-actor/05-spot-actor-membership §4.2 step 7: normalization runs
+        // asynchronously after Accepted/dispatch open when a request is accepted during Join.
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceState));
+        await joinRequestEntered.Task.WaitAsync(Wait);
+        var savedProbe = source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new ProbeActor(99))
+            .Timeout(Wait)
+            .Async<int>()
+            .AsTask();
+        await WaitUntilAsync(
+            async () =>
+                await sourceState.Handoff._lane.RunAsync(() =>
+                    sourceState.Handoff._frames.Count != 0
+                ),
+            "Saved request was not captured during Join."
+        );
+        releaseJoinRequest.SetResult();
 
         await normalizationEntered.Task.WaitAsync(Wait);
         var received = await completion.Task.WaitAsync(Wait);
@@ -945,6 +974,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         Assert.False(standalone._targetAttempts.IsEmpty);
 
         releaseNormalization.SetResult();
+        Assert.Equal(99, await savedProbe.WaitAsync(Wait));
 
         await WaitUntilAsync(
             async () =>
@@ -995,6 +1025,12 @@ public sealed class ActorCommittedJoinAdoptionTests
         var releaseActivatedRead = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var joinRequestEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseJoinRequest = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var completion = new TaskCompletionSource<ZLinkActorJoinCompletion>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -1002,6 +1038,11 @@ public sealed class ActorCommittedJoinAdoptionTests
         var completionCount = 0;
         var state = new RecoveryState
         {
+            BeforeTargetActorJoin = async () =>
+            {
+                joinRequestEntered.TrySetResult();
+                await releaseJoinRequest.Task.WaitAsync(Wait);
+            },
             OnJoinedActor = nodeName =>
             {
                 if (string.Equals(nodeName, "target", StringComparison.Ordinal))
@@ -1070,6 +1111,24 @@ public sealed class ActorCommittedJoinAdoptionTests
             .Timeout(Wait)
             .Async<string>();
         Assert.Equal("scheduled", scheduled);
+        // Spec 03-spot-actor/05-spot-actor-membership §4.2 step 7: normalization runs
+        // asynchronously after Accepted/dispatch open when a request is accepted during Join.
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceState));
+        await joinRequestEntered.Task.WaitAsync(Wait);
+        var savedProbe = source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new ProbeActor(99))
+            .Timeout(Wait)
+            .Async<int>()
+            .AsTask();
+        await WaitUntilAsync(
+            async () =>
+                await sourceState.Handoff._lane.RunAsync(() =>
+                    sourceState.Handoff._frames.Count != 0
+                ),
+            "Saved request was not captured during Join."
+        );
+        releaseJoinRequest.SetResult();
 
         await normalizationEntered.Task.WaitAsync(Wait);
         var received = await completion.Task.WaitAsync(Wait);
@@ -1116,6 +1175,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         releaseActivatedRead.SetResult();
         await duplicateCutoverTask.WaitAsync(Wait);
         Assert.True(standalone._targetAttempts.IsEmpty);
+        Assert.Equal(99, await savedProbe.WaitAsync(Wait));
 
         var probe = await target
             .Services.GetRequiredService<IZLinkActorClient>()
@@ -1264,6 +1324,7 @@ public sealed class ActorCommittedJoinAdoptionTests
 
     private sealed class RecoveryState
     {
+        public Func<ValueTask>? BeforeTargetActorJoin { get; init; }
         public Func<string, ValueTask>? OnJoinedActor { get; init; }
         public Action<string, ZLinkActorJoinCompletion>? OnJoinCompleted { get; init; }
     }
@@ -1355,6 +1416,18 @@ public sealed class ActorCommittedJoinAdoptionTests
         }
     }
 
+    private sealed class EntryProbeActorHandler
+        : IZLinkEntrySpotActorRequestHandler<RecoveryEntry, RecoveryPlayer, ProbeActor, int>
+    {
+        public ValueTask<int> HandleAsync(
+            RecoveryEntry entry,
+            RecoveryPlayer actor,
+            IZLinkMessageContext context,
+            ProbeActor request,
+            CancellationToken ct
+        ) => ValueTask.FromResult(request.Value);
+    }
+
     private sealed class ProbeActorHandler
         : IZLinkSpotActorRequestHandler<RecoveryRoom, RecoveryPlayer, ProbeActor, int>
     {
@@ -1379,11 +1452,16 @@ public sealed class ActorCommittedJoinAdoptionTests
             CancellationToken ct
         ) => ValueTask.FromResult(ZLinkSpotCreateResponse.Accept());
 
-        public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+        public async ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
             string actorId,
             ZLinkMessage request,
             CancellationToken ct
-        ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept(request));
+        )
+        {
+            if (state.BeforeTargetActorJoin is { } beforeJoin)
+                await beforeJoin().ConfigureAwait(false);
+            return ZLinkSpotActorJoinResult.Accept(request);
+        }
 
         public ValueTask OnJoinedActorAsync(RecoveryPlayer actor, CancellationToken ct) =>
             state.OnJoinedActor?.Invoke(node.Name) ?? ValueTask.CompletedTask;

@@ -653,7 +653,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                     : null,
                             this.meshNodes.nodesByName(),
                             this.meshDrains,
-                            this.startupReady);
+                            this.startupReady,
+                            construction.joinNanoTime() == null
+                                    ? System::nanoTime
+                                    : construction.joinNanoTime());
             ZLinkActorRuntime actors = actorSubsystem.actors();
             if (actors != null)
                 pendingCalls.add(() -> actors.closeAsync().toCompletableFuture().join());
@@ -766,7 +769,14 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                             construction.relocationStateMachines(),
                                             construction
                                                     .aggregateRelocationAuthorityStoreDecorator(),
-                                            construction.targetNormalizerDecorator())
+                                            construction.targetNormalizerDecorator(),
+                                            construction.joinNanoTime() == null
+                                                    ? System::nanoTime
+                                                    : construction.joinNanoTime(),
+                                            construction.joinClock() == null
+                                                    ? java.time.InstantSource.system()
+                                                    : construction.joinClock(),
+                                            construction.joinDelayScheduler())
                             : null;
 
             if (this.spotRetire != null) {

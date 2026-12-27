@@ -51,6 +51,19 @@ using ::zlink::framework::detail::mesh_trace_enabled;
 namespace
 {
 
+messaging::request_wire_failure_t dispatch_failure_reply (const result_t<void> &failure)
+{
+    if (const auto *error = failure.error ();
+        error && error->kind () == framework_error_kind_t::deadline_exceeded)
+        return {protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
+                protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
+    const messaging::request_failure_mapper_t mapper;
+    const auto reply = mapper.target_failure_reply (failure.exception ()).value ();
+    if (reply.failure_code != protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)
+        return reply;
+    // A failed Store read cannot prove that the operation has no reservation (§7).
+    return mapper.target_failure_reply (framework_error_kind_t::internal_failure).value ();
+}
 
 task_t<user_spot_materialize_result_t> materialize_user_spot (user_spot_materializer_t materializer,
                                                               stateful::object_ref_t object,
@@ -201,7 +214,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
         infrastructure_budget.account (record_bytes);
         ++count;
         activation_terminal_t preparation_terminal;
-        std::optional<std::pair<std::uint32_t, std::uint32_t>> dispatch_failure;
+        std::optional<messaging::request_wire_failure_t> dispatch_failure;
         const messaging::request_failure_mapper_t failure_mapper;
         std::optional<protocol::command> kind;
         try {
@@ -1044,9 +1057,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 });
                 if (!tracker)
                     tracker = unconfirmed_reservation_tracker_t::create ();
-                const auto owns_live = [configured_owns_live, session_route_owner_resolver,
+                const auto attempt = _begin_creation ? _begin_creation () : object_creation_t{};
+                const auto owns_live = [configured_owns_live, session_route_owner_resolver, attempt,
                                         owner_token] {
-                    if (configured_owns_live && !configured_owns_live ())
+                    if (attempt.discarded () || (configured_owns_live && !configured_owns_live ()))
                         return false;
                     if (!session_route_owner_resolver)
                         return true;
@@ -1110,7 +1124,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       messaging::request_failure_mapper_t failure_mapper,
                       protocol::user_spot_create_header_t request,
                       std::optional<std::vector<std::uint8_t>> creation_payload_frame,
-                      decltype (local_status) local_status,
+                      decltype (local_status) local_status, object_creation_t attempt,
                       std::optional<location_owner_token_t> owner_token,
                       auto finish_in_flight) -> task_t<void> {
                     activation_terminal_t preparation_terminal;
@@ -1119,8 +1133,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       messaging::request_deadline_utc_from_unix_ms (request.deadline_unix_ms);
                     const auto deadline_steady =
                       messaging::request_deadline_from_unix_ms (request.deadline_unix_ms);
-                    const auto interruption =
-                      mesh_node_host_service_detail::creation_interruption (operation_deadline);
+                    const auto interruption = mesh_node_host_service_detail::creation_interruption (
+                      attempt, operation_deadline);
                     if (interruption || !materializer) {
                         const auto wire_failure = failure_mapper
                                                     .target_failure_reply (interruption.value_or (
@@ -1137,7 +1151,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         zlink::routing_id_t::from (request.source_node_routing_id).to_string ()),
                       request.source_node_generation,
                       {request.operation.high, request.operation.low}};
-                    const auto retained = co_await store->read_creation_terminal (operation);
+                    const auto retained =
+                      co_await store->read_creation_terminal_for_new_work (operation);
                     if (!ops.owns_live ()) {
                         finish_in_flight (true, 0, 0,
                                           protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
@@ -1164,6 +1179,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         co_return;
                     }
 
+                    store->require_admission ();
                     const auto &global_id = request.spot_id;
                     const object_creation_key_t key{placement_object_kind_t::user_spot, global_id};
                     const auto local_rid =
@@ -1329,8 +1345,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                  authority_snapshot_t creating_snapshot,
                                  object_reservation_fence_t fence, stateful::object_ref_t exact_ref,
                                  activation_terminal_t &preparation_terminal,
-                                 const auto &finish_in_flight, bool accepted, bool rejected,
-                                 std::vector<std::byte> envelope) -> task_t<settle_outcome_t> {
+                                 const object_creation_t &attempt, const auto &finish_in_flight,
+                                 bool accepted, bool rejected, std::vector<std::byte> envelope)
+                                 -> task_t<settle_outcome_t> {
                             const auto ready_payload =
                               accepted ? ready_user_spot_authority_payload (
                                            exact_ref, request.stable_type, fence.target)
@@ -1365,7 +1382,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                      object_creation_completed_result_t> (result);
                                }});
                             if (settled.outcome == settle_outcome_t::lease_ended) {
-                                co_await preparation_terminal.finish (false);
+                                co_await end_preparation (preparation_terminal, attempt);
                                 finish_in_flight (true, 0, 0,
                                                   protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED,
                                                   {}, 0);
@@ -1385,7 +1402,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                 const auto decoded = mesh_node_host_service_detail::
                                   decode_user_spot_creation_terminal (
                                     settled.terminal->terminal_envelope, request);
-                                co_await preparation_terminal.finish (false);
+                                co_await end_preparation (preparation_terminal, attempt);
                                 if (decoded) {
                                     finish_in_flight (false, decoded->reply.header.terminal_result,
                                                       decoded->reply.header.failure_code,
@@ -1404,7 +1421,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                 co_return settle_outcome_t::terminal_found;
                             }
                             if (settled.outcome != settle_outcome_t::applied) {
-                                co_await preparation_terminal.finish (false);
+                                co_await end_preparation (preparation_terminal, attempt);
                                 tracked.finish_processing ();
                                 finish_in_flight (false,
                                                   static_cast<std::uint32_t> (
@@ -1420,10 +1437,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                             tracked.mark_creation_finished ();
                             co_return settle_outcome_t::applied;
                         }(self.get (), store, ops, tracked, request, operation, key,
-                                                                  creating_snapshot, fence,
-                                                                  exact_ref, preparation_terminal,
-                                                                  finish_in_flight, accepted,
-                                                                  rejected, std::move (envelope));
+                                 creating_snapshot, fence, exact_ref, preparation_terminal, attempt,
+                                 finish_in_flight, accepted, rejected, std::move (envelope));
                     };
 
                     std::vector<std::byte> creation_payload_bytes;
@@ -1436,7 +1451,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     if (!preparing) {
                         const auto interrupted =
                           mesh_node_host_service_detail::creation_interruption (
-                            operation_deadline, preparing.exception ());
+                            attempt, operation_deadline, preparing.exception ());
                         co_await abort_only (
                           failure_mapper
                             .target_failure_reply (
@@ -1469,7 +1484,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     }
                     if (const auto interrupted =
                           mesh_node_host_service_detail::creation_interruption (
-                            operation_deadline)) {
+                            attempt, operation_deadline)) {
                         (void) self->_objects.abort_create (local.attempt);
                         co_await abort_only (
                           failure_mapper.target_failure_reply (*interrupted).value ());
@@ -1479,7 +1494,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       materialize_user_spot (materializer, exact_ref, request.stable_type,
                                              creation_payload_bytes,
                                              request.payload_descriptor.content_type),
-                      deadline_steady, {}, std::chrono::steady_clock::now,
+                      deadline_steady, attempt.stop (), std::chrono::steady_clock::now,
                       [] (const user_spot_materialize_result_t &late) {
                           (void) activation_terminal_t{.preparation = late.preparation_terminal};
                       });
@@ -1488,8 +1503,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                           std::move (materialization.value ().preparation_terminal);
                     if (const auto interrupted =
                           mesh_node_host_service_detail::creation_interruption (
-                            operation_deadline, materialization.exception ())) {
-                        co_await preparation_terminal.finish (false);
+                            attempt, operation_deadline, materialization.exception ())) {
+                        co_await end_preparation (preparation_terminal, attempt);
                         (void) self->_objects.abort_create (local.attempt);
                         co_await abort_only (
                           failure_mapper.target_failure_reply (*interrupted).value ());
@@ -1535,7 +1550,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                               : protocol::actor_create_result_t::rejected,
                         spot_identity, materialized.application_reply);
                     if (prepared_terminal.failed ()) {
-                        co_await preparation_terminal.finish (false);
+                        co_await end_preparation (preparation_terminal, attempt);
                         (void) self->_objects.abort_create (local.attempt);
                         const auto settled = co_await settle_terminal (
                           false, false, std::move (prepared_terminal.envelope));
@@ -1550,7 +1565,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         co_return;
                     }
                     if (!materialized.accepted) {
-                        co_await preparation_terminal.finish (false);
+                        co_await end_preparation (preparation_terminal, attempt);
                         (void) self->_objects.abort_create (local.attempt);
                         const auto settled = co_await settle_terminal (
                           false, true, std::move (prepared_terminal.envelope));
@@ -1566,8 +1581,16 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     const auto settled = co_await settle_terminal (
                       true, false, std::move (prepared_terminal.envelope));
                     if (settled != settle_outcome_t::applied) {
-                        co_await preparation_terminal.finish (false);
+                        co_await end_preparation (preparation_terminal, attempt);
                         (void) self->_objects.abort_create (local.attempt);
+                        co_return;
+                    }
+                    if (attempt.discarded ()) {
+                        co_await end_preparation (preparation_terminal, attempt);
+                        (void) self->_objects.abort_create (local.attempt);
+                        co_await attempt.clean_up (key, fence);
+                        finish_in_flight (true, 0, 0,
+                                          protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                         co_return;
                     }
                     auto local_commit = co_await self->_objects.commit_create_async (local.attempt);
@@ -1585,12 +1608,19 @@ public_host_runtime_t::dispatch_user_spot_batch (
                               co_await self->_objects.commit_create_async (reconciled.attempt);
                     }
                     if (local_commit != stateful::stateful_error_t::none) {
-                        co_await preparation_terminal.finish (false);
+                        co_await end_preparation (preparation_terminal, attempt);
                         finish_in_flight (false,
                                           static_cast<std::uint32_t> (
                                             protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
                                           static_cast<std::uint32_t> (
                                             protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
+                                          protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
+                        co_return;
+                    }
+                    if (attempt.discarded ()) {
+                        co_await end_preparation (preparation_terminal, attempt);
+                        co_await attempt.clean_up (key, fence);
+                        finish_in_flight (true, 0, 0,
                                           protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                         co_return;
                     }
@@ -1606,26 +1636,18 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 auto launched = run_user_spot_create (
                   shared_from_this (), store, materializer, std::move (ops), std::move (tracker),
                   failure_mapper, request, std::move (creation_payload_frame), local_status,
-                  owner_token, finish_in_flight);
-                detail::observe_task_completion (
-                  launched, [self = shared_from_this (), finish_in_flight, owns_live,
-                             failure_mapper] (const result_t<void> &outcome) {
-                      if (outcome)
-                          return;
-                      const auto failure =
-                        failure_mapper.target_failure_reply (outcome.exception ());
-                      finish_in_flight (
-                        !owns_live (),
-                        failure ? failure->terminal_result
-                                : static_cast<std::uint32_t> (
-                                    protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
-                        failure ? failure->failure_code
-                                : static_cast<std::uint32_t> (
-                                    protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
-                        protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0, std::nullopt,
-                        outcome.exception ());
-                      self->_options.mesh.runtime_failures->report (outcome.exception ());
-                  });
+                  attempt, owner_token, finish_in_flight);
+                detail::observe_task_completion (launched, [self = shared_from_this (),
+                                                            finish_in_flight, owns_live] (
+                                                             const result_t<void> &outcome) {
+                    if (outcome)
+                        return;
+                    const auto failure = dispatch_failure_reply (outcome);
+                    finish_in_flight (!owns_live (), failure.terminal_result, failure.failure_code,
+                                      protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0,
+                                      std::nullopt, outcome.exception ());
+                    self->_options.mesh.runtime_failures->report (outcome.exception ());
+                });
                 continue;
             }
 
@@ -1763,24 +1785,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                 static_cast<std::uint32_t> (
                                   protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
         }
-        catch (const std::exception &) {
-            const auto failure = detail::current_exception_result<void> ();
-            const auto *error = failure.error ();
-            dispatch_failure =
-              error && error->kind () == framework_error_kind_t::deadline_exceeded
-                ? std::pair{static_cast<std::uint32_t> (
-                              protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT),
-                            static_cast<std::uint32_t> (
-                              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)}
-                : std::pair{
-                    static_cast<std::uint32_t> (
-                      protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
-                    static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)};
-        }
         catch (...) {
-            dispatch_failure = {
-              protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
-              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)};
+            dispatch_failure = dispatch_failure_reply (detail::current_exception_result<void> ());
         }
         if (dispatch_failure) {
             const auto cleanup = co_await await_result (preparation_terminal.finish (false));
@@ -1788,20 +1794,20 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const auto failure =
                   messaging::request_failure_mapper_t{}.target_failure_reply (*cleanup.error ());
                 if (failure)
-                    dispatch_failure = {failure->terminal_result, failure->failure_code};
+                    dispatch_failure = *failure;
             }
             if (ready_input) {
                 (void) _transport->mailbox ().take (slot);
                 (void) _transport->reply_instance_spot_activation (
-                  *ready_input->reply, dispatch_failure->first, dispatch_failure->second,
-                  std::nullopt);
+                  *ready_input->reply, dispatch_failure->terminal_result,
+                  dispatch_failure->failure_code, std::nullopt);
             } else {
                 auto failed_prepare =
                   retained_prepare ? _transport->mailbox ().take (slot) : std::nullopt;
                 const auto &failed = failed_prepare ? *failed_prepare : *original;
                 if (failed.reply_token () && failed.correlation)
-                    (void) _transport->reply_failure (failed, dispatch_failure->first,
-                                                      dispatch_failure->second);
+                    (void) _transport->reply_failure (failed, dispatch_failure->terminal_result,
+                                                      dispatch_failure->failure_code);
             }
         }
     }

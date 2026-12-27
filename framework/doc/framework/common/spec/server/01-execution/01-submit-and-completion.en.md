@@ -177,6 +177,13 @@ call of this section; it follows the transport execution-context contract of
 Global Spot/Actor send waits from the current [Ready](../00-foundation/02-glossary.en.md#ready) authority
 resolve through this source-local admission.
 
+**The order between a send and the next one submitted before it completes is not defined.** When two sends
+to the same Spot or Actor are submitted back to back, each one finishes finding the location on its own, so
+the later send may be accepted first. An application that needs the order submits the next send after the
+previous one completes normally. The FIFO rule of
+[Interaction Model §4](../00-foundation/04-interaction-model.en.md#4-send-and-request) follows the order in which
+sends were accepted, not the order in which they were submitted.
+
 ```mermaid
 sequenceDiagram
     participant App as Application

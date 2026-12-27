@@ -1,5 +1,4 @@
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
 const test = require('node:test');
 const { RoutingId } = require('@zlink-systems/zlink');
 const {
@@ -91,13 +90,8 @@ for (const backend of ['memory', 'etcd']) {
   )) {
     test(
       `fresh ${backend} Store creates ${fixture.actorCount} distinct Actors (${scenario})`,
-      {
-        skip:
-          backend === 'etcd'
-            ? '#1447: 200-way etcd actor creation exceeds its operation timeout'
-            : false
-      },
       async (t) => {
+        const setupStart = performance.now();
         const fresh = await freshStore(t, backend);
         if (fresh === undefined) return;
         const { store } = fresh;
@@ -140,8 +134,10 @@ for (const backend of ['memory', 'etcd']) {
           }
         });
         const target = await setup(repository, actorLimit);
+        const setupMs = Math.round(performance.now() - setupStart);
         const start = Promise.resolve();
         const deadline = BigInt(Date.now() + 30_000);
+        const creationStart = performance.now();
         measuring = true;
         const jobs = Array.from({ length: fixture.actorCount }, async (_, index) => {
           await start;
@@ -173,8 +169,9 @@ for (const backend of ['memory', 'etcd']) {
           return reserved.creating.objectGeneration;
         });
         const generations = await Promise.all(jobs);
+        const creationMs = Math.round(performance.now() - creationStart);
         measuring = false;
-        t.diagnostic(JSON.stringify({ created: generations.length, ...counts }));
+        t.diagnostic(JSON.stringify({ created: generations.length, setupMs, creationMs, ...counts }));
         assert.equal(generations.length, fixture.expected.createdActors);
         assert.equal(counts.conflicts, fixture.expected.writeConflicts);
         assert.equal(counts.writes, fixture.actorCount * fixture.expected.authorityWritesPerActor);

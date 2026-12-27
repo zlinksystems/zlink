@@ -38,6 +38,16 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
   std::optional<zlink::routing_id_t> bound_session_rid)
 {
     spot_node_runtime_t spots (_state->spot_state);
+    const bool pre_admitted = spots.reserved_actor_transfer_id (actor).has_value ();
+    if (!pre_admitted) {
+        if (const auto rejected = co_await _state->spot_state->lane.run_task (
+              [&] { return _state->spot_state->host_relocation_admission_rejection (); })) {
+            co_return result_t<actor_join_reply_t>::failure (
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects new actor joins"
+                           : "spot node is relocating and rejects new actor joins");
+        }
+    }
     const auto source = spots.actor_spot (actor);
     if (target.rid != _node->status ().routing_id ()) {
         if (!target.entry_spot_id || target.lifecycle_generation == 0
@@ -60,6 +70,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
         state->source_spot = source;
         state->target_entry = true;
         state->completion_requested = completion_requested;
+        state->admission_already_reserved = pre_admitted;
         co_return co_await join_remote_application_actor_to_spot (
           std::move (state),
           observed_spot_authority_t{target.lifecycle_generation, target.lifecycle_generation,
@@ -278,6 +289,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
     state->deadline_unix_ms = runtime::messaging::request_deadline_unix_ms (deadline);
     state->source_spot = completion_source_spot;
     state->route_resolver = std::move (resolver);
+    state->admission_already_reserved =
+      spot_runtime.reserved_actor_transfer_id (state->actor).has_value ();
     // actorJoin(28) fence-gate: wire only when this node has explicitly
     // observed the target Spot's authority fence AND the target peer is
     // admitted at exactly that observed lifecycle generation. A non-empty

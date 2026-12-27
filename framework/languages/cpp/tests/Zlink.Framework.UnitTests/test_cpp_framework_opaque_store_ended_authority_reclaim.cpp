@@ -59,20 +59,21 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
 {
     reclaim_scan_store_t opaque;
     provider_location_repository_t provider (opaque);
-    provider.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    provider.configure_release_wait (std::chrono::milliseconds::zero ());
     in_memory_location_repository_t memory;
-    memory.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    memory.configure_release_wait (std::chrono::milliseconds::zero ());
     location_repository_t &repository = std::get<0> (GetParam ())
                                           ? static_cast<location_repository_t &> (provider)
                                           : static_cast<location_repository_t &> (memory);
     location_reclaim_test_access_t clock;
     clock.bind (repository);
+    clock.bind (opaque.inner);
     const auto scenario = std::get<1> (GetParam ());
     const auto old_owner = std::get<owner_lease_claimed_t> (
-                             repository.claim_owner_lease ("reclaim-old", 60s).result ().value ())
+                             repository.claim_owner_lease ("reclaim-old", 600s).result ().value ())
                              .token;
     const auto new_owner = std::get<owner_lease_claimed_t> (
-                             repository.claim_owner_lease ("reclaim-new", 60s).result ().value ())
+                             repository.claim_owner_lease ("reclaim-new", 600s).result ().value ())
                              .token;
     const auto publish = [&] (std::string rid, location_owner_token_t owner) {
         mesh_node_descriptor_t descriptor;
@@ -120,8 +121,8 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
             .result ()
             .value ());
     const auto old_descriptor = publish ("reclaim-source", old_owner);
-    publish ("reclaim-target", new_owner);
-    repository.configure_reclaim_margin (5s);
+    auto target_descriptor = publish ("reclaim-target", new_owner);
+    repository.configure_release_wait (35s);
     object_reserve_request_t request;
     request.key = {placement_object_kind_t::actor, "reclaim-actor"};
     request.intent.stable_type = "player";
@@ -204,7 +205,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
         const auto waiting = repository.reserve (request).result ();
         EXPECT_FALSE (waiting);
         EXPECT_EQ (location_reclaim_test_access_t::observations (repository), 1u);
-        clock.advance (15s - 1ms);
+        clock.advance (35s - 1ms);
         release.complete (result_t<void>::success ());
         EXPECT_TRUE (older.result ());
         EXPECT_EQ (location_reclaim_test_access_t::observations (repository), 1u);
@@ -240,7 +241,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
         ASSERT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
         ASSERT_EQ (location_reclaim_test_access_t::observations (repository), 1u);
         ASSERT_EQ (active_source_slots (), 1u);
-        clock.advance (15s);
+        clock.advance (35s);
         const auto released =
           repository.release_ended_reservation (authority_key, snapshot.store_version, {}, request)
             .result ();
@@ -254,7 +255,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
     if (scenario == "concurrentReclaimDelete") {
         EXPECT_FALSE (repository.reserve (request).result ());
         EXPECT_EQ (location_reclaim_test_access_t::observations (repository), 1u);
-        clock.advance (15s);
+        clock.advance (35s);
         const auto &snapshot = std::get<authority_snapshot_t> (committed);
         const auto authority_key = actor_authority_key (request.key.global_id);
         task_completion_source_t<void> first_held;
@@ -293,7 +294,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
             if (saved_owner) {
                 const store_key_t owner_key{std::string ("owner-lease") + '\0'
                                             + old_owner.owner_id};
-                opaque.inner.write ({{}, {store_put_t{owner_key, saved_owner->value.bytes, 60s}}})
+                opaque.inner.write ({{}, {store_put_t{owner_key, saved_owner->value.bytes, 600s}}})
                   .result ()
                   .value ();
             } else
@@ -336,7 +337,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
                 EXPECT_TRUE (
                   std::holds_alternative<authority_deleted_t> (deletion.result ().value ()));
                 EXPECT_EQ (location_reclaim_test_access_t::observations (repository), 2u);
-                clock.advance (15s);
+                clock.advance (35s);
                 const auto reclaimed = repository.reserve (request).result ();
                 ASSERT_TRUE (reclaimed);
                 EXPECT_TRUE (std::holds_alternative<object_reserved_t> (reclaimed.value ()));
@@ -355,7 +356,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
                 EXPECT_EQ (location_reclaim_test_access_t::observations (repository), 1u);
             }
         } else {
-            clock.advance (15s - 1ms);
+            clock.advance (35s - 1ms);
             release_missing_read.complete (result_t<void>::success ());
             EXPECT_TRUE (
               std::holds_alternative<authority_missing_t> (older_missing->result ().value ()));
@@ -375,7 +376,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
         ASSERT_FALSE (waiting);
         EXPECT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
         EXPECT_EQ (location_reclaim_test_access_t::observations (repository), 0u);
-        clock.advance (15s);
+        clock.advance (35s);
     }
     if (scenario == "observerRestart") {
         const auto before = std::get<authority_snapshot_t> (
@@ -385,11 +386,11 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
         const auto waiting = repository.reserve (request).result ();
         ASSERT_FALSE (waiting);
         EXPECT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
-        clock.advance (15s - 1ms);
+        clock.advance (35s - 1ms);
         // A provider repository can restart over the same Store. The in-memory fixture
         // keeps Store data and discards only the observer's local monotonic history.
         provider_location_repository_t restarted (opaque);
-        restarted.configure_reclaim_margin (5s);
+        restarted.configure_release_wait (35s);
         location_repository_t &observer =
           std::get<0> (GetParam ()) ? static_cast<location_repository_t &> (restarted) : repository;
         if (!std::get<0> (GetParam ()))
@@ -406,7 +407,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
           observer.read_authority (actor_authority_key (request.key.global_id)).result ().value ());
         EXPECT_EQ (retained.store_version, before.store_version);
         EXPECT_EQ (retained.payload, before.payload);
-        clock.advance (15s - 1ms);
+        clock.advance (35s - 1ms);
         const auto reclaimed = observer.reserve (request).result ();
         ASSERT_TRUE (reclaimed);
         ASSERT_TRUE (std::holds_alternative<object_reserved_t> (reclaimed.value ()));
@@ -424,7 +425,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
             .result ()
             .value ());
         EXPECT_EQ (unchanged.object_generation, first.creating.object_generation);
-        clock.advance (15s - 1ms);
+        clock.advance (35s - 1ms);
         const auto before_boundary = repository.reserve (request).result ();
         ASSERT_FALSE (before_boundary);
         EXPECT_EQ (before_boundary.error_kind (), framework_error_kind_t::unavailable);
@@ -533,23 +534,24 @@ TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresAnEndedOwner)
 {
     reclaim_scan_store_t opaque;
     provider_location_repository_t provider (opaque);
-    provider.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    provider.configure_release_wait (std::chrono::milliseconds::zero ());
     in_memory_location_repository_t memory;
-    memory.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    memory.configure_release_wait (std::chrono::milliseconds::zero ());
     location_repository_t &repository = std::get<0> (GetParam ())
                                           ? static_cast<location_repository_t &> (provider)
                                           : static_cast<location_repository_t &> (memory);
     const auto kind = std::get<1> (GetParam ());
     location_reclaim_test_access_t clock;
     clock.bind (repository);
+    clock.bind (opaque.inner);
     const auto scenario = std::get<2> (GetParam ());
     const auto old_owner =
       std::get<owner_lease_claimed_t> (
-        repository.claim_owner_lease ("ended-spot-old", 60s).result ().value ())
+        repository.claim_owner_lease ("ended-spot-old", 600s).result ().value ())
         .token;
     const auto new_owner =
       std::get<owner_lease_claimed_t> (
-        repository.claim_owner_lease ("ended-spot-new", 60s).result ().value ())
+        repository.claim_owner_lease ("ended-spot-new", 600s).result ().value ())
         .token;
     const auto publish = [&] (const std::string &rid, const location_owner_token_t &owner) {
         mesh_node_descriptor_t descriptor;
@@ -587,7 +589,7 @@ TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresAnEndedOwner)
     };
     publish ("ended-spot-source", old_owner);
     publish ("ended-spot-target", new_owner);
-    repository.configure_reclaim_margin (5s);
+    repository.configure_release_wait (35s);
     object_reserve_request_t request;
     request.key = {kind, "ended-spot"};
     request.intent.stable_type = "room";
@@ -771,7 +773,7 @@ TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresAnEndedOwner)
         EXPECT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
         if (scenario == "closing" || scenario == "aggregate")
             EXPECT_EQ (location_reclaim_test_access_t::observations (repository), 0u);
-        clock.advance (15s);
+        clock.advance (35s);
     }
     opaque.armed = true;
     opaque.fail_scan = scenario == "storeFailure";
@@ -915,15 +917,16 @@ TEST_P (EndedSpotMemberReleaseTest, ReleasesOnlyEndedOwnerMembers)
 {
     reclaim_scan_store_t opaque;
     provider_location_repository_t provider (opaque);
-    provider.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    provider.configure_release_wait (std::chrono::milliseconds::zero ());
     in_memory_location_repository_t memory;
-    memory.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    memory.configure_release_wait (std::chrono::milliseconds::zero ());
     const bool use_provider = std::get<0> (GetParam ());
     location_repository_t &repository = use_provider
                                           ? static_cast<location_repository_t &> (provider)
                                           : static_cast<location_repository_t &> (memory);
     location_reclaim_test_access_t clock;
     clock.bind (repository);
+    clock.bind (opaque.inner);
     const auto scenario = std::get<1> (GetParam ());
     const bool member_only_race =
       scenario == "memberOnlyAggregatePrepared" || scenario == "memberOnlyAggregateReplaced";
@@ -938,7 +941,7 @@ TEST_P (EndedSpotMemberReleaseTest, ReleasesOnlyEndedOwnerMembers)
                                                                   : 1u;
     const auto claim = [&] (const std::string &owner_id) {
         return std::get<owner_lease_claimed_t> (
-                 repository.claim_owner_lease (owner_id, 60s).result ().value ())
+                 repository.claim_owner_lease (owner_id, 600s).result ().value ())
           .token;
     };
     const auto old_owner = claim ("member-spot-old");
@@ -980,7 +983,7 @@ TEST_P (EndedSpotMemberReleaseTest, ReleasesOnlyEndedOwnerMembers)
       "member-spot-mesh", node_rid_t::from_string ("member-spot-source"), 1, old_owner};
     const object_creation_target_t target{
       "member-spot-mesh", node_rid_t::from_string ("member-spot-target"), 1, new_owner};
-    repository.configure_reclaim_margin (5s);
+    repository.configure_release_wait (35s);
     object_reserve_request_t request;
     request.key = {placement_object_kind_t::user_spot, "member-spot"};
     request.intent.stable_type = "room";
@@ -1124,7 +1127,7 @@ TEST_P (EndedSpotMemberReleaseTest, ReleasesOnlyEndedOwnerMembers)
     ASSERT_FALSE (waiting);
     EXPECT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
     EXPECT_EQ (before, versions ());
-    clock.advance (15s);
+    clock.advance (35s);
     std::optional<object_reserved_t> independently_recreated;
     std::optional<store_found_t> corrupted_capacity;
     if (scenario == "memberReclaimed" || scenario == "memberCapacityCorrupt") {

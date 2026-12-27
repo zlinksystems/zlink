@@ -92,6 +92,7 @@ class room_t final : public fw::spot_t<actor_t>
     fw::task_t<void> on_leave_actor (actor_t &) override;
 
   private:
+    friend class room_state_t;
     fw::spot_context_t _context;
     // Capture the evidence of the test that created this object; late callbacks must not
     // write into a later test.

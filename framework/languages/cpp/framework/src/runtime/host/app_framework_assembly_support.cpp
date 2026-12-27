@@ -48,8 +48,7 @@ task_t<std::optional<actor_ref_t>> store_actor_directory_t::find (std::string ac
 
 void validate_object_store_configuration (
   const std::vector<std::shared_ptr<mesh_node_builder_state_t>> &registrations,
-  bool has_location_store,
-  bool has_relocation_store)
+  bool has_location_store)
 {
     const auto requires_location_store =
       std::any_of (registrations.begin (), registrations.end (), [] (const auto &registration) {
@@ -59,44 +58,6 @@ void validate_object_store_configuration (
         throw framework_exception_t (
           framework_error_kind_t::not_configured,
           "Object Client and Object Server MeshNodes require a Location Store");
-    }
-
-    bool requires_relocation_store = false;
-    for (const auto &registration : registrations) {
-        if (!registration || registration->object_role != object_role_t::server
-            || !registration->spot_state)
-            continue;
-
-        const auto relocatable =
-          registration->spot_state->lane
-            .run_checked ([&] {
-                const auto relocatable_actor = std::any_of (
-                  registration->spot_state->actor_factories.begin (),
-                  registration->spot_state->actor_factories.end (), [] (const auto &factory) {
-                      const auto policy = factory.second.relocation.kind;
-                      return policy == factory_relocation_kind_t::recreate
-                             || policy == factory_relocation_kind_t::preserve_state;
-                  });
-                const auto relocatable_spot =
-                  std::any_of (registration->spot_state->spot_factory_relocations.begin (),
-                               registration->spot_state->spot_factory_relocations.end (),
-                               [] (const auto &factory) {
-                                   const auto policy = factory.second.kind;
-                                   return policy == factory_relocation_kind_t::recreate
-                                          || policy == factory_relocation_kind_t::preserve_state;
-                               });
-                return relocatable_actor || relocatable_spot;
-            })
-            .get ();
-        if (relocatable) {
-            requires_relocation_store = true;
-            break;
-        }
-    }
-    if (requires_relocation_store && !has_relocation_store) {
-        throw framework_exception_t (
-          framework_error_kind_t::not_configured,
-          "Relocatable Object Server factories require a Relocation Store");
     }
 }
 

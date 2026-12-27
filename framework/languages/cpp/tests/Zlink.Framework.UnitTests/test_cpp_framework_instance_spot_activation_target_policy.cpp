@@ -202,8 +202,9 @@ verify_ended_instance_intent (bool provider,
                    std::make_shared<rt::provider_location_repository_t> (*opaque))
                : std::static_pointer_cast<fw::location_repository_t> (
                    std::make_shared<rt::in_memory_location_repository_t> ());
-    store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store->configure_release_wait (std::chrono::milliseconds::zero ());
     fw::location_reclaim_test_access_t clock;
+    clock.bind (*opaque);
     clock.bind (*store);
     const auto owner = std::get<fw::owner_lease_claimed_t> (
                          store->claim_owner_lease ("ended-instance-owner", 60s).result ().value ())
@@ -266,7 +267,8 @@ verify_ended_instance_intent (bool provider,
     auto app = fw::app_t::create ();
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin = 5s;
+    // The Store clock advances by the release wait below; the new host's lease must outlive it.
+    options.configure_locations ().owner_lease_ttl = 600s;
     options.add_location_store (opaque);
     // Spot address messaging §4.1: only a type that can move needs the Relocation Store.
     if (policy != policy_t::disabled)
@@ -296,22 +298,16 @@ verify_ended_instance_intent (bool provider,
           else
               factory.template preserve_state_with<traced_state_t> ();
       });
-    auto startup_observed = std::make_shared<fw::task_completion_source_t<void>> ();
-    clock.bind (
-      *store, [startup_observed] { startup_observed->complete (fw::result_t<void>::success ()); });
     std::thread host ([&] { EXPECT_EQ (0, app.run (0, nullptr)); });
     auto cleanup =
       std::unique_ptr<fw::app_t, std::function<void (fw::app_t *)>> (&app, [&] (auto *) {
           app.stop ();
           host.join ();
       });
-    ASSERT_TRUE (startup_observed->task ().result_for (5s));
-    clock.advance (15s);
     const auto until = std::chrono::steady_clock::now () + 5s;
     while (!app.is_ready () && std::chrono::steady_clock::now () < until)
         std::this_thread::yield ();
     ASSERT_TRUE (app.is_ready ());
-    clock.bind (*store);
     auto services = app.advanced ().services ().build_provider ();
     auto &client = services.get_required<fw::route_client_t> ();
     (void) services.get_required<fw::spot_manager_t> ().find ("ended-room").result ();
@@ -347,7 +343,7 @@ verify_ended_instance_intent (bool provider,
     EXPECT_EQ (0, factories);
     if (next == next_node_t::without_type) {
         // The wait of the release is over, and still nobody can take the ID.
-        clock.advance (15s);
+        clock.advance (35s);
         const auto refused = client.request_to_spot ("ended-room", traced_request_t{3})
                                .instance_spot ("traced-player")
                                .timeout (3s)
@@ -382,7 +378,7 @@ verify_ended_instance_intent (bool provider,
     };
     if (same_full_node)
         expect_no_slot_for_another_id ();
-    clock.advance (15s);
+    clock.advance (35s);
     const auto result = client.request_to_spot ("ended-room", traced_request_t{3})
                           .instance_spot ()
                           .in_mesh ("ignored-on-existing-id")

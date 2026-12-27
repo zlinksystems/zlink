@@ -415,6 +415,7 @@ async function main(): Promise<void> {
       announcement.payload.announcementId === announced.announcementId,
       'ZW-D1 announcement id mismatch.'
     );
+    console.log(`d1 announcementId=${announced.announcementId}`);
     console.log('scenario ZW-D1 passed');
   } finally {
     await Promise.allSettled([gateway.close(), second.close(), westObserver.close(), ops.close()]);

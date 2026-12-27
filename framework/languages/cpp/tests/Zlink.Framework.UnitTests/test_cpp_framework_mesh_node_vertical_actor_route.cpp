@@ -130,7 +130,7 @@ void verify_actor_route_resolver_preserves_unavailable ()
       std::unique_ptr<location_repository_t> (owned_store.release ()));
     services.add_singleton<runtime::location_runtime_t> (
       std::make_unique<runtime::location_runtime_t> (store));
-    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    store.configure_release_wait (std::chrono::milliseconds::zero ());
     register_mesh_location_resolvers (services);
     auto provider = services.build_provider ();
     provider.get_required<runtime::location_runtime_t> ().start (*registration->routing_id);
@@ -200,6 +200,10 @@ void verify_actor_route_resolver_preserves_unavailable ()
     handler_registry_t handlers;
     zlink_builder_t stream_zlink = zlink::framework::test::runtime_failure_builder ();
     detail::configure_stream_dispatch_executor ();
+    struct stream_dispatch_executor_guard_t
+    {
+        ~stream_dispatch_executor_guard_t () { detail::shutdown_stream_dispatch_executor (); }
+    } stream_dispatch_guard;
     zlink_framework_options_t stream_options (services, handlers, serializers, stream_zlink);
     stream_options.add_stream_node ("expired-actor-stream")
       .bind (zlink::framework::tests::loopback_tcp_any_port)

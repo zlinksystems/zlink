@@ -430,6 +430,41 @@ internal sealed class ZLinkUserSpotActivation
 
 internal sealed class ZLinkInstanceSpotActivation : ZLinkSpotActivation, IZLinkInstanceSpotContext
 {
+    private sealed record ReadyAuthorityFence(
+        ulong AuthorityOwnerGeneration,
+        ulong OwnerLeaseGeneration
+    );
+
+    private ReadyAuthorityFence? _readyAuthorityFence;
+
+    internal void RecordReadyAuthorityFence(
+        ulong authorityOwnerGeneration,
+        ulong ownerLeaseGeneration
+    )
+    {
+        if (authorityOwnerGeneration > 0 && ownerLeaseGeneration > 0)
+            Volatile.Write(
+                ref _readyAuthorityFence,
+                new ReadyAuthorityFence(authorityOwnerGeneration, ownerLeaseGeneration)
+            );
+    }
+
+    internal bool TryGetReadyAuthorityFence(
+        out ulong authorityOwnerGeneration,
+        out ulong ownerLeaseGeneration
+    )
+    {
+        if (Volatile.Read(ref _readyAuthorityFence) is { } fence)
+        {
+            authorityOwnerGeneration = fence.AuthorityOwnerGeneration;
+            ownerLeaseGeneration = fence.OwnerLeaseGeneration;
+            return true;
+        }
+        authorityOwnerGeneration = 0;
+        ownerLeaseGeneration = 0;
+        return false;
+    }
+
     internal ZLinkInstanceSpotActivation(
         ZLinkFrameworkRuntime runtime,
         AsyncServiceScope scope,

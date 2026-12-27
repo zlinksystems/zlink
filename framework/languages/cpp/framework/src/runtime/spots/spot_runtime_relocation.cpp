@@ -367,6 +367,7 @@ void erase_actor_route_unlocked (detail::spot_node_builder_state_t &state, const
     state.actor_membership_epochs.erase (key);
     state.actor_routes.erase (key);
     state.actor_generations.erase (key);
+    state.actor_creation_sequences.erase (key);
     state.actor_authority_fences.erase (key);
     state.native_actors.erase (key);
     auto coordinator = state.actor_transfer_coordinator;
@@ -639,12 +640,6 @@ actor_context_t spot_node_runtime_t::default_actor_context ()
 void spot_node_runtime_t::set_message_follow_duration (std::chrono::milliseconds duration)
 {
     _state->lane.run ([&] { _state->message_follow_duration = duration; }).get ();
-}
-
-void spot_node_runtime_t::bind_relocation_store (
-  std::shared_ptr<runtime::stateful::relocation_store_port_t> store)
-{
-    _state->lane.run ([&] { _state->relocation_store = std::move (store); }).get ();
 }
 
 void spot_node_runtime_t::bind_relocation_authority (

@@ -147,6 +147,9 @@ Spot 생성의 deadline과 호출자 취소는 [생성이 deadline 안에 끝나
 --8<-- "framework/languages/dotnet/tutorial/Client/Program.cs:spot-send-call"
 ```
 
+같은 Spot에 보낸 메시지가 보낸 순서대로 수락돼야 하면, 앞 전송이 성공으로 끝난 뒤에 다음 메시지를 보낸다. 끝나기를
+기다리지 않고 잇달아 보내면 Framework가 Spot의 위치를 찾는 동안 순서가 바뀔 수 있다. Actor에게 보낼 때도 같다.
+
 답이 필요하면 요청을 보낸다. 대상이 옮겨 가는 중일 수 있으므로 timeout을 함께 준다.
 
 ```csharp
@@ -171,7 +174,7 @@ curl http://127.0.0.1:5080/rooms/8213420c-03ff-47a6-8410-ddfb3df26660
 ```
 
 id는 Framework가 만든다. 두 번째 호출은 응답을 기다리지 않고, 세 번째는 방이 만든 답을
-받는다. 방은 두 호출 사이에 두 호출 사이에도 상태를 유지한다.
+받는다. 방은 두 호출 사이에도 상태를 유지한다.
 
 ## 6. Spot의 다른 종류
 

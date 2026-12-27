@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "actor_maintenance_join_actors.hpp"
 #include "actor_maintenance_join_host_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -61,7 +62,8 @@ void configure_policy_host (host_t &host,
       .set_min_level (fw::log_level_t::debug);
     options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
     options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin = 1ms;
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (locations);
     options.add_relocation_store (relocations);
     auto mesh = options.add_route_mesh (mesh_name);
