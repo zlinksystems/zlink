@@ -139,7 +139,7 @@ final class ZLinkCanonicalRelocationStateMachine
                 () ->
                         targets.entrySet().stream()
                                 .filter(entry -> entry.getKey().id().equals(relocationId))
-                                .map(entry -> entry.getValue().joinPublication())
+                                .map(entry -> entry.getValue().joinPublication(target))
                                 .findFirst());
     }
 
@@ -150,7 +150,7 @@ final class ZLinkCanonicalRelocationStateMachine
                 () ->
                         targets.values().stream()
                                 .filter(attempt -> attempt.includesActor(key, generation))
-                                .map(TargetAttempt::joinPublication)
+                                .map(attempt -> attempt.joinPublication(target))
                                 .findFirst());
     }
 
@@ -3471,7 +3471,7 @@ final class ZLinkCanonicalRelocationStateMachine
         }
 
         // A subsequent Join needs the publication result. Drain only waits for release.
-        CompletableFuture<Void> joinPublication() {
+        CompletableFuture<Void> joinPublication(ZLinkSpotRetireControl.TargetEndpoint target) {
             return terminal()
                     .thenCompose(
                             ignored -> {
@@ -3479,7 +3479,8 @@ final class ZLinkCanonicalRelocationStateMachine
                                 return result == null
                                         ? CompletableFuture.completedFuture(null)
                                         : result;
-                            });
+                            })
+                    .thenRun(target::checkAdmissionAfterPublication);
         }
 
         CompletionStage<Void> publication() {

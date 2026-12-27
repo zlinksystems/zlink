@@ -543,8 +543,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false, false", "true, false", "false, true", "true, true"})
-    void pendingJoinEndsOnLeaseLossOrDrain(boolean drain, boolean inFlight) throws Exception {
+    @CsvSource({"false, 0", "true, 0", "false, 2", "true, 2", "true, 1"})
+    void pendingJoinEndsOnLeaseLossOrDrain(boolean drain, int heldAttempt) throws Exception {
         PlayerActor.completions.clear();
         var entered = new CompletableFuture<Void>();
         var attempts = new java.util.concurrent.atomic.AtomicInteger();
@@ -561,17 +561,18 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             return target.targetSpots.cleanCommitted(
                                     location.currentOwnerToken(),
                                     signal -> {
-                                        if (attempts.incrementAndGet() > 1) {
+                                        int attempt = attempts.incrementAndGet();
+                                        entered.complete(null);
+                                        if (attempt == heldAttempt) {
                                             running.complete(signal);
                                             return storeReply;
                                         }
-                                        entered.complete(null);
                                         return CompletableFuture.failedFuture(
                                                 new IllegalStateException("Store unavailable"));
                                     });
                         },
                         false,
-                        inFlight)) {
+                        heldAttempt == 2)) {
             active.set(harness);
             harness.admit();
             harness.stageAndCommit();
@@ -584,12 +585,12 @@ final class ZLinkActorJoinPrewarmIngressTest {
             assertTrue(PlayerActor.completions.isEmpty());
             var followingJoin =
                     ZLinkActorJoinCanonicalAdapter.waitForPublication(
-                            published,
+                            published.thenRun(harness.endpoint::checkAdmissionAfterPublication),
                             System.nanoTime() + TimeUnit.SECONDS.toNanos(10),
                             System::nanoTime);
             assertFalse(followingJoin.isDone());
             var location = ZLinkFrameworkRuntimeTestAccess.locationRuntime(harness.targetHost);
-            if (inFlight) {
+            if (heldAttempt > 0) {
                 assertFalse(running.get(5, TimeUnit.SECONDS).isCancellationRequested());
             }
             if (drain) {
@@ -605,38 +606,42 @@ final class ZLinkActorJoinPrewarmIngressTest {
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS);
             }
-            var failure =
-                    org.junit.jupiter.api.Assertions.assertThrows(
-                            java.util.concurrent.ExecutionException.class,
-                            () -> published.get(5, TimeUnit.SECONDS));
-            var expected =
-                    drain
-                            ? ZLinkFrameworkErrorKind.SHUTTING_DOWN
-                            : ZLinkFrameworkErrorKind.UNAVAILABLE;
-            var cause =
-                    assertInstanceOf(
-                            ZLinkFrameworkException.class,
-                            failure.getCause(),
-                            () -> java.util.Arrays.toString(failure.getCause().getStackTrace()));
-            assertEquals(expected, cause.kind());
+            if (drain) {
+                published.get(5, TimeUnit.SECONDS);
+                assertInstanceOf(
+                        ZLinkActorJoinCompletion.Accepted.class,
+                        PlayerActor.completions.getFirst());
+                assertTrue(harness.recordingBackend.admissionOpened);
+            } else {
+                var failure =
+                        org.junit.jupiter.api.Assertions.assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () -> published.get(5, TimeUnit.SECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                var completion =
+                        assertInstanceOf(
+                                ZLinkActorJoinCompletion.Failed.class,
+                                PlayerActor.completions.getFirst());
+                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, completion.kind());
+                assertFalse(harness.recordingBackend.admissionOpened);
+            }
             var stopped =
                     org.junit.jupiter.api.Assertions.assertThrows(
                             java.util.concurrent.ExecutionException.class,
                             () -> followingJoin.get(5, TimeUnit.SECONDS));
             assertEquals(
-                    expected,
+                    drain
+                            ? ZLinkFrameworkErrorKind.SHUTTING_DOWN
+                            : ZLinkFrameworkErrorKind.UNAVAILABLE,
                     assertInstanceOf(ZLinkFrameworkException.class, stopped.getCause()).kind());
-            assertEquals(inFlight ? 2 : 1, attempts.get());
-            if (inFlight) {
+            assertEquals(Math.max(1, heldAttempt), attempts.get());
+            if (heldAttempt > 0) {
                 assertTrue(running.getNow(null).isCancellationRequested());
                 storeReply.complete(null);
             }
             assertEquals(1, PlayerActor.completions.size());
-            var completion =
-                    assertInstanceOf(
-                            ZLinkActorJoinCompletion.Failed.class,
-                            PlayerActor.completions.getFirst());
-            assertEquals(expected, completion.kind());
         }
     }
 
@@ -1115,6 +1120,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
      */
     private static final class RecordingActorBackend
             implements ZLinkStandaloneActorRelocationStagingOwner.Backend {
+        private boolean admissionOpened;
+
         @Override
         public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                 Object actor,
@@ -1206,6 +1213,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         @Override
         public void openAdmission(Object actor) {
             actors.openRelocatedActorAdmission((ZLinkActorRuntime.PreparedTransferredActor) actor);
+            admissionOpened = true;
         }
 
         @Override

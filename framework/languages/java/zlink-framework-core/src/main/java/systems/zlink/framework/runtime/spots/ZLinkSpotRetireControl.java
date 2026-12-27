@@ -62,6 +62,8 @@ final class ZLinkSpotRetireControl {
             return false;
         }
 
+        default void checkAdmissionAfterPublication() {}
+
         default void bindStopDeadline(BooleanSupplier stopDeadlineReached) {}
 
         /** Reports whether PREPARE took ownership of an Actor Join preparation. */

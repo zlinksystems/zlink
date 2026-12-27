@@ -113,6 +113,15 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     @Override
+    public void checkAdmissionAfterPublication() {
+        if (sourceReplies != null && sourceReplies.isDraining()) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    "Relocation admission closed during publication.");
+        }
+    }
+
+    @Override
     public void bindStopDeadline(BooleanSupplier stopDeadlineReached) {
         this.stopDeadlineReached =
                 Objects.requireNonNull(stopDeadlineReached, "stopDeadlineReached");
@@ -1909,10 +1918,22 @@ final class ZLinkUserSpotRetireTargetEndpoint
 
     private CompletionStage<Void> startNormalization(
             ZLinkAggregateRelocationCoordinator.Prepared prepared) {
+        var owner = prepared.request().targetOwner();
         return retryAfterCommit(
-                "normalization",
-                prepared.request().targetOwner(),
-                cancellation -> normalizer.normalize(prepared, cancellation));
+                        "normalization",
+                        owner,
+                        cancellation -> normalizer.normalize(prepared, cancellation))
+                .exceptionallyCompose(
+                        failure -> {
+                            var cause = ZLinkCanonicalRelocationStateMachine.unwrap(failure);
+                            if (cause instanceof java.util.concurrent.CancellationException
+                                    && sourceReplies != null
+                                    && sourceReplies.isDraining()
+                                    && !postCommitStopped(owner)) {
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            return CompletableFuture.failedFuture(cause);
+                        });
     }
 
     private CompletionStage<Void> firstAttempt(
@@ -1953,15 +1974,15 @@ final class ZLinkUserSpotRetireTargetEndpoint
         return ZLinkCanonicalRelocationStateMachine.retryAfterCommit(
                 step,
                 operation,
-                () ->
-                        ZLinkCanonicalRelocationStateMachine.isPostCommitRetryStopped(
-                                stopDeadlineReached,
-                                this::isTargetClosing,
-                                coordinator,
-                                targetOwner),
+                () -> postCommitStopped(targetOwner),
                 ZLinkCanonicalRelocationStateMachine::scheduleAfter,
                 telemetryHost,
                 LOGGER);
+    }
+
+    private boolean postCommitStopped(ZLinkLocationOwnerToken owner) {
+        return ZLinkCanonicalRelocationStateMachine.isPostCommitRetryStopped(
+                stopDeadlineReached, this::isTargetClosing, coordinator, owner);
     }
 
     private void releasePublishedTarget(

@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.spots;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
@@ -483,8 +485,10 @@ final class ZLinkPostCommitRetryPolicyTest {
                         deadlineReached::get, closing::get, coordinator, owner));
     }
 
-    @Test
-    void drainingAllowsVerifiedNormalizationOnce() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void drainBeforeOrDuringFirstCleanupOpensUserSpotDispatch(boolean alreadyDraining)
+            throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         var objects = options.addRouteMesh("mesh").listen("tcp://127.0.0.1:0").objects().server();
@@ -495,10 +499,13 @@ final class ZLinkPostCommitRetryPolicyTest {
                 ZLinkLocalSpotMessageFollowTest.PlayerFactory.class,
                 factory -> factory.recreateOnRelocation());
         try (var host =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options, new ZLinkJavaBackendAdapterFactory())) {
+                ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(
+                        ZLinkFrameworkRuntimeTestAccess.start(
+                                options, new ZLinkJavaBackendAdapterFactory()))) {
             var runtime = ZLinkFrameworkRuntimeTestAccess.spots(host);
-            runtime.beginDrain().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            var owner = ZLinkFrameworkRuntimeTestAccess.locationRuntime(host).currentOwnerToken();
+            var entered = new CompletableFuture<Void>();
+            var reply = new CompletableFuture<Void>();
             var attempts = new AtomicInteger();
             var locations =
                     (ZLinkLocationRepository)
@@ -534,15 +541,18 @@ final class ZLinkPostCommitRetryPolicyTest {
                             (lane, record) -> CompletableFuture.completedFuture(null),
                             null,
                             Duration.ofSeconds(1),
-                            (ignored, cancellation) -> {
-                                attempts.incrementAndGet();
-                                return CompletableFuture.completedFuture(null);
-                            },
+                            (ignored, cancellation) ->
+                                    runtime.cleanCommitted(
+                                            owner,
+                                            signal -> {
+                                                attempts.incrementAndGet();
+                                                entered.complete(null);
+                                                return reply;
+                                            }),
                             runtime,
                             null,
                             locations,
                             null);
-            var owner = new ZLinkLocationOwnerToken("owner", 1L);
             var relocationId = UUID.randomUUID();
             var root =
                     ZLinkCanonicalActorRelocationEnvelope.encode(
@@ -574,12 +584,31 @@ final class ZLinkPostCommitRetryPolicyTest {
                             prepareRequest,
                             new byte[32]);
 
-            var stopped =
+            if (alreadyDraining) {
+                runtime.beginDrain().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
+            var opens = new AtomicInteger();
+            var published =
                     endpoint.openAndNormalize(
-                                    prepared, null, () -> CompletableFuture.completedFuture(null))
+                                    prepared,
+                                    null,
+                                    () -> {
+                                        opens.incrementAndGet();
+                                        return CompletableFuture.completedFuture(null);
+                                    })
                             .toCompletableFuture();
-            stopped.join();
-            assertEquals(1, attempts.get());
+            try {
+                entered.get(5, TimeUnit.SECONDS);
+                assertEquals(0, opens.get());
+                if (!alreadyDraining) {
+                    runtime.beginDrain().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                }
+                published.get(5, TimeUnit.SECONDS);
+                assertEquals(1, opens.get());
+                assertEquals(1, attempts.get());
+            } finally {
+                reply.complete(null);
+            }
         }
     }
 
