@@ -341,10 +341,22 @@ test('corrupt counter discards its writes without affecting sibling add and opaq
     if (body.compare && body.compare.length > 0) {
       applies++;
       const puts = body.success.map((op) => op.request_put?.key?.toString() ?? '');
-      assert.equal(puts.some((k) => k.endsWith('\0p\0opaque')), false);
-      assert.equal(puts.some((k) => k.endsWith('\0bad')), false);
-      assert.equal(puts.some((k) => k.endsWith('\0p\0other')), true);
-      assert.equal(puts.some((k) => k.endsWith('\0p\0other-opaque')), true);
+      assert.equal(
+        puts.some((k) => k.endsWith('\0p\0opaque')),
+        false
+      );
+      assert.equal(
+        puts.some((k) => k.endsWith('\0bad')),
+        false
+      );
+      assert.equal(
+        puts.some((k) => k.endsWith('\0p\0other')),
+        true
+      );
+      assert.equal(
+        puts.some((k) => k.endsWith('\0p\0other-opaque')),
+        true
+      );
       return applied;
     }
     const isPayloadRead = body.success.every((op) => op.request_range.key.includes('\0p\0'));
@@ -414,16 +426,28 @@ test('a queued add cancelled before its first RPC is excluded while a sibling ap
         await releaseFirstApply.promise;
       } else {
         const puts = body.success.map((op) => op.request_put?.key?.toString() ?? '');
-        assert.equal(puts.some((k) => k.endsWith('\0cancelled')), false);
-        assert.equal(puts.some((k) => k.endsWith('\0survivor')), true);
+        assert.equal(
+          puts.some((k) => k.endsWith('\0cancelled')),
+          false
+        );
+        assert.equal(
+          puts.some((k) => k.endsWith('\0survivor')),
+          true
+        );
       }
       return applied;
     }
     reads++;
     const ranges = body.success.map((op) => op.request_range.key.toString());
     if (reads === 1) return emptyRead(body);
-    assert.equal(ranges.some((k) => k.endsWith('\0cancelled')), false);
-    assert.equal(ranges.some((k) => k.endsWith('\0survivor')), true);
+    assert.equal(
+      ranges.some((k) => k.endsWith('\0cancelled')),
+      false
+    );
+    assert.equal(
+      ranges.some((k) => k.endsWith('\0survivor')),
+      true
+    );
     return emptyRead(body);
   });
   const blocker = store.write(add(1n));
@@ -441,16 +465,19 @@ test('a queued add cancelled before its first RPC is excluded while a sibling ap
       clearTimeout(timeout);
     }
     const controller = new AbortController();
-    const cancelled = store.write({
-      conditions: [{ kind: 'sumAtMost', keys: [cancelledKey], delta: 2n, limit: 100n }],
-      mutations: [{ kind: 'add', key: cancelledKey, delta: 2n }]
-    }, controller.signal);
+    const cancelled = store.write(
+      {
+        conditions: [{ kind: 'sumAtMost', keys: [cancelledKey], delta: 2n, limit: 100n }],
+        mutations: [{ kind: 'add', key: cancelledKey, delta: 2n }]
+      },
+      controller.signal
+    );
     const survivor = store.write({
       conditions: [{ kind: 'sumAtMost', keys: [survivorKey], delta: 3n, limit: 100n }],
       mutations: [{ kind: 'add', key: survivorKey, delta: 3n }]
     });
     controller.abort();
-    const cancelledRejection = assert.rejects(cancelled, /stopped|failed/);
+    const cancelledRejection = assert.rejects(cancelled, /stopped/);
     releaseFirstApply.resolve();
     const blockerOutcome = await blockerResult;
     if (blockerOutcome?.error) throw blockerOutcome.error;
