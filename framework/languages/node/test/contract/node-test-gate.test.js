@@ -47,7 +47,7 @@ test('runtime gate leaves actual browser E2E to the dedicated browser gate', asy
   const { testInvocations, testFiles } = await runGate('linux');
   assert(testFiles.includes(__filename));
   // The files that run alone come last; a renamed file must not leave that list unnoticed.
-  const aloneFiles = [...source.matchAll(/^ {2}\['(test\/[^']+)', '/gm)].map(([, file]) => file);
+  const aloneFiles = [...source.matchAll(/^\s*\[\s*'(test\/[^']+)'/gm)].map(([, file]) => file);
   assert.deepEqual(
     testFiles.slice(-aloneFiles.length).sort(),
     aloneFiles.map((file) => path.join(workspaceRoot, file)).sort()

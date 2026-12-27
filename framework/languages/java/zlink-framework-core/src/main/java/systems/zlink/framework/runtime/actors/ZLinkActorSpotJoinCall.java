@@ -233,7 +233,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         if (remaining == null) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                             "Actor join deadline elapsed before admission"));
         }
         return services.actors()
@@ -247,7 +247,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         if (remaining == null) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                             "Actor join deadline elapsed at predecessor gate"));
         }
         traceJoinSent();
@@ -304,17 +304,16 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                         : services.remoteAddressResolver().observeTerminal(spotId, joined));
     }
 
-    private CompletionStage<Void> executeDeferred(
+    private CompletionStage<ZLinkActorJoinOutcome> startDeferred(
             ZLinkActorJoinOperationId operationId,
             long deadlineNanos,
-            ZLinkActorCallbackTurn barrierTurn,
             ZLinkSerialExecutionQueue.ActiveTurnSealHandle barrierSeal) {
         Duration remaining = remainingTimeout(deadlineNanos, services.nanoTime().getAsLong());
         if (remaining == null) {
-            return notifyCompletion(
-                    new ZLinkActorJoinCompletion.Failed(
-                            operationId, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED),
-                    barrierTurn);
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                            "Actor join deadline elapsed at activation"));
         }
         ZLinkActorSpotJoinCall bounded = (ZLinkActorSpotJoinCall) timeout(remaining);
         //  This runs as the deferred-Join mailbox barrier's own turn. Bind
@@ -323,6 +322,14 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         //  on another thread; reserving another lifecycle boundary from inside
         //  this operation would queue behind this very turn and deadlock.
         bounded.deferredActiveTurnSeal = barrierSeal;
+        return ZLinkSerialExecutionQueue.yieldCurrent(bounded.execute(operationId, deadlineNanos));
+    }
+
+    private CompletionStage<Void> executeDeferred(
+            ZLinkActorJoinOperationId operationId,
+            long deadlineNanos,
+            ZLinkActorCallbackTurn barrierTurn,
+            ZLinkSerialExecutionQueue.ActiveTurnSealHandle barrierSeal) {
         // A deferred Join is an infrastructure/lifecycle operation. It must
         // not inherit the application execution context of the handler that
         // registered it; otherwise a synchronous barrier activation can make
@@ -331,9 +338,13 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         try (var ignored =
                 systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
                         .enterApplicationExecution(null)) {
-            return ZLinkSerialExecutionQueue.yieldCurrent(
-                            bounded.execute(operationId, deadlineNanos))
-                    .handle(
+            CompletionStage<ZLinkActorJoinOutcome> started;
+            try {
+                started = startDeferred(operationId, deadlineNanos, barrierSeal);
+            } catch (RuntimeException failure) {
+                started = CompletableFuture.failedFuture(failure);
+            }
+            return started.handle(
                             (result, error) -> {
                                 if (error != null) {
                                     Throwable cause = unwrap(error);

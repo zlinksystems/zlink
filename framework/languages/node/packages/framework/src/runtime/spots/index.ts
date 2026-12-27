@@ -1,6 +1,7 @@
 import { withLocalSpotClosingDeadline, type SpotClosingDeadline } from './spot-closing';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { scheduleDeadline } from '../execution/deadline-timer';
+import { actorRelayFailure } from '../actors/actor-client';
 import { currentZLinkActorExecution } from '../actors/actor-execution-context';
 import { inspectRuntime } from '../internal-observation';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
@@ -2133,6 +2134,7 @@ export class DefaultZLinkSpotManager {
       flowOrigin: inboundFlow?.flowOrigin,
       messageSize: envelope.payload.byteLength
     });
+    const replyState = { submitted: false };
     try {
       const dispatch = () =>
         runWithFlow(inboundFlow, async () => {
@@ -2147,14 +2149,16 @@ export class DefaultZLinkSpotManager {
               `Unsupported MeshNode Spot record kind '${record.kind}'.`
             );
           }
-          const response = await this.routedSpotPackets.requestEncoded(
+          await this.routedSpotPackets.requestEncoded(
             spotId,
             packetName,
             decodePayload,
-            context
-          );
-          requireMeshSpotReply(
-            record.reply(encodeChannelReplyParts(envelope.header, response, codecs))
+            context,
+            (reply) => encodeChannelReplyParts(envelope.header, reply, codecs),
+            (encoded) => {
+              replyState.submitted = true;
+              requireMeshSpotReply(record.reply(encoded));
+            }
           );
         });
       await (admit === undefined
@@ -2184,6 +2188,7 @@ export class DefaultZLinkSpotManager {
               : undefined
           ));
     } catch (error) {
+      if (replyState.submitted) throw error;
       if (record.kind !== ReceiveKind.SpotRequest) {
         // The confirmation or the serial turn already reported this send.
         if (relocationAdmission !== undefined) return;
@@ -2522,7 +2527,7 @@ export class DefaultZLinkSpotManager {
           } as ActorRef)
         : resolvedActorRef;
     const ownerActorRef = responseActorRef;
-    const requestTerminalState = { prepared: false, submitted: false };
+    const requestTerminalState = { prepared: false, replyAttempted: false };
     const requestTerminal = request
       ? Object.assign(
           (response: unknown, preparedReply?: unknown) => {
@@ -2534,8 +2539,8 @@ export class DefaultZLinkSpotManager {
                     response
                   )
                 : (preparedReply as readonly Buffer[]);
+            requestTerminalState.replyAttempted = true;
             requireMeshSpotReply(record.reply(encoded));
-            requestTerminalState.submitted = true;
           },
           {
             prepare: (response: unknown): readonly Buffer[] => {
@@ -2579,16 +2584,14 @@ export class DefaultZLinkSpotManager {
           );
         }
         if (response === RELOCATED_REQUEST_OWNED_BY_REQUESTER) return;
-        if (request && !requestTerminalState.submitted) {
-          requireMeshSpotReply(
-            record.reply(
-              this.encodeMeshActorReply(
-                record.parts[0].data(),
-                ZLinkStreamMessageKind.Response,
-                response
-              )
-            )
+        if (request && !requestTerminalState.replyAttempted) {
+          const encoded = this.encodeMeshActorReply(
+            record.parts[0].data(),
+            ZLinkStreamMessageKind.Response,
+            response
           );
+          requestTerminalState.replyAttempted = true;
+          requireMeshSpotReply(record.reply(encoded));
         }
       };
       await (admit === undefined ? dispatch() : admit(dispatch));
@@ -2596,18 +2599,22 @@ export class DefaultZLinkSpotManager {
       if (!request) {
         throw error;
       }
-      if (requestTerminalState.prepared || requestTerminalState.submitted) {
+      if (requestTerminalState.prepared || requestTerminalState.replyAttempted) {
         throw error;
       }
-      requireMeshSpotReply(
-        record.reply(
-          this.encodeMeshActorReply(
-            record.parts[0].data(),
-            ZLinkStreamMessageKind.Error,
-            boundSessionErrorPayload(error)
-          )
-        )
+      const failure = actorRelayFailure(error);
+      if (failure !== undefined && record.replyFailure !== undefined) {
+        requestTerminalState.replyAttempted = true;
+        requireMeshSpotReply(record.replyFailure(failure.terminalResult, failure.failureCode));
+        return;
+      }
+      const encoded = this.encodeMeshActorReply(
+        record.parts[0].data(),
+        ZLinkStreamMessageKind.Error,
+        boundSessionErrorPayload(error)
       );
+      requestTerminalState.replyAttempted = true;
+      requireMeshSpotReply(record.reply(encoded));
     }
   }
 

@@ -3,7 +3,7 @@
   "version": 1,
   "senderLanguages": ["cpp", "dotnet", "java", "node"],
   "ownerLanguages": {
-    "cpp": "expected-failure-before-5974",
+    "cpp": "enabled",
     "dotnet": "enabled",
     "java": "enabled",
     "node": "enabled"

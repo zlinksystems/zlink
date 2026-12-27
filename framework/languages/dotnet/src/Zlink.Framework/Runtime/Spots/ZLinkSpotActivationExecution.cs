@@ -2114,7 +2114,13 @@ internal abstract partial class ZLinkSpotActivation
             if (!allowActorClaims)
                 foreach (var member in _actors.Snapshot())
                 {
-                    var state = _runtime.GetOrCreateActorState(member.Context.ActorId);
+                    if (
+                        !_runtime.TryGetActorState(member.Context.ActorId, out var state)
+                        || !ReferenceEquals(state.Actor, member)
+                    )
+                        throw new ZLinkRelocationDataLostException(
+                            $"Actor '{member.Context.ActorId}' has no source instance."
+                        );
                     if (waitForClosing)
                     {
                         if (
@@ -2237,9 +2243,9 @@ internal abstract partial class ZLinkSpotActivation
         string actorId
     )
     {
-        var actorState = _runtime.GetOrCreateActorState(actorId);
         if (
-            !actorState.TryGetBoundSession(out var session)
+            !_runtime.TryGetActorState(actorId, out var actorState)
+            || !actorState.TryGetBoundSession(out var session)
             || session.SessionNodeRid is not { } sessionNodeRid
         )
             return default;
@@ -2805,7 +2811,7 @@ internal abstract partial class ZLinkSpotActivation
     internal static bool SubmitSpotMessageFollowRequest(
         ZLinkBackendRouteReceived received,
         ZLinkSpotMessageFollow.AdmissionLease admission,
-        Func<ZLinkBackendRequestCallback, bool> submit
+        Func<ZLinkBackendTerminalRequestCallback, bool> submit
     )
     {
         ArgumentNullException.ThrowIfNull(received);
@@ -2814,16 +2820,24 @@ internal abstract partial class ZLinkSpotActivation
         try
         {
             var accepted = submit(
-                (result, parts) =>
+                (result, failureErrno, parts) =>
                 {
                     try
                     {
                         if (
-                            result == RequestResult.Ok
-                            && RemainingRequestTimeout(received, DateTimeOffset.UtcNow)
-                                != TimeSpan.Zero
+                            RemainingRequestTimeout(received, DateTimeOffset.UtcNow)
+                            != TimeSpan.Zero
                         )
-                            _ = received.Reply(parts);
+                        {
+                            if (result == RequestResult.Ok)
+                                _ = received.Reply(parts);
+                            else
+                                _ = received.TryReplyTerminal(
+                                    result,
+                                    (uint)Math.Max(failureErrno, 0),
+                                    out _
+                                );
+                        }
                     }
                     finally
                     {
@@ -3314,49 +3328,80 @@ internal abstract partial class ZLinkSpotActivation
             );
     }
 
-    internal IReadOnlyList<string> SnapshotActorIds() =>
-        _actors
-            .Snapshot()
-            .Select(static actor => actor.Context.ActorId)
-            .OrderBy(static actorId => actorId, StringComparer.Ordinal)
-            .ToArray();
-
-    internal IReadOnlyList<ZLinkObjectCapability> ResolveRetireCapabilities(
+    internal async ValueTask<ZLinkSpotRetireInventory> CreateRetireInventoryAsync(
         bool instanceSpot,
-        bool includeActors = true
+        bool preflight,
+        CancellationToken cancellationToken
     )
     {
-        var capabilities = new List<ZLinkObjectCapability>();
-        var spot = ResolveSpotRelocationRegistration();
-        capabilities.Add(
+        var perActorShell = !instanceSpot && ExecutionMode == ZLinkUserSpotExecutionMode.PerActor;
+        var stableType = ResolveStableTypeForRetire();
+        var capabilities = new List<ZLinkObjectCapability>
+        {
             CreateRetireCapability(
                 instanceSpot
                     ? ZLinkPlacementObjectKind.InstanceSpot
                     : ZLinkPlacementObjectKind.UserSpot,
-                ResolveStableTypeForRetire(),
-                spot
-            )
-        );
-        if (!includeActors)
-            return capabilities;
-        foreach (var actor in _actors.Snapshot())
+                stableType,
+                ResolveSpotRelocationRegistration()
+            ),
+        };
+        var members = _actors.Snapshot();
+        var actorIds = new List<string>(members.Count);
+        foreach (var actor in members)
         {
-            var actorType =
-                _runtime.GetOrCreateActorState(actor.Context.ActorId).ActorType
-                ?? throw new ZLinkConfigurationException(
-                    $"Relocation stable type for Actor '{actor.Context.ActorId}' is not registered."
-                );
+            var actorId = actor.Context.ActorId;
+            if (!_runtime.TryGetActorState(actorId, out var state))
+                continue;
+            if (
+                !preflight
+                && !perActorShell
+                && await state
+                    .WaitForRelocationDecisionAsync(cancellationToken)
+                    .ConfigureAwait(false) == ZLinkRelocationEligibility.Skip
+            )
+                continue;
+
+            var actorType = await state
+                .ExecuteLockedAsync(
+                    () =>
+                        ReferenceEquals(state.Actor, actor)
+                        && ReferenceEquals(state.LiveActivation, this)
+                            ? state.ActorType
+                                ?? throw new ZLinkConfigurationException(
+                                    $"Relocation stable type for Actor '{actorId}' is not registered."
+                                )
+                            : null,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (actorType is null)
+                continue;
+            actorIds.Add(actorId);
             capabilities.Add(
                 CreateRetireCapability(
                     ZLinkPlacementObjectKind.Actor,
                     actorType,
-                    ResolveActorRelocationRegistration(actor)
+                    ResolveActorRelocationRegistration(actor, actorType)
                 )
             );
         }
-        return capabilities
-            .DistinctBy(static capability => (capability.ObjectKind, capability.StableType))
-            .ToArray();
+        return new ZLinkSpotRetireInventory(
+            MeshName,
+            NodeRid,
+            SourceNodeLifecycleGeneration,
+            SourceOwnerToken,
+            SpotId,
+            stableType,
+            Spot.GetType(),
+            instanceSpot,
+            perActorShell,
+            ObjectGeneration,
+            actorIds,
+            capabilities
+                .DistinctBy(static capability => (capability.ObjectKind, capability.StableType))
+                .ToArray()
+        );
     }
 
     private static ZLinkObjectCapability CreateRetireCapability(
@@ -3383,25 +3428,14 @@ internal abstract partial class ZLinkSpotActivation
             0
         );
 
-    internal ZLinkObjectRelocationRegistration ResolveActorRelocationRegistrationForRetire(
-        string actorId
+    private ZLinkObjectRelocationRegistration ResolveActorRelocationRegistration(
+        IZLinkActor actor,
+        string? actorType = null
     )
     {
-        if (
-            !_actors.TryGetActor(ZLinkActorId.FromBoundary(actorId, nameof(actorId)), out var actor)
-            || actor is null
-        )
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{actorId}' left SPOT '{SpotId}' before relocation sealed."
-            );
-        return ResolveActorRelocationRegistration(actor);
-    }
-
-    private ZLinkObjectRelocationRegistration ResolveActorRelocationRegistration(IZLinkActor actor)
-    {
         var node = _runtime.Registration.SpotNodes[SpotNodeName];
-        var actorType = _runtime.GetOrCreateActorState(actor.Context.ActorId).ActorType;
+        if (actorType is null && _runtime.TryGetActorState(actor.Context.ActorId, out var state))
+            actorType = state.ActorType;
         if (
             actorType is not null
             && node.ActorRelocations.TryGetValue(actorType, out var registered)

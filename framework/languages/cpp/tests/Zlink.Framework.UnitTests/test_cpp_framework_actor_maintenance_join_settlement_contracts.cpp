@@ -2,6 +2,7 @@
 
 #include "../support/actor_maintenance_join_actors.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
+#include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_settlement_access.hpp"
 #include "../support/owner_lease_options.hpp"
@@ -885,6 +886,7 @@ class preserve_first_pair_t
     void release_target_commit () { _release_target.complete (fw::result_t<void>::success ()); }
 
     fw::task_t<void> target_commit_held () { return _target_held.task (); }
+    std::optional<fw::task_completion_source_t<void>> preserve_reply;
     fw::task_t<void> source_preserved () { return _source_preserved.task (); }
     fw::task_t<void> target_write_done () { return _target_write_done.task (); }
     bool target_write_conflicted () const { return _target_conflicted.load (); }
@@ -941,6 +943,8 @@ class preserve_first_pair_t
             if (_is_source && (is_aborted || is_cleared_after_hold)
                 && std::holds_alternative<fw::store_write_applied_t> (result)) {
                 _parent._source_preserved.complete (fw::result_t<void>::success ());
+                if (_parent.preserve_reply)
+                    co_await _parent.preserve_reply->task ();
             }
             co_return result;
         }
@@ -959,6 +963,98 @@ class preserve_first_pair_t
     fw::task_completion_source_t<void> _source_preserved;
     fw::task_completion_source_t<void> _target_write_done;
 };
+
+void check_remote_join_shutdown (bool stop_source, fw::framework_error_kind_t expected)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    evidence->hold_join_admission = true;
+    auto store = std::make_shared<observed_location_store_t> ();
+    fw::task_completion_source_t<void> reading, resume;
+    host_t source, target;
+    release_callbacks_t release{*evidence};
+    ASSERT_NO_FATAL_FAILURE (start_cross_node_join_pair (source, target, evidence, store, store));
+    ASSERT_TRUE (contract_wait_task (evidence->join_admission_entered.task (), wait_budget));
+
+    store->after_next_read (contract_actor_store_key ().value, [&] () -> fw::task_t<void> {
+        reading.complete (fw::result_t<void>::success ());
+        co_await resume.task ();
+    });
+    evidence->release_join_admission.complete (fw::result_t<void>::success ());
+    const bool accepted = contract_wait_task (reading.task (), wait_budget);
+    auto &host = stop_source ? source : target;
+    auto shutdown = host.app.shutdown (wait_budget);
+    if (!stop_source)
+        EXPECT_TRUE (contract_wait_until ([&] { return shutdown.await_ready (); }, wait_budget));
+    resume.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (accepted);
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget,
+                                                 [&] { return !evidence->completions.empty (); }));
+        ASSERT_EQ (evidence->completions.size (), 1u);
+        EXPECT_EQ (evidence->completion_owners.front (), first_rid);
+        const auto *failure =
+          std::get_if<fw::actor_join_failed_t> (&evidence->completions.front ());
+        ASSERT_NE (failure, nullptr);
+        EXPECT_EQ (failure->error_kind, expected);
+    }
+    const auto stopped = shutdown.result ();
+    ASSERT_TRUE (stopped);
+    EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::stopped);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts, RemoteJoinTargetLifecycle)
+{
+    check_remote_join_shutdown (false, fw::framework_error_kind_t::unavailable);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts, RemoteJoinSourceLifecycle)
+{
+    check_remote_join_shutdown (true, fw::framework_error_kind_t::shutting_down);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts, RemoteJoinPreservedOwnership)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    evidence->join_timeout = 700ms;
+    preserve_first_pair_t pair (std::make_shared<fw::runtime::in_memory_location_store_t> ());
+    pair.preserve_reply.emplace ();
+    host_t source, target;
+    release_callbacks_t release{*evidence};
+    struct release_writes_t
+    {
+        preserve_first_pair_t &pair;
+        ~release_writes_t ()
+        {
+            pair.release_target_commit ();
+            pair.preserve_reply->complete (fw::result_t<void>::success ());
+        }
+    } writes{pair};
+    ASSERT_NO_FATAL_FAILURE (
+      start_cross_node_join_pair (source, target, evidence, pair.source_store, pair.target_store));
+    ASSERT_TRUE (contract_wait_task (pair.target_commit_held (), wait_budget));
+    ASSERT_TRUE (contract_wait_task (pair.source_preserved (), wait_budget));
+    pair.release_target_commit ();
+    ASSERT_TRUE (contract_wait_task (pair.target_write_done (), wait_budget));
+    ASSERT_TRUE (pair.target_write_conflicted ());
+    const auto stopped = target.app.shutdown (wait_budget).result ();
+    ASSERT_TRUE (stopped);
+    ASSERT_EQ (stopped.value ().outcome, fw::termination_outcome_t::stopped);
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
+    ASSERT_TRUE (contract_wait_until (
+      [&] { return routes.snapshot (mesh_name)->ready_peer_count == 0; }, wait_budget));
+    pair.preserve_reply->complete (fw::result_t<void>::success ());
+
+    std::unique_lock lock (evidence->mutex);
+    ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget,
+                                             [&] { return !evidence->completions.empty (); }));
+    ASSERT_EQ (evidence->completions.size (), 1u);
+    EXPECT_EQ (evidence->completion_owners.front (), first_rid);
+    const auto *failure = std::get_if<fw::actor_join_failed_t> (&evidence->completions.front ());
+    ASSERT_NE (failure, nullptr);
+    EXPECT_EQ (failure->error_kind, fw::framework_error_kind_t::deadline_exceeded);
+}
 
 TEST (ActorMaintenanceJoinSettlementContracts,
       DeferredJoinDeliversFailureWhenSourcePreservesOwnership)

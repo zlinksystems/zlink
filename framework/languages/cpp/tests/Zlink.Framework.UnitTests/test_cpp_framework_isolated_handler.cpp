@@ -107,19 +107,34 @@ class IsolatedHandler : public authority_fixture_t<isolated_t>
     {
         if (finish_handler)
             std::exchange (finish_handler, {}) ();
+        provider_location_repository_test_access_t::wait_isolation_cleanup (provider);
+        // Selection submits local Close work that can outlive the renewal.
+        const bool cleanup_finished = run_until ([&] { return cleanup_ended (); });
+        EXPECT_TRUE (cleanup_finished);
+        while (!cleanup_finished && !cleanup_ended ()) {
+            scheduler->run_all ();
+            std::this_thread::sleep_for (1ms);
+        }
         for (const auto &context : {spot, other}) {
             std::vector<task_t<void>> completions;
             if (const auto executor = context->spot_serial_executor)
                 executor->close (&completions);
-            for (auto &completion : completions)
-                EXPECT_TRUE (scheduler->run_until (completion, auto_connect_wait));
+            for (auto &completion : completions) {
+                const bool completion_finished =
+                  scheduler->run_until (completion, auto_connect_wait);
+                EXPECT_TRUE (completion_finished);
+                if (!completion_finished)
+                    scheduler->run_until (completion);
+            }
         }
         scheduler->retire ();
         cleanup_executor->drain ();
         queue_executor->drain ();
-        for (const auto &context : {spot, other})
-            context->node.reset ();
-        node->spot_contexts_by_id.clear ();
+        node->lane.run_sync ([&] {
+            for (const auto &context : {spot, other})
+                context->node.reset ();
+            node->spot_contexts_by_id.clear ();
+        });
     }
 
     std::shared_ptr<detail::spot_context_state_t> add_spot (std::string id,
@@ -523,7 +538,7 @@ TEST_P (IsolatedHandler, ObjectCreatedAfterAttemptStartIsSkippedAndAcknowledged)
                 EXPECT_TRUE (scheduler->run_until (completion, auto_connect_wait));
         }
         if (previous)
-            previous->node.reset ();
+            node->lane.run_sync ([&] { previous->node.reset (); });
     };
 
     ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
@@ -675,7 +690,7 @@ TEST_P (IsolatedHandler, NewObjectRemainsProtectedAcrossWriteConflictRetry)
                 EXPECT_TRUE (scheduler->run_until (completion, auto_connect_wait));
         }
         if (previous)
-            previous->node.reset ();
+            node->lane.run_sync ([&] { previous->node.reset (); });
     };
 
     ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (

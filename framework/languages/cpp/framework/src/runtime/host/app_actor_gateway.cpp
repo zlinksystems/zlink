@@ -9,6 +9,7 @@
 #include "runtime/execution/task_result.hpp"
 #include "runtime/host/app_actor_gateway_bind.hpp"
 #include "runtime/host/bound_session_send_stage_trace.hpp"
+#include "runtime/locations/peer_owner_tracker.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
@@ -564,25 +565,48 @@ void configure_app_actor_gateway (
                                                                  accept_only);
           co_return;
       });
+    auto session_owner_provider = _state->services.build_provider ();
+    const auto session_owner_tracker =
+      _state->services.contains (std::type_index (typeid (runtime::peer_owner_tracker_t)))
+        ? detail::service_scope_access_t::get_required_shared<runtime::peer_owner_tracker_t> (
+            session_owner_provider)
+        : std::shared_ptr<runtime::peer_owner_tracker_t>{};
+    struct resolve_session_owner_t
+    {
+        static task_t<std::optional<location_owner_token_t>>
+        run (std::shared_ptr<runtime::peer_owner_tracker_t> tracker,
+             std::weak_ptr<detail::mesh_node_runtime_t> weak_mesh,
+             std::string mesh_name,
+             zlink::routing_id_t node_rid,
+             std::uint64_t node_generation)
+        {
+            if (!tracker)
+                co_return std::nullopt;
+            const auto rid_bytes = node_rid.to_bytes ();
+            if (const auto mesh = weak_mesh.lock ()) {
+                const auto local_rid = mesh->routing_id ();
+                if (local_rid && *local_rid == node_rid
+                    && mesh->status ().lifecycle_generation () == node_generation) {
+                    co_return tracker->resolve_self (rid_bytes, node_generation);
+                }
+            }
+            const auto resolved = co_await runtime::await_result (
+              tracker->resolve (mesh_name, rid_bytes, node_generation));
+            if (!resolved.has_value () || !resolved.value ())
+                co_return std::nullopt;
+            co_return location_owner_token_t{resolved.value ()->owner_id,
+                                             resolved.value ()->lease_generation};
+        }
+    };
     application_mesh->configure_bound_session_operations (runtime::host::bound_session_operations_t{
-      [descriptors = _state->services.build_provider ().get<runtime::store_location_resolvers_t> (),
+      [tracker = session_owner_tracker, weak_mesh = std::weak_ptr (application_mesh),
        mesh_name = application_mesh->mesh_name ()] (
         const zlink::routing_id_t &node_rid,
         std::uint64_t node_generation) -> task_t<std::optional<location_owner_token_t>> {
-          // Session-Actor binding §4: the admitted peer descriptor of this
-          // lifecycle that passed the Location runtime §4.1 owner lease check.
-          if (!descriptors)
-              co_return std::nullopt;
-          auto live =
-            co_await runtime::await_result (descriptors->get ().list_live_mesh_nodes (mesh_name));
-          if (!live.has_value ())
-              co_return std::nullopt;
-          for (const auto &descriptor : live.value ()) {
-              if (descriptor.rid == node_rid && descriptor.lifecycle_generation == node_generation)
-                  co_return location_owner_token_t{descriptor.owner_id,
-                                                   descriptor.lease_generation};
-          }
-          co_return std::nullopt;
+          // Session-Actor binding §4: self uses the held local owner lease without querying the
+          // Store; remote peers reuse the remembered verified descriptor via peer_owner_tracker_t.
+          return resolve_session_owner_t::run (tracker, weak_mesh, mesh_name, node_rid,
+                                               node_generation);
       },
       [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), native_owner,
        spot_state = (*application_mesh_registration)->spot_state, delays = &_state->delays,

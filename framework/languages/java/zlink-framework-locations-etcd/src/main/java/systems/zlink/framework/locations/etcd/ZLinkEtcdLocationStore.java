@@ -36,7 +36,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             new EtcdSharedWrites(scheduler, this::runGroup, this::releaseOperations);
 
     public ZLinkEtcdLocationStore(ZLinkEtcdLocationOptions options) {
-        client = new EtcdClient(options);
+        client = new EtcdClient(options, scheduler);
         namespace = options.namespace();
         clock = EtcdEncoding.key(namespace, 'c', ByteString.EMPTY);
         scheduler.setRemoveOnCancelPolicy(true);
@@ -44,6 +44,30 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
 
     long scheduledCancellationTaskCount() {
         return scheduler.getTaskCount();
+    }
+
+    boolean schedulerTerminated() {
+        return scheduler.isTerminated() && scheduler.getQueue().isEmpty();
+    }
+
+    boolean reconnectTimerActive() {
+        return client.reconnectTimerActive();
+    }
+
+    boolean reconnectTimerQueued() {
+        return client.reconnectTimerQueued();
+    }
+
+    ScheduledFuture<?> reconnectTimer() {
+        return client.reconnectTimer();
+    }
+
+    boolean schedulerQueueEmpty() {
+        return scheduler.getQueue().isEmpty();
+    }
+
+    void closeClient() {
+        client.close();
     }
 
     private ByteString metadataKey(ByteString key) {
@@ -1341,7 +1365,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                     }
             }
             try {
-                client.close();
+                closeClient();
                 scheduler.shutdownNow();
                 while (!scheduler.isTerminated()) {
                     try {

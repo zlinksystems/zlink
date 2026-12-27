@@ -263,9 +263,9 @@ bool frozen_matches_relocation_participant (const service::v1::FrozenRecord &fro
 
 namespace
 {
-accepted_record_authority_resolver_t make_store_authority_resolver (location_repository_t &store)
+accepted_record_authority_resolver_t
+make_store_authority_resolver (std::shared_ptr<live_location_reader_t> reader)
 {
-    auto reader = std::make_shared<live_location_reader_t> (store);
     struct resolve_store_authority_t
     {
         static task_t<std::optional<accepted_record_authority_t>>
@@ -347,7 +347,14 @@ accepted_record_authority_resolver_t make_store_authority_resolver (location_rep
 accepted_record_authority_resolver_t
 make_location_store_authority_resolver (location_repository_t &store)
 {
-    return make_store_authority_resolver (store);
+    return make_store_authority_resolver (std::make_shared<live_location_reader_t> (store));
+}
+
+accepted_record_authority_resolver_t
+make_location_store_authority_resolver (live_location_reader_t &reader)
+{
+    return make_store_authority_resolver (
+      std::shared_ptr<live_location_reader_t> (&reader, [] (live_location_reader_t *) noexcept {}));
 }
 
 raw_stateful_dispatch_t::raw_stateful_dispatch_t (

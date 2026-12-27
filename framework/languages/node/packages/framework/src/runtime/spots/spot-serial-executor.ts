@@ -10,6 +10,7 @@ import {
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
 import { ZLinkActorSerialExecutor } from '../actors';
+import { runOutsideZLinkSpotSerialTurn } from '../execution';
 import type {
   ZLinkActorHandoffDispatch,
   ZLinkActorHandoffPrefixAdmission,
@@ -172,6 +173,29 @@ export class ZLinkSpotSerialExecutor {
       capture === undefined ? undefined : () => capture(serial),
       preparation
     );
+  }
+
+  reserveDeferredJoin(
+    actorId: string,
+    execute: () => Promise<void>,
+    onFailure: (error: unknown) => void
+  ): (active: boolean) => void {
+    let release!: (active: boolean) => void;
+    const activation = new Promise<boolean>((resolve) => {
+      release = resolve;
+    });
+    // Each mailbox holds its own FIFO position through completion. A SpotWide
+    // member yields its own turn during admission and resumes on the shared gate.
+    const barrier = this.actorExecutor(actorId).execute(async () => {
+      if (!(await activation)) return;
+      await runOutsideZLinkSpotSerialTurn(() =>
+        this.executionMode === ZLinkUserSpotExecutionMode.SpotWide
+          ? this.spotSerial.executeForMember(execute)
+          : execute()
+      );
+    });
+    void barrier.catch(onFailure);
+    return release;
   }
 
   executeTimer<T>(

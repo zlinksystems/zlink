@@ -242,7 +242,10 @@ TEST_P (StoreOutage, DiscardedObjectStaysDiscardedUnderTheNextLeases)
         scheduler.run_all ();
         EXPECT_EQ (0, calls);
         ASSERT_TRUE (eventually ([&] { return closed (first); }));
-        scheduler.run_all ();
+        ASSERT_TRUE (eventually ([&] {
+            scheduler.run_all ();
+            return completions.load () == 2;
+        }));
         EXPECT_EQ (2, completions.load ());
 
         const auto second = add ();

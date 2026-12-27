@@ -1348,9 +1348,9 @@ final class SampleReleaseGateContractTest {
                             "run_client ZW-E5-arm",
                             "kill_node zone-node-2 KILL",
                             "run_client ZW-E5",
-                            "checks_all ZW-D1-subscribers 'fanout subscriber received"
+                            "checks_announcement ZW-D1-subscribers 'fanout subscriber received"
                                     + " announcement'",
-                            "checks_all ZW-D1-spots 'zone spot: announcement delivered'",
+                            "checks_announcement ZW-D1-spots 'zone spot: announcement delivered'",
                             "old=\"$rid2\"; kill_node zone-node-2 TERM",
                             "wait_log_while_running zone-node-replacement topology=ready",
                             // A ZoneNode never prints its own RID; only the Ops node status report

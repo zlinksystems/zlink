@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <syncstream>
 #include <system_error>
+#include <string_view>
 #include <vector>
 
 namespace zlink::samples::bingo
@@ -121,6 +122,9 @@ class bingo_room_spot_t : public spot_t<player_actor_t>
             _observed_room_id = settings.has_observed_room_id () ? settings.observed_room_id ()
                                                                  : "";
         }
+        const auto spot_id = _context->spot_id ();
+        if (!_is_observer && !std::string_view (spot_id).starts_with ("observe:"))
+            _game.set_room_id_if_empty (std::string (spot_id));
         co_return spot_create_response_t::accept ();
     }
 
