@@ -13,12 +13,15 @@ import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.Relea
 
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
@@ -32,6 +35,7 @@ import java.util.function.Supplier;
  */
 final class ZLinkAdmissionQueueNode {
     static final String QUEUE_REQUIRED_METADATA = "$zlink.admission.queueRequired";
+    private static final int MAX_ENQUEUES = 16;
     private static final Base64.Encoder ENCODER = Base64.getUrlEncoder().withoutPadding();
 
     /** The Spot calls of §3.5.3; the runtime binds them to the queue Instance Spot. */
@@ -78,6 +82,18 @@ final class ZLinkAdmissionQueueNode {
     private final Set<ConnectionRef> used = new LinkedHashSet<>();
     private final Set<ConnectionRef> ended = new LinkedHashSet<>();
     private boolean reporting;
+
+    private record Submission(
+            ConnectionRef session,
+            BooleanSupplier disconnected,
+            CompletableFuture<EnqueueReply> result) {}
+
+    private final Object enqueueLock = new Object();
+    private final Map<ConnectionRef, Set<Submission>> bySession = new HashMap<>();
+    private final Set<Submission> waiting = new LinkedHashSet<>();
+    private final Set<Submission> inFlight = new LinkedHashSet<>();
+    private volatile Submission submitting;
+    private volatile boolean closed;
 
     ZLinkAdmissionQueueNode(
             ZLinkAdmissionTickets tickets,
@@ -206,31 +222,154 @@ final class ZLinkAdmissionQueueNode {
 
     /** A connection ended: the next report names it so the Spot drops its waiter (§3.5.3). */
     void sessionEnded(String streamName, byte[] sessionRid) {
+        ConnectionRef session = new ConnectionRef(streamName, ENCODER.encodeToString(sessionRid));
+        Set<Submission> cancelled;
+        synchronized (enqueueLock) {
+            cancelled = bySession.remove(session);
+            if (cancelled != null) {
+                cancelled.forEach(waiting::remove);
+            }
+        }
         synchronized (lock) {
-            ended.add(new ConnectionRef(streamName, ENCODER.encodeToString(sessionRid)));
+            ended.add(session);
+        }
+        if (cancelled != null) {
+            cancelled.forEach(submission -> submission.result().cancel(false));
         }
     }
 
-    CompletionStage<EnqueueReply> enqueue(String streamName, byte[] sessionRid) {
-        return link.enqueue(
-                new Enqueue(
-                        new Connection(
-                                nodeRid,
-                                identity.nodeLifecycleGeneration(),
-                                streamName,
-                                ENCODER.encodeToString(sessionRid))));
+    CompletionStage<EnqueueReply> enqueue(
+            String streamName, byte[] sessionRid, BooleanSupplier disconnected) {
+        var session = new ConnectionRef(streamName, ENCODER.encodeToString(sessionRid));
+        var result = new CompletableFuture<EnqueueReply>();
+        var submission = new Submission(session, disconnected, result);
+        boolean accepted;
+        synchronized (enqueueLock) {
+            accepted = !closed && !disconnected.getAsBoolean();
+            if (accepted) {
+                bySession
+                        .computeIfAbsent(session, ignored -> new LinkedHashSet<>())
+                        .add(submission);
+                waiting.add(submission);
+            }
+        }
+        if (!accepted) {
+            result.cancel(false);
+            return result;
+        }
+        result.whenComplete(
+                (reply, failure) -> {
+                    if (result.isCancelled()) {
+                        synchronized (enqueueLock) {
+                            removeWaiting(submission);
+                        }
+                    }
+                });
+        submitWaiting();
+        return result;
+    }
+
+    private void removeWaiting(Submission submission) {
+        if (waiting.remove(submission)) {
+            var entries = bySession.get(submission.session());
+            entries.remove(submission);
+            if (entries.isEmpty()) {
+                bySession.remove(submission.session());
+            }
+        }
+    }
+
+    // One caller submits in FIFO order. Inline completions leave the loop to that caller.
+    private void submitWaiting() {
+        while (true) {
+            Submission submission;
+            boolean reserved;
+            synchronized (enqueueLock) {
+                if (submitting != null || waiting.isEmpty() || inFlight.size() >= MAX_ENQUEUES) {
+                    return;
+                }
+                submission = waiting.iterator().next();
+                removeWaiting(submission);
+                reserved =
+                        !submission.result().isDone() && !submission.disconnected().getAsBoolean();
+                if (reserved) {
+                    submitting = submission;
+                    inFlight.add(submission);
+                }
+            }
+            if (!reserved) {
+                submission.result().cancel(false);
+                continue;
+            }
+            if (closed
+                    || submission.result().isDone()
+                    || submission.disconnected().getAsBoolean()) {
+                synchronized (enqueueLock) {
+                    inFlight.remove(submission);
+                    submitting = null;
+                }
+                submission.result().cancel(false);
+                continue;
+            }
+            CompletionStage<EnqueueReply> call;
+            try {
+                call = link.enqueue(new Enqueue(connection(submission.session())));
+            } catch (RuntimeException failure) {
+                call = CompletableFuture.failedFuture(failure);
+            }
+            call.whenComplete(
+                    (reply, failure) -> {
+                        synchronized (enqueueLock) {
+                            inFlight.remove(submission);
+                        }
+                        if (failure == null) {
+                            submission.result().complete(reply);
+                        } else {
+                            submission.result().completeExceptionally(failure);
+                        }
+                        submitWaiting();
+                    });
+            submitting = null;
+        }
+    }
+
+    private Connection connection(ConnectionRef session) {
+        return new Connection(
+                nodeRid,
+                identity.nodeLifecycleGeneration(),
+                session.streamName(),
+                session.sessionRid());
+    }
+
+    void close() {
+        List<Submission> cancelled;
+        synchronized (enqueueLock) {
+            closed = true;
+            cancelled = new ArrayList<>(waiting);
+            waiting.clear();
+            bySession.clear();
+            cancelled.addAll(inFlight);
+            inFlight.clear();
+        }
+        cancelled.forEach(submission -> submission.result().cancel(false));
     }
 
     /** The NodeReport for the current state, without sending it. */
     NodeReport buildReport() {
         synchronized (lock) {
+            // A disconnect during a synchronous submission belongs to the next report.
+            var current = submitting;
+            var sessions =
+                    current == null
+                            ? List.copyOf(ended)
+                            : ended.stream().filter(ref -> !ref.equals(current.session())).toList();
             return new NodeReport(
                     nodeRid,
                     identity.nodeLifecycleGeneration(),
                     stageOneLimit.getAsInt(),
                     stageOneInFlight.getAsInt(),
                     List.copyOf(used),
-                    List.copyOf(ended),
+                    sessions,
                     List.copyOf(heldPermits),
                     pendingRequests.isEmpty() ? nextRequestSeq - 1 : pendingRequests.first() - 1);
         }
