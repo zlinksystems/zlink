@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
@@ -409,17 +410,20 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         string sessionOwnerId,
         ulong sessionOwnerLeaseGeneration,
         RoutingId sessionRid,
-        ulong retiredBindingGeneration
+        ulong retiredBindingGeneration,
+        ZLinkSessionPushIdentity? pending = null
     )
     {
         var identity = new ActorBindingReplacementIdentity(
             actorId,
-            sessionOwnerNodeRid,
-            sessionOwnerNodeGeneration,
-            sessionOwnerId,
-            sessionOwnerLeaseGeneration,
-            sessionRid,
-            retiredBindingGeneration
+            new(
+                sessionOwnerNodeRid,
+                sessionOwnerNodeGeneration,
+                sessionOwnerId,
+                sessionOwnerLeaseGeneration,
+                sessionRid,
+                retiredBindingGeneration
+            )
         );
         if (
             !AwaitStateLane(
@@ -436,6 +440,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         )
             return true;
 
+        identity = identity with { Pending = pending };
         if (_serial.ExecuteInfrastructure(() => InvokeActorBindingReplacedAsync(identity)))
             return true;
 
@@ -1233,16 +1238,17 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private ValueTask CloseRetiredSessionIfExactAsync(ActorBindingReplacementIdentity identity)
     {
-        var binding = _context.Runtime.GetExactRetiredSessionBinding(
-            ZLinkActorId.FromBoundary(identity.ActorId, nameof(identity.ActorId)),
-            identity.SessionOwnerNodeRid,
-            identity.SessionRid,
-            identity.SessionOwnerNodeGeneration,
-            identity.SessionOwnerId,
-            identity.SessionOwnerLeaseGeneration,
-            identity.RetiredBindingGeneration
-        );
-        if (binding is null || !ReferenceEquals(binding.Context, _context))
+        var table = _context.Runtime._actorBoundSessionCoordinator._sessionBindings;
+        if (
+            !AwaitStateLane(
+                table.IsRetiredSessionAsync(
+                    ZLinkActorId.FromBoundary(identity.ActorId, nameof(identity.ActorId)),
+                    identity.Session,
+                    _context,
+                    identity.Pending
+                )
+            )
+        )
             return ValueTask.CompletedTask;
 
         if (
@@ -1585,11 +1591,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private readonly record struct ActorBindingReplacementIdentity(
         string ActorId,
-        RoutingId SessionOwnerNodeRid,
-        ulong SessionOwnerNodeGeneration,
-        string SessionOwnerId,
-        ulong SessionOwnerLeaseGeneration,
-        RoutingId SessionRid,
-        ulong RetiredBindingGeneration
+        ZLinkServiceWireCodec.BoundSessionReplacedRetiredSession Session,
+        ZLinkSessionPushIdentity? Pending = null
     );
 }

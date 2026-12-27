@@ -679,7 +679,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         );
     }
 
-    private static ActivityListener CaptureStreamActivities(
+    internal static ActivityListener CaptureStreamActivities(
         out ConcurrentQueue<Activity> activities
     )
     {
@@ -1621,7 +1621,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         }
     }
 
-    private enum ReplacementCallbackBehavior
+    internal enum ReplacementCallbackBehavior
     {
         Success,
         ThrowOperationCanceled,
@@ -1687,7 +1687,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
 
     private sealed record ReplacementGuidance(string ActorId);
 
-    private sealed class ReplacementLifetime(ReplacementCallbackBehavior behavior)
+    internal sealed class ReplacementLifetime(ReplacementCallbackBehavior behavior)
     {
         public ReplacementCallbackBehavior Behavior { get; } = behavior;
 
@@ -1723,7 +1723,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         public int DisconnectedCount;
     }
 
-    private sealed class ReplacementFixture : IAsyncDisposable
+    internal sealed class ReplacementFixture : IAsyncDisposable
     {
         internal const ulong BindingGeneration = 7;
         internal const ulong SessionOwnerNodeGeneration = 11;
@@ -1891,7 +1891,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         }
     }
 
-    private sealed class HostedReplacementFixture : IAsyncDisposable
+    internal sealed class HostedReplacementFixture : IAsyncDisposable
     {
         private readonly ServiceProvider _provider;
         private readonly ZLinkLocationRuntime? _locationRuntime;
@@ -1947,7 +1947,8 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             RoutingId nodeRid,
             string endpoint,
             ReplacementCallbackBehavior behavior,
-            bool withLocationStore = true
+            bool withLocationStore = true,
+            TimeSpan? callbackTimeout = null
         )
         {
             var registration = new ZLinkFrameworkRegistration
@@ -1955,6 +1956,9 @@ public sealed partial class BoundSessionReplacementLifecycleTests
                 DefaultRequestTimeout = TimeSpan.FromSeconds(5),
                 ImplicitHandlerAutoRegistrationEnabled = false,
             };
+            if (callbackTimeout is { } timeout)
+                registration.SessionReplacementCallbackTimeout = timeout;
+            registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             registration.SpotNodes["actors"] = new ZLinkSpotNodeRegistration
             {
                 SpotNodeName = "actors",
@@ -2077,7 +2081,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         }
     }
 
-    private sealed class ReplacementStreamSocket : IZLinkBackendStreamSocket
+    internal sealed class ReplacementStreamSocket : IZLinkBackendStreamSocket
     {
         private int _disconnectCount;
         private int _sendCount;

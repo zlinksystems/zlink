@@ -131,7 +131,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                     record.ExpectedBindingGeneration
                 ),
                 frame,
-                record.HasChannel ? checked((byte)record.Channel) : null
+                record.HasChannel ? checked((byte)record.Channel) : null,
+                sourceNodeRid
             )
             .ConfigureAwait(false);
         TraceRejectedSessionPush(actorId, sourceNodeRid, admission);
@@ -142,7 +143,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
 
     // §5: both push paths report the Session owner's rejection once. SessionRid
     // identifies the matched session, so a stale push that matched none omits it.
-    private void TraceRejectedSessionPush(
+    internal void TraceRejectedSessionPush(
         string actorId,
         RoutingId? sourceNodeRid,
         ZLinkSessionOutboundAdmission admission
