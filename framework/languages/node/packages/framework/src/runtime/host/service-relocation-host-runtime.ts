@@ -5416,9 +5416,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         firstAttemptSignal = firstSignal;
         firstAttemptDeadlineSignal = deadline.signal;
         const timer = setTimeout(() => {
-          if (!cleanupSignal.aborted && this.options.cleanupLeaseUsable?.() !== false) {
-            deadline.abort();
-          }
+          if (!cleanupSignal.aborted) deadline.abort();
         }, this.options.ownerLeaseRenewTimeoutMs ?? ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS);
         const attempts = new Promise<void>((resolve) => {
           firstDrained = resolve;

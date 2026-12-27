@@ -2371,11 +2371,15 @@ test('lease loss before the first cleanup deadline does not report a cleanup fai
   let failures = 0;
   let unblock!: () => void;
   let storeStarted!: () => void;
+  let finishFirstAttempt!: () => void;
   const blocked = new Promise<void>((resolve) => {
     unblock = resolve;
   });
   const started = new Promise<void>((resolve) => {
     storeStarted = resolve;
+  });
+  const firstAttemptFinished = new Promise<void>((resolve) => {
+    finishFirstAttempt = resolve;
   });
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
@@ -2420,14 +2424,16 @@ test('lease loss before the first cleanup deadline does not report a cleanup fai
       {} as never,
       undefined,
       {
-        firstCleanupAttempted: () => undefined,
+        firstCleanupAttempted: finishFirstAttempt,
         dispatchOpened: Promise.resolve(),
         beforeJoinCompletion: true
       }
     );
     await started;
     leaseUsable = false;
-    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    await firstAttemptFinished;
+    assert.equal(events.length, 0);
+    assert.equal(failures, 0);
     unblock();
     await cleanup;
     await turn();
