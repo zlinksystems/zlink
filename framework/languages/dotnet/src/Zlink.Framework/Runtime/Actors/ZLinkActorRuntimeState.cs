@@ -427,7 +427,7 @@ internal sealed class ZLinkActorRuntimeState(
 
     private volatile ZLinkActorDestroyPhase _destroyPhase;
     private volatile bool _reservedCreationPending;
-    internal int _deferredJoinPending;
+    internal int _membershipTransitionPending;
     private JoinCompletionSeal? _joinCompletionSeal;
 
     internal void SealFailedJoinCompletion(Exception failure) =>
@@ -462,11 +462,7 @@ internal sealed class ZLinkActorRuntimeState(
     )
     {
         targetCompletion = null;
-        if (IsDispatchBlocked || Interlocked.CompareExchange(ref _deferredJoinPending, 1, 0) != 0)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"Actor '{ActorId}' already has an active lifecycle transition."
-            );
+        ReserveMembershipTransition();
 
         try
         {
@@ -531,10 +527,25 @@ internal sealed class ZLinkActorRuntimeState(
         }
         finally
         {
-            Volatile.Write(ref _deferredJoinPending, 0);
+            ReleaseMembershipTransition();
             _dispatchMailbox.NotifyReadiness();
         }
     }
+
+    internal void ReserveMembershipTransition()
+    {
+        if (
+            IsDispatchBlocked
+            || Interlocked.CompareExchange(ref _membershipTransitionPending, 1, 0) != 0
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"Actor '{ActorId}' already has an active lifecycle transition."
+            );
+    }
+
+    internal void ReleaseMembershipTransition() =>
+        Volatile.Write(ref _membershipTransitionPending, 0);
 
     public void BeginReservedCreation()
     {

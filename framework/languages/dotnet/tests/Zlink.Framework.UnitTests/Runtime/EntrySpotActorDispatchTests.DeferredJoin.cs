@@ -17,6 +17,63 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class EntrySpotActorDispatchTests
 {
     [Theory]
+    [InlineData("leave")]
+    [InlineData("join")]
+    [InlineData("drain")]
+    public async Task DeferredJoin_MembershipTransition(string first)
+    {
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            new CapturingSpotNode(),
+            entrySpotType: typeof(LocalJoinProbeEntrySpot),
+            userSpotType: typeof(EntryReturnSourceSpot)
+        );
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var created = await runtime.CreateAsync<EntryReturnSourceSpot>();
+            var source = Assert.Single(
+                runtime.GetSpotNodeRuntime("entry").Catalog.Spots,
+                value => value.SpotId == created.Spot.SpotId
+            );
+            await source.JoinActorAsync(actor, ZLinkMessage.Empty, CancellationToken.None);
+            void Join() => actor.Context.JoinSpot("target", ZLinkMessage.Empty).Defer();
+
+            await using (var session = ZLinkBoundSessionDispatchScope.Enter(actor.ActorId))
+            {
+                using var handler = ZLinkDeferredActorJoinHandlerScope.Open();
+                ZLinkFrameworkException error;
+                if (first == "join")
+                {
+                    Join();
+                    error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                        source.LeaveActorFromContextAsync(actor).AsTask()
+                    );
+                }
+                else
+                {
+                    await source.LeaveActorFromContextAsync(actor);
+                    if (first == "drain")
+                    {
+                        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                            session.DrainAsync(new CancellationToken(true)).AsTask()
+                        );
+                    }
+                    error = Assert.Throws<ZLinkFrameworkException>(Join);
+                }
+                Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+            }
+
+            Assert.Equal(first == "join" ? 1 : 0, source.JoinedActorCount);
+            using var next = ZLinkDeferredActorJoinHandlerScope.Open();
+            Join();
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
