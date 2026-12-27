@@ -25,7 +25,8 @@ internal interface IZLinkActorInboundEndpoint
         RoutingId sourceSessionRid,
         bool relocationReplay,
         CancellationToken cancellationToken,
-        bool callerOwnsDispatchTurn = false
+        bool callerOwnsDispatchTurn = false,
+        Action<ZLinkActorReply>? registerReply = null
     );
 }
 
@@ -934,6 +935,33 @@ internal sealed class ZLinkActorInboundPipeline(
                 && frame.Header.RequestSeq is not null
             )
             {
+                ValueTask submission = default;
+                ValueTask SendReplyAsync(ZLinkActorReply result) =>
+                    ZLinkActorBoundSessionRelay.SendReplyAsync(
+                        runtime,
+                        actor.Context.ActorId,
+                        frame.Actor,
+                        frame.SourceNodeRid,
+                        frame.SourceSessionRid,
+                        frame.RequestId,
+                        frame.Flags,
+                        frame.RouteContext.ReplyCapability,
+                        boundSession.IsNoBind,
+                        frame.Header,
+                        result,
+                        cancellationToken,
+                        frame.DirectReply
+                    );
+
+                var registerInTurn =
+                    endpoint is ZLinkEntrySpotActorInboundEndpoint
+                    && !callerOwnsDispatchTurn
+                    && !disconnected
+                    && boundSession.IsNoBind
+                    && frame.DirectReply is not null
+                    && acknowledgeHandledFrame is null
+                    && completeCanonicalReplay is null
+                    && relocationReplay is not true;
                 var reply = disconnected
                     ? await DispatchDisconnectedAsync(
                             actor,
@@ -956,7 +984,8 @@ internal sealed class ZLinkActorInboundPipeline(
                                     || completeCanonicalReplay is not null
                                 ),
                             cancellationToken,
-                            callerOwnsDispatchTurn
+                            callerOwnsDispatchTurn,
+                            registerInTurn ? result => submission = SendReplyAsync(result) : null
                         )
                         .ConfigureAwait(false);
                 ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -997,24 +1026,10 @@ internal sealed class ZLinkActorInboundPipeline(
                     ZLinkFrameworkDebugLog.SpotDiscovery(
                         $"actor_handoff_reply_begin actor={actor.Context.ActorId} request_id={frame.RequestId} source_node={frame.SourceNodeRid} no_bind={boundSession.IsNoBind}"
                     );
-                    if (acknowledgeHandledFrame is null)
-                        await ZLinkActorBoundSessionRelay
-                            .SendReplyAsync(
-                                runtime,
-                                actor.Context.ActorId,
-                                frame.Actor,
-                                frame.SourceNodeRid,
-                                frame.SourceSessionRid,
-                                frame.RequestId,
-                                frame.Flags,
-                                frame.RouteContext.ReplyCapability,
-                                boundSession.IsNoBind,
-                                frame.Header,
-                                reply,
-                                cancellationToken,
-                                frame.DirectReply
-                            )
-                            .ConfigureAwait(false);
+                    if (registerInTurn)
+                        await submission.ConfigureAwait(false);
+                    else if (acknowledgeHandledFrame is null)
+                        await SendReplyAsync(reply).ConfigureAwait(false);
                     else
                         await ReconcileReplayFinalizationAsync(
                                 "actor handoff reply",
@@ -1196,7 +1211,8 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(ZLinkFrameworkRuntime r
         RoutingId sourceSessionRid,
         bool relocationReplay,
         CancellationToken cancellationToken,
-        bool callerOwnsDispatchTurn = false
+        bool callerOwnsDispatchTurn = false,
+        Action<ZLinkActorReply>? registerReply = null
     )
     {
         ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -1213,7 +1229,7 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(ZLinkFrameworkRuntime r
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-        if (state.LiveActivation is not null)
+        if (registerReply is not null || state.LiveActivation is not null)
             return await runtime
                 .SubmitActorForReplyAsync(
                     actor,
@@ -1222,7 +1238,8 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(ZLinkFrameworkRuntime r
                     body,
                     relocationReplay,
                     cancellationToken,
-                    sourceSessionRid
+                    sourceSessionRid,
+                    registerReply
                 )
                 .ConfigureAwait(false);
 
@@ -1321,7 +1338,8 @@ internal sealed class ZLinkUserSpotActorInboundEndpoint(
         RoutingId sourceSessionRid,
         bool relocationReplay,
         CancellationToken cancellationToken,
-        bool callerOwnsDispatchTurn = false
+        bool callerOwnsDispatchTurn = false,
+        Action<ZLinkActorReply>? registerReply = null
     )
     {
         if (callerOwnsDispatchTurn && state.LiveActivation is { } activation)

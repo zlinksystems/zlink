@@ -310,7 +310,8 @@ internal sealed class ZLinkActorDispatchRouter(
         Message payload,
         bool relocationReplay,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        Action<ZLinkActorReply>? registerReply = null
     ) =>
         SubmitForReplyCoreAsync(
             actor,
@@ -319,7 +320,8 @@ internal sealed class ZLinkActorDispatchRouter(
             payload,
             relocationReplay,
             cancellationToken,
-            sourceSessionRid
+            sourceSessionRid,
+            registerReply
         );
 
     private async ValueTask<bool> SubmitByCurrentLocationAsync(

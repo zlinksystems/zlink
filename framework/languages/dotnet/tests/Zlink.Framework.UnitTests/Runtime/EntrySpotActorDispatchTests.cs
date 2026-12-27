@@ -931,7 +931,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             RoutingId sourceSessionRid,
             bool relocationReplay,
             CancellationToken cancellationToken,
-            bool callerOwnsDispatchTurn = false
+            bool callerOwnsDispatchTurn = false,
+            Action<ZLinkActorReply>? registerReply = null
         ) => throw new InvalidOperationException();
     }
 
@@ -14795,6 +14796,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     {
         internal int OwnedDisconnectCalls { get; set; }
 
+        internal Action? OnRequest { get; set; }
+
         // Test-only convenience identity for dispatch fixtures that do not create a runtime Context.
         public string ActorId { get; } = actorId;
 
@@ -15873,6 +15876,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             _ = entrySpot;
             _ = context;
             _ = cancellationToken;
+            actor.OnRequest?.Invoke();
             return ValueTask.FromResult(new ProbeReply($"{request}:{actor.ActorId}"));
         }
     }
