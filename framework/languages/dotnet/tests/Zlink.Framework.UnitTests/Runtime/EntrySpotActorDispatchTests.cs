@@ -13823,6 +13823,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             serviceCollection.AddSingleton(dispatchProbe);
             serviceCollection.AddTransient<ProbeActorSendHandler>();
+            serviceCollection.AddTransient<BlockedEntryRequestHandler>();
         }
         if (retireTarget is not null)
             serviceCollection.AddSingleton<IZLinkSpotRetireTarget>(retireTarget);

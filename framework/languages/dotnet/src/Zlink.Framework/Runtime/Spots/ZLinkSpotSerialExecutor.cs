@@ -4,6 +4,11 @@ using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Spots;
 
+internal interface IZLinkCancellableRegistration
+{
+    bool TryCancelRegistration();
+}
+
 internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 {
     private const string ApplicationAdmissionOperationName = "spot-application-admission";
@@ -360,7 +365,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             lane,
             ct => ExecuteActorOperationAsync(actorId, operation, state, ct),
             claim,
-            cancellationToken
+            cancellationToken,
+            executionState: state
         );
     }
 
@@ -2038,13 +2044,36 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             // Caller cancellation stops only the wait. The admitted callback and a
             // yielded continuation retain the application claim until their actual
             // terminal completion, so relocation cannot capture overlapping state.
-            return new ValueTask(item.Completion.WaitAsync(cancellationToken));
+            var wait = new ValueTask(item.Completion.WaitAsync(cancellationToken));
+            return
+                cancellationToken.CanBeCanceled
+                && executionState is IZLinkCancellableRegistration registration
+                ? WaitForRegistrationAsync(wait, item, registration)
+                : wait;
         }
         catch (Exception error)
         {
             var completion = System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder.Create();
             completion.SetException(error);
             return completion.Task;
+        }
+    }
+
+    private static async ValueTask WaitForRegistrationAsync(
+        ValueTask wait,
+        ZLinkSerialWorkItem item,
+        IZLinkCancellableRegistration registration
+    )
+    {
+        try
+        {
+            await wait.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!registration.TryCancelRegistration())
+                await item.Completion.ConfigureAwait(false);
+            throw;
         }
     }
 
