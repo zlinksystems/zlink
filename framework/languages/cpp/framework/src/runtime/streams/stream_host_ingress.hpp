@@ -274,8 +274,11 @@ class stream_host_ingress_t
         if (header.codec () != stream_codec_t::json || !decoded.is_object () || !decoded.empty ())
             throw framework_exception_t (framework_error_kind_t::protocol_error,
                                          "Invalid admission enqueue payload");
-        const auto result = co_await queue->enqueue (std::move (connection));
-        if (runtime.session_closed (stream).stop_requested ())
+        const auto closed = runtime.session_closed (stream);
+        auto disconnected = runtime.connection_closed (stream);
+        const auto result =
+          co_await queue->enqueue (std::move (connection), closed, std::move (disconnected));
+        if (closed.stop_requested ())
             co_return;
         co_await runtime.write_admission_packet (std::move (stream), nullptr,
                                                  client_payload (result), &header);
