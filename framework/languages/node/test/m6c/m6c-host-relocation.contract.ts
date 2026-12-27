@@ -2280,6 +2280,260 @@ test('cleanup failure increments the publication-clear metric once', async () =>
   }
 });
 
+test('first cleanup deadline increments the publication-clear metric once', async () => {
+  const key = encodeAuthorityKey('actor', 'actor-clear-deadline');
+  const events: string[] = [];
+  let failures = 0;
+  let normalizeAttempts = 0;
+  let unblock!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    requests: fixtureRequestRuntime(),
+    spotManager: () => undefined,
+    ownerLeaseRenewTimeoutMs: 1,
+    locationStore: () => ({
+      async normalizeCommittedParticipant() {
+        normalizeAttempts += 1;
+        if (normalizeAttempts === 1) {
+          await blocked;
+          throw new DOMException('Deadline elapsed', 'AbortError');
+        }
+        return false;
+      }
+    }),
+    metrics: {
+      count(name: string, value: number) {
+        if (name === 'zlink.relocation.publication_clear_failed') {
+          failures += value;
+          events.push(`metric:${name}`);
+        }
+      },
+      duration() {}
+    }
+  } as never);
+  const envelope = {
+    aggregateId: '00000000-0000-0000-0000-000000000024',
+    aggregateGeneration: 1n,
+    participants: [{ key: key.value, objectKind: 'actor' }],
+    memberships: []
+  };
+  const stage = {
+    committedRows: new Map([[key.value, {} as never]]),
+    offer: {},
+    staging: { primaryAuthorityKey: key, envelope, hidden: new Map() },
+    phase: 'ready',
+    lane: Promise.resolve(),
+    cutoverReceived: true,
+    boundaryRelay: [],
+    releaseJoinAdmission: () => undefined,
+    releaseActivation: () => undefined
+  };
+  let firstAttemptFinished!: () => void;
+  const firstAttempt = new Promise<void>((resolve) => {
+    firstAttemptFinished = resolve;
+  });
+  const stopObserving = observeRelocationWarnings((marker) => events.push(marker));
+  try {
+    const cleanup = runtime.clearTargetRelocationPublication(
+      stage as never,
+      {} as never,
+      undefined,
+      {
+        firstCleanupAttempted: firstAttemptFinished,
+        dispatchOpened: Promise.resolve(),
+        beforeJoinCompletion: true
+      }
+    );
+    await firstAttempt;
+    assert.equal(failures, 0);
+    unblock();
+    await turn();
+    runtime.retryCommittedCleanup();
+    await cleanup;
+    assert.equal(failures, 1);
+    assert.deepEqual(events, [
+      '[zlink.runtime.relocation.publication_clear_failed]',
+      'metric:zlink.relocation.publication_clear_failed'
+    ]);
+  } finally {
+    stopObserving();
+    unblock();
+    await runtime.dispose();
+  }
+});
+
+test('lease loss before the first cleanup deadline does not report a cleanup failure', async () => {
+  const key = encodeAuthorityKey('actor', 'actor-clear-lease-loss');
+  let leaseUsable = true;
+  const events: string[] = [];
+  let failures = 0;
+  let unblock!: () => void;
+  let storeStarted!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    storeStarted = resolve;
+  });
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    requests: fixtureRequestRuntime(),
+    spotManager: () => undefined,
+    cleanupLeaseUsable: () => leaseUsable,
+    ownerLeaseRenewTimeoutMs: 1,
+    locationStore: () => ({
+      async normalizeCommittedParticipant() {
+        storeStarted();
+        await blocked;
+        throw new DOMException('Lease lost', 'AbortError');
+      }
+    }),
+    metrics: {
+      count(name: string, value: number) {
+        if (name === 'zlink.relocation.publication_clear_failed') failures += value;
+      },
+      duration() {}
+    }
+  } as never);
+  const envelope = {
+    aggregateId: '00000000-0000-0000-0000-000000000026',
+    aggregateGeneration: 1n,
+    participants: [{ key: key.value, objectKind: 'actor' }],
+    memberships: []
+  };
+  const stage = {
+    committedRows: new Map([[key.value, {} as never]]),
+    offer: {},
+    staging: { primaryAuthorityKey: key, envelope, hidden: new Map() },
+    phase: 'ready',
+    lane: Promise.resolve(),
+    cutoverReceived: true,
+    boundaryRelay: [],
+    releaseJoinAdmission: () => undefined,
+    releaseActivation: () => undefined
+  };
+  const stopObserving = observeRelocationWarnings((marker) => events.push(marker));
+  try {
+    const cleanup = runtime.clearTargetRelocationPublication(
+      stage as never,
+      {} as never,
+      undefined,
+      {
+        firstCleanupAttempted: () => undefined,
+        dispatchOpened: Promise.resolve(),
+        beforeJoinCompletion: true
+      }
+    );
+    await started;
+    leaseUsable = false;
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    unblock();
+    await cleanup;
+    await turn();
+    assert.deepEqual(events, []);
+    assert.equal(failures, 0);
+  } finally {
+    stopObserving();
+    unblock();
+    await runtime.dispose();
+  }
+});
+
+test('shutdown during first cleanup still opens dispatch without a failure metric', async () => {
+  const key = encodeAuthorityKey('actor', 'actor-clear-shutdown');
+  const shutdownRequested = new AbortController();
+  let failures = 0;
+  let normalizeAttempts = 0;
+  let unblock!: () => void;
+  let storeEntered!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  const enteredFirstStore = new Promise<void>((resolve) => {
+    storeEntered = resolve;
+  });
+  const authority = {
+    storeVersion: { value: 'target-v1' },
+    relocation: { relocationId: '00000000-0000-0000-0000-000000000025' }
+  } as never;
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    requests: fixtureRequestRuntime(),
+    spotManager: () => undefined,
+    shutdownRequested: () => shutdownRequested.signal,
+    locationStore: () => ({
+      async normalizeCommittedParticipant() {
+        normalizeAttempts += 1;
+        if (normalizeAttempts === 1) {
+          storeEntered();
+          await blocked;
+          throw new DOMException('Shutdown requested', 'AbortError');
+        }
+        return false;
+      }
+    }),
+    metrics: {
+      count(name: string, value: number) {
+        if (name === 'zlink.relocation.publication_clear_failed') failures += value;
+      },
+      duration() {}
+    }
+  } as never);
+  runtime.commitTargetReservation = async () => authority;
+  runtime.targetProgress = async () => authority;
+  runtime.targetReplyRelayCoordinator = () => ({}) as never;
+  const envelope = {
+    aggregateId: '00000000-0000-0000-0000-000000000025',
+    aggregateGeneration: 1n,
+    participants: [{ key: key.value, objectKind: 'actor' }],
+    memberships: []
+  };
+  let openAdmissionCount = 0;
+  const stage = {
+    committedRows: new Map([[key.value, {} as never]]),
+    offer: {},
+    owner: {
+      async publish() {},
+      async normalize() {},
+      async openAdmission() {
+        openAdmissionCount += 1;
+      }
+    },
+    staging: { primaryAuthorityKey: key, envelope, hidden: new Map() },
+    phase: 'ready',
+    lane: Promise.resolve(),
+    cutoverReceived: true,
+    boundaryRelay: [],
+    releaseJoinAdmission: () => undefined,
+    releaseActivation: () => undefined
+  };
+  try {
+    const finalization = runtime.finalizeTargetStage('mesh-a', 'shutdown-cleanup-stage', {
+      ...stage,
+      offer: { prepareFingerprint: 'shutdown-cleanup', reservation: {} },
+      owner: stage.owner,
+      staging: {
+        ...stage.staging,
+        hidden: new Map([[key.value, { replayPackets: [] }]])
+      }
+    } as never);
+    await enteredFirstStore;
+    shutdownRequested.abort(new Error('Shutdown requested.'));
+    await waitUntil(() => openAdmissionCount === 1);
+    assert.equal(openAdmissionCount, 1);
+    unblock();
+    await finalization;
+    runtime.retryCommittedCleanup();
+    await turn();
+    assert.equal(normalizeAttempts, 1);
+    assert.equal(openAdmissionCount, 1);
+    assert.equal(failures, 0);
+  } finally {
+    unblock();
+    await runtime.dispose();
+  }
+});
+
 test('committed cleanup caps first and retry attempts at 64', async () => {
   await checkCleanupConcurrency('retry');
 });

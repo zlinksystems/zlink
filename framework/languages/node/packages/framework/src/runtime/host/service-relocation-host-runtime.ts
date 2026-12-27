@@ -5236,8 +5236,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
   private publicationFailureReporter(meshName: string | undefined, detail: Record<string, string>) {
     let reported = false;
-    return (error: unknown, signal?: AbortSignal): void => {
-      if (reported || signal?.aborted === true || isAbortError(error)) return;
+    return (error: unknown, signal?: AbortSignal, deadlineSignal?: AbortSignal): void => {
+      const deadlineExpired = deadlineSignal?.aborted === true;
+      if (
+        reported ||
+        this.options.cleanupLeaseUsable?.() === false ||
+        (signal?.aborted === true && !deadlineExpired) ||
+        (isAbortError(error) && !deadlineExpired)
+      )
+        return;
       reported = true;
       this.reportPublicationClearFailure(meshName, { detail, error });
     };
@@ -5251,7 +5258,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       firstCleanupAttempted(): void;
       dispatchOpened: Promise<void>;
       beforeJoinCompletion: boolean;
-      reportFailure?(error: unknown, signal?: AbortSignal): void;
+      reportFailure?(error: unknown, signal?: AbortSignal, deadlineSignal?: AbortSignal): void;
     },
     meshName?: string
   ): Promise<ZLinkAuthoritySnapshot> {
@@ -5270,6 +5277,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const deferred = new Map<string, CleanupParticipant>();
     const cleanupSignal = signal ?? this.cleanupStop.signal;
     let batchSignal = cleanupSignal;
+    let firstAttemptDeadlineSignal: AbortSignal | undefined;
+    let firstAttemptSignal: AbortSignal | undefined;
     const release = async (
       participant: CleanupParticipant,
       attemptSignal: AbortSignal,
@@ -5348,7 +5357,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         pending.delete(participant.key);
       } catch (error) {
         if (expected === undefined) throw error;
-        reportFailure(error, attemptSignal);
+        reportFailure(
+          error,
+          attemptSignal,
+          attemptSignal === firstAttemptSignal ? firstAttemptDeadlineSignal : undefined
+        );
         // Retry on owner renewal with the original fence.
       } finally {
         if (!pending.has(participant.key) && !deferred.has(participant.key)) {
@@ -5400,10 +5413,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       if (activation !== undefined && stage.committedRows !== undefined) {
         const deadline = new AbortController();
         const firstSignal = AbortSignal.any([cleanupSignal, deadline.signal]);
-        const timer = setTimeout(
-          () => deadline.abort(),
-          this.options.ownerLeaseRenewTimeoutMs ?? ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS
-        );
+        firstAttemptSignal = firstSignal;
+        firstAttemptDeadlineSignal = deadline.signal;
+        const timer = setTimeout(() => {
+          if (!cleanupSignal.aborted && this.options.cleanupLeaseUsable?.() !== false) {
+            deadline.abort();
+          }
+        }, this.options.ownerLeaseRenewTimeoutMs ?? ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS);
         const attempts = new Promise<void>((resolve) => {
           firstDrained = resolve;
         });
