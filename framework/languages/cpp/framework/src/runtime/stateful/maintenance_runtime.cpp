@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/execution/task_result.hpp"
@@ -366,6 +367,10 @@ task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover 
         if (state->context.abort_session_routes)
             co_await state->context.abort_session_routes ();
     }
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (source_authority_lost_probe && source_authority_lost_probe ())
+        co_return stateful_error_t::generation_stale;
+#endif
     if (!co_await _authority->cancel_source_capture (source_fence (*state))) {
         std::vector<object_ref_t> participants (before_capture.begin (), before_capture.end ());
         for (const auto &sealed : state->seal_attempt.seal.participants)
@@ -503,11 +508,31 @@ task_t<bool> maintenance_runtime_t::send_boundary_records (
   const relocation_ingress_batch_t &batch)
 {
     try {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (reject_boundary_probe && reject_boundary_probe ())
+            co_return false;
+#endif
         co_return co_await context.send_relocation_data (records, batch);
     }
     catch (...) {
         co_return false;
     }
+}
+
+static relocation_terminal_t
+source_abort_terminal (stateful_error_t resumed,
+                       relocation_terminal_t preserved = relocation_terminal_t::blocked)
+{
+    return resumed == stateful_error_t::none ? preserved : relocation_terminal_t::recovery_required;
+}
+
+task_t<relocation_terminal_t> maintenance_runtime_t::settle_boundary_failure (
+  const std::shared_ptr<relocation_terminal_state_t> &state)
+{
+    if (!abort_target_before_cutover (state->context))
+        co_return relocation_terminal_t::recovery_required;
+    const auto resumed = co_await abort_relocation_before_cutover (state, false);
+    co_return source_abort_terminal (resumed);
 }
 
 task_t<void> maintenance_runtime_t::submit_cutover (
@@ -902,10 +927,9 @@ maintenance_runtime_t::relocate_prepare_ready (std::shared_ptr<relocation_termin
     if (!chunks_sent) {
         /* The target replied ready without every chunk — treat it as an
          * exact target failure before cutover. */
-        if (abort_target_before_cutover (state->context))
-            (void) co_await abort_relocation_before_cutover (state, false);
-        state->result.emplace (finish (
-          {relocation_terminal_t::blocked, relocation_reason_t::restore_failed, std::nullopt}));
+        const auto terminal = co_await settle_boundary_failure (state);
+        state->result.emplace (
+          finish ({terminal, relocation_reason_t::restore_failed, std::nullopt}));
         co_return relocation_preparation_t{std::move (*state->result)};
     }
     co_return relocation_preparation_t{
@@ -957,21 +981,21 @@ maintenance_runtime_t::relocate_capture (std::shared_ptr<relocation_terminal_sta
       });
     if (state->seal_attempt.error != stateful_error_t::none) {
         const bool preparing_attempted = state->seal_attempt.seal.token != 0;
+        auto resumed = stateful_error_t::none;
         if (preparing_attempted)
-            (void) co_await abort_relocation_before_cutover (state, true, participants);
+            resumed = co_await abort_relocation_before_cutover (state, true, participants);
         else
             state->metric->complete (std::nullopt);
-        if (preparing_attempted && !preparing_version) {
-            state->result.emplace (
-              finish ({relocation_terminal_t::store_failed, relocation_reason_t::store_write_failed,
-                       std::nullopt}));
-            co_return false;
-        }
-        state->result.emplace (finish ({relocation_terminal_t::blocked,
-                                        state->seal_attempt.error == stateful_error_t::backpressured
-                                          ? relocation_reason_t::turn_active
-                                          : relocation_reason_t::restore_failed,
-                                        std::nullopt}));
+        const bool store_failed = preparing_attempted && !preparing_version;
+        const auto terminal =
+          source_abort_terminal (resumed, store_failed ? relocation_terminal_t::store_failed
+                                                       : relocation_terminal_t::blocked);
+        const auto reason = state->seal_attempt.error == stateful_error_t::backpressured
+                              ? relocation_reason_t::turn_active
+                              : relocation_reason_t::restore_failed;
+        state->result.emplace (
+          finish ({terminal, store_failed ? relocation_reason_t::store_write_failed : reason,
+                   std::nullopt}));
         co_return false;
     }
     co_return co_await relocate_encode (state, *preparing_version);
@@ -1020,8 +1044,9 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
         failed.emplace (relocation_terminal_t::store_failed,
                         relocation_reason_t::store_write_failed);
     }
-    (void) co_await abort_relocation_before_cutover (state, true);
-    state->result.emplace (finish ({failed->first, failed->second, std::nullopt}));
+    const auto resumed = co_await abort_relocation_before_cutover (state, true);
+    state->result.emplace (
+      finish ({source_abort_terminal (resumed, failed->first), failed->second, std::nullopt}));
     // The host result carries neither the object nor the cause, so the host log keeps both.
     if (cause && state->context.monitoring) {
         std::string message = std::string ("Relocation source could not encode ")
@@ -1057,10 +1082,10 @@ maintenance_runtime_t::relocate_prepare_target (std::shared_ptr<relocation_termi
         co_return detail::propagate_failure<bool> (prepared,
                                                    "relocation target preparation failed");
     if (prepared.value ().reason != relocation_reason_t::none) {
-        (void) co_await abort_relocation_before_cutover (
+        const auto resumed = co_await abort_relocation_before_cutover (
           state, prepared.value ().failure_code.has_value ());
         auto result =
-          finish ({relocation_terminal_t::blocked, prepared.value ().reason, std::nullopt});
+          finish ({source_abort_terminal (resumed), prepared.value ().reason, std::nullopt});
         result.target_failure_code = prepared.value ().failure_code;
         state->result.emplace (std::move (result));
         co_return false;
@@ -1083,10 +1108,9 @@ task_t<bool> maintenance_runtime_t::relocate_boundary_and_send (
     const auto boundary_error = boundary.first;
     state->batch = boundary.second;
     if (boundary_error != stateful_error_t::none) {
-        (void) abort_target_before_cutover (state->context);
-        (void) co_await abort_relocation_before_cutover (state, false);
-        state->result.emplace (finish (
-          {relocation_terminal_t::blocked, relocation_reason_t::restore_failed, std::nullopt}));
+        const auto terminal = co_await settle_boundary_failure (state);
+        state->result.emplace (
+          finish ({terminal, relocation_reason_t::restore_failed, std::nullopt}));
         co_return false;
     }
     state->records = build_boundary_records ({state->seal_attempt.seal.participants.front ()},
@@ -1100,10 +1124,9 @@ task_t<bool> maintenance_runtime_t::relocate_boundary_and_send (
         records_sent =
           co_await send_boundary_records (state->context, *state->records, state->batch);
     if (!records_sent) {
-        if (abort_target_before_cutover (state->context))
-            (void) co_await abort_relocation_before_cutover (state, false);
+        const auto terminal = co_await settle_boundary_failure (state);
         state->result.emplace (finish (
-          {relocation_terminal_t::recovery_required, state->failure, std::nullopt,
+          {terminal, state->failure, std::nullopt,
            state->records.value_or (std::vector<protocol::relocation_data_t>{}), state->handoff}));
         co_return false;
     }
@@ -1289,9 +1312,9 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
         target_prepare.reason = relocation_reason_t::restore_failed;
     }
     if (target_prepare.reason != relocation_reason_t::none || !chunks_sent) {
-        (void) co_await abort_relocation_before_cutover (state,
-                                                         target_prepare.failure_code.has_value ());
-        co_return aggregate_relocation_result_t{relocation_terminal_t::blocked,
+        const auto resumed = co_await abort_relocation_before_cutover (
+          state, target_prepare.failure_code.has_value ());
+        co_return aggregate_relocation_result_t{source_abort_terminal (resumed),
                                                 target_prepare.reason != relocation_reason_t::none
                                                   ? target_prepare.reason
                                                   : relocation_reason_t::restore_failed,
@@ -1321,10 +1344,9 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
     if (records)
         records_sent = co_await send_boundary_records (state->context, *records, batch);
     if (!records_sent) {
-        if (abort_target_before_cutover (state->context))
-            (void) co_await abort_relocation_before_cutover (state, false);
+        const auto terminal = co_await settle_boundary_failure (state);
         co_return aggregate_relocation_result_t{
-          relocation_terminal_t::recovery_required,
+          terminal,
           failure,
           {},
           records.value_or (std::vector<protocol::relocation_data_t>{}),
