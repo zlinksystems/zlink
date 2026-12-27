@@ -10,6 +10,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 
 #include <algorithm>
@@ -64,6 +65,9 @@ struct creation_gate_t
     std::atomic<int> instances{0};
     fw::task_completion_source_t<void> entered;
     fw::task_completion_source_t<void> released;
+    fw::task_completion_source_t<void> closing;
+    std::atomic<int> closes{0};
+    std::weak_ptr<fw::detail::spot_node_builder_state_t> node;
 };
 
 class member_t final : public fw::actor_t
@@ -134,6 +138,12 @@ class chamber_t final : public fw::spot_t<member_t>
     const fw::spot_context_t &context () const noexcept override { return _context; }
     void configure () override { _context.handlers ().add_handler<&chamber_t::probe> (); }
     probe_t probe (const probe_t &) { return {_instance}; }
+    fw::task_t<void> on_closing (const fw::spot_closing_context_t &, std::stop_token) override
+    {
+        ++_gate->closes;
+        _gate->closing.complete (fw::result_t<void>::success ());
+        co_return;
+    }
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
     {
         co_await _gate->enter ();
@@ -317,6 +327,7 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
             mesh.add_spot_factory<chamber_t> (
               room_type,
               [gate = gate] (fw::spot_context_t context) {
+                  gate->node = fw::detail::spot_context_access_t::state (context)->node;
                   return std::make_shared<chamber_t> (std::move (context), gate);
               },
               [] (auto &factory) { factory.disable_relocation (); });
@@ -514,6 +525,45 @@ TEST_F (LocalPlacementOwner, UsesTheOwnerLeaseHeldByThisHost)
     ASSERT_EQ (1u, candidates.size ());
     EXPECT_EQ (owner_token->owner_id, candidates.front ().owner_id);
     EXPECT_EQ (owner_token->lease_generation, candidates.front ().lease_generation);
+}
+
+TEST_F (LocalPlacementOwner, HostShutdownFollowsLocationRuntimeSectionFive)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    const auto room = create (caller (), object_t::user_spot);
+    ASSERT_TRUE (room.succeeded && room.created);
+    const auto node = gate->node.lock ();
+    ASSERT_TRUE (node);
+    auto accepted = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto release = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto cleanup = runtime ().discarded_authority_cleanup ();
+    node->lane.run_sync ([&] {
+        node->discarded_authority_cleanup = [cleanup = std::move (cleanup), release, accepted] (
+                                              fw::authority_key_t key,
+                                              fw::authority_snapshot_t fence,
+                                              fw::task_t<void> settled) -> fw::task_t<void> {
+            accepted->complete (fw::result_t<void>::success ());
+            co_await release->task ();
+            co_await cleanup (std::move (key), std::move (fence), std::move (settled));
+        };
+    });
+    struct unblock_t
+    {
+        fw::task_completion_source_t<void> &start;
+        ~unblock_t () { start.complete (fw::result_t<void>::success ()); }
+    } unblock{*release};
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    const auto requested = accepted->task ().result_for (wait_budget);
+    ASSERT_TRUE (requested && *requested);
+    auto &locations = runtime ();
+    (void) locations.cleanup_owner ();
+    release->complete (fw::result_t<void>::success ());
+    auto stopped = std::async (std::launch::async, [&locations] { locations.stop (); });
+    ASSERT_EQ (std::future_status::ready, stopped.wait_for (wait_budget));
+    stopped.get ();
+    const auto closed = gate->closing.task ().result_for (wait_budget);
+    ASSERT_TRUE (closed && *closed);
+    EXPECT_EQ (1, gate->closes.load ());
 }
 
 TEST_P (LocationOutageDuringCreation, UnfinishedCreationEndsWithoutTheApplication)

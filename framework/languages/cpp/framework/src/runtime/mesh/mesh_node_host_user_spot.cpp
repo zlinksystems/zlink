@@ -186,11 +186,16 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
            std::move (decoded_reply)});
     };
 
+    const auto source_attempt =
+      _location_runtime ? _location_runtime->begin_creation () : object_creation_t{};
     while (true) {
         if (std::chrono::steady_clock::now () >= deadline)
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::deadline_exceeded,
               "Timed out waiting for User Spot authority");
+        if (source_attempt.discarded ())
+            co_return result_t<spot_create_result_t>::failure (
+              framework_error_kind_t::unavailable, "User Spot creation source is no longer active");
         auto read = co_await _location_store->read_authority (spot_authority_key (*spot_id));
         if (auto *current = std::get_if<authority_snapshot_t> (&read)) {
             if (exclusive)

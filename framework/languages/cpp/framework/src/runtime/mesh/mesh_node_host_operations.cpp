@@ -146,7 +146,12 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                  : default_stored_terminal_renew_timeout;
 
     const auto source_live = make_target_owns_live (current_location_owner ());
+    const auto source_attempt =
+      _location_runtime ? _location_runtime->begin_creation () : object_creation_t{};
     while (std::chrono::steady_clock::now () < deadline) {
+        if (source_attempt.discarded ())
+            co_return result_t<actor_create_result_t>::failure (
+              framework_error_kind_t::unavailable, "Actor creation source is no longer active");
         const auto terminal = co_await _location_store->read_creation_terminal (operation);
         const auto current = co_await reader.read_authority (authority_key);
         const auto *snapshot = std::get_if<authority_snapshot_t> (&current);

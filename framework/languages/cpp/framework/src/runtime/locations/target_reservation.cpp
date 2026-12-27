@@ -324,12 +324,10 @@ bool unconfirmed_reservation_tracker_t::handle_t::try_continue ()
     std::lock_guard lock (tracker->_mutex);
     if (_entry->state != state_t::processing)
         return false;
-    if (_entry->in_flight_writes == 0 && _entry->unanswered_writes == 0) {
-        _entry->state = state_t::resolved;
+    // The handle still owns the reservation until creation or its cleanup finishes.
+    _entry->state = state_t::continued;
+    if (_entry->in_flight_writes == 0 && _entry->unanswered_writes == 0)
         tracker->_entries.erase (_entry->reservation_id);
-    } else {
-        _entry->state = state_t::continued;
-    }
     return true;
 }
 
@@ -529,20 +527,32 @@ abort_reservation_without_terminal (target_reservation_ops_t ops,
                                     object_creation_key_t key,
                                     object_reservation_fence_t fence)
 {
-    bool confirmed = false;
-    if (ops.abort) {
-        const auto aborted =
-          co_await await_result (ops.abort ({std::move (key), std::move (fence)}));
-        if (aborted && !std::holds_alternative<object_abort_stale_t> (aborted.value ())) {
-            confirmed = true;
-            tracked.mark_creation_finished ();
-        } else {
-            tracked.finish_unconfirmed_cleanup ();
-        }
-    } else {
+    if (!ops.abort || !is_live (ops)) {
         tracked.finish_unconfirmed_cleanup ();
+        co_return false;
     }
-    co_return confirmed;
+    const auto aborted = co_await await_result (
+      invoke_owned (std::move (ops.abort), object_abort_request_t{std::move (key), fence}));
+    if (aborted) {
+        const auto &result = aborted.value ();
+        if (std::holds_alternative<object_aborted_t> (result)
+            || std::holds_alternative<object_already_aborted_t> (result)) {
+            tracked.mark_creation_finished ();
+            co_return true;
+        }
+        if (const auto *conflict = std::get_if<object_abort_conflict_t> (&result)) {
+            const auto *current = std::get_if<authority_snapshot_t> (&conflict->current);
+            if (!current || !current->pending_creation
+                || current->pending_creation->reservation_id != fence.reservation_id) {
+                // A previous Reserve with no answer may still arrive after this read (§7.1).
+                tracked.finish_processing ();
+                co_return true;
+            }
+        }
+    }
+    // Stale supplies no snapshot to rule out a late Reserve.
+    tracked.finish_unconfirmed_cleanup ();
+    co_return false;
 }
 
 void finish_late_reserve (const target_reservation_ops_t &ops,
@@ -571,12 +581,10 @@ void finish_late_reserve (const target_reservation_ops_t &ops,
     }
     write.answered ();
     if (const auto *reserved = std::get_if<object_reserved_t> (&late.value ())) {
-        if (ops.abort) {
-            auto abort_task =
-              abort_reservation_without_terminal (ops, std::move (tracked), key, reserved->fence);
-            detail::observe_task_completion (abort_task, [] (const result_t<bool> &) {});
-            return;
-        }
+        auto abort_task =
+          abort_reservation_without_terminal (ops, std::move (tracked), key, reserved->fence);
+        detail::observe_task_completion (abort_task, [] (const result_t<bool> &) {});
+        return;
     }
     tracked.finish_processing ();
 }

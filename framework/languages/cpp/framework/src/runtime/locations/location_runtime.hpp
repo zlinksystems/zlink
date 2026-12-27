@@ -280,17 +280,28 @@ class location_runtime_t
         // stop and lane serialize registration before the repository drain.
         return [lane = _lane, operations = _repository_operations, lease = _owner_lease,
                 owner = std::atomic_load (&_heartbeat_state)] (discarded_cleanup_t cleanup,
-                                                               task_t<void> settled) {
-            return lane->run_task (
+                                                               task_t<void> settled,
+                                                               std::function<bool ()> watch = {}) {
+            auto register_cleanup =
               [lane, operations, lease, owner, cleanup = std::move (cleanup),
+               watch = std::move (watch),
                settled = std::make_shared<task_t<void>> (std::move (settled))] () mutable {
-                  if (owner->stop.load (std::memory_order_acquire))
-                      return;
+                  if (owner->stop.load (std::memory_order_acquire)) {
+                      if (!watch)
+                          return;
+                      throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                                   "Location runtime is stopping");
+                  }
                   auto operation = std::make_shared<discarded_authority_t> (std::move (cleanup),
                                                                             std::move (*settled));
                   // Store cleanup still waits for local discard and accepted
                   // membership additions to settle.
                   register_repository_operation (operations, operation);
+                  // Publish the reservation only on the lane that accepted its cleanup.
+                  if (watch && !watch ()) {
+                      operations->pop_back ();
+                      return;
+                  }
                   detail::observe_task_terminal (
                     operation->settled, [lane, lease, owner, operation] (const auto &) {
                         auto progress = [lease, owner, operation] {
@@ -307,7 +318,11 @@ class location_runtime_t
                         else
                             lane->try_post (std::move (progress));
                     });
-              });
+              };
+            if (!lane->is_on_lane ())
+                return lane->run_task (std::move (register_cleanup));
+            register_cleanup ();
+            return task_t<void> (result_t<void>::success ());
         };
     }
 
@@ -430,14 +445,15 @@ class location_runtime_t
                 watched = std::make_shared<discarded_reservations_t> ()] (
                  discarded_reservation_t reservation) {
             const auto key = reservation.authority_key.value;
-            if (!watched->add (std::move (reservation)))
-                return task_t<void> (result_t<void>::success ());
             return submit (
               [store, watched, key] (location_owner_token_t owner) {
                   return discarded_reservations_t::cleanup (watched, *store, key,
                                                             std::move (owner));
               },
-              task_t<void> (result_t<void>::success ()));
+              task_t<void> (result_t<void>::success ()),
+              [watched, reservation = std::move (reservation)] () mutable {
+                  return watched->add (std::move (reservation));
+              });
         };
     }
 

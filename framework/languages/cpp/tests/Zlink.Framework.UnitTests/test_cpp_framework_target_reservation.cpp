@@ -197,6 +197,40 @@ TEST (TargetReservationTest, PreCallbackAbortDoesNotWriteFailedTerminal)
     EXPECT_EQ (tracker->size (), 0u);
 }
 
+TEST (TargetReservationTest, MissingAuthorityAfterReserveFollowsLocationRuntimeSectionSeven)
+{
+    const auto tracker = unconfirmed_reservation_tracker_t::create ();
+    const auto owner = make_owner ();
+    auto handle = tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-7", owner);
+    auto first = handle.write_submitted ();
+    ASSERT_TRUE (first);
+    first->unanswered ();
+    auto second = handle.write_submitted ();
+    ASSERT_TRUE (second);
+    second->answered ();
+    ASSERT_TRUE (handle.try_continue ());
+
+    target_reservation_ops_t ops;
+    ops.abort = [] (const object_abort_request_t &) -> task_t<object_abort_result_t> {
+        co_return object_abort_result_t{object_abort_conflict_t{authority_missing_t{}}};
+    };
+    const auto fence = reservation_fence (make_creating_snapshot ("actor-1", "res-7"));
+    ASSERT_TRUE (fence);
+    EXPECT_TRUE (
+      abort_reservation_without_terminal (ops, handle, actor_key (), *fence).result ().value ());
+    ASSERT_EQ (tracker->size (), 1u);
+    tracker
+      ->settle_on_renewal_checked (
+        [] (const discarded_reservation_t &item) -> task_t<bool> {
+            EXPECT_EQ ("res-7", item.reservation_id);
+            co_return true;
+        },
+        [owner] { return std::optional{owner}; })
+      .result ()
+      .value ();
+    EXPECT_EQ (tracker->size (), 0u);
+}
+
 TEST (TargetReservationTest, ContinuedReservationIsRetriedAfterTokenLossAndCleanupConflict)
 {
     auto tracker = unconfirmed_reservation_tracker_t::create ();
@@ -1190,6 +1224,8 @@ class recording_location_store_t final : public location_store_t
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
         last_write_conditions = request.conditions;
+        if (auto hook = std::exchange (before_write, std::function<void ()>{}))
+            hook ();
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<store_put_t> (&mutation)) {
                 if (put->key.value.starts_with (std::string ("creation-request") + '\0'))
@@ -1207,6 +1243,7 @@ class recording_location_store_t final : public location_store_t
     }
 
     std::vector<std::string> read_keys;
+    std::function<void ()> before_write;
     std::vector<store_condition_t> last_write_conditions;
     bool saw_creation_request_write = false;
     bool saw_creation_terminal_write = false;
@@ -1259,6 +1296,96 @@ std::vector<std::byte> make_user_spot_payload (user_spot_authority_state_t state
        .node_generation = 1});
 }
 } // namespace
+
+class TargetReservationCleanup : public ::testing::Test
+{
+  protected:
+    void check_cleanup (bool before_abort)
+    {
+        auto backing = std::make_shared<in_memory_location_store_t> ();
+        auto store = std::make_shared<recording_location_store_t> (backing);
+        provider_location_repository_t repo (*store);
+        const auto claim = [&] {
+            return std::get<owner_lease_claimed_t> (
+                     repo.claim_owner_lease ("owner", 30s).result ().value ())
+              .token;
+        };
+        const auto owner = claim ();
+        ASSERT_EQ (
+          repo.update_mesh_node (make_node_descriptor (owner), location_write_intent_t::new_claim)
+            .result ()
+            .value ()
+            .status,
+          location_write_status_t::stored);
+        object_reserve_request_t request;
+        request.key = {placement_object_kind_t::user_spot, "room-1"};
+        request.intent = {.stable_type = "room"};
+        request.target = {"mesh", node_rid_t::from_string ("node-1"), 1, owner};
+        request.creating_payload =
+          make_user_spot_payload (user_spot_authority_state_t::creating, "room-1", owner);
+        request.capacity_bundle = {
+          0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
+        request.operation = make_operation ();
+        const auto reserved =
+          std::get<object_reserved_t> (repo.reserve (request).result ().value ());
+        const auto key = spot_authority_key ("room-1");
+        const auto tracker = unconfirmed_reservation_tracker_t::create ();
+        auto tracked = tracker->track (request.key, key, reserved.fence.reservation_id, owner);
+        auto write = tracked.write_submitted ();
+        ASSERT_TRUE (write);
+        write->answered ();
+        ASSERT_TRUE (tracked.try_continue ());
+
+        bool live = true;
+        const auto end = [&] {
+            repo.release_owner_lease (owner).result ().value ();
+            live = false;
+        };
+        if (before_abort)
+            end ();
+        else
+            store->before_write = end;
+        target_reservation_ops_t ops;
+        ops.owns_live = [&] { return live; };
+        ops.abort = [&] (const object_abort_request_t &abort) {
+            EXPECT_FALSE (before_abort);
+            return repo.abort (abort);
+        };
+        EXPECT_FALSE (abort_reservation_without_terminal (ops, tracked, request.key, reserved.fence)
+                        .result ()
+                        .value ());
+        ASSERT_FALSE (live);
+        ASSERT_EQ (1u, tracker->size ());
+        ASSERT_TRUE (std::holds_alternative<authority_snapshot_t> (
+          repo.read_authority (key).result ().value ()));
+
+        const auto next = claim ();
+        ASSERT_NE (owner.lease_generation, next.lease_generation);
+        tracker
+          ->settle_on_renewal_checked (
+            [&] (const discarded_reservation_t &item) -> task_t<bool> {
+                std::vector<discarded_reservation_t> items{item};
+                const auto left = co_await repo.cleanup_reservations (std::move (items), next);
+                co_return left.empty ();
+            },
+            [&] { return std::optional{next}; })
+          .result ()
+          .value ();
+        EXPECT_EQ (0u, tracker->size ());
+        EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
+          repo.read_authority (key).result ().value ()));
+    }
+};
+
+TEST_F (TargetReservationCleanup, OwnerLeaseAtAbortAdmission)
+{
+    check_cleanup (true);
+}
+
+TEST_F (TargetReservationCleanup, OwnerLeaseAtAbortCommit)
+{
+    check_cleanup (false);
+}
 
 TEST (RepositoryCreationContractTest, InMemoryReserveChecksTerminalMissingAndOmitsCreationRequest)
 {
