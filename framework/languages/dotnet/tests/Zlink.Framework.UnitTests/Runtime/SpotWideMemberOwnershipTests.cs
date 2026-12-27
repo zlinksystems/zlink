@@ -20,12 +20,14 @@ public sealed partial class RelocationBehaviorConformanceTests
     [InlineData(true, false, false, true, false)]
     [InlineData(true, true, false, true, false)]
     [InlineData(true, false, false, true, true)]
+    [InlineData(true, false, false, false, false, true)]
     public async Task SpotWide_dispatch_opens_after_one_marker_attempt_and_join_waits_for_cleanup(
         bool failMarker,
         bool drain,
         bool loseLease,
         bool stallFirst,
-        bool prepareRelocation
+        bool prepareRelocation,
+        bool dataLost = false
     )
     {
         var trace = new RelocationBehaviorTrace
@@ -124,6 +126,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                 {
                     var attempt = Interlocked.Increment(ref attempts);
                     failed.TrySetResult();
+                    if (dataLost && attempt == 1)
+                        throw new ZLinkRelocationDataLostException("Missing marker authority.");
                     if (failMarker && (attempt == 2 || (stallFirst && attempt == 1)))
                         await releaseMarker.Task;
                     throw new IOException("Location Store cleanup unavailable.");
