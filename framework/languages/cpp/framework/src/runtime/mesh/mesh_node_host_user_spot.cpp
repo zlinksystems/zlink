@@ -156,8 +156,8 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
         {
             const auto candidates = co_await placement_candidates (
               self->_services->get_required<live_location_reader_t> (), mesh,
-              placement_object_kind_t::user_spot, type, origin, until,
-              [&excluded] (const auto &candidate) {
+              placement_object_kind_t::user_spot, type, origin, self->current_location_owner (),
+              until, [&excluded] (const auto &candidate) {
                   return excluded.contains (
                     {candidate.rid.to_hex (), candidate.lifecycle_generation});
               });
@@ -278,7 +278,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
               framework_error_kind_t::unavailable, "No eligible User Spot target is ready");
         }
         const auto &target = *placement_target;
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
           deadline - std::chrono::steady_clock::now ());
         if (remaining <= std::chrono::milliseconds::zero ())
             co_return result_t<spot_create_result_t>::failure (
@@ -366,9 +366,18 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                 continue;
             }
             if (!outcome.reply) {
-                if (outcome.terminal == foundation::operation_terminal_t::completed)
-                    co_return detail::propagate_failure<spot_create_result_t> (
-                      outcome.reply, "User Spot creation failed");
+                if (outcome.terminal == foundation::operation_terminal_t::completed) {
+                    try {
+                        std::rethrow_exception (outcome.reply.exception ());
+                    }
+                    catch (const target_outcome_unconfirmed_exception_t &) {
+                        // Resolve the submitted operation from its stored terminal below (§7).
+                    }
+                    catch (...) {
+                        co_return detail::propagate_failure<spot_create_result_t> (
+                          outcome.reply, "User Spot creation failed");
+                    }
+                }
                 lost_answer = true;
                 fallback = detail::propagate_failure<spot_create_result_t> (
                   outcome.reply, "User Spot creation failed");

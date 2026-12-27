@@ -420,11 +420,10 @@ bool unconfirmed_reservation_tracker_t::try_begin_cleanup_locked (
 {
     if (entry->in_flight_writes > 0)
         return false;
-    if (entry->state == state_t::awaiting_cleanup && entry->unanswered_writes > 0) {
-        entry->state = state_t::cleaning;
-        return true;
-    }
-    if (entry->state == state_t::continued && !same_owner_token (current_owner, entry->owner)) {
+    // A continued reservation can need another cleanup even after every write was answered.
+    if (entry->state == state_t::awaiting_cleanup
+        || (entry->state == state_t::continued
+            && !same_owner_token (current_owner, entry->owner))) {
         entry->state = state_t::cleaning;
         return true;
     }
@@ -496,9 +495,7 @@ task_t<void> unconfirmed_reservation_tracker_t::settle_on_renewal_checked (
                 continue;
         }
         bool resolved = false;
-        if (!same_owner_token (current_owner, entry->owner)) {
-            resolved = true;
-        } else {
+        if (current_owner) {
             discarded_reservation_t item;
             item.key = entry->key;
             item.authority_key = entry->authority_key;

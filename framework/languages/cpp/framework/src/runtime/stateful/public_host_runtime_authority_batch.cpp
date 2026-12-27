@@ -1038,11 +1038,17 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                            ? session_route_owner_resolver ()
                                            : std::optional<location_owner_token_t>{};
                 // Pre-reserve validation: no reservation exists in Store, so routeNotConnected is valid (§7).
-                if (!store || !owner_token
+                if (!store
                     || request.target_node_routing_id != local_status.routing_id ().to_bytes ()
                     || request.target_node_generation != local_status.lifecycle_generation ()) {
                     reply_failure (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
                                    protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED);
+                    continue;
+                }
+                if (!owner_token) {
+                    reply_wire_failure (
+                      failure_mapper.target_failure_reply (framework_error_kind_t::shutting_down)
+                        .value ());
                     continue;
                 }
                 std::shared_ptr<unconfirmed_reservation_tracker_t> tracker;
@@ -1099,8 +1105,25 @@ public_host_runtime_t::dispatch_user_spot_batch (
                           return;
                       user_spot_create_waiters_t waiting;
                       self->erase_user_spot_create_attempt (operation_key, attempt_id, &waiting);
-                      if (suppress_reply)
+                      if (suppress_reply) {
+                          // A local source has already lost the reply. Do not send a wire response.
+                          if (reply_source->source_routing_id
+                              == self->status ().routing_id ().to_bytes ()) {
+                              const auto lost =
+                                std::make_exception_ptr (target_outcome_unconfirmed_exception_t ());
+                              const auto notify = [&] (const auto &destination) {
+                                  (void) self->_transport->reply_user_spot_create (
+                                    *destination,
+                                    detail::result_access_t::failure<
+                                      protocol::user_spot_create_reply_t> (lost),
+                                    std::nullopt, lost);
+                              };
+                              notify (reply_source);
+                              for (const auto &waiter : waiting)
+                                  notify (waiter.first);
+                          }
                           return;
+                      }
                       protocol::user_spot_create_reply_t reply{
                         {request.correlation, terminal_result, failure_code},
                         result,
@@ -1361,10 +1384,14 @@ public_host_runtime_t::dispatch_user_spot_batch (
                               operation, std::move (envelope),
                               messaging::request_deadline_utc_from_unix_ms (
                                 request.deadline_unix_ms)};
+                            // The Store response can outlive the attempt when the lease ends.
+                            auto applied_ready =
+                              std::make_shared<std::optional<authority_snapshot_t>> ();
                             const auto settled = co_await settle_target_creation (
                               {ops, spot_authority_key (request.spot_id), creating_snapshot,
                                fence.reservation_id, operation,
-                               [store, key, fence, accepted, rejected, publication, ready_payload] (
+                               [store, key, fence, accepted, rejected, publication, ready_payload,
+                                applied_ready] (
                                  const authority_snapshot_t &refreshed) -> task_t<bool> {
                                    auto current_fence = fence;
                                    current_fence.expected_store_version = refreshed.store_version;
@@ -1378,8 +1405,11 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                        completion = object_creation_failed_t{publication};
                                    const auto result = co_await store->complete_creation (
                                      {key, current_fence, std::move (completion)});
-                                   co_return std::holds_alternative<
-                                     object_creation_completed_result_t> (result);
+                                   const auto *completed =
+                                     std::get_if<object_creation_completed_result_t> (&result);
+                                   if (completed)
+                                       *applied_ready = completed->ready;
+                                   co_return completed != nullptr;
                                }});
                             if (settled.outcome == settle_outcome_t::lease_ended) {
                                 co_await end_preparation (preparation_terminal, attempt);
@@ -1433,7 +1463,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                 co_return settle_outcome_t::reservation_ended;
                             }
                             if (accepted && confirm && *confirm)
-                                co_await (*confirm) (std::nullopt);
+                                co_await (*confirm) (std::move (*applied_ready));
                             tracked.mark_creation_finished ();
                             co_return settle_outcome_t::applied;
                         }(self.get (), store, ops, tracked, request, operation, key,
@@ -1507,7 +1537,11 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         co_await end_preparation (preparation_terminal, attempt);
                         (void) self->_objects.abort_create (local.attempt);
                         co_await abort_only (
-                          failure_mapper.target_failure_reply (*interrupted).value ());
+                          failure_mapper
+                            .target_failure_reply (attempt.discarded ()
+                                                     ? framework_error_kind_t::unavailable
+                                                     : *interrupted)
+                            .value ());
                         co_return;
                     }
                     if (!materialization) {
@@ -1580,17 +1614,14 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     }
                     const auto settled = co_await settle_terminal (
                       true, false, std::move (prepared_terminal.envelope));
-                    if (settled != settle_outcome_t::applied) {
+                    if (settled != settle_outcome_t::applied || attempt.discarded ()) {
                         co_await end_preparation (preparation_terminal, attempt);
                         (void) self->_objects.abort_create (local.attempt);
-                        co_return;
-                    }
-                    if (attempt.discarded ()) {
-                        co_await end_preparation (preparation_terminal, attempt);
-                        (void) self->_objects.abort_create (local.attempt);
-                        co_await attempt.clean_up (key, fence);
-                        finish_in_flight (true, 0, 0,
-                                          protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
+                        if (settled == settle_outcome_t::lease_ended || attempt.discarded ())
+                            co_await attempt.clean_up (key, fence);
+                        if (settled == settle_outcome_t::applied)
+                            finish_in_flight (
+                              true, 0, 0, protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                         co_return;
                     }
                     auto local_commit = co_await self->_objects.commit_create_async (local.attempt);

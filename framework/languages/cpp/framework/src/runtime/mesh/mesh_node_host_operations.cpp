@@ -203,8 +203,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         // (or run the local target-owned procedure when target is this node).
         auto candidates = co_await placement_candidates (
           _services->get_required<live_location_reader_t> (), selected_mesh,
-          placement_object_kind_t::actor, stable_type, source_node, deadline,
-          [&] (const mesh_node_descriptor_t &descriptor) {
+          placement_object_kind_t::actor, stable_type, source_node, current_location_owner (),
+          deadline, [&] (const mesh_node_descriptor_t &descriptor) {
               if (unavailable_targets.contains (
                     {descriptor.rid.to_hex (), descriptor.lifecycle_generation, std::nullopt}))
                   return true;

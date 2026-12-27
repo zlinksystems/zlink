@@ -89,6 +89,7 @@ placement_candidates (live_location_reader_t &discovery,
                       placement_object_kind_t kind,
                       std::string stable_type,
                       std::shared_ptr<detail::mesh_node_runtime_t> source,
+                      std::optional<location_owner_token_t> local_owner,
                       std::chrono::steady_clock::time_point deadline,
                       std::function<bool (const mesh_node_descriptor_t &)> excluded)
 {
@@ -101,6 +102,11 @@ placement_candidates (live_location_reader_t &discovery,
             const auto local = source->status ();
             for (const auto &row : observation->sources) {
                 const auto &descriptor = row.descriptor;
+                // §4.1: this node is selected by the owner lease that the host holds now.
+                if (local_owner && descriptor.rid == local.routing_id ()
+                    && (descriptor.owner_id != local_owner->owner_id
+                        || descriptor.lease_generation != local_owner->lease_generation))
+                    continue;
                 if (!row.available () || !supports_placement (descriptor, kind, stable_type)
                     || excluded (descriptor))
                     continue;
@@ -149,7 +155,8 @@ mesh_node_host_service_t::select_actor_entry_spot (actor_ref_t actor,
     const auto candidates = co_await mesh_node_host_service_detail::placement_candidates (
       _services->get_required<live_location_reader_t> (), identity.first,
       placement_object_kind_t::actor, std::string (detail::actor_ref_access_t::actor_type (actor)),
-      source, deadline, [] (const mesh_node_descriptor_t &) { return false; });
+      source, current_location_owner (), deadline,
+      [] (const mesh_node_descriptor_t &) { return false; });
     if (candidates.empty ())
         co_return result_t<mesh_node_descriptor_t>::failure (
           framework_error_kind_t::unavailable, "No compatible Entry Spot target is available");

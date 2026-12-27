@@ -417,11 +417,16 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     const auto joined = co_await observe_until (std::move (joining), deadline, attempt.stop ());
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
           attempt, operation_deadline, joined.exception ())) {
+        if (attempt.discarded ()) {
+            co_await attempt.clean_up (reserve_key, fence);
+            co_return result_t<actor_create_result_t>::failure (*interrupted,
+                                                                "Actor creation was discarded");
+        }
         const bool confirmed =
           co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
         if (!confirmed && !owns_live ())
             co_return detail::result_access_t::failure<actor_create_result_t> (
-              target_outcome_unconfirmed_exception_t ());
+              std::make_exception_ptr (target_outcome_unconfirmed_exception_t ()));
         co_return result_t<actor_create_result_t>::failure (*interrupted,
                                                             "Actor creation was interrupted");
     }
@@ -432,7 +437,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
           co_await abort_reservation_without_terminal (ops, tracked, reserve_key, fence);
         if (!confirmed && !owns_live ())
             co_return detail::result_access_t::failure<actor_create_result_t> (
-              target_outcome_unconfirmed_exception_t ());
+              std::make_exception_ptr (target_outcome_unconfirmed_exception_t ()));
         co_return detail::propagate_failure<actor_create_result_t> (
           joined, "Actor creation could not reach Entry Spot completion");
     }
@@ -493,14 +498,14 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
                  return task_t<bool> (result_t<bool>::success (applied));
              });
        }});
-    if (attempt.discarded ()) {
+    if (settled.outcome == settle_outcome_t::lease_ended || attempt.discarded ()) {
         co_await attempt.clean_up (reserve_key, fence);
+        if (settled.outcome == settle_outcome_t::lease_ended)
+            co_return detail::result_access_t::failure<actor_create_result_t> (
+              std::make_exception_ptr (target_outcome_unconfirmed_exception_t ()));
         co_return result_t<actor_create_result_t>::failure (framework_error_kind_t::unavailable,
                                                             "Actor creation was discarded");
     }
-    if (settled.outcome == settle_outcome_t::lease_ended)
-        co_return detail::result_access_t::failure<actor_create_result_t> (
-          target_outcome_unconfirmed_exception_t ());
     if (settled.outcome == settle_outcome_t::terminal_found && settled.terminal) {
         tracked.mark_creation_finished ();
         auto result = actor_result_from_terminal (
