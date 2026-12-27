@@ -485,7 +485,6 @@ public sealed class AdmissionQueueNodeTests
     private static IHost CreateNodeHost(ScriptedSpotClient spot, TimeProvider? clock = null) =>
         CreateHost(
             new ZLinkInMemoryProviderLocationStore(),
-            new InMemoryRelocationStore(),
             new HandlerProbe(),
             isServer: false,
             spotClient: spot,
