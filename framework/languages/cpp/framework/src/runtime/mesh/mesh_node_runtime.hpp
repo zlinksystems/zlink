@@ -380,7 +380,7 @@ class mesh_node_runtime_t
     submit_application_actor_entry_spot_join (actor_ref_t actor,
                                               node_rid_t target_node,
                                               zlink::message_t request,
-                                              std::chrono::milliseconds timeout,
+                                              std::chrono::steady_clock::time_point deadline,
                                               host::pending_operation_t &operation,
                                               actor_join_completion_t completion,
                                               std::string content_type = {});
@@ -582,7 +582,7 @@ class mesh_node_runtime_t
     // sealed transfer each have a separate named coroutine frame.
     struct remote_actor_join_state_t;
 
-    task_t<std::chrono::milliseconds>
+    task_t<void>
     await_actor_relocation_publication (const actor_ref_t &actor,
                                         std::chrono::steady_clock::time_point deadline);
     task_t<actor_join_reply_t>

@@ -7,6 +7,7 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/stateful_ingress_fixture.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
@@ -107,7 +108,7 @@ TEST_P (ActorJoinActivation, CompletesInActorOrder)
         ->spot_state;
     auto expected = std::make_shared<std::pair<std::uint64_t, std::uint64_t>> ();
     auto replies = std::make_shared<std::atomic_int> (0);
-    evidence->on_entry_probe = [stage, expected, replies, weak = std::weak_ptr (state)] (
+    evidence->on_actor_probe = [stage, expected, replies, weak = std::weak_ptr (state)] (
                                  fw::actor_context_t &context, int value) {
         if (value != 11)
             return;
@@ -186,6 +187,90 @@ INSTANTIATE_TEST_SUITE_P (Deferred,
                                            activation_case_t::resolution,
                                            activation_case_t::startup,
                                            activation_case_t::caller));
+
+class LocalActorJoinDeadline : public testing::TestWithParam<bool>
+{
+};
+
+TEST_P (LocalActorJoinDeadline, PreservesMembershipAndActorOrder)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    host_t host;
+    release_callbacks_t release{*evidence};
+    configure (host, evidence, first_rid,
+               std::make_shared<fw::runtime::in_memory_location_store_t> (),
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &spots = services.get_required<fw::spot_manager_t> ();
+    for (const auto id : {previous_spot, local_spot})
+        ASSERT_TRUE (spots.get_or_create (fw::spot_id_t (id), room_type).async ().result ());
+    ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .async ()
+                   .result ());
+    auto &client = services.get_required<fw::actor_client_t> ();
+    ASSERT_TRUE (move_to (client, *evidence, previous_spot, 1));
+
+    const auto state =
+      fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+        .front ()
+        ->spot_state;
+    auto node = fw::detail::spot_node_runtime_t (state).native_node ();
+    auto held = std::make_shared<std::promise<std::promise<void>>> ();
+    auto pending = held->get_future ();
+    auto expected = std::make_shared<std::pair<std::uint64_t, std::uint64_t>> ();
+    evidence->on_actor_probe = [entry = GetParam (), weak = std::weak_ptr (state), held,
+                                expected] (fw::actor_context_t &context, int value) {
+        if (value != 11)
+            return;
+        auto join =
+          entry ? context.join_entry_spot () : context.join_spot (fw::spot_id_t (local_spot));
+        join.timeout (activation_resolver_t::budget).defer ();
+        fw::detail::spot_node_runtime_t runtime (weak.lock ());
+        const auto id = runtime.reserved_actor_transfer_id (context.actor_ref ());
+        ASSERT_TRUE (id);
+        *expected = runtime.actor_join_operation_id (*id);
+        held->set_value (fw::runtime::host::public_host_runtime_test_access_t::hold_objects (
+          *runtime.native_node ()));
+    };
+    auto request = [&] (int value) {
+        return client.request (fw::actor_id_t (actor_id), probe_t{value})
+          .timeout (wait_budget)
+          .async<probe_t> ();
+    };
+    auto first = request (11);
+    ASSERT_EQ (pending.wait_for (wait_budget), std::future_status::ready);
+    auto resume = pending.get ();
+    using access_t = fw::runtime::stateful::stateful_object_runtime_test_access_t;
+    const auto until = std::chrono::steady_clock::now () + wait_budget;
+    while (!access_t::has_pending_work (node->objects ())
+           && std::chrono::steady_clock::now () < until)
+        std::this_thread::yield ();
+    EXPECT_TRUE (access_t::has_pending_work (node->objects ()));
+    std::this_thread::sleep_for (activation_resolver_t::budget);
+    resume.set_value ();
+    ASSERT_TRUE (first.result ());
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (evidence->changed.wait_for (
+          lock, wait_budget, [&] { return evidence->completions.size () >= 2; }));
+    }
+    const auto next = request (17).result ();
+    ASSERT_TRUE (next);
+    EXPECT_EQ (next.value ().value, 17);
+    std::lock_guard lock (evidence->mutex);
+    ASSERT_EQ (evidence->completions.size (), 2u);
+    EXPECT_EQ (evidence->completion_spots.back (), fw::spot_id_t (previous_spot));
+    const auto *failed = std::get_if<fw::actor_join_failed_t> (&evidence->completions.back ());
+    ASSERT_NE (failed, nullptr);
+    EXPECT_EQ (failed->error_kind, fw::framework_error_kind_t::deadline_exceeded);
+    EXPECT_EQ (failed->operation_id_high, expected->first);
+    EXPECT_EQ (failed->operation_id_low, expected->second);
+}
+
+INSTANTIATE_TEST_SUITE_P (Deferred, LocalActorJoinDeadline, testing::Bool ());
 
 class ActorDeferredJoinFailure : public testing::TestWithParam<std::tuple<bool, const char *>>
 {

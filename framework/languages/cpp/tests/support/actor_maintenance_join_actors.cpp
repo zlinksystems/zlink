@@ -155,8 +155,8 @@ entry_t::view (actor_t &actor, fw::message_context_t &, const view_request_t &re
 
 probe_t entry_t::probe (actor_t &actor, fw::message_context_t &, const probe_t &request)
 {
-    if (observations->on_entry_probe)
-        observations->on_entry_probe (actor.context (), request.value);
+    if (observations->on_actor_probe)
+        observations->on_actor_probe (actor.context (), request.value);
     {
         std::lock_guard lock (observations->mutex);
         observations->intake_probe_values.push_back (request.value);
@@ -363,6 +363,8 @@ fw::task_t<probe_t> room_t::probe (actor_t &actor, fw::message_context_t &, cons
           .join_spot (fw::spot_id_t (*observations->suffix_request_join_target))
           .timeout (wait_budget)
           .defer ();
+    if (observations->on_actor_probe)
+        observations->on_actor_probe (actor.context (), request.value);
     if (observations->before_room_probe_reply)
         co_await observations->before_room_probe_reply ();
     co_return request.value == instance_probe ? probe_t{actor.instance} : request;
