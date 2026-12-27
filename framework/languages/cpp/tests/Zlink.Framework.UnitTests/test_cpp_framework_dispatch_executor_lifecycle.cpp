@@ -2,6 +2,7 @@
 
 #include "runtime/diagnostics/runtime_observation.hpp"
 
+#include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/framework/contracts/configuration/app.hpp>
 
 #include <atomic>
@@ -27,18 +28,27 @@ using namespace std::chrono_literals;
 struct shared_work_state_t
 {
     shared_work_state_t () :
-        release_future (release.get_future ().share ()),
+        call_release_future (call_release.get_future ().share ()),
+        observation_release_future (observation_release.get_future ().share ()),
         call_started_future (call_started.get_future ()),
-        observation_started_future (observation_started.get_future ())
+        observation_started_future (observation_started.get_future ()),
+        call_completed_future (call_completed.get_future ()),
+        observation_completed_future (observation_completed.get_future ())
     {
     }
 
-    std::promise<void> release;
-    std::shared_future<void> release_future;
+    std::promise<void> call_release;
+    std::shared_future<void> call_release_future;
+    std::promise<void> observation_release;
+    std::shared_future<void> observation_release_future;
     std::promise<void> call_started;
     std::future<void> call_started_future;
     std::promise<void> observation_started;
     std::future<void> observation_started_future;
+    std::promise<void> call_completed;
+    std::future<void> call_completed_future;
+    std::promise<void> observation_completed;
+    std::future<void> observation_completed_future;
     std::atomic<int> completed{0};
 };
 
@@ -51,12 +61,25 @@ struct release_gate_t
 
     void open () noexcept
     {
-        if (state && !opened.exchange (true, std::memory_order_acq_rel))
-            state->release.set_value ();
+        open_call ();
+        open_observation ();
+    }
+
+    void open_call () noexcept
+    {
+        if (state && !call_opened.exchange (true, std::memory_order_acq_rel))
+            state->call_release.set_value ();
+    }
+
+    void open_observation () noexcept
+    {
+        if (state && !observation_opened.exchange (true, std::memory_order_acq_rel))
+            state->observation_release.set_value ();
     }
 
     std::shared_ptr<shared_work_state_t> state;
-    std::atomic_bool opened{false};
+    std::atomic_bool call_opened{false};
+    std::atomic_bool observation_opened{false};
 };
 
 bool submit_and_wait (const std::shared_ptr<std::atomic<int>> &completed)
@@ -85,14 +108,16 @@ bool submit_blocked_work (const std::shared_ptr<shared_work_state_t> &state)
 {
     if (!zlink::framework::detail::submit_blocking_call ([state] {
             state->call_started.set_value ();
-            state->release_future.wait ();
+            state->call_release_future.wait ();
             state->completed.fetch_add (1, std::memory_order_relaxed);
+            state->call_completed.set_value ();
         }))
         return false;
     if (!zlink::framework::observation_detail::schedule_runtime_observation_work ([state] {
             state->observation_started.set_value ();
-            state->release_future.wait ();
+            state->observation_release_future.wait ();
             state->completed.fetch_add (1, std::memory_order_relaxed);
+            state->observation_completed.set_value ();
         }))
         return false;
     return true;
@@ -151,6 +176,14 @@ bool verify_host_lifecycle ()
     if (!first.wait_started () || !second.wait_started ())
         return false;
 
+    auto blocked = std::make_shared<shared_work_state_t> ();
+    release_gate_t release_gate (blocked);
+    if (!submit_blocked_work (blocked))
+        return false;
+    if (blocked->call_started_future.wait_for (5s) != std::future_status::ready
+        || blocked->observation_started_future.wait_for (5s) != std::future_status::ready)
+        return false;
+
     first.app.request_stop ();
     if (first.result.wait_for (5s) != std::future_status::ready)
         return false;
@@ -163,33 +196,64 @@ bool verify_host_lifecycle ()
     if (!submit_and_wait (completed) || completed->load (std::memory_order_relaxed) != 2)
         return false;
 
-    auto blocked = std::make_shared<shared_work_state_t> ();
-    release_gate_t release_gate (blocked);
-    if (!submit_blocked_work (blocked))
-        return false;
-    if (blocked->call_started_future.wait_for (5s) != std::future_status::ready
-        || blocked->observation_started_future.wait_for (5s) != std::future_status::ready)
-        return false;
-
     second.app.request_stop ();
-    if (second.result.wait_for (100ms) == std::future_status::ready)
+    if (second.result.wait_for (0ms) == std::future_status::ready)
         return false;
     if (blocked->completed.load (std::memory_order_relaxed) != 0)
         return false;
-    release_gate.open ();
+
+    release_gate.open_call ();
+    if (blocked->call_completed_future.wait_for (5s) != std::future_status::ready
+        || second.result.wait_for (0ms) == std::future_status::ready
+        || blocked->observation_completed_future.wait_for (0ms) == std::future_status::ready)
+        return false;
+    release_gate.open_observation ();
     if (second.result.wait_for (5s) != std::future_status::ready)
         return false;
     second.runner.join ();
     if (second.result.get () != 0)
         return false;
 
-    return blocked->completed.load (std::memory_order_relaxed) == 2;
+    return blocked->observation_completed_future.wait_for (0ms) == std::future_status::ready
+           && blocked->completed.load (std::memory_order_relaxed) == 2;
 }
 
 bool activate_without_host ()
 {
     auto completed = std::make_shared<std::atomic<int>> (0);
-    return submit_and_wait (completed) && completed->load (std::memory_order_relaxed) == 2;
+    bool call_completed = false;
+    {
+        auto call = zlink::framework::request_call_t<int> (
+          "process-exit",
+          [completed] (const std::string &, std::chrono::milliseconds,
+                       const zlink::framework::request_call_t<int>::metadata_map_t &) {
+              auto result = std::make_shared<std::promise<zlink::framework::result_t<int>>> ();
+              auto ready = result->get_future ();
+              if (!zlink::framework::detail::submit_blocking_call ([completed, result] {
+                      completed->fetch_add (1, std::memory_order_relaxed);
+                      result->set_value (zlink::framework::result_t<int>::success (1));
+                  }))
+                  return zlink::framework::request_task_t<int> (
+                    zlink::framework::result_t<int>::failure (
+                      zlink::framework::framework_error_kind_t::shutting_down,
+                      "blocking call executor rejected work"));
+              auto observation_done = std::make_shared<std::promise<void>> ();
+              auto observation_ready = observation_done->get_future ();
+              if (!zlink::framework::observation_detail::schedule_runtime_observation_work (
+                    [completed, observation_done] {
+                        completed->fetch_add (1, std::memory_order_relaxed);
+                        observation_done->set_value ();
+                    }))
+                  return zlink::framework::request_task_t<int> (
+                    zlink::framework::result_t<int>::failure (
+                      zlink::framework::framework_error_kind_t::shutting_down,
+                      "observation executor rejected work"));
+              observation_ready.get ();
+              return zlink::framework::request_task_t<int> (ready.get ());
+          });
+        call_completed = call.submit () == 1;
+    }
+    return call_completed && completed->load (std::memory_order_relaxed) == 2;
 }
 
 bool activate_after_host_shutdown ()
