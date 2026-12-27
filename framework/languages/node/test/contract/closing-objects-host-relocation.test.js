@@ -146,14 +146,14 @@ function targetDescriptor(
   };
 }
 
-function actorSnapshot(actorId, state = 'ready', stableType = 'Worker') {
+function actorSnapshot(actorId, state = 'ready', stableType = 'Worker', nodeRid = SOURCE_RID) {
   return {
     kind: 'snapshot',
     storeVersion: { value: `actor-${actorId}-${state}` },
     payload: encodeActorAuthorityIdentity({
       state,
       actorType: stableType,
-      actor: { actorId, objectGeneration: 1n, meshName: MESH, nodeRid: SOURCE_RID },
+      actor: { actorId, objectGeneration: 1n, meshName: MESH, nodeRid },
       owner: { ownerId: OWNER_ID, leaseGeneration: 1n },
       ownerNodeGeneration: 1n,
       meshName: MESH,
@@ -177,7 +177,7 @@ function actorSnapshot(actorId, state = 'ready', stableType = 'Worker') {
   };
 }
 
-function spotSnapshot(kind, spotId, state = 'ready', stableType = 'Room') {
+function spotSnapshot(kind, spotId, state = 'ready', stableType = 'Room', nodeRid = SOURCE_RID) {
   const payload =
     kind === 'user_spot'
       ? encodeServiceUserSpotAuthorityPayload({
@@ -187,7 +187,7 @@ function spotSnapshot(kind, spotId, state = 'ready', stableType = 'Room') {
           ownerId: OWNER_ID,
           ownerLeaseGeneration: 1n,
           ownerMeshName: MESH,
-          ownerNodeRid: SOURCE_RID,
+          ownerNodeRid: nodeRid,
           ownerNodeGeneration: 1n
         })
       : encodeServiceInstanceAuthorityPayload({
@@ -197,7 +197,7 @@ function spotSnapshot(kind, spotId, state = 'ready', stableType = 'Room') {
           ownerId: OWNER_ID,
           ownerLeaseGeneration: 1n,
           ownerMeshName: MESH,
-          ownerNodeRid: SOURCE_RID,
+          ownerNodeRid: nodeRid,
           ownerNodeGeneration: 1n
         });
   return {
@@ -364,6 +364,7 @@ function createSpotActivationFixture(spotId, executionMode, onCapture) {
     meshName: MESH,
     executionMode,
     spotType: TestSpot,
+    objectGeneration: 1n,
     domain: { kind: executionMode === undefined ? 'instance' : 'user' },
     serial: new ZLinkSpotSerialTurnExecutor(),
     captureRelocation: async () => {
@@ -412,18 +413,6 @@ test('Actor whose authority is missing after standalone_actor.begin is skipped o
   assert.deepEqual(events, []);
 });
 
-test('Actor with Closing authority payload is skipped before sealing', async () => {
-  const closingActor = createActorState('actor-closing-state');
-  const { runtime, events } = createRuntimeHarness({
-    actorStates: [closingActor],
-    storeRead: async () => actorSnapshot('actor-closing-state', 'closing')
-  });
-
-  await runtime.relocateStandaloneActor(MESH, closingActor, targetDescriptor(), 1n);
-
-  assert.deepEqual(events, []);
-});
-
 test('PerActor Spot member Actor destroyed during shell batch is skipped before reading spot authority', async () => {
   const member = createActorState('member-closing', 'Worker', 'per-actor-spot');
   const shell = createSpotActivationFixture('per-actor-spot', ZLinkUserSpotExecutionMode.PerActor);
@@ -452,21 +441,39 @@ test('PerActor Spot member Actor destroyed during shell batch is skipped before 
   assert.deepEqual(events, ['spot:follow-seal', 'coordinate:user_spot']);
 });
 
-for (const kind of ['user_spot', 'instance_spot']) {
-  test(`${kind} with Closing authority payload is skipped before sealing`, async () => {
-    const activation = createSpotActivationFixture(
-      `spot-${kind}`,
-      kind === 'user_spot' ? ZLinkUserSpotExecutionMode.SpotWide : undefined
-    );
-    const { runtime, events } = createRuntimeHarness({
-      spotActivations: [activation],
-      storeRead: async () => spotSnapshot(kind, `spot-${kind}`, 'closing')
+for (const [kind, mode] of [
+  ['actor'],
+  ['user_spot', ZLinkUserSpotExecutionMode.SpotWide],
+  ['user_spot', ZLinkUserSpotExecutionMode.PerActor],
+  ['instance_spot']
+]) {
+  for (const [field, overrides, nodeRid] of [
+    ['match', {}, SOURCE_RID],
+    ['objectGeneration', { objectGeneration: 2n }, SOURCE_RID],
+    ['ownerId', { ownerId: 'other' }, SOURCE_RID],
+    ['ownerLeaseGeneration', { ownerLeaseGeneration: 2n }, SOURCE_RID],
+    ['ownerNodeRid', {}, TARGET_RID],
+    ['lifecycleGeneration', {}, SOURCE_RID]
+  ]) {
+    test(`${kind} ${mode ?? ''} Closing authority: ${field}`, async () => {
+      const id = `closing-${kind}`;
+      const snapshot =
+        kind === 'actor'
+          ? actorSnapshot(id, 'closing', 'Worker', nodeRid)
+          : spotSnapshot(kind, id, 'closing', 'Room', nodeRid);
+      if (field === 'lifecycleGeneration') snapshot.allocation.descriptorLifecycleGeneration = 2n;
+      const { runtime, events } = createRuntimeHarness({
+        actorStates: kind === 'actor' ? [createActorState(id)] : [],
+        spotActivations: kind === 'actor' ? [] : [createSpotActivationFixture(id, mode)],
+        storeRead: async () => ({ ...snapshot, ...overrides })
+      });
+
+      const relocation = runtime.relocateMesh(MESH);
+      if (field === 'match') await relocation;
+      else await assert.rejects(relocation, /Closing authority .* does not match/);
+      assert.deepEqual(events, []);
     });
-
-    await runtime.relocateMesh(MESH);
-
-    assert.deepEqual(events, []);
-  });
+  }
 }
 
 test('SpotWide User Spot that enters Closing after member session prep rolls back sessions and skips', async () => {
