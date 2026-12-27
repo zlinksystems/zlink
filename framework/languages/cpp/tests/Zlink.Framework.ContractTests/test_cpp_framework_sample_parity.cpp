@@ -1205,7 +1205,9 @@ TEST (CppFrameworkSampleParity, NonTicTacToeServersUseLocationDiscovery)
             }
             const auto source = read_text_file (path);
             registers_location_store =
-              registers_location_store || source.find ("add_location_store<") != std::string::npos;
+              registers_location_store
+              || (source.find ("add_location_store") != std::string::npos
+                  && source.find ("etcd_location_store_t") != std::string::npos);
             EXPECT_EQ (source.find (".connect ("), std::string::npos)
               << path << " must discover RouteMesh and channel peers through the location store";
             EXPECT_EQ (source.find (".connect("), std::string::npos)
@@ -1583,7 +1585,7 @@ TEST (CppFrameworkSampleParity, TicTacToeInventoryAndRunnersMatchCommonRedisCont
           << "TicTacToe runners must verify the final client marker";
     }
 
-    EXPECT_NE (readme.find ("전용 Redis Docker container"), std::string::npos)
+    EXPECT_NE (readme.find ("room route용 Redis container"), std::string::npos)
       << "TicTacToe README must document the runner-owned Redis container";
 }
 
@@ -1870,14 +1872,13 @@ TEST (CppFrameworkSampleParity, TicTacToeHostsUseManualEndpointScaleOutWithActor
     EXPECT_NE (api_factory.find ("mesh.peer_connections ().connect ("), std::string::npos);
     EXPECT_NE (play_factory.find ("api_client.connect (endpoint)"), std::string::npos);
     EXPECT_NE (play_factory.find ("options.add_route_mesh"), std::string::npos);
-    EXPECT_NE (
-      api_factory.find ("options.add_location_store "
-                        "(std::make_shared<zlink::framework::etcd::etcd_location_store_t>"),
-      std::string::npos);
-    EXPECT_NE (
-      play_factory.find ("options.add_location_store "
-                         "(std::make_shared<zlink::framework::etcd::etcd_location_store_t>"),
-      std::string::npos);
+    const auto normalized_api_factory = collapse_whitespace (api_factory);
+    const auto normalized_play_factory = collapse_whitespace (play_factory);
+    const auto location_store =
+      collapse_whitespace ("options.add_location_store "
+                           "(std::make_shared<zlink::framework::etcd::etcd_location_store_t>");
+    EXPECT_NE (normalized_api_factory.find (location_store), std::string::npos);
+    EXPECT_NE (normalized_play_factory.find (location_store), std::string::npos);
     EXPECT_EQ (play_factory.find ("options.add_relocation_store"), std::string::npos);
     EXPECT_EQ (api_factory.find ("options.add_relocation_store"), std::string::npos);
     EXPECT_NE (play_factory.find ("topology.location_namespace"), std::string::npos);
@@ -2049,7 +2050,7 @@ TEST (CppFrameworkSampleParity, TicTacToeRunnerRetriesOnlyConcretePortCollisions
 TEST (CppFrameworkSampleParity, SampleRunnersBuildBeforeStartingRedis)
 {
     const auto samples = cpp_language_root () / "samples";
-    for (const auto *name : {"SupportChat", "ShoppingMall", "GameQuest", "DeliveryDispatch"}) {
+    for (const auto *name : {"Bingo", "ShoppingMall", "TicTacToe", "ZoneWorld"}) {
         const auto runner = read_text_file (samples / name / "run_sample.sh");
         const auto build = runner.find ("cmake --build");
         const auto redis = runner.find ("zlink_redis_start_scoped_assign");
