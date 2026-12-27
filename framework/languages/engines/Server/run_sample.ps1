@@ -130,8 +130,14 @@ try {
             $wroteContainerFile = $false
             $wrotePidFile = $false
             try {
-                $container = (docker create --name $locationName `
-                    -p "127.0.0.1:${locationPort}:2379" $locationImage).Trim()
+                $createLines = @(docker create --name $locationName `
+                    -p "127.0.0.1:${locationPort}:2379" $locationImage)
+                if ($LASTEXITCODE -ne 0) { throw "docker create failed with exit code $LASTEXITCODE" }
+                $createIds = @($createLines | ForEach-Object { "$($_)".Trim() } | Where-Object { $_.Length -gt 0 })
+                if ($createIds.Count -ne 1 -or $createIds[0] -notmatch '^[0-9a-f]{12,64}$') {
+                    throw 'docker create returned an invalid container ID'
+                }
+                $container = $createIds[0]
                 $container | Out-File (Join-Path $RunDirectory 'location.container') -NoNewline
                 $wroteContainerFile = $true
                 $locationConfig = @{
@@ -140,18 +146,23 @@ try {
                     listen = '0.0.0.0:2379'
                     allowPlaintext = $true
                 } | ConvertTo-Json -Compress
-                $locationConfig | Set-Content (Join-Path $RunDirectory 'location.json')
+                [System.IO.File]::WriteAllText((Join-Path $RunDirectory 'location.json'), $locationConfig + "`n", [System.Text.UTF8Encoding]::new($false))
                 docker cp (Join-Path $RunDirectory 'location.json') "${container}:/etc/zlink-location/location.json" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "docker cp failed with exit code $LASTEXITCODE" }
                 docker start $container | Out-Null
-                $published = (docker inspect -f '{{(index (index .NetworkSettings.Ports "2379/tcp") 0).HostPort}}' $container).Trim()
-                if ($published -ne $locationPort.ToString()) {
+                if ($LASTEXITCODE -ne 0) { throw "docker start failed with exit code $LASTEXITCODE" }
+                $inspectLines = @(docker inspect -f '{{(index (index .NetworkSettings.Ports "2379/tcp") 0).HostPort}}' $container)
+                if ($LASTEXITCODE -ne 0) { throw "docker inspect failed with exit code $LASTEXITCODE" }
+                $publishedLines = @($inspectLines | ForEach-Object { "$($_)".Trim() } | Where-Object { $_.Length -gt 0 })
+                if ($publishedLines.Count -ne 1 -or $publishedLines[0] -ne $locationPort.ToString()) {
+                    $published = ($publishedLines -join ', ')
                     throw "Location server published port mismatch: expected $locationPort, got $published"
                 }
 
                 $locationReady = $false
                 for ($index = 0; $index -lt 60; $index++) {
                     $logs = docker logs $container 2>&1 | Out-String
-                    if ($logs -match '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}$') {
+                    if ($logs -match '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') {
                         $locationReady = $true
                         break
                     }

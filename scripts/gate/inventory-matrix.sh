@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# §8.3 Redis inventory interoperability across the remaining Redis-backed
-# C++, Java, and Node implementations. Build their test targets before running.
+# §8.3 Redis inventory interoperability. Build the Redis C++ test target,
+# the .NET Redis test project (net8.0), and the Node packages before running.
 set -euo pipefail
 
 if [[ $# != 2 ]]; then
@@ -16,11 +16,14 @@ logs=$(realpath "$2")
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 sha=$(git -C "$root" rev-parse HEAD)
 export ZLINK_INVENTORY_MATRIX_GOLDEN="$root/framework/runtime/wire/golden/aggregate-storage-v1.json"
+export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0
+
 java_dir="$root/framework/languages/java"
 java_results="$java_dir/zlink-framework-core/build/test-results/integrationTest"
+dotnet_tests="$root/framework/languages/dotnet/tests/Zlink.Framework.Locations.Redis.Tests"
 node_dir="$root/framework/languages/node"
 run_prefix="inventory-matrix:${sha:0:12}:$(date -u +%Y%m%dT%H%M%S%N):$$"
-languages=(cpp java node)
+languages=(cpp dotnet java node)
 writer_tests=0
 mutation_tests=0
 reader_cells=0
@@ -48,6 +51,7 @@ run() {
     local tests expected skipped failed accepted rejected
     name="$mode-$writer-$language"
     case "$language" in
+        dotnet) report="$logs/$name.trx" ;;
         node) report="$logs/$name.tap" ;;
         *) report="$logs/$name.xml" ;;
     esac
@@ -65,6 +69,12 @@ run() {
             cpp)
                 nice -n 10 "$cpp_test" --gtest_filter='redis/redis_aggregate_inventory_matrix_t.*' \
                     --gtest_output="xml:$report"
+                ;;
+            dotnet)
+                nice -n 10 dotnet test "$dotnet_tests" --no-build -f net8.0 -m:2 \
+                    --filter 'FullyQualifiedName~RedisAggregateInventoryMatrixTests' \
+                    --logger 'console;verbosity=normal' --results-directory "$logs" \
+                    --logger "trx;LogFileName=$name.trx" -- RunConfiguration.TreatNoTestsAsError=true
                 ;;
             java)
                 cd "$java_dir" || exit "$?"

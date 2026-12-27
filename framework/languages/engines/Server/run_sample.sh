@@ -32,7 +32,12 @@ cleanup_startup() {
   elif [[ -n "${location_name:-}" ]]; then
     timeout 15s docker rm -fv "$location_name" >/dev/null 2>&1 || true
   fi
-  rm -f "$run_dir/server.pid" "$run_dir/location.container" || true
+  if [[ "${wrote_pid_file:-0}" == 1 ]]; then
+    rm -f "$run_dir/server.pid" || true
+  fi
+  if [[ "${wrote_container_file:-0}" == 1 ]]; then
+    rm -f "$run_dir/location.container" || true
+  fi
 }
 
 stop_run() {
@@ -74,12 +79,18 @@ case "$action" in
 
     server_pid=""
     location_container=""
+    wrote_container_file=0
+    wrote_pid_file=0
     trap cleanup_startup EXIT
+    if ! timeout -k 2s 5s docker image inspect "$location_image" >/dev/null 2>&1; then
+      timeout -k 2s 300s docker pull --quiet "$location_image" >/dev/null
+    fi
     location_container="$(
       timeout 15s docker create --name "$location_name" \
         -p "127.0.0.1:${location_port}:2379" "$location_image"
     )"
     printf '%s\n' "$location_container" > "$run_dir/location.container"
+    wrote_container_file=1
     printf '{"data":"/data/store","namespace":"%s","listen":"0.0.0.0:2379","allowPlaintext":true}\n' \
       "$location_namespace" > "$run_dir/location.json"
     timeout 15s docker cp "$run_dir/location.json" \
@@ -122,6 +133,7 @@ JSON
       server "$PWD/$run_dir/settings.json" > "$run_dir/server.log" 2> "$run_dir/server.err.log" &
     server_pid="$!"
     printf '%s\n' "$server_pid" > "$run_dir/server.pid"
+    wrote_pid_file=1
 
     ready=0
     for _ in $(seq 1 60); do
