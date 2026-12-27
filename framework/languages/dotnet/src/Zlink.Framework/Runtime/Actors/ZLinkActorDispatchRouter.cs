@@ -471,7 +471,7 @@ internal sealed class ZLinkActorDispatchRouter(
             }
         }
 
-        // Align local User Spot reply registration with Session–Actor binding §7.
+        // Align local User Spot reply registration with Session–Actor binding §5.
         if (registerReply is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
