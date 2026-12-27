@@ -190,7 +190,7 @@ import {
   opaqueRecordPreimage,
   routingIdHexSegment
 } from './opaque-record-key';
-const LOCATION_STORE_WRITE_CONCURRENCY = 64;
+import { LOCATION_STORE_WRITE_CONCURRENCY, parallelForEach } from './parallel-for-each';
 
 const LOCATION_RECORD_VERSION = 1;
 const AUTHORITY_JSON_DECODER = new TextDecoder('utf-8', { fatal: true });
@@ -4916,22 +4916,6 @@ class UnresolvedAggregateValue extends Error {
   constructor(override readonly cause: unknown) {
     super('Aggregate value is unresolved.');
   }
-}
-
-async function parallelForEach<T>(
-  values: readonly T[],
-  concurrency: number,
-  operation: (value: T, index: number) => Promise<void>
-): Promise<void> {
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, values.length) }, async () => {
-      while (next < values.length) {
-        const index = next++;
-        await operation(values[index]!, index);
-      }
-    })
-  );
 }
 
 // Logical key preimages (21-location-runtime.md#2.4). Values are joined with

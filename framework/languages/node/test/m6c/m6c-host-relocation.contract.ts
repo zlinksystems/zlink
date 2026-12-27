@@ -2067,6 +2067,9 @@ test('target admission opens after one publication-clear conflict and a later cl
     requests: fixtureRequestRuntime(),
     spotManager: () => undefined,
     locationStore: () => ({
+      async normalizeCommittedParticipant() {
+        throw new Error('participant cleanup failed');
+      },
       async readAuthority() {
         return current;
       },
@@ -2152,11 +2155,303 @@ test('target admission opens after one publication-clear conflict and a later cl
       'the retained publication must be clearable by follow-up cleanup'
     );
     assert.equal(codec.read(current.payload), undefined);
+
+    events.length = 0;
+    const dispatchFailure = new Error('dispatch failed');
+    const failedStage = {
+      ...stage,
+      phase: 'ready',
+      committedRows: new Map([[key.value, current]]),
+      owner: {
+        ...stage.owner,
+        async openAdmission() {
+          assert.equal(events.length, 2);
+          throw dispatchFailure;
+        }
+      }
+    };
+    await assert.rejects(
+      runtime.finalizeTargetStage('mesh-a', 'failed-dispatch', failedStage as never),
+      { name: 'ServiceRelocationPostCommitError', cause: dispatchFailure }
+    );
+    await turn();
+    assert.deepEqual(events, [
+      '[zlink.runtime.relocation.publication_clear_failed]',
+      'metric:zlink.relocation.publication_clear_failed'
+    ]);
   } finally {
     stopObserving();
     await runtime.dispose();
   }
 });
+
+test('cleanup failure increments the publication-clear metric once', async () => {
+  const key = encodeAuthorityKey('actor', 'actor-clear-metric');
+  const keys = [key, encodeAuthorityKey('actor', 'actor-clear-metric-peer')];
+  let failures = 0;
+  let normalizeAttempts = 0;
+  let abortOnly = false;
+  let abortedAtFailure: boolean | undefined;
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    requests: fixtureRequestRuntime(),
+    spotManager: () => undefined,
+    locationStore: () => ({
+      async normalizeCommittedParticipant(
+        _fence: unknown,
+        _key: unknown,
+        _expected: unknown,
+        signal: AbortSignal
+      ) {
+        normalizeAttempts += 1;
+        if (abortOnly) {
+          abortedAtFailure = signal.aborted;
+          throw new DOMException('Cancelled', 'AbortError');
+        }
+        if (normalizeAttempts <= 2) throw new Error('injected cleanup failure');
+        return false;
+      }
+    }),
+    metrics: {
+      count(name: string, value: number) {
+        if (name === 'zlink.relocation.publication_clear_failed') failures += value;
+      },
+      duration() {}
+    }
+  } as never);
+  const envelope = {
+    aggregateId: '00000000-0000-0000-0000-000000000023',
+    aggregateGeneration: 1n,
+    participants: keys.map(({ value }) => ({ key: value, objectKind: 'actor' })),
+    memberships: []
+  };
+  const stage = {
+    committedRows: new Map(keys.map(({ value }) => [value, {} as never])),
+    offer: {},
+    staging: { primaryAuthorityKey: key, envelope, hidden: new Map() },
+    phase: 'ready',
+    lane: Promise.resolve(),
+    cutoverReceived: true,
+    boundaryRelay: [],
+    releaseJoinAdmission: () => undefined,
+    releaseActivation: () => undefined
+  };
+  let firstAttemptFinished!: () => void;
+  const firstAttempt = new Promise<void>((resolve) => {
+    firstAttemptFinished = resolve;
+  });
+  try {
+    const cleanup = runtime.clearTargetRelocationPublication(
+      stage as never,
+      {} as never,
+      undefined,
+      {
+        firstCleanupAttempted: firstAttemptFinished,
+        dispatchOpened: Promise.resolve(),
+        beforeJoinCompletion: true
+      }
+    );
+    await firstAttempt;
+    assert.equal(failures, 1);
+    await turn();
+    runtime.retryCommittedCleanup();
+    await cleanup;
+    assert.equal(normalizeAttempts, 4);
+    assert.equal(failures, 1);
+
+    abortOnly = true;
+    envelope.participants = envelope.participants.slice(0, 1);
+    const cancellation = new AbortController();
+    stage.committedRows.set(key.value, {} as never);
+    const cancelled = runtime.clearTargetRelocationPublication(
+      stage as never,
+      {} as never,
+      cancellation.signal
+    );
+    await turn();
+    assert.equal(abortedAtFailure, false);
+    assert.equal(cancellation.signal.aborted, false);
+    assert.equal(failures, 1);
+    cancellation.abort();
+    await cancelled;
+    assert.equal(normalizeAttempts, 5);
+    assert.equal(failures, 1);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('committed cleanup caps first and retry attempts at 64', async () => {
+  await checkCleanupConcurrency('retry');
+});
+
+test('committed cleanup caps Store calls after dispatch opens at 64', async () => {
+  await checkCleanupConcurrency('dispatch');
+});
+
+test('one timed-out Store call leaves 63 slots for dispatch and renewal', async () => {
+  await checkCleanupConcurrency('timeout');
+});
+
+async function checkCleanupConcurrency(mode: 'retry' | 'dispatch' | 'timeout'): Promise<void> {
+  let unblock!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  const keys = Array.from({ length: 100 }, (_, index) =>
+    encodeAuthorityKey('actor', `actor-cleanup-${index}`)
+  );
+  const participants = keys.map(({ value }) => ({ key: value, objectKind: 'actor' }));
+  const primaryKey = keys[0]!;
+  const envelope = {
+    aggregateId: '00000000-0000-0000-0000-000000000024',
+    aggregateGeneration: 1n,
+    participants,
+    memberships: []
+  };
+  const rows = new Map<string, ZLinkAuthoritySnapshot>();
+  for (const { value } of keys) {
+    const row = {
+      kind: 'snapshot',
+      ownerId: 'target',
+      ownerLeaseGeneration: 1n,
+      objectGeneration: 2n,
+      authorityOwnerGeneration: 3n,
+      storeVersion: { value } as never,
+      storeNow: new Date(),
+      allocation: { objectKind: 'actor' },
+      payload: Buffer.alloc(0),
+      relocation: { relocationId: envelope.aggregateId, phase: 'cleaning' }
+    } as unknown as ZLinkAuthoritySnapshot;
+    rows.set(value, row);
+  }
+  let renewed = false;
+  const completed = new Set<string>();
+  const released = new Set<string>();
+  const calls = new Map<string, number>();
+  let inFlight = 0;
+  let maximumInFlight = 0;
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    ownerLeaseRenewTimeoutMs: mode === 'timeout' ? 10 : undefined,
+    requests: fixtureRequestRuntime(),
+    spotManager: () => undefined,
+    locationStore: () => ({
+      async normalizeCommittedParticipant(_fence: unknown, key: { value: string }) {
+        inFlight += 1;
+        maximumInFlight = Math.max(maximumInFlight, inFlight);
+        const attempt = (calls.get(key.value) ?? 0) + 1;
+        calls.set(key.value, attempt);
+        try {
+          if (mode !== 'timeout') await turn();
+          if (mode === 'timeout' && key.value === primaryKey.value && attempt === 1) {
+            await blocked;
+          }
+          if (attempt === 1 && mode === 'retry') throw new Error('first failure');
+          return true;
+        } finally {
+          inFlight -= 1;
+        }
+      },
+      async readAuthority(key: { value: string }) {
+        inFlight += 1;
+        maximumInFlight = Math.max(maximumInFlight, inFlight);
+        try {
+          await turn();
+          if (mode === 'timeout' && key.value === keys[1]!.value && !renewed) {
+            throw new Error('retry on renew');
+          }
+          return rows.get(key.value);
+        } finally {
+          inFlight -= 1;
+        }
+      },
+      async compareExchangeAuthority(
+        key: { value: string },
+        _version: unknown,
+        mutation: { relocation: ZLinkAuthoritySnapshot['relocation'] | null }
+      ) {
+        inFlight += 1;
+        maximumInFlight = Math.max(maximumInFlight, inFlight);
+        try {
+          await turn();
+          const row = { ...rows.get(key.value)!, relocation: mutation.relocation ?? undefined };
+          rows.set(key.value, row);
+          if (mutation.relocation === null) released.add(key.value);
+          if (mutation.relocation?.phase === 'completed') completed.add(key.value);
+          return { ...row, kind: 'stored' };
+        } finally {
+          inFlight -= 1;
+        }
+      }
+    })
+  } as never);
+  const stage = {
+    committedRows: new Map(rows),
+    offer: {},
+    staging: { primaryAuthorityKey: primaryKey, envelope, hidden: new Map() },
+    phase: 'ready',
+    lane: Promise.resolve(),
+    cutoverReceived: true,
+    boundaryRelay: [],
+    releaseJoinAdmission: () => undefined,
+    releaseActivation: () => undefined
+  };
+  let firstAttemptFinished!: () => void;
+  const firstAttempt = new Promise<void>((resolve) => {
+    firstAttemptFinished = resolve;
+  });
+  let openDispatch!: () => void;
+  const dispatchOpened = new Promise<void>((resolve) => {
+    openDispatch = resolve;
+  });
+  try {
+    const cleanup = runtime.clearTargetRelocationPublication(
+      stage as never,
+      {} as never,
+      undefined,
+      {
+        firstCleanupAttempted: firstAttemptFinished,
+        dispatchOpened,
+        beforeJoinCompletion: mode === 'retry'
+      }
+    );
+    await firstAttempt;
+    assert.equal(calls.size, 100);
+    assert.equal(Math.max(...calls.values()), 1);
+    assert.equal(completed.size, 0);
+    assert.equal(released.size, 0);
+    openDispatch();
+    if (mode === 'timeout') {
+      await waitUntil(() => stage.committedRows.size === 2);
+      assert.equal(released.size, 98);
+      assert.equal(calls.get(keys[1]!.value), 1);
+      assert.equal(inFlight, 1);
+    } else {
+      await turn();
+    }
+    renewed = true;
+    runtime.retryCommittedCleanup();
+    if (mode === 'timeout') {
+      await waitUntil(() => stage.committedRows.size === 1);
+      assert.equal(released.size, 99);
+      assert.equal(completed.size, 99);
+      assert.equal(calls.get(primaryKey.value), 1);
+      assert.equal(inFlight, 1);
+    }
+    unblock();
+    await cleanup;
+    assert.equal(calls.size, 100);
+    if (mode === 'retry') assert.ok([...calls.values()].every((count) => count === 2));
+    if (mode === 'timeout') assert.equal(calls.get(primaryKey.value), 2);
+    assert.equal(completed.size, 100);
+    assert.equal(released.size, 100);
+    assert.equal(stage.committedRows.size, 0);
+    assert.equal(maximumInFlight, 64);
+    assert.equal(inFlight, 0);
+  } finally {
+    unblock();
+    await runtime.dispose();
+  }
+}
 
 test('public ActorJoin profile crosses the Host Prepare READY DATA CUTOVER owner before target completion', async () => {
   const harness = createActorJoinHostHarness({ holdAccepted: true, holdSourceLeave: true });
