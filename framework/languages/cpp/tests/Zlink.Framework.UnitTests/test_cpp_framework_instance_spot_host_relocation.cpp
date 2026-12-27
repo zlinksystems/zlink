@@ -528,44 +528,112 @@ TEST_F (InstanceSpotRelocationLifecycle, AppliesSectionTwelveToPlacement)
     ASSERT_NO_FATAL_FAILURE (close_after_inventory (true, true));
 }
 
-TEST_F (InstanceSpotHostRelocation, AppliesSectionTwelveToMaintenance)
+class InstanceSpotIdleEvictionRelocation : public InstanceSpotHostRelocation
 {
-    ASSERT_NO_FATAL_FAILURE (start_source ());
-    auto runtime =
-      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
-    ASSERT_TRUE (runtime);
-    const auto units = runtime->read_relocation_units ().result ().value ();
-    ASSERT_EQ (units.spots.size (), 1u);
-    const auto state = runtime->weak_state ().lock ();
-    ASSERT_TRUE (state);
-    auto original = state->admit_instance_spot_idle_eviction;
-    const auto timeout = state->instance_spot_idle_timeout;
-    bool entered = false;
-    std::optional<fw::task_t<bool>> pending;
-    state->lane
-      .run ([&] {
-          state->instance_spot_idle_timeout = 1ms;
-          units.spots.front ().activation->last_application_work_completed_ns.store (1);
-          state->admit_instance_spot_idle_eviction =
-            [&] (const auto &id, auto type, auto generation, auto owner, auto commit) {
-                entered = true;
-                pending = runtime->closed_before_relocation (
-                  units.spots.front (), std::chrono::steady_clock::now () + wait_budget);
-                EXPECT_FALSE (pending->result_for (100ms).has_value ());
-                return original (id, type, generation, owner, std::move (commit));
-            };
-      })
-      .get ();
-    runtime->evict_idle_spots ();
-    state->lane
-      .run ([&] {
-          state->admit_instance_spot_idle_eviction = original;
-          state->instance_spot_idle_timeout = timeout;
-      })
-      .get ();
-    ASSERT_TRUE (entered);
-    ASSERT_TRUE (pending);
-    ASSERT_TRUE (pending->result ().value ());
+  protected:
+    void exercise_idle_eviction_relocation (bool close_cas_succeeds)
+    {
+        ASSERT_NO_FATAL_FAILURE (start_source ());
+        ASSERT_NO_FATAL_FAILURE (start_target ());
+        auto runtime =
+          fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+        ASSERT_TRUE (runtime);
+        const auto units = runtime->read_relocation_units ().result ().value ();
+        ASSERT_EQ (units.spots.size (), 1u);
+        const auto state = runtime->weak_state ().lock ();
+        ASSERT_TRUE (state);
+        const auto original = state->admit_instance_spot_idle_eviction;
+        const auto timeout = state->instance_spot_idle_timeout;
+        std::mutex gate_mutex;
+        std::condition_variable gate_changed;
+        bool cas_waiting = false;
+        bool release_cas = false;
+        state->lane
+          .run ([&] {
+              state->instance_spot_idle_timeout = 1ms;
+              units.spots.front ().activation->last_application_work_completed_ns.store (1);
+              state->admit_instance_spot_idle_eviction =
+                [&] (const auto &id, auto type, auto generation, auto owner, auto commit) {
+                    {
+                        std::lock_guard lock (gate_mutex);
+                        cas_waiting = true;
+                    }
+                    gate_changed.notify_one ();
+                    {
+                        std::unique_lock lock (gate_mutex);
+                        gate_changed.wait (lock, [&] { return release_cas; });
+                    }
+                    return original (id, type, close_cas_succeeds ? generation : generation + 1,
+                                     owner, std::move (commit));
+                };
+          })
+          .get ();
+
+        std::thread eviction ([&] { runtime->evict_idle_spots (); });
+        fw::test::scope_exit_t release_and_join ([&] {
+            {
+                std::lock_guard lock (gate_mutex);
+                release_cas = true;
+            }
+            gate_changed.notify_one ();
+            if (eviction.joinable ())
+                eviction.join ();
+            state->lane
+              .run ([&] {
+                  state->admit_instance_spot_idle_eviction = original;
+                  state->instance_spot_idle_timeout = timeout;
+              })
+              .get ();
+        });
+        ASSERT_TRUE (observe ([&] {
+            std::lock_guard lock (gate_mutex);
+            return cas_waiting;
+        }));
+        const auto close_decision =
+          state->lane.run ([&] { return units.spots.front ().activation->closing_decision; })
+            .get ();
+        ASSERT_TRUE (close_decision);
+        const auto decision_owners_before_relocation = close_decision.use_count ();
+
+        const auto reads_before_relocation = locations->authority_reads.load ();
+        const auto moving = source.app.relocate (
+          {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+        ASSERT_TRUE (observe ([&] {
+            return locations->authority_reads.load () > reads_before_relocation
+                   && close_decision.use_count () > decision_owners_before_relocation;
+        }));
+        const auto during_cas = std::get<fw::authority_snapshot_t> (read_authority ());
+        const auto during_payload =
+          fw::runtime::decode_instance_spot_authority_payload (during_cas.payload);
+        ASSERT_TRUE (during_payload);
+        EXPECT_EQ (during_payload->state, fw::runtime::instance_spot_authority_state_t::ready);
+        EXPECT_FALSE (moving.await_ready ());
+        EXPECT_EQ (restores.load (), 0u);
+
+        {
+            std::lock_guard lock (gate_mutex);
+            release_cas = true;
+        }
+        gate_changed.notify_one ();
+        eviction.join ();
+        release_and_join.run ();
+
+        const auto moved = moving.result ();
+        ASSERT_TRUE (moved);
+        EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+          << "reason=" << static_cast<int> (moved.value ().reason);
+        EXPECT_EQ (restores.load (), close_cas_succeeds ? 0u : 1u);
+    }
+};
+
+TEST_F (InstanceSpotIdleEvictionRelocation, ClosingCasExcludesTheIdleSpotFromRelocation)
+{
+    exercise_idle_eviction_relocation (true);
+}
+
+TEST_F (InstanceSpotIdleEvictionRelocation, FailedClosingCasReleasesReservationForRelocation)
+{
+    exercise_idle_eviction_relocation (false);
 }
 
 TEST_F (InstanceSpotRelocationLifecycle, CoordinatesActiveCleanup)
