@@ -408,6 +408,35 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
     }
 
+    /** A completion callback can immediately start a fresh relocation after a blocked attempt. */
+    @Test
+    void blockedRelocationCompletionClearsActiveOperationBeforeNotifyingWaiters() throws Exception {
+        try (var hosts = new Hosts()) {
+            var preflight1 = hosts.holdPreflight();
+            var relocation1 = hosts.relocate(Duration.ofSeconds(2));
+            var preflight2Ref = new AtomicReference<Gate>();
+            var relocation2 =
+                    relocation1.thenCompose(
+                            result -> {
+                                assertEquals(
+                                        ZLinkFrameworkRelocationReason.DEADLINE_EXCEEDED,
+                                        result.reason());
+                                var preflight2 = hosts.holdPreflight();
+                                preflight2Ref.set(preflight2);
+                                return hosts.relocate(WAIT);
+                            });
+
+            await(preflight1.entered);
+            awaitCondition(() -> preflight2Ref.get() != null);
+            var preflight2 = preflight2Ref.get();
+            await(preflight2.entered);
+
+            preflight1.release.complete(null);
+            preflight2.release.complete(null);
+            assertRelocated(relocation2);
+        }
+    }
+
     /** A timed-out first attempt cannot close placement while a second attempt runs. */
     @Test
     void staleAttemptCannotClosePlacementAfterDeadlineAndSecondAttempt() throws Exception {
