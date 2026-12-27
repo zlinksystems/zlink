@@ -607,7 +607,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                 actor_cleanup_reservation = _location_runtime->discarded_reservation_cleanup ();
             auto actor_on_owner_lease_ended = make_target_on_owner_lease_ended ();
             const auto target_owns_live = make_target_owns_live ();
-            const auto target_current_owner = make_target_owner_getter ();
+            const auto target_current_owner = make_target_owner_getter (false);
             node->configure_actor_create_operations (
               [weak_node = std::weak_ptr (node), store,
                weak_registration = std::weak_ptr (registration),
@@ -663,7 +663,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
             }
             node->native_node ().configure_target_reservation_hooks (
               _unconfirmed_reservations, target_owns_live, std::move (actor_on_owner_lease_ended),
-              std::move (actor_cleanup_reservation));
+              std::move (actor_cleanup_reservation), target_current_owner);
             node->native_node ().objects ().configure_relocation_state (
               [weak_registration = std::weak_ptr (registration)] (
                 const stateful::object_ref_t &spot, const std::string &stable_type,

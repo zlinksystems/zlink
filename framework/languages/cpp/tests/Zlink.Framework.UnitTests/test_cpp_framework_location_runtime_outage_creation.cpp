@@ -254,6 +254,11 @@ class reply_holding_store_t final : public fw::location_store_t
                 hold = std::exchange (_hold_next, false);
             }
         }
+        if (_hold_removal && std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
+                const auto *erase = std::get_if<fw::store_delete_t> (&mutation);
+                return erase && erase->key.value == _key;
+            }))
+            hold = _hold_removal.exchange (false);
         const auto written = co_await _inner->write (std::move (request));
         if (hold) {
             applied.complete (fw::result_t<void>::success ());
@@ -280,6 +285,7 @@ class reply_holding_store_t final : public fw::location_store_t
         _puts = 0;
     }
 
+    void hold_removal () { _hold_removal = true; }
     int puts ()
     {
         std::lock_guard lock (_mutex);
@@ -290,6 +296,7 @@ class reply_holding_store_t final : public fw::location_store_t
     fw::task_completion_source_t<void> reply;
 
   private:
+    std::atomic_bool _hold_removal{false};
     const std::shared_ptr<fw::location_store_t> _inner =
       std::make_shared<rt::in_memory_location_store_t> ();
     std::mutex _mutex;
@@ -1022,6 +1029,40 @@ void LocalPlacementOwner::verify_relocation_membership (bool to_entry)
     const auto reply = ask (caller (), object_t::actor);
     ASSERT_TRUE (reply) << reply.error ()->what ();
     EXPECT_EQ (to_entry ? 4 : 5, reply.value ().value);
+}
+
+TEST_P (LocationOutageDuringCreation, LocationSectionSeven)
+{
+    const auto [object, remote] = GetParam ();
+    if (!remote || object == object_t::instance_spot)
+        GTEST_SKIP ();
+    ASSERT_NO_FATAL_FAILURE (start_hosts (remote));
+    const auto key = key_of (object);
+    gate->hold_next = true;
+    auto pending = std::async (std::launch::async,
+                               [this, object = object] { return create (caller (), object); });
+    struct release_t
+    {
+        creation_gate_t &gate;
+        reply_holding_store_t &store;
+        ~release_t ()
+        {
+            store.reply.complete (fw::result_t<void>::success ());
+            gate.release ();
+        }
+    } release{*gate, *store};
+    const auto entered = gate->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+    store->watch (key, false);
+    store->hold_removal ();
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    const auto removed = store->applied.task ().result_for (wait_budget);
+    ASSERT_TRUE (removed && *removed);
+    rt::execution_right_test_access_t::withdraw_publication (rt::lease_access::right (runtime ()));
+    store->reply.complete (fw::result_t<void>::success ());
+    ASSERT_EQ (std::future_status::ready, pending.wait_for (wait_budget));
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, pending.get ().error);
+    EXPECT_FALSE (runtime ().owner_lease_usable ());
 }
 
 TEST_P (LocationOutageDuringCreation, UnfinishedCreationEndsWithoutTheApplication)

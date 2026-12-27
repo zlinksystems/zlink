@@ -666,9 +666,10 @@ std::optional<std::uint64_t>
 mesh_node_runtime_t::admitted_peer_epoch (const zlink::routing_id_t &peer_rid,
                                           std::uint64_t lifecycle_generation) const
 {
-    if (!_node || lifecycle_generation == 0)
+    const auto native = pin_creation_node ();
+    if (!native || lifecycle_generation == 0)
         return std::nullopt;
-    const auto peer = _node->transport ().topology ().peer (peer_rid.to_bytes ());
+    const auto peer = native->transport ().topology ().peer (peer_rid.to_bytes ());
     if (!peer || !peer->ready || peer->descriptor.lifecycle_generation != lifecycle_generation
         || peer->descriptor.state != runtime::mesh::service_node_state_t::serving)
         return std::nullopt;
@@ -679,6 +680,12 @@ void mesh_node_runtime_t::signal_dispatch_activity ()
 {
     if (_node)
         _node->signal_dispatch_activity ();
+}
+
+std::shared_ptr<host::public_host_runtime_t> mesh_node_runtime_t::pin_creation_node () const
+{
+    std::lock_guard lock (_peer_callback_gate->mutex);
+    return _node;
 }
 
 host::public_host_runtime_t &mesh_node_runtime_t::native_node ()

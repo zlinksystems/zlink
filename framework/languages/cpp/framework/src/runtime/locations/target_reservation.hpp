@@ -86,6 +86,8 @@ using on_owner_lease_ended_fn =
 // Stage B wires these directly to location_repository_t and location_runtime_t.
 struct target_reservation_ops_t
 {
+    std::function<std::optional<location_owner_token_t> ()> target_owner;
+
     std::function<task_t<target_reserve_result_t> (const object_reserve_request_t &,
                                                    const std::string &reservation_id)>
       reserve;

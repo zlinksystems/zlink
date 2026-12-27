@@ -449,10 +449,12 @@ void public_host_runtime_t::configure_target_reservation_hooks (
   std::shared_ptr<unconfirmed_reservation_tracker_t> tracker,
   std::function<bool ()> owns_live,
   std::function<std::function<void ()> (std::function<void ()>)> on_owner_lease_ended,
-  std::function<task_t<void> (discarded_reservation_t)> cleanup_reservation)
+  std::function<task_t<void> (discarded_reservation_t)> cleanup_reservation,
+  std::function<std::optional<location_owner_token_t> ()> reply_owner)
 {
     _lifecycle_configuration_lane.run_sync ([&] {
         _target_reservation_tracker = std::move (tracker);
+        _target_reply_owner = std::move (reply_owner);
         _target_owns_live = std::move (owns_live);
         _target_on_owner_lease_ended = std::move (on_owner_lease_ended);
         _target_cleanup_reservation = std::move (cleanup_reservation);

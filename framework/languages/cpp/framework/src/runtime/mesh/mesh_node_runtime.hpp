@@ -357,6 +357,7 @@ class mesh_node_runtime_t
       runtime::foundation::operation_scope_t scope =
         runtime::foundation::operation_scope_t::request);
     zlink::context_t &native_context ();
+    std::shared_ptr<host::public_host_runtime_t> pin_creation_node () const;
     host::public_host_runtime_t &native_node ();
     result_t<actor_ref_t>
     create_application_actor (std::string actor_type,

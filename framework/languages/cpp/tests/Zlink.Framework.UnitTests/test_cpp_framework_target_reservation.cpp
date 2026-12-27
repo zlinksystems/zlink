@@ -855,7 +855,10 @@ std::vector<std::byte> make_user_spot_payload (user_spot_authority_state_t state
 class TargetReservationCleanup : public ::testing::Test
 {
   protected:
-    void check_cleanup (bool before_abort, bool reply = false)
+    void check_cleanup (bool before_abort,
+                        bool reply = false,
+                        bool close_host = false,
+                        bool renew_during_read = false)
     {
         auto backing = std::make_shared<in_memory_location_store_t> ();
         auto store = std::make_shared<recording_location_store_t> (backing);
@@ -923,11 +926,18 @@ class TargetReservationCleanup : public ::testing::Test
                 watched.push_back (std::move (item));
                 return completed_void ();
             };
+            task_completion_source_t<void> read_started;
+            task_completion_source_t<void> resume_read;
             ops.read_creation_terminal = [&] (const creation_operation_identity_t &operation)
               -> task_t<std::optional<creation_terminal_record_t>> {
                 ++reads;
+                read_started.complete (result_t<void>::success ());
+                co_await resume_read.task ();
                 co_return make_terminal (operation);
             };
+            bool active = true;
+            auto serving = next;
+            ops.target_owner = [&] { return active ? std::optional{serving} : std::nullopt; };
             auto pending =
               confirm_remote_abort (ops, tracked, request.key, reserved.fence, make_operation (),
                                     std::chrono::steady_clock::now () + 5s);
@@ -936,7 +946,21 @@ class TargetReservationCleanup : public ::testing::Test
             EXPECT_EQ (0, reads);
             const auto remaining = repo.cleanup_reservations (watched, next).result ().value ();
             ASSERT_TRUE (remaining.empty ());
-            const auto answer = pending.result ().value ();
+            const auto started = read_started.task ().result_for (1s);
+            EXPECT_TRUE (started && *started);
+            EXPECT_EQ (1, reads);
+            EXPECT_FALSE (pending.await_ready ());
+            active = !close_host;
+            if (renew_during_read)
+                ++serving.lease_generation;
+            resume_read.complete (result_t<void>::success ());
+            const auto outcome = pending.result ().value ();
+            if (close_host || renew_during_read) {
+                EXPECT_FALSE (outcome);
+                EXPECT_EQ (0u, tracker->size ());
+                return;
+            }
+            const auto &answer = outcome;
             ASSERT_TRUE (answer);
             ASSERT_TRUE (answer.value ());
             EXPECT_EQ (make_terminal (make_operation ()).terminal_envelope,
@@ -960,6 +984,12 @@ class TargetReservationCleanup : public ::testing::Test
           repo.read_authority (key).result ().value ()));
     }
 };
+
+TEST_F (TargetReservationCleanup, LocationSectionSeven)
+{
+    check_cleanup (true, true, true);
+    check_cleanup (true, true, false, true);
+}
 
 // Cancellation §5: stop after registration, before any renewal can confirm removal.
 class TargetShutdown : public ::testing::Test
@@ -2057,10 +2087,36 @@ class reg_test_entry_spot_t final : public zlink::framework::entry_spot_t<reg_te
 };
 } // namespace
 
-TEST (TargetReservationTest, ActorCreateSendsZeroRepliesWhenLeaseEndsAtSettlementEntryOrSubscribe)
+TEST (TargetReservationTest, ActorLocationSectionSeven)
 {
-    for (const bool lose_during_subscribe : {false, true}) {
-        auto backing = std::make_shared<in_memory_location_repository_t> ();
+    enum class phase_t
+    {
+        settlement,
+        subscription,
+        initial_read
+    };
+    for (const auto phase : {phase_t::settlement, phase_t::subscription, phase_t::initial_read}) {
+        const bool lose_during_subscribe = phase == phase_t::subscription;
+        const bool stop = phase == phase_t::initial_read;
+        struct repository_t final : in_memory_location_repository_t
+        {
+            task_completion_source_t<void> resume;
+            bool pause = false;
+            bool reading = false;
+            task_t<std::optional<creation_terminal_record_t>>
+            read_creation_terminal (creation_operation_identity_t op,
+                                    std::stop_token c = {}) override
+            {
+                if (pause) {
+                    reading = true;
+                    co_await resume.task ();
+                }
+                co_return co_await in_memory_location_repository_t::read_creation_terminal (
+                  std::move (op), c);
+            }
+        };
+        auto backing = std::make_shared<repository_t> ();
+        backing->pause = stop;
         backing->configure_release_wait (0ms);
         const auto claimed = backing->claim_owner_lease ("actor-reg-owner", 30s).result ().value ();
         const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
@@ -2137,6 +2193,7 @@ TEST (TargetReservationTest, ActorCreateSendsZeroRepliesWhenLeaseEndsAtSettlemen
 
         std::atomic_int wire_replies{0};
         std::atomic_bool suppressed{false};
+        task_completion_source_t<void> target_done;
         std::atomic_bool finished{false};
         zlink::framework::runtime::mesh_node_host_service_detail::
           execute_actor_create_operation_target (
@@ -2156,8 +2213,25 @@ TEST (TargetReservationTest, ActorCreateSendsZeroRepliesWhenLeaseEndsAtSettlemen
                 else
                     wire_replies.fetch_add (1, std::memory_order_relaxed);
                 finished.store (true, std::memory_order_release);
+                target_done.complete (result_t<void>::success ());
             });
 
+        if (stop) {
+            EXPECT_TRUE (backing->reading);
+            EXPECT_FALSE (finished.load ());
+            std::weak_ptr<runtime::host::public_host_runtime_t> pinned =
+              node->native_node ().shared_from_this ();
+            live = false;
+            node->stop ();
+            EXPECT_FALSE (pinned.expired ());
+            backing->resume.complete (result_t<void>::success ());
+            const auto done = target_done.task ().result_for (1s);
+            EXPECT_TRUE (done && *done);
+            EXPECT_TRUE (finished.load ());
+            EXPECT_TRUE (suppressed.load ());
+            EXPECT_EQ (wire_replies.load (), 0);
+            continue;
+        }
         auto dispatch = [&] (const runtime::host::ready_record_t &,
                              const runtime::host::receive_record_t &record,
                              std::vector<zlink::message_t>, auto) {

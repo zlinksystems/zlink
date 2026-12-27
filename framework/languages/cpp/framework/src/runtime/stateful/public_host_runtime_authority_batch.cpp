@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
-
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 #include "runtime/stateful/public_host_runtime_authority_shared.hpp"
 
@@ -1052,11 +1051,13 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     continue;
                 }
                 std::shared_ptr<unconfirmed_reservation_tracker_t> tracker;
+                std::function<std::optional<location_owner_token_t> ()> reply_owner;
                 std::function<bool ()> configured_owns_live;
                 on_owner_lease_ended_fn configured_lease_ended;
                 cleanup_discarded_reservation_fn configured_cleanup;
                 co_await _lifecycle_configuration_lane.run_task ([&] {
                     tracker = _target_reservation_tracker;
+                    reply_owner = _target_reply_owner;
                     configured_owns_live = _target_owns_live;
                     configured_lease_ended = _target_on_owner_lease_ended;
                     configured_cleanup = _target_cleanup_reservation;
@@ -1074,9 +1075,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     return current && current->owner_id == owner_token->owner_id
                            && current->lease_generation == owner_token->lease_generation;
                 };
-                const auto ops = mesh_node_host_service_detail::make_target_reservation_ops (
+                auto ops = mesh_node_host_service_detail::make_target_reservation_ops (
                   store, owns_live, std::move (configured_lease_ended),
                   std::move (configured_cleanup));
+                ops.target_owner = std::move (reply_owner);
                 // Scope _user_spot_terminals dedup strictly to IN-FLIGHT for kUserSpotCreate;
                 // erase the entry by attempt_id when creation finishes so persisted creation
                 // terminals handle repeats without affecting concurrent attempts.

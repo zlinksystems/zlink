@@ -52,8 +52,12 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     if (!selected)
         co_return result_t<actor_create_result_t>::failure (selected.error_kind (),
                                                             selected.error ()->what ());
-    const auto selected_source_node = selected.value ();
-    const auto source_status = selected_source_node->status ();
+    const auto source_node = selected.value ();
+    const auto native = source_node->pin_creation_node ();
+    if (!native)
+        co_return result_t<actor_create_result_t>::failure (
+          framework_error_kind_t::unavailable, "Actor creation source MeshNode is not available");
+    const auto source_status = native->status ();
     operation.source_node_rid = node_rid_t::from_string (source_status.routing_id ().to_string ());
     operation.source_node_generation = source_status.lifecycle_generation ();
     // Actor model §6.5: a turn that destroyed the Actor creates it again only after it ends.
@@ -107,13 +111,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
 
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     const auto operation_deadline = std::chrono::system_clock::now () + timeout;
-    const auto selected_mesh = selected_source_node->mesh_name ();
-    const auto source_node = co_await find_local_actor_node_async (operation.source_node_rid);
-    if (!source_node)
-        co_return result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::unavailable, "Actor creation source MeshNode is not available");
-    const auto source_runtime = std::find (_nodes.begin (), _nodes.end (), source_node);
-    const auto source_rid = (*source_runtime)->native_node ().status ().routing_id ();
+    const auto selected_mesh = source_node->mesh_name ();
+    const auto source_rid = source_status.routing_id ();
 
     // A missing epoch excludes the whole host execution generation; a value excludes a replaced peer.
     using unavailable_target_t =
@@ -156,8 +155,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         const auto current = co_await reader.read_authority (authority_key);
         const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
         if (!source_live ()
-            || source_node->native_node ().status ().lifecycle_generation ()
-                 != operation.source_node_generation)
+            || native->status ().lifecycle_generation () != operation.source_node_generation)
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::unavailable, "Actor creation source is no longer active");
         if (terminal)
@@ -247,7 +245,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             }
             bool stale_authority_retry = false;
             auto remote = co_await await_result (complete_remote_actor_creation (
-              *source_runtime, target, deadline, operation_deadline, actor_id, stable_type,
+              source_node, target, deadline, operation_deadline, actor_id, stable_type,
               request_body, request_content_type, operation, cancellation, stale_authority_retry));
             if (!remote)
                 co_return detail::propagate_failure<actor_create_result_t> (

@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
-
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
 #include "service-wire-v1.pb.h"
@@ -80,7 +79,12 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                          cleanup_discarded_reservation_fn cleanup_reservation,
                          host::actor_create_operation_target_completion_t completion)
 {
-    const auto status = node->status ();
+    const auto native = node->pin_creation_node ();
+    if (!native) {
+        completion (actor_create_suppressed ());
+        co_return;
+    }
+    const auto status = native->status ();
     const auto live_check = [&] { return !owns_live || owns_live (); };
     // Pre-reserve validation: no reservation exists in Store, so routeNotConnected is valid (§7).
     if (!store || request.target_node_routing_id != status.routing_id ().to_bytes ()
@@ -173,7 +177,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     target.mesh_name = node->mesh_name ();
     target.rid = status.routing_id ();
     target.lifecycle_generation = status.lifecycle_generation ();
-    target.entry_spot_id = node->native_node ().entry_spot ().spot_id ();
+    target.entry_spot_id = native->entry_spot ().spot_id ();
     target.owner_id = owner_observation->owner_id;
     target.lease_generation = owner_observation->lease_generation;
     const object_creation_key_t key{placement_object_kind_t::actor, request.actor_id};
@@ -190,8 +194,10 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       .capacity_bundle = {.actor_slots = 1},
       .operation_deadline = deadline_sys};
 
-    const auto ops = make_target_reservation_ops (
+    auto ops = make_target_reservation_ops (
       store, reserved_owns_live, std::move (on_owner_lease_ended), std::move (cleanup_reservation));
+    ops.target_owner = current_owner;
+
     const auto reserved_outcome = co_await await_result (reserve_target_creation (
       {ops, std::move (tracker), std::move (reserve_request), operation, deadline_steady, {}}));
     if (!reserved_outcome) {
@@ -281,7 +287,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       [] (target_reservation_ops_t ops, unconfirmed_reservation_tracker_t::handle_t tracked,
           object_creation_key_t key, object_reservation_fence_t fence,
           creation_operation_identity_t operation,
-          std::chrono::steady_clock::time_point deadline_steady, const auto &node,
+          std::chrono::steady_clock::time_point deadline_steady, const auto &native,
           const auto &request, const auto &finish,
           messaging::request_wire_failure_t wire_failure) -> task_t<void> {
         const messaging::request_failure_mapper_t failure_mapper;
@@ -294,7 +300,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                 finish (actor_create_suppressed ());
                 co_return;
             }
-            const auto current = node->status ();
+            const auto current = native->status ();
             if (current.lifecycle_generation () == request.target_node_generation
                 && current.state == decltype (current.state)::serving) {
                 if (!observed.value ()) {
@@ -319,7 +325,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
                                                   code::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE));
     };
     const auto abort_only = [&] (auto failure) {
-        return cancel_reservation (ops, tracked, key, fence, operation, deadline_steady, node,
+        return cancel_reservation (ops, tracked, key, fence, operation, deadline_steady, native,
                                    request, finish,
                                    failure_mapper.target_failure_reply (failure).value ());
     };
@@ -421,8 +427,8 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     const auto settled = co_await settle_target_creation (
       {ops, actor_authority_key (request.actor_id), creating_snapshot, fence.reservation_id,
        operation,
-       [native = node->native_node ().shared_from_this (), store, attempt, key, fence, accepted,
-        failed, stable_type = request.stable_type, actor_id = request.actor_id, target,
+       [native, store, attempt, key, fence, accepted, failed, stable_type = request.stable_type,
+        actor_id = request.actor_id, target,
         publication] (const authority_snapshot_t &refreshed) -> task_t<bool> {
            auto current_fence = fence;
            current_fence.expected_store_version = refreshed.store_version;
@@ -454,7 +460,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
               && matches_own_created_terminal (settled, operation, publication.terminal_envelope,
                                                key.kind, fence);
             if (is_own_created_ready) {
-                auto confirm = co_await node->native_node ().prepare_store_ready (
+                auto confirm = co_await native->prepare_store_ready (
                   {stateful::object_kind_t::actor, key.global_id, fence.object_generation,
                    fence.authority_owner_generation, fence.target.mesh_name,
                    std::string (fence.target.node_rid.value ())});

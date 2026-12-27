@@ -580,9 +580,16 @@ confirm_remote_abort (target_reservation_ops_t ops,
     if (submitted) {
         tracked.mark_creation_finished ();
         auto confirmed = co_await observe_until (removed->task (), deadline);
-        if (confirmed)
-            co_return co_await observe_until (invoke_owned (ops.read_creation_terminal, operation),
-                                              deadline);
+        if (confirmed && ops.target_owner) {
+            // §7: removal may be confirmed under a new lease. Fence the final read itself.
+            const auto before = ops.target_owner ();
+            if (before) {
+                auto terminal = co_await observe_until (
+                  invoke_owned (ops.read_creation_terminal, operation), deadline);
+                if (same_owner_token (ops.target_owner (), *before))
+                    co_return terminal;
+            }
+        }
     }
     co_return result_t<std::optional<creation_terminal_record_t>>::failure (
       framework_error_kind_t::unavailable, "Reservation removal unconfirmed");

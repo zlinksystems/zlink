@@ -749,7 +749,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::shared_ptr<unconfirmed_reservation_tracker_t> tracker,
       std::function<bool ()> owns_live,
       std::function<std::function<void ()> (std::function<void ()>)> on_owner_lease_ended,
-      std::function<task_t<void> (discarded_reservation_t)> cleanup_reservation);
+      std::function<task_t<void> (discarded_reservation_t)> cleanup_reservation,
+      std::function<std::optional<location_owner_token_t> ()> reply_owner = {});
     void configure_spot_route_fence_resolver (spot_route_fence_resolver_t resolver);
     using actor_left_target_t = std::function<task_t<void> (
       protocol::actor_left_command_t, std::vector<std::uint8_t>, std::uint64_t)>;
@@ -1578,6 +1579,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::map<std::string, user_spot_terminal_record_t> _user_spot_terminals;
     std::uint64_t _next_user_spot_create_attempt_id = 1;
     std::shared_ptr<unconfirmed_reservation_tracker_t> _target_reservation_tracker;
+    std::function<std::optional<location_owner_token_t> ()> _target_reply_owner;
     std::function<bool ()> _target_owns_live;
     std::function<std::function<void ()> (std::function<void ()>)> _target_on_owner_lease_ended;
     std::function<task_t<void> (discarded_reservation_t)> _target_cleanup_reservation;

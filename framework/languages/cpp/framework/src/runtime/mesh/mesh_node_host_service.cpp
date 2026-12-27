@@ -303,12 +303,13 @@ struct mesh_node_host_service_t::target_lease_lifetime_t
                && current->lease_generation == expected->lease_generation;
     }
 
-    std::optional<location_owner_token_t> current_owner () noexcept
+    std::optional<location_owner_token_t> current_owner (bool require_publication) noexcept
     {
         std::lock_guard lock (mutex);
         if (!alive || !location_runtime)
             return std::nullopt;
-        return location_runtime->current_owner_token ();
+        return require_publication ? location_runtime->current_owner_token ()
+                                   : location_runtime->descriptor_publication_owner ();
     }
 
     std::function<void ()> on_owner_lease_ended (owner_lease_ended_listener_t listener)
@@ -357,11 +358,13 @@ on_owner_lease_ended_fn mesh_node_host_service_t::make_target_on_owner_lease_end
 }
 
 std::function<std::optional<location_owner_token_t> ()>
-mesh_node_host_service_t::make_target_owner_getter () const
+mesh_node_host_service_t::make_target_owner_getter (bool require_publication) const
 {
-    return [weak = std::weak_ptr<target_lease_lifetime_t> (_target_lease_lifetime)] {
+    return [weak = std::weak_ptr<target_lease_lifetime_t> (_target_lease_lifetime),
+            require_publication] {
         const auto active = weak.lock ();
-        return active ? active->current_owner () : std::optional<location_owner_token_t>{};
+        return active ? active->current_owner (require_publication)
+                      : std::optional<location_owner_token_t>{};
     };
 }
 
