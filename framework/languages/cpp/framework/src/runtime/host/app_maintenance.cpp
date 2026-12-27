@@ -273,7 +273,9 @@ task_t<relocation_preflight_t> relocation_topology_preflight_once (
                 for (const auto &[key, generation, closed] : keys) {
                     const auto read = co_await store.read_authority (key);
                     const auto *authority = std::get_if<authority_snapshot_t> (&read);
-                    if (!authority || co_await closed ())
+                    if (!authority)
+                        continue;
+                    if (co_await closed ())
                         continue;
                     if (runtime::finishing_relocation (*authority))
                         co_return relocation_preflight_t{relocation_reason_t::operation_in_progress,

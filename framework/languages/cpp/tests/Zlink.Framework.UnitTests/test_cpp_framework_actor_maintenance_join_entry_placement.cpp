@@ -520,7 +520,7 @@ replace_entry_actor (fw::actor_manager_t &actors, fw::actor_manager_t &remote, c
     ASSERT_TRUE (removed);
     const auto next =
       remote.get_or_create (fw::actor_id_t (actor_id), actor_type).async ().result ();
-    ASSERT_TRUE (next);
+    ASSERT_TRUE (next) << (next.error () ? next.error ()->what () : "");
     const auto *replacement = std::get_if<fw::actor_create_created_t> (&next.value ());
     ASSERT_NE (replacement, nullptr);
     EXPECT_NE (replacement->actor.object_generation (), initial.object_generation ());
@@ -545,12 +545,15 @@ TEST (ActorMaintenanceJoin, AppliesSectionTwelveToEntry)
     ASSERT_TRUE (created);
     const auto *initial = std::get_if<fw::actor_create_created_t> (&created.value ());
     ASSERT_NE (initial, nullptr);
-    ASSERT_TRUE (set_published_placement_weight (services, 0));
     configure (target, evidence_owner, third_rid, store, relocations);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), third_rid));
     auto provider = target.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (peer_ready (provider.get_required<fw::route_mesh_runtime_t> (), first_rid));
+    // The replacement requester must observe both weights before inventory is frozen.
+    ASSERT_TRUE (set_published_placement_weight (services, 0, &provider));
+    ASSERT_TRUE (set_published_placement_weight (provider, 1));
     auto &remote = provider.get_required<fw::actor_manager_t> ();
     // A Store continuation may run on the worker needed by the actor operation.
     // Suspend the scan and drive the public calls from the test thread.
