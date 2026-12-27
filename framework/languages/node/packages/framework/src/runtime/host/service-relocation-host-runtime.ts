@@ -2031,25 +2031,28 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (this.isSpotAuthorityClosing(spotAuthority)) {
       return 'skipped';
     }
-    const actorManager = (
-      this.options as Partial<Pick<ZLinkHostRelocationOptions, 'actorManager'>>
-    ).actorManager?.();
-    const liveActorStates =
-      actorManager === undefined || typeof actorManager.getState !== 'function'
-        ? actorStates
-        : actorStates.filter(
-            (state) =>
-              actorManager.getState(state.actorId) === state &&
-              state.actor !== undefined &&
-              String(state.spotId) === String(activation.spotId)
-          );
+    // The supplied roster establishes membership. A live Spot link can invalidate it.
+    const isMember = (state: ZLinkActorRuntimeState) => {
+      if (this.isActorClosingOrGone(state)) return false;
+      if (!('spotId' in state)) return true;
+      const spotId = state.spotId;
+      return spotId !== undefined && String(spotId) === String(activation.spotId);
+    };
     const actorAuthorities = new Map<string, ZLinkAuthoritySnapshot>();
-    for (const state of liveActorStates) {
-      actorAuthorities.set(
-        state.actorId,
-        await requireAuthority(store, encodeAuthorityKey('actor', state.actorId), signal)
-      );
+    for (const state of actorStates) {
+      if (await this.shouldSkipClosingActor(state, false, signal)) continue;
+      if (!isMember(state)) continue;
+      const key = encodeAuthorityKey('actor', state.actorId);
+      const read = await store.readAuthority(key, signal);
+      if ((await this.shouldSkipClosingActor(state, false, signal)) || !isMember(state)) continue;
+      if (read.kind !== 'snapshot') throw new MissingRelocationAuthorityError(key.value);
+      if (this.isActorAuthorityClosing(read)) {
+        throw new Error(`Actor '${state.actorId}' has Closing authority.`);
+      }
+      actorAuthorities.set(state.actorId, read);
     }
+    let liveActorStates: ZLinkActorRuntimeState[];
+    let destination: ZLinkMeshNodeDescriptor;
     const sessions: SourceActorSession[] = [];
     let spotCapture: Awaited<ReturnType<ZLinkSpotActivation['captureRelocation']>> | undefined;
     let spotMessageFollowSeal: ServiceSpotMessageFollowSeal | undefined;
@@ -2060,33 +2063,37 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       kind,
       spotAuthority.allocation.stableType
     );
-    target ??= await this.selectTarget(
-      meshName,
-      this.requireMeshNode(meshName).status().routingId,
-      targetApplicationVersion,
-      relocationTargetRequirements([
-        {
-          objectKind: kind,
-          stableType: spotAuthority.allocation.stableType,
-          policy: spotRegistration.relocation.kind,
-          count: 1
-        },
-        ...liveActorStates.map((state) => {
-          const actorAuthority = actorAuthorities.get(state.actorId)!;
-          return {
-            objectKind: 'actor' as const,
-            stableType: actorAuthority.allocation.stableType,
-            policy: this.actorRegistration(
-              state.meshName ?? meshName,
-              actorAuthority.allocation.stableType
-            ).relocation.kind,
+    const selectDestination = (requiredRid?: RoutingId) =>
+      target ??
+      this.selectTarget(
+        meshName,
+        this.requireMeshNode(meshName).status().routingId,
+        targetApplicationVersion,
+        relocationTargetRequirements([
+          {
+            objectKind: kind,
+            stableType: spotAuthority.allocation.stableType,
+            policy: spotRegistration.relocation.kind,
             count: 1
-          };
-        })
-      ]),
-      signal
-    );
+          },
+          ...liveActorStates.map((state) => {
+            const actorAuthority = actorAuthorities.get(state.actorId)!;
+            return {
+              objectKind: 'actor' as const,
+              stableType: actorAuthority.allocation.stableType,
+              policy: this.actorRegistration(
+                state.meshName ?? meshName,
+                actorAuthority.allocation.stableType
+              ).relocation.kind,
+              count: 1
+            };
+          })
+        ]),
+        signal,
+        requiredRid
+      );
     const aggregateId = this.reserveRelocationId();
+    const sessionOwnership = { handedToCapture: false };
     const spotUnit: ServiceRelocationCaptureUnit = {
       authorityKey: spotKey.value,
       objectKind: kind,
@@ -2094,31 +2101,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       objectGeneration: spotAuthority.objectGeneration,
       authorityOwnerGeneration: spotAuthority.authorityOwnerGeneration,
       seal: async (captureSignal) => {
-        // Relocation 04 §4.1: every bound member's Session is sealed before
-        // the Spot capture stops member dispatch.
-        const preparations = await Promise.allSettled(
-          liveActorStates.map(async (state) => ({
-            state,
-            actor: state.actor!,
-            prepared: await this.options.actorTransfer.prepareMaintenanceSession(
-              state.actor!,
-              state,
-              captureSignal,
-              false,
-              relocationWireId(aggregateId),
-              target
-            )
-          }))
-        );
-        const failures: unknown[] = [];
-        for (const preparation of preparations) {
-          if (preparation.status === 'fulfilled') sessions.push(preparation.value);
-          else failures.push(preparation.reason);
-        }
-        if (failures.length === 1) throw failures[0];
-        if (failures.length > 1) {
-          throw new AggregateError(failures, 'Spot relocation source preparation failed.');
-        }
+        sessionOwnership.handedToCapture = true;
         const { spotCaptureOperation } = await this.afterSpotCloseDecision(
           meshName,
           activation.spotId,
@@ -2162,14 +2145,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
               actorId: session.state.actorId,
               objectGeneration: actorAuthorities.get(session.state.actorId)!.objectGeneration,
               meshName,
-              nodeRid: target.rid
+              nodeRid: destination.rid
             };
             await session.prepared.commit(
               committedSpotRoute(
                 meshName,
                 activation.spotId,
                 kind === 'user_spot' ? ZLinkSpotKind.User : ZLinkSpotKind.Instance,
-                target.rid,
+                destination.rid,
                 committedSpot
               ),
               targetActorRef,
@@ -2259,15 +2242,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       discardSeal: () =>
         this.discardSpotSeal(meshName, activation, spotCapture, spotMessageFollowSeal)
     };
-    const actorUnits = liveActorStates.map((state) =>
-      this.actorCaptureUnit(state, actorAuthorities.get(state.actorId)!, sessions, false)
-    );
-    const memberships = liveActorStates.map((state) => ({
-      actorKey: encodeAuthorityKey('actor', state.actorId).value,
-      spotKey: spotKey.value,
-      spotObjectGeneration: spotAuthority.objectGeneration,
-      membershipEpoch: state.spotMembershipEpoch > 0n ? state.spotMembershipEpoch : 1n
-    }));
     const relocationMetric =
       spotRegistration.relocation.kind === 'disabled'
         ? undefined
@@ -2283,10 +2257,72 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         waitForRelocationBoundary === undefined
           ? false
           : await waitForRelocationBoundary.call(activation, signal);
-      // A full in-flight payload budget delays this unit before its seal, so
-      // the Spot and its Actors keep processing messages while waiting.
-      await this.waitForRelocationBudgetHeadroom(String(target.rid), signal);
-      const captureOwner = this.sourceCaptureOwner(meshName, target, aggregateId, spotAuthority);
+      // Host relocation §12: select a candidate for the Session seals.
+      liveActorStates = actorStates.filter((state) => actorAuthorities.has(state.actorId));
+      const settledMember = (state: ZLinkActorRuntimeState) =>
+        isMember(state) && !state.isDestroying;
+      for (;;) {
+        for (const state of liveActorStates) {
+          if (state.isDestroying) await this.shouldSkipClosingActor(state, false, signal);
+        }
+        liveActorStates = liveActorStates.filter(isMember);
+        if (!liveActorStates.every(settledMember)) continue;
+        try {
+          destination = await selectDestination();
+        } catch (error) {
+          if (
+            !(error instanceof ZLinkFrameworkException) ||
+            error.kind !== ZLinkFrameworkErrorKind.Unavailable ||
+            signal?.aborted === true ||
+            liveActorStates.every(settledMember)
+          ) {
+            throw error;
+          }
+          continue;
+        }
+        await this.waitForRelocationBudgetHeadroom(String(destination.rid), signal);
+        if (liveActorStates.every(settledMember)) break;
+      }
+      // Host relocation §12: sealed members determine placement and capture.
+      const preparations = await Promise.allSettled(
+        liveActorStates.map((state) =>
+          this.prepareRelocationSession(
+            state,
+            false,
+            signal,
+            relocationWireId(aggregateId),
+            destination
+          )
+        )
+      );
+      const failures: unknown[] = [];
+      for (const preparation of preparations) {
+        if (preparation.status === 'rejected') failures.push(preparation.reason);
+        else if (preparation.value !== undefined) sessions.push(preparation.value);
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) {
+        throw new AggregateError(failures, 'Spot relocation source preparation failed.');
+      }
+      if (sessions.length !== liveActorStates.length) {
+        liveActorStates = sessions.map((session) => session.state);
+        await selectDestination(destination.rid);
+      }
+      const actorUnits = liveActorStates.map((state) =>
+        this.actorCaptureUnit(state, actorAuthorities.get(state.actorId)!, sessions, false)
+      );
+      const memberships = liveActorStates.map((state) => ({
+        actorKey: encodeAuthorityKey('actor', state.actorId).value,
+        spotKey: spotKey.value,
+        spotObjectGeneration: spotAuthority.objectGeneration,
+        membershipEpoch: state.spotMembershipEpoch > 0n ? state.spotMembershipEpoch : 1n
+      }));
+      const captureOwner = this.sourceCaptureOwner(
+        meshName,
+        destination,
+        aggregateId,
+        spotAuthority
+      );
       const captured =
         kind === 'user_spot'
           ? await captureOwner.captureUserSpotAggregate(
@@ -2300,7 +2336,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           : await captureOwner.captureInstanceSpotAggregate(aggregateId, 1n, spotUnit, signal);
       await this.runCoordinator(
         meshName,
-        target,
+        destination,
         spotAuthority,
         captured,
         signal,
@@ -2316,6 +2352,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       );
       return 'relocated';
     } catch (error) {
+      if (!sessionOwnership.handedToCapture && sessions.length > 0) {
+        try {
+          await spotUnit.abortSeal();
+        } catch (rollbackError) {
+          throw new AggregateError([error, rollbackError], 'Spot relocation rollback failed.');
+        }
+      }
       if (isObjectClosingError(error)) {
         skipped = true;
         return 'skipped';
@@ -2739,6 +2782,53 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
   }
 
+  private async prepareRelocationSession(
+    state: ZLinkActorRuntimeState,
+    manageMembership: boolean,
+    signal?: AbortSignal,
+    sessionRelocation?: ServiceWireOperationId,
+    target?: ZLinkMeshNodeDescriptor,
+    profile?: SourceActorJoinProfile
+  ): Promise<SourceActorSession | undefined> {
+    for (let attempt = 0; ; attempt += 1) {
+      if (
+        profile === undefined &&
+        (state.isDestroying || this.isActorClosingOrGone(state)) &&
+        (await this.shouldSkipClosingActor(state, false, signal))
+      ) {
+        return undefined;
+      }
+      const destroyAttemptBefore = state.destroyAttemptSequence;
+      try {
+        return {
+          state,
+          actor: state.actor!,
+          prepared: await this.options.actorTransfer.prepareMaintenanceSession(
+            state.actor!,
+            state,
+            signal,
+            manageMembership,
+            sessionRelocation,
+            target,
+            profile?.operationId
+          )
+        };
+      } catch (error) {
+        if (
+          profile === undefined &&
+          (this.isActorClosingOrGone(state) ||
+            state.destroyAttemptSequence !== destroyAttemptBefore)
+        ) {
+          if (await this.shouldSkipClosingActor(state, false, signal)) {
+            return undefined;
+          }
+          if (attempt === 0 && !state.isMoving) continue;
+        }
+        throw error;
+      }
+    }
+  }
+
   private actorCaptureUnit(
     state: ZLinkActorRuntimeState,
     authority: ZLinkAuthoritySnapshot,
@@ -2774,45 +2864,16 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       authorityOwnerGeneration: authority.authorityOwnerGeneration,
       seal: async (signal) => {
         if (prepareOwnSession) {
-          for (let attempt = 0; ; attempt += 1) {
-            if (profile === undefined && this.isActorClosingOrGone(state)) {
-              if (await this.shouldSkipClosingActor(state, false, signal)) {
-                throw new ServiceRelocationObjectClosingError(
-                  `Actor '${state.actorId}' is closing.`
-                );
-              }
-            }
-            const destroyAttemptBefore = state.destroyAttemptSequence;
-            try {
-              ownSession = {
-                state,
-                actor: state.actor!,
-                prepared: await this.options.actorTransfer.prepareMaintenanceSession(
-                  state.actor!,
-                  state,
-                  signal,
-                  true,
-                  sessionRelocation,
-                  target,
-                  profile?.operationId
-                )
-              };
-              break;
-            } catch (error) {
-              if (
-                profile === undefined &&
-                (this.isActorClosingOrGone(state) ||
-                  state.destroyAttemptSequence !== destroyAttemptBefore)
-              ) {
-                if (await this.shouldSkipClosingActor(state, false, signal)) {
-                  throw new ServiceRelocationObjectClosingError(
-                    `Actor '${state.actorId}' is closing.`
-                  );
-                }
-                if (attempt === 0 && !state.isMoving) continue;
-              }
-              throw error;
-            }
+          ownSession = await this.prepareRelocationSession(
+            state,
+            true,
+            signal,
+            sessionRelocation,
+            target,
+            profile
+          );
+          if (ownSession === undefined) {
+            throw new ServiceRelocationObjectClosingError(`Actor '${state.actorId}' is closing.`);
           }
           sessions.push(ownSession);
         }
@@ -6969,7 +7030,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const options = this.options as Partial<Pick<ZLinkHostRelocationOptions, 'actorManager'>>;
     const actorManager = options.actorManager?.() as
       Partial<Pick<DefaultZLinkActorManager, 'getState'>> | undefined;
-    if (state.isDestroying === true || state.isClosingConfirmed === true) return true;
+    if (state.isClosingConfirmed === true) return true;
     if (actorManager?.getState !== undefined && actorManager.getState(state.actorId) !== state) {
       return true;
     }
