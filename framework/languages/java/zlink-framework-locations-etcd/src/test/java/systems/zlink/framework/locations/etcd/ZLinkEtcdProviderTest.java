@@ -55,7 +55,18 @@ class ZLinkEtcdProviderTest {
         try (var backend = new EtcdTestServer()) {
             int port = backend.server.getPort();
             var store = new ZLinkEtcdLocationStore(backend.options());
+            var worker = new CompletableFuture<Thread>();
             try (store) {
+                ZLinkStoreCancellation cancellation =
+                        () -> {
+                            Thread current = Thread.currentThread();
+                            if (current.getName().equals("zlink-etcd-cancellation"))
+                                worker.complete(current);
+                            return false;
+                        };
+                var pending = store.read(KEY, cancellation);
+                worker.get(2, TimeUnit.SECONDS);
+                await(pending);
                 assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(KEY, null)));
                 assertTrue(backend.server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS));
                 long start = System.nanoTime();
@@ -87,40 +98,30 @@ class ZLinkEtcdProviderTest {
                 }
                 assertFailure(IOException.class, () -> await(store.read(KEY, null)));
             }
-            assertTrue(store.schedulerTerminated());
+            assertTrue(worker.get().join(Duration.ofSeconds(2)));
+            assertFailure(IllegalStateException.class, () -> await(store.read(KEY, null)));
         }
     }
 
     @Test
     void closeCancelsReconnectTimerDuringConnectionFailure() throws Exception {
-        try (var backend = new EtcdTestServer()) {
-            var store = new ZLinkEtcdLocationStore(backend.options());
-            try {
-                assertTrue(backend.server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS));
-                assertFailure(IOException.class, () -> await(store.read(KEY, null)));
-
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-                while (!store.reconnectTimerActive() && System.nanoTime() < deadline)
-                    Thread.sleep(5);
-                assertTrue(store.reconnectTimerActive(), "Reconnect timer was not scheduled");
-                ScheduledFuture<?> reconnectTimer = store.reconnectTimer();
-                assertNotNull(reconnectTimer, "Scheduled reconnect timer was not available");
-
-                store.closeClient();
-                assertTrue(reconnectTimer.isCancelled(), "Reconnect timer was not cancelled");
-                assertTrue(
-                        store.schedulerQueueEmpty(), "Reconnect timer remained in scheduler queue");
-                assertFalse(
-                        store.reconnectTimerActive(),
-                        "Reconnect timer remained active after close");
-                assertFalse(
-                        store.reconnectTimerQueued(),
-                        "Reconnect timer remained in scheduler queue");
-                store.close();
-                assertTrue(store.schedulerTerminated());
-            } finally {
-                store.close();
+        try (var backend = new EtcdTestServer();
+                var scheduler = new ScheduledThreadPoolExecutor(1)) {
+            var client = new EtcdClient(backend.options(), scheduler);
+            assertTrue(backend.server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS));
+            ScheduledFuture<?> timer;
+            var operation = new EtcdClient.Operation(client.timeoutNanos, null, scheduler);
+            try (client;
+                    operation) {
+                assertFailure(
+                        IOException.class,
+                        () -> await(client.range(RangeRequest.getDefaultInstance(), operation)));
+                long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (scheduler.getQueue().isEmpty() && System.nanoTime() < end) Thread.sleep(5);
+                timer = assertInstanceOf(ScheduledFuture.class, scheduler.getQueue().peek());
             }
+            assertTrue(timer.isCancelled());
+            assertTrue(scheduler.getQueue().isEmpty());
         }
     }
 
