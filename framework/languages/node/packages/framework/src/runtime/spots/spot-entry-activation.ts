@@ -343,7 +343,7 @@ export class ZLinkEntrySpotActivation {
   }
 
   async initialize(): Promise<void> {
-    await this.serial.executeLifecycleOperation(() => this.entrySpot.onInitialize?.());
+    await this.spotSerialExecutor.executeLifecycle(() => this.entrySpot.onInitialize?.());
     this.attachActorJoinDispatch();
     this.initialized = true;
     this.options.metrics?.recordSpotCount(this.options.spotNodeName, 'entry', 1);
@@ -362,7 +362,7 @@ export class ZLinkEntrySpotActivation {
     };
     if (this.initialized) {
       await cleanup(() =>
-        this.serial.executeLifecycleOperation(() => {
+        this.spotSerialExecutor.executeLifecycle(() => {
           const close = (closingDeadline: SpotClosingDeadline) =>
             invokeSpotClosing(
               this.entrySpot.onClosing?.bind(this.entrySpot),
