@@ -27,6 +27,7 @@ void verify_stale_rid_disconnect_preserves_same_endpoint_replacement ();
 void verify_bilateral_raw_connection_without_public_pipe_id_keeps_survivor (bool lower_first);
 void verify_bilateral_raw_connection_without_public_pipe_id_keeps_survivor ();
 void verify_actor_create_command_49_roundtrip ();
+void verify_object_creation_mesh_configuration_errors ();
 void verify_actor_create_retries_until_route_is_admitted ();
 void verify_actor_create_intent_removal_ends_operation ();
 void verify_actor_create_readiness_deadline_is_timed_out ();

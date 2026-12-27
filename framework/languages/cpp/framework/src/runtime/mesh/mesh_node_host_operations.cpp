@@ -41,13 +41,21 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                         creation_operation_identity_t operation)
 {
     const auto cancellation = detail::current_wait_owner ();
-    if (!_location_store || actor_id.value ().empty () || stable_type.empty ())
+    if (!_location_store)
+        co_return result_t<actor_create_result_t>::failure (
+          framework_error_kind_t::not_configured, "Actor creation requires a Location Store");
+    if (actor_id.value ().empty () || stable_type.empty ())
         co_return result_t<actor_create_result_t>::failure (
           framework_error_kind_t::not_configured,
-          "Actor creation requires Location Store, ActorId and stable type");
-    if (_nodes.empty ())
-        co_return result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::not_configured, "No object Client or Server Mesh is registered");
+          "Actor creation requires ActorId and stable type");
+    auto selected = select_object_mesh (mesh_name);
+    if (!selected)
+        co_return result_t<actor_create_result_t>::failure (selected.error_kind (),
+                                                            selected.error ()->what ());
+    const auto selected_source_node = selected.value ();
+    const auto source_status = selected_source_node->status ();
+    operation.source_node_rid = node_rid_t::from_string (source_status.routing_id ().to_string ());
+    operation.source_node_generation = source_status.lifecycle_generation ();
     // Actor model §6.5: a turn that destroyed the Actor creates it again only after it ends.
     for (const auto &registration : _registrations) {
         if (!registration || !registration->spot_state)
@@ -99,13 +107,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
 
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     const auto operation_deadline = std::chrono::system_clock::now () + timeout;
-    std::string selected_mesh;
-    if (mesh_name)
-        selected_mesh = *mesh_name;
-    else {
-        const auto identity = co_await _nodes.front ()->identity_async ();
-        selected_mesh = identity.first;
-    }
+    const auto selected_mesh = selected_source_node->mesh_name ();
     const auto source_node = co_await find_local_actor_node_async (operation.source_node_rid);
     if (!source_node)
         co_return result_t<actor_create_result_t>::failure (

@@ -6,6 +6,7 @@
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
@@ -225,6 +226,7 @@ void configure_app_instance_spot (
   zlink_framework_options_t &options,
   channel_runtime_t &channel_runtime,
   std::vector<std::shared_ptr<mesh_node_builder_state_t>> &mesh_node_registrations,
+  runtime::mesh_node_host_service_t &mesh_node_service,
   std::vector<std::weak_ptr<mesh_node_runtime_t>> &weak_mesh_nodes)
 {
     auto provider = _state->services.build_provider ();
@@ -236,53 +238,46 @@ void configure_app_instance_spot (
         mesh_node_descriptor_t target;
         std::string stable_type;
     };
-    auto select_instance_target = [weak_mesh_nodes, &location_resolvers] (
+    auto select_instance_target = [weak_mesh_nodes, &mesh_node_service, &location_resolvers] (
                                     spot_id_t spot_id, detail::spot_activation_intent_t intent,
                                     std::optional<runtime::spot_address_t> cached_route = {})
       -> task_t<result_t<selected_instance_target_t>> {
-        if (cached_route && cached_route->authority_owner_generation != 0) {
-            const auto source = std::find_if (
-              weak_mesh_nodes.begin (), weak_mesh_nodes.end (), [&] (const auto &mesh) {
-                  return detail::lock_runtime_owner (mesh)->mesh_name () == cached_route->mesh_name;
-              });
-            if (source == weak_mesh_nodes.end ())
-                co_return result_t<selected_instance_target_t>::failure (
-                  framework_error_kind_t::not_configured,
-                  "Ready Instance Spot source Mesh is not configured");
-            mesh_node_descriptor_t target;
-            target.rid = cached_route->node_rid;
-            target.lifecycle_generation = cached_route->node_generation;
-            target.mesh_name = cached_route->mesh_name;
-            co_return result_t<selected_instance_target_t>::success (
-              {detail::lock_runtime_owner (*source), std::move (target), {}});
-        }
-        if (cached_route && !cached_route->stable_type.empty ()) {
-            if (intent.stable_type && *intent.stable_type != cached_route->stable_type)
-                co_return result_t<selected_instance_target_t>::failure (
-                  framework_error_kind_t::type_mismatch, "Instance Spot type does not match");
-            intent.stable_type = cached_route->stable_type;
-            intent.mesh_name = cached_route->mesh_name;
-        }
+        const bool ready = cached_route && cached_route->authority_owner_generation != 0;
         // A Ready route without an owner fence is the stored record of an owner that ended.
         const bool has_ended_record =
           cached_route && !cached_route->stable_type.empty ()
           && cached_route->authority_state == runtime::user_spot_authority_state_t::ready;
-        std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> sources;
-        for (const auto &weak_mesh : weak_mesh_nodes) {
-            const auto mesh = detail::lock_runtime_owner (weak_mesh);
-            if (!intent.mesh_name || mesh->mesh_name () == *intent.mesh_name)
-                sources.push_back (mesh);
+        std::shared_ptr<detail::mesh_node_runtime_t> source;
+        if (ready || (cached_route && !cached_route->stable_type.empty ())) {
+            if (!ready && intent.stable_type && *intent.stable_type != cached_route->stable_type)
+                co_return result_t<selected_instance_target_t>::failure (
+                  framework_error_kind_t::type_mismatch, "Instance Spot type does not match");
+            const auto stored = std::find_if (
+              weak_mesh_nodes.begin (), weak_mesh_nodes.end (), [&] (const auto &mesh) {
+                  return detail::lock_runtime_owner (mesh)->mesh_name () == cached_route->mesh_name;
+              });
+            if (stored == weak_mesh_nodes.end ())
+                co_return result_t<selected_instance_target_t>::failure (
+                  ready ? framework_error_kind_t::not_configured
+                        : framework_error_kind_t::not_found,
+                  "Stored Instance Spot source Mesh is not configured");
+            source = detail::lock_runtime_owner (*stored);
+            if (ready) {
+                mesh_node_descriptor_t target;
+                target.rid = cached_route->node_rid;
+                target.lifecycle_generation = cached_route->node_generation;
+                target.mesh_name = cached_route->mesh_name;
+                co_return result_t<selected_instance_target_t>::success (
+                  {source, std::move (target), {}});
+            }
+            intent.stable_type = cached_route->stable_type;
+        } else {
+            auto selected = mesh_node_service.select_object_mesh (intent.mesh_name);
+            if (!selected)
+                co_return detail::propagate_failure<selected_instance_target_t> (
+                  selected, "Instance Spot source Mesh selection failed");
+            source = std::move (selected.value ());
         }
-        if (sources.empty ())
-            co_return result_t<selected_instance_target_t>::failure (
-              intent.mesh_name ? framework_error_kind_t::not_found
-                               : framework_error_kind_t::not_configured,
-              "No Instance Spot source Mesh is configured");
-        if (!intent.mesh_name && sources.size () != 1)
-            co_return result_t<selected_instance_target_t>::failure (
-              framework_error_kind_t::invalid_operation,
-              "More than one object Mesh is configured; select one with in_mesh");
-        const auto source = sources.front ();
         std::vector<const mesh_node_descriptor_t *> candidates;
         std::vector<mesh_node_descriptor_t> visible_targets;
         auto listed = co_await runtime::await_result (
