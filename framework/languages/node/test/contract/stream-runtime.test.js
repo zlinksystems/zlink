@@ -4856,6 +4856,7 @@ test('actual raw command 36 from an authenticated peer is admitted by the curren
     ],
     submitSend: () => ({ result: SubmitResult.Ok, admitted: Promise.resolve() })
   });
+  await raw.observeSelectedRoutes();
   for (const [peer, generation, route] of [['source', 4n, 1n], ['target', 5n, 2n]]) {
     records.push({ sourceRid: peer, sourceRoute: Buffer.from(peer), routeGeneration: route,
       parts: serviceRecord([require('./helpers/route-mesh-wire').encodeRouteMeshAdmission(serviceWire.M6aServiceWireCommand.admit, testServiceNodeDescriptor(peer, generation))]), close() {} });

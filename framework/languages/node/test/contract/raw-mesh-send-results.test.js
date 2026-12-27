@@ -72,6 +72,7 @@ function fixture() {
     enqueue(rid, parts) { received.push({ sourceRid: rid, sourceRoute: Buffer.from(rid), routeGeneration: 1n, parts: serviceRecord(parts), close() {} }); },
     async admit(rid) {
       this.selectPeer(rid);
+      await runtime.observeSelectedRoutes();
       this.enqueue(rid, [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor(rid))]);
       assert.equal(await runtime.pumpOne(0), 'infrastructure');
       assert.ok(runtime.topology.peer(rid));
