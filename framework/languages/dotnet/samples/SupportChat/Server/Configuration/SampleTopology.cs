@@ -3,8 +3,8 @@ using Microsoft.Extensions.Configuration;
 namespace SupportChat.Server.Configuration;
 
 public sealed record SampleTopology(
-    string RedisEndpoint,
-    string RedisKeyPrefix,
+    string LocationEndpoint,
+    string LocationNamespace,
     string MeshEndpoint,
     string StreamEndpoint
 )
@@ -30,8 +30,8 @@ public sealed record SampleTopology(
             ?? throw new InvalidOperationException("SupportChat Sample configuration is empty.");
         settings.Validate(role);
         var topology = new SampleTopology(
-            settings.RedisEndpoint,
-            settings.RedisKeyPrefix,
+            settings.LocationEndpoint,
+            settings.LocationNamespace,
             settings.MeshEndpoint,
             settings.StreamEndpoint
         );
@@ -44,16 +44,16 @@ public sealed record SampleRuntimeConfiguration(SampleTopology Topology, string 
 public sealed class SampleConfiguration
 {
     public string LogDirectory { get; init; } = "";
-    public string RedisEndpoint { get; init; } = "";
-    public string RedisKeyPrefix { get; init; } = "";
+    public string LocationEndpoint { get; init; } = "";
+    public string LocationNamespace { get; init; } = "";
     public string MeshEndpoint { get; init; } = "";
     public string StreamEndpoint { get; init; } = "";
 
     public void Validate(string role)
     {
         Require(LogDirectory, nameof(LogDirectory));
-        Require(RedisEndpoint, nameof(RedisEndpoint));
-        Require(RedisKeyPrefix, nameof(RedisKeyPrefix));
+        Require(LocationEndpoint, nameof(LocationEndpoint));
+        Require(LocationNamespace, nameof(LocationNamespace));
         Require(MeshEndpoint, nameof(MeshEndpoint));
         switch (role)
         {

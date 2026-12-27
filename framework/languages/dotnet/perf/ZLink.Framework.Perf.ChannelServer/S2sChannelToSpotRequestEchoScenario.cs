@@ -10,7 +10,7 @@ namespace ZLink.Framework.Perf;
 // (address lookup, delivery, reply). Roles: HTTP trigger Client x1, Channel process (Object Client, this file) x1,
 // Spot process (Object Server, SpotServer) x1. One operation starts at the Channel's RequestToSpot and ends when the
 // typed echo is validated. request, ordinary; representative payload 4096 bytes. streamId mod spotCount picks the
-// User Spot. Store: run Docker Redis (automatic discovery, Spot addresses). Null: physical connections, worker,
+// User Spot. Store: run the etcd Location server (automatic discovery, Spot addresses). Null: physical connections, worker,
 // Actor, fanout; Spot mailbox and turn internals have no public observation.
 public sealed class S2sChannelToSpotRequestEchoScenario(
     IZLinkSpotClient spots,

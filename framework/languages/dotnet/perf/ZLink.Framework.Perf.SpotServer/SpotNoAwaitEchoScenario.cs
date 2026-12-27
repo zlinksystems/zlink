@@ -11,7 +11,7 @@ namespace ZLink.Framework.Perf;
 // Spot process (Object Server + local application driver, this file) x1; no Channel, Actor or worker. One operation:
 // the local IZLinkSpotClient.RequestToSpot until the typed echo is validated (codec and local dispatch included,
 // the HTTP trigger is not). no-await: the caller is an ordinary request and the handler replies with the typed echo
-// at once. Payload 1024 bytes. Setup: only this Object Server can place the Spots. Store: run Docker Redis (Spot
+// at once. Payload 1024 bytes. Setup: only this Object Server can place the Spots. Store: run the etcd Location server (Spot
 // addresses). Null: remote call, worker, Actor, fanout; mailbox depth and real turns have no public observation;
 // the driver histogram is not kept because this interval is already the primary latency.
 public sealed class SpotNoAwaitEchoScenario(

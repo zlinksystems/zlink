@@ -3,7 +3,7 @@ using StackExchange.Redis;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 using ZoneWorld.Server.Configuration;
 using ZoneWorld.Server.Ops.Application.Ops;
 using ZoneWorld.Server.Ops.Infrastructure.Store;
@@ -48,10 +48,10 @@ builder.Services.AddSingleton<NodeDiagnosticsService>();
 builder.Services.AddZLinkFramework(options =>
 {
     options.AddLocationStore(
-        new ZLinkRedisLocationStore(redis =>
+        new ZLinkEtcdLocationStore(etcd =>
         {
-            redis.ConnectionString = shared.RedisEndpoint;
-            redis.KeyPrefix = shared.RedisKeyPrefix;
+            etcd.Endpoints.Add(shared.LocationEndpoint);
+            etcd.Namespace = shared.LocationNamespace;
         })
     );
     // owner lease는 Location runtime 5절이 정한 기본값을 그대로 쓴다 — TTL 15초, 갱신

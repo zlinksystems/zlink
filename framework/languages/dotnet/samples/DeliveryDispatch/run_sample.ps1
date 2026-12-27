@@ -2,9 +2,10 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "deliverydispatch-dotnet"
-$RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 $LogDir = Join-Path $RunDir "logs"
 $WorkDir = Join-Path $RunDir "work"
@@ -37,13 +38,13 @@ function Wait-DeliveryDispatchTcpEndpoint {
     throw "Timed out waiting for $Name at $Endpoint."
 }
 
+$runFailure = $null
 try {
     $basePort = if (Get-Variable -Name DELIVERYDISPATCH_BASE_PORT -ErrorAction SilentlyContinue) {
         [int]$DELIVERYDISPATCH_BASE_PORT
     } else { 0 }
     $ports = New-SamplePorts -Count 9 -BasePort $basePort
 
-    $RedisKeyPrefix = "deliverydispatch:dotnet:${PID}:$([Guid]::NewGuid().ToString('N')):"
     $DispatchHttp = "http://127.0.0.1:$($ports[0])"
     $DispatchMesh = "tcp://127.0.0.1:$($ports[1])"
     $TrackingMesh = "tcp://127.0.0.1:$($ports[2])"
@@ -54,10 +55,8 @@ try {
     $CourierNode1Mesh = "tcp://127.0.0.1:$($ports[7])"
     $CourierNode2Mesh = "tcp://127.0.0.1:$($ports[8])"
 
-    $redis = Start-SampleRedisContainer "zlink-deliverydispatch-dotnet-redis"
-    $RedisContainer = $redis.ContainerId
-    $RedisEndpoint = $redis.Endpoint
-    Wait-DeliveryDispatchTcpEndpoint "redis" "tcp://$RedisEndpoint"
+    $location = Start-SampleLocationContainer -Scope "dotnet-deliverydispatch"
+    $LocationContainer = $location.ContainerId
 
     # Each role gets one configuration file. The runner picks this run's ports, but it hands them
     # over in a file rather than through the environment
@@ -83,8 +82,7 @@ try {
             } }
         } else {
             $topology = @{
-                redisEndpoint = $RedisEndpoint; redisKeyPrefix = $RedisKeyPrefix
-                meshEndpoint = $meshEndpoint
+                LocationEndpoint = $location.Endpoint; LocationNamespace = $location.Namespace;meshEndpoint = $meshEndpoint
             }
             switch ($Role) {
                 "dispatch" { $topology.dispatchHttpUrl = $DispatchHttp }
@@ -158,16 +156,23 @@ try {
     Write-Host "deliverydispatch-placement=completed"
     $RunSucceeded = $true
 }
+catch {
+    $runFailure = $_
+}
 finally {
-    Remove-SampleConfigurationFiles -RunDirectory $RunDir
-    Stop-SampleProcesses
-    if ($RedisContainer) {
-        Remove-SampleRedisContainer $RedisContainer
-    }
+    $cleanupFailures = @()
+    try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
+    try { Stop-SampleProcesses } catch { $cleanupFailures += "Process cleanup failed: $($_.Exception.Message)" }
     if (-not $RunSucceeded -or $env:DELIVERYDISPATCH_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
     }
     else {
         Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
     }
+    if ($LocationContainer) {
+        try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
+        catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
+    }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }

@@ -684,16 +684,7 @@ public sealed partial class RegressionTests
     public void DotnetSampleRunnersSeparateCheckedRedisAndApplicationPorts()
     {
         var sampleRoot = Path.Combine(ResolveDotnetRoot(), "samples");
-        var samples = new[]
-        {
-            "TicTacToe",
-            "Bingo",
-            "SupportChat",
-            "ShoppingMall",
-            "DeliveryDispatch",
-            "GameQuest",
-            "ZoneWorld",
-        };
+        var samples = new[] { "Bingo", "ShoppingMall", "GameQuest", "ZoneWorld" };
 
         foreach (var sample in samples)
         {
@@ -717,6 +708,28 @@ public sealed partial class RegressionTests
             var powershellRunner = ReadSource(Path.Combine(sampleRoot, sample, "run_sample.ps1"));
             Assert.Contains("New-SamplePorts", powershellRunner, StringComparison.Ordinal);
             Assert.Contains(
+                "Start-SampleRedisContainer",
+                powershellRunner,
+                StringComparison.Ordinal
+            );
+            AssertShellRunnerUsesLocationDockerHelper(shellRunner);
+            AssertPowerShellRunnerUsesLocationDockerHelper(powershellRunner);
+        }
+
+        foreach (var sample in new[] { "DeliveryDispatch", "SupportChat", "TicTacToe" })
+        {
+            var shellRunner = ReadSource(Path.Combine(sampleRoot, sample, "run_sample.sh"));
+            var powershellRunner = ReadSource(Path.Combine(sampleRoot, sample, "run_sample.ps1"));
+            Assert.Single(Regex.Matches(shellRunner, @"zlink_sample_pick_ports \d+").Cast<Match>());
+            Assert.Contains("New-SamplePorts", powershellRunner, StringComparison.Ordinal);
+            AssertShellRunnerUsesLocationDockerHelper(shellRunner);
+            AssertPowerShellRunnerUsesLocationDockerHelper(powershellRunner);
+            Assert.DoesNotContain(
+                "zlink_redis_start_scoped_assign",
+                shellRunner,
+                StringComparison.Ordinal
+            );
+            Assert.DoesNotContain(
                 "Start-SampleRedisContainer",
                 powershellRunner,
                 StringComparison.Ordinal
@@ -901,8 +914,8 @@ public sealed partial class RegressionTests
         // graceful stop to a forced kill. On bash that is zlink_sample_stop_processes in
         // redis-common.sh, whose verdict is zlink_sample_assert_graceful_teardown; because bash
         // keeps the shell's exit status across an EXIT trap unless the trap itself exits, every
-        // run_sample.sh installs zlink_sample_exit_trap rather than its own cleanup, and the two
-        // samples that tear down early and drop the trap call the assertion themselves. The
+        // run_sample.sh installs zlink_sample_exit_trap rather than its own cleanup, and early teardown uses
+        // the same function before printing a completion marker. The
         // aggregate run_samples.sh that used to carry the bash half through
         // ZLINK_SAMPLE_TEARDOWN_STATUS_FILE is gone (e106104ffe, #405), and that env-var and
         // status-file protocol went with it (#575). On PowerShell the rule lives in
@@ -924,18 +937,33 @@ public sealed partial class RegressionTests
             shellHelper,
             StringComparison.Ordinal
         );
-        Assert.Contains("  exit 137\n}", shellHelper, StringComparison.Ordinal);
+        Assert.Contains("  return 137\n}", shellHelper, StringComparison.Ordinal);
         Assert.Contains(
-            "zlink_sample_exit_trap() {\n  local status=$?\n  cleanup\n"
-                + "  zlink_sample_assert_graceful_teardown\n  exit \"${status}\"\n}",
+            "zlink_sample_exit_trap() {\n  zlink_sample_teardown \"$?\" || exit $?\n}",
             shellHelper,
             StringComparison.Ordinal
         );
+        Assert.Contains("cleanup || cleanup_status=$?", shellHelper, StringComparison.Ordinal);
+        Assert.Contains(
+            "Sample run exit %s, cleanup exit %s.",
+            shellHelper,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("Failed to remove Redis container", shellHelper, StringComparison.Ordinal);
+        Assert.Contains(
+            "  zlink_sample_assert_graceful_teardown || forced_status=$?",
+            shellHelper,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("  return \"${status}\"", shellHelper, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "ZLINK_SAMPLE_TEARDOWN_STATUS_FILE",
             shellHelper,
             StringComparison.Ordinal
         );
+
+        AssertSampleTeardownExitStatusPreservesOriginalFailure(1, 1);
+        AssertSampleTeardownExitStatusPreservesOriginalFailure(0, 137);
 
         var shellRunners = Directory
             .EnumerateFiles(samplesRoot, "run_sample.sh", SearchOption.AllDirectories)
@@ -955,14 +983,12 @@ public sealed partial class RegressionTests
             // the verdict, otherwise the forced kill is observed and nothing acts on it.
             if (runner.Contains("\ntrap - EXIT\n", StringComparison.Ordinal))
             {
-                Assert.True(
-                    runner.IndexOf("\ntrap - EXIT\n", StringComparison.Ordinal)
-                        < runner.IndexOf(
-                            "\nzlink_sample_assert_graceful_teardown\n",
-                            StringComparison.Ordinal
-                        ),
-                    $"{path} drops its EXIT trap without asserting graceful teardown."
+                Assert.Contains(
+                    "\ntrap - EXIT\nzlink_sample_teardown 0 || exit $?\n",
+                    runner,
+                    StringComparison.Ordinal
                 );
+                Assert.DoesNotContain("cleanup >/dev/null", runner, StringComparison.Ordinal);
             }
         }
 
@@ -1035,6 +1061,35 @@ public sealed partial class RegressionTests
             cleanup,
             StringComparison.Ordinal
         );
+    }
+
+    private static void AssertSampleTeardownExitStatusPreservesOriginalFailure(
+        int runStatus,
+        int expectedExitStatus
+    )
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        const string script = """
+            source ./redis-common.sh
+            cleanup() { return 0; }
+            ZLINK_SAMPLE_FORCED_TEARDOWN_ROLES=("Sample role worker (pid 123) exited during cleanup with status 137 (SIGKILL).")
+            zlink_sample_teardown "$1"
+            """;
+        using var process = System.Diagnostics.Process.Start(
+            new System.Diagnostics.ProcessStartInfo("bash")
+            {
+                WorkingDirectory = Path.Combine(ResolveDotnetRoot(), "samples"),
+                ArgumentList = { "-c", script, "test", runStatus.ToString() },
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            }
+        )!;
+        var standardError = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.Equal(expectedExitStatus, process.ExitCode);
+        Assert.Contains("status 137 (SIGKILL)", standardError, StringComparison.Ordinal);
     }
 
     [Fact]

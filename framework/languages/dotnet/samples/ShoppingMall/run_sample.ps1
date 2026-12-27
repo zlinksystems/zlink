@@ -2,10 +2,12 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "shoppingmall-dotnet"
 $RunId = "$PID-$([Guid]::NewGuid().ToString('N'))"
 $RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 $WaitAttempts = 300
 $LogDir = Join-Path $RunDir "logs"
@@ -155,6 +157,7 @@ function Wait-ShoppingMallWorkflowMeshReady {
     throw "Timed out waiting for workflow RouteMesh readiness"
 }
 
+$runFailure = $null
 try {
     $ports = New-SamplePorts -Count 8 -BasePort 0
 
@@ -171,6 +174,8 @@ try {
 
     Invoke-SampleDotnetBuild (Join-Path $ScriptDir "ShoppingMall.csproj")
 
+    $location = Start-SampleLocationContainer -Scope "dotnet-shoppingmall"
+    $LocationContainer = $location.ContainerId
     $redis = Start-SampleRedisContainer "zlink-shoppingmall-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     $SHOPPINGMALL_REDIS_ENDPOINT = $redis.Endpoint
@@ -179,6 +184,8 @@ try {
         LogDirectory = $SampleLogDir
         RedisEndpoint = $SHOPPINGMALL_REDIS_ENDPOINT
         RedisKeyPrefix = $SHOPPINGMALL_REDIS_KEY_PREFIX
+        LocationEndpoint = $location.Endpoint
+        LocationNamespace = $location.Namespace
     }
     $configFiles = @{}
     $roles = @{
@@ -302,11 +309,15 @@ try {
     Wait-ShoppingMallLogExactCount "no-external-effect-repeat" @((Join-Path $LogDir "workflow-a.out.log"), (Join-Path $LogDir "workflow-b.out.log")) "shoppingmall-order external-effect-repeated order=" 0
     $RunSucceeded = $true
 }
+catch {
+    $runFailure = $_
+}
 finally {
-    Remove-SampleConfigurationFiles -RunDirectory $RunDir
-    Stop-SampleProcesses
+    $cleanupFailures = @()
+    try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
+    try { Stop-SampleProcesses } catch { $cleanupFailures += "Process cleanup failed: $($_.Exception.Message)" }
     if ($RedisContainer) {
-        Remove-SampleRedisContainer $RedisContainer
+        try { Remove-SampleRedisContainer $RedisContainer } catch { $cleanupFailures += "Redis cleanup failed: $($_.Exception.Message)" }
     }
     if (-not $RunSucceeded -or $env:SHOPPINGMALL_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
@@ -317,4 +328,10 @@ finally {
     if ($RunSucceeded) {
         Write-Host "shoppingmall-placement=completed"
     }
+    if ($LocationContainer) {
+        try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
+        catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
+    }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }

@@ -4,6 +4,7 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../redis-common.sh"
+source "${SCRIPT_DIR}/../location-common.sh"
 RUN_DIR="$(mktemp -d)"
 RUN_ID="$(basename "${RUN_DIR}")-$$-${RANDOM}"
 LOG_DIR="${RUN_DIR}/logs"
@@ -16,11 +17,13 @@ RUN_SUCCEEDED=0
 BINGO_REDIS_KEY_PREFIX="bingo:dotnet:${RUN_ID}:"
 
 cleanup() {
+  local cleanup_status=0
   set +e
   find "${RUN_DIR}" -type f -name "*.json" -delete 2>/dev/null || true
   zlink_sample_stop_processes "${PIDS[@]}"
+  zlink_location_remove_by_id "${LOCATION_OUTPUT%% *}" || cleanup_status=$?
   if [[ -n "${REDIS_CONTAINER}" ]]; then
-    zlink_redis_remove_by_id "${REDIS_CONTAINER}" || true
+    zlink_redis_remove_by_id "${REDIS_CONTAINER}" || cleanup_status=$?
   fi
   zlink_sample_copy_evidence "${RUN_DIR}" "Bingo"
   if [[ "${RUN_SUCCEEDED}" == "1" ]]; then
@@ -28,8 +31,13 @@ cleanup() {
   else
     echo "runDir=${RUN_DIR}"
   fi
+  return "${cleanup_status}"
+
 }
+LOCATION_OUTPUT=""
 trap zlink_sample_exit_trap EXIT
+LOCATION_OUTPUT="$(zlink_location_start_scoped dotnet-bingo)" || exit $?
+read -r _ ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"${LOCATION_OUTPUT}" || exit $?
 
 read -r -a PORTS <<<"$(zlink_sample_pick_ports 11)"
 
@@ -117,6 +125,8 @@ write_server_config() {
     "LogDirectory": "${BINGO_LOG_DIR}",
     "RedisEndpoint": "${BINGO_REDIS_ENDPOINT}",
     "RedisKeyPrefix": "${BINGO_REDIS_KEY_PREFIX}",
+    "LocationEndpoint": "${ZLINK_LOCATION_ENDPOINT}",
+    "LocationNamespace": "${ZLINK_LOCATION_NAMESPACE}",
     "NodeName": "$node_name",
     "MeshEndpoint": "$mesh_endpoint"$(if [[ -n "$matchmaking_endpoint" ]]; then printf ',\n    "MatchmakingMeshEndpoint": "%s"' "$matchmaking_endpoint"; fi)$(if [[ -n "$stream_endpoint" ]]; then printf ',\n    "StreamEndpoint": "%s"' "$stream_endpoint"; fi)
   }

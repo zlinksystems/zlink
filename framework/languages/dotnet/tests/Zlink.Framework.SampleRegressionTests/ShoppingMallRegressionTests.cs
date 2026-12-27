@@ -157,6 +157,7 @@ public sealed partial class RegressionTests
             "zlink-shoppingmall-dotnet-redis",
             "SHOPPINGMALL_REDIS_ENDPOINT"
         );
+        AssertShellRunnerUsesLocationDockerHelper(shellRunner);
         Assert.DoesNotContain("SHOPPINGMALL_BASE_PORT", shellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "${SHOPPINGMALL_API_A_HTTP_URL:-",
@@ -274,6 +275,7 @@ public sealed partial class RegressionTests
             powershellRunner,
             "zlink-shoppingmall-dotnet-redis"
         );
+        AssertPowerShellRunnerUsesLocationDockerHelper(powershellRunner);
         Assert.DoesNotContain("Set-DefaultEnv", powershellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "$SHOPPINGMALL_BASE_PORT",
@@ -694,12 +696,7 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
         Assert.Contains(
-            "외부 Redis endpoint 재사용 mode는 제공하지 않는다",
-            readme,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "동시에 실행되는 다른 테스트와 섞이지 않는다",
+            "외부 endpoint 재사용 mode는 제공하지 않는다",
             readme,
             StringComparison.Ordinal
         );

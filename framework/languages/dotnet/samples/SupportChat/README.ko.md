@@ -25,11 +25,10 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\run_sample.ps1
 - `Server/Api/`는 외부 요청을 받고 support 역할로 전달한다.
 - `Server/Session/`은 stream session과 client push를 담당한다.
 - `Server/Support/`는 대화 actor, 상담원 배정, 메시지 상태를 관리한다.
-- 서버 프로세스들은 registry 없이 공유 location store(Redis)에 위치를 등록하고 자동 연결한다.
-  runner는 실행할 때마다 전용 Docker Redis 컨테이너를 시작하고, 그 컨테이너에서 얻은
-  Redis endpoint와 실행별 key prefix를 역할들이 읽는 임시 config 파일에 기록한다.
-  외부 Redis endpoint 재사용 mode는 제공하지 않는다. 컨테이너 이름, host port,
-  key prefix, log directory는 실행별로 달라 동시에 실행되는 다른 테스트와 섞이지 않는다.
+- 서버 프로세스들은 registry 없이 전용 etcd Location server에 위치를 등록하고 자동 연결한다.
+  runner는 실행할 때마다 전용 Location server 컨테이너를 시작하고, endpoint와 namespace를
+  역할들이 읽는 임시 config 파일에 기록한다. 외부 endpoint 재사용 mode는 제공하지 않는다.
+  컨테이너 이름, host port, namespace, log directory는 실행별로 달라 다른 테스트와 섞이지 않는다.
 
 ## 성공 조건
 

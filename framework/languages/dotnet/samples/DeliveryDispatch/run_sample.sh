@@ -4,6 +4,7 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../redis-common.sh"
+source "${SCRIPT_DIR}/../location-common.sh"
 RUN_DIR="$(mktemp -d)"
 RUN_DIR="$(cd "${RUN_DIR}" && pwd)"
 LOG_DIR="${RUN_DIR}/logs"
@@ -13,27 +14,29 @@ CONFIG_DIR="${RUN_DIR}/config"
 mkdir -p "${LOG_DIR}" "${WORK_DIR}" "${CONFIG_DIR}" "${SAMPLE_LOG_DIR}"
 
 PIDS=()
-REDIS_CONTAINER=""
 RUN_SUCCEEDED=0
 
 cleanup() {
+  local cleanup_status=0
   find "${RUN_DIR}" -type f -name "*.json" -delete 2>/dev/null || true
   zlink_sample_stop_processes "${PIDS[@]}"
-  if [[ -n "${REDIS_CONTAINER}" ]]; then
-    zlink_redis_remove_by_id "${REDIS_CONTAINER}" || true
-  fi
+  zlink_location_remove_by_id "${LOCATION_OUTPUT%% *}" || cleanup_status=$?
   zlink_sample_copy_evidence "${RUN_DIR}" "DeliveryDispatch"
   if [[ "${RUN_SUCCEEDED}" == "1" ]]; then
     rm -rf "${RUN_DIR}"
   else
     echo "runDir=${RUN_DIR}"
   fi
+  return "${cleanup_status}"
+
 }
+LOCATION_OUTPUT=""
 trap zlink_sample_exit_trap EXIT
+LOCATION_OUTPUT="$(zlink_location_start_scoped dotnet-deliverydispatch)" || exit $?
+read -r _ ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"${LOCATION_OUTPUT}" || exit $?
 
 read -r -a PORTS <<<"$(zlink_sample_pick_ports 9)"
 
-REDIS_KEY_PREFIX="deliverydispatch:dotnet:${RANDOM}:$$:"
 DISPATCH_HTTP="http://127.0.0.1:${PORTS[0]}"
 DISPATCH_MESH="tcp://127.0.0.1:${PORTS[1]}"
 TRACKING_MESH="tcp://127.0.0.1:${PORTS[2]}"
@@ -110,14 +113,11 @@ wait_log_count() {
   return 1
 }
 
-zlink_redis_start_scoped_assign REDIS_CONTAINER DELIVERYDISPATCH_REDIS_ENDPOINT "zlink-deliverydispatch-dotnet-redis" redis:7.2-alpine
-REDIS_ENDPOINT="${DELIVERYDISPATCH_REDIS_ENDPOINT}"
-wait_port redis "tcp://${REDIS_ENDPOINT}"
 
 # Each role gets one configuration file holding the values it needs. The runner picks this run's
 # ports, but it hands them over in a file rather than through the environment
 # (framework/doc/framework/common/sample-e2e-configuration-policy.ko.md 2.2, 7).
-# Writes one role's configuration file for this run -- the runner decides ports, Redis
+# Writes one role's configuration file for this run -- the runner decides ports, Location
 # endpoint and directories, and hands them to the application in a file, never through the
 # environment (framework/doc/framework/common/sample-e2e-configuration-policy.ko.md 2.2, 6, 7).
 # The file is readable only by the user who ran it. This used to shell out to
@@ -164,8 +164,8 @@ JSON
       "workDir": "${WORK_DIR}"
     },
     "topology": {
-      "redisEndpoint": "${REDIS_ENDPOINT}",
-      "redisKeyPrefix": "${REDIS_KEY_PREFIX}",
+      "locationEndpoint": "${ZLINK_LOCATION_ENDPOINT}",
+      "locationNamespace": "${ZLINK_LOCATION_NAMESPACE}",
       "meshEndpoint": "${mesh_endpoint}"$([[ -n "${role_topology}" ]] && printf ',\n%s' "${role_topology}")
     }
   }

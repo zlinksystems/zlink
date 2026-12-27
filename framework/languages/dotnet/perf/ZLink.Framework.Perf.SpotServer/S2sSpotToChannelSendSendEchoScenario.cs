@@ -15,7 +15,7 @@ namespace ZLink.Framework.Perf;
 // the Spot's return handler. Outside the turn, echo completion records the correlation
 // independently of the next local driver call (§13). One operation: correlation registration / first send -> return handler echo
 // validation. The DTO's returnSpotId names the source User SpotId. send-send; ordinary; payload 4096 bytes.
-// Store: run Docker Redis. Null: physical connections, worker, Actor, fanout; Spot internals are not observable.
+// Store: run the etcd Location server. Null: physical connections, worker, Actor, fanout; Spot internals are not observable.
 public sealed class S2sSpotToChannelSendSendEchoScenario(
     IZLinkSpotClient spots,
     IZLinkSpotManager manager,

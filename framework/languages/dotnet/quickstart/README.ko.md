@@ -151,5 +151,5 @@ Rider 또는 Visual Studio 2022·2026에서 `QuickStart.sln`을 연다. `Server`
 - `Channel("greeting").Client()`, `PeerConnections.Connect`,
   `RequestToChannel(...).Async<Greeting>()` 호출을 담은 `Client/Program.cs`의
   `AddZLinkFramework` 블록.
-- 실제 서비스에서는 수동 peer connection 대신 Redis와 같은 Location Store를 주로 사용한다.
+- 실제 서비스에서는 수동 peer connection 대신 Location server(etcd)를 사용하는 Location Store를 주로 사용한다.
   이 quickstart는 해당 서비스 의존성을 사용하지 않는다.

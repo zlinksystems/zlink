@@ -17,9 +17,9 @@ bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서
 - **.NET SDK 8.0** — `dotnet --version`이 `8.0.x` SDK를 보고해야 하고 PATH에 있어야
   한다.
 - **Docker Desktop**(또는 다른 Docker Engine)이 실행 중이고 샘플을 시작하는 셸에서
-  접근 가능해야 한다. `run_sample.sh`/`run_sample.ps1` 각각이 그 실행 전용 Redis
-  컨테이너(`redis:7.2-alpine`, 포트 22000–22099)를 스스로 만들고 없앤다 — 따로 Redis를
-  설치할 필요가 없고, 실행이 끝나면 컨테이너도 남지 않는다.
+  접근 가능해야 한다. 러너마다 버전을 고정한 Location server 컨테이너를 시작하고 정리한다.
+  앱 데이터에 Redis를 쓰는 Bingo, GameQuest, ShoppingMall, ZoneWorld는 별도 Redis
+  컨테이너도 함께 시작한다.
 - **PowerShell** — `.ps1` 러너는 Windows에 기본 내장된 Windows PowerShell 5.1과
   PowerShell 7 모두에서 동작한다.
 - ZoneWorld의 `--browser-smoke` 플래그는 추가로 Node.js와 npm이
@@ -58,7 +58,7 @@ Rider 또는 Visual Studio 2022·2026에서 `Samples.sln`을 열면 샘플 일�
 project 파일을 가리키므로 어느 쪽에서 빌드해도 결과가 같다.
 
 샘플 시나리오의 실행은 IDE의 시작 project가 아니라 `run_sample.sh`·`run_sample.ps1`로 한다.
-러너가 그 실행 전용 Redis 컨테이너를 만들고, 각 server role의 설정 파일과 endpoint를 만들어
+러너가 실행 전용 Location server와 필요한 앱 Redis 컨테이너를 만들고, 각 server role의 설정 파일과 endpoint를 만들어
 같은 project를 여러 instance로 띄우며, client 시나리오를 끝까지 돌린 뒤 모두 정리한다 — 이
 값들은 IDE의 `Multiple startup projects`로는 만들 수 없다. IDE에서는 코드를 읽고 고치고 빌드하며,
 role 하나를 디버그하려면 러너를 실행한 뒤 그 role의 process에 attach한다(Rider **Run → Attach to
@@ -101,8 +101,8 @@ root)에서 실행한다. 러너가 자기 Redis 컨테이너를 Docker로 직�
 ```
 
 러너는 역할별 설정 파일을 만들고, 각 역할을 별도 process로 시작하고, 준비될 때까지
-기다리고, probe나 client self-check를 실행한 뒤, 자신이 만든 process와 Redis
-컨테이너를 없앤다. server 코드는 자기 역할만 시작한다.
+기다리고, probe나 client self-check를 실행한 뒤, 자신이 만든 process와 컨테이너를 없앤다.
+server 코드는 자기 역할만 시작한다.
 
 ## 검증
 
@@ -162,16 +162,16 @@ Redis 컨테이너를 정리한다.
 
 | 샘플 | 목적 | Peer topology |
 |---|---|---|
-| [TicTacToe](TicTacToe) | API 역할과 Play 역할로 방 조회, Actor 턴, 실시간 게임 메시지를 보인다. | 수동 MeshNode peer; Redis 방 route store |
-| [Bingo](Bingo) | 세션 admission, Entry·room Spot, Actor binding, 타이머 추첨, bound-session 알림을 보인다. | Redis location store |
-| [SupportChat](SupportChat) | API·Support·Session 역할로 대화 소유권, 재연결, idle timeout, 종료 알림을 보인다. | Redis location store |
-| [ShoppingMall](ShoppingMall) | Commerce API와 order workflow 역할로 event-sourced 주문, projection, fanout event를 보인다. | Redis location store |
-| [DeliveryDispatch](DeliveryDispatch) | Dispatch·courier·tracking·customer gateway 역할로 timeout 재배정과 session push를 보인다. | Redis location store |
-| [GameQuest](GameQuest) | Session과 player quest owner 역할로 event-sourced quest 진행과 projection을 보인다. | Redis location store |
-| [ZoneWorld](ZoneWorld) | Gateway·ZoneNode·Ops 역할로 Actor 이동, zone Logical Multicast, Node 직접 호출, runtime event, 브라우저 시각화를 보인다. | Redis location store |
+| [TicTacToe](TicTacToe) | API 역할과 Play 역할로 방 조회, Actor 턴, 실시간 게임 메시지를 보인다. | 수동 MeshNode peer; etcd Location Store |
+| [Bingo](Bingo) | 세션 admission, Entry·room Spot, Actor binding, 타이머 추첨, bound-session 알림을 보인다. | etcd Location Store; 앱 매치 예약용 Redis |
+| [SupportChat](SupportChat) | API·Support·Session 역할로 대화 소유권, 재연결, idle timeout, 종료 알림을 보인다. | etcd Location Store |
+| [ShoppingMall](ShoppingMall) | Commerce API와 order workflow 역할로 event-sourced 주문, projection, fanout event를 보인다. | etcd Location Store; 앱 커머스 상태용 Redis |
+| [DeliveryDispatch](DeliveryDispatch) | Dispatch·courier·tracking·customer gateway 역할로 timeout 재배정과 session push를 보인다. | etcd Location Store |
+| [GameQuest](GameQuest) | Session과 player quest owner 역할로 event-sourced quest 진행과 projection을 보인다. | etcd Location Store; 앱 quest 상태용 Redis |
+| [ZoneWorld](ZoneWorld) | Gateway·ZoneNode·Ops 역할로 Actor 이동, zone Logical Multicast, Node 직접 호출, runtime event, 브라우저 시각화를 보인다. | etcd Location Store; 앱 유지보수 상태용 Redis |
 
-TicTacToe만 MeshNode peer를 수동으로 설정한다. 나머지 sample은 Redis
-Location Store로 Spot·Actor 위치를 찾고 MeshNode peer를 구성한다.
+TicTacToe만 MeshNode peer를 수동으로 설정한다. 나머지 sample은 etcd Location
+Store로 Spot·Actor 위치를 찾고 MeshNode peer를 구성한다.
 
 ## MeshNode와 Channel 이름
 

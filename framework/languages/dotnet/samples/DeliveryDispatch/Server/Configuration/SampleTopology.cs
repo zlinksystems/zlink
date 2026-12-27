@@ -7,9 +7,9 @@ namespace DeliveryDispatch.Server.Configuration;
 /// </summary>
 public sealed class SampleTopologyOptions
 {
-    public string RedisEndpoint { get; set; } = string.Empty;
+    public string LocationEndpoint { get; set; } = string.Empty;
 
-    public string RedisKeyPrefix { get; set; } = string.Empty;
+    public string LocationNamespace { get; set; } = string.Empty;
 
     public string DispatchHttpUrl { get; set; } = string.Empty;
 
@@ -39,8 +39,8 @@ public sealed class SampleTopologyOptions
         )
             throw new InvalidOperationException($"Unknown DeliveryDispatch server role '{role}'.");
         return new SampleTopology(
-            Required(RedisEndpoint, nameof(RedisEndpoint)),
-            Required(RedisKeyPrefix, nameof(RedisKeyPrefix)),
+            Required(LocationEndpoint, nameof(LocationEndpoint)),
+            Required(LocationNamespace, nameof(LocationNamespace)),
             Select(dispatch, DispatchHttpUrl, nameof(DispatchHttpUrl)),
             Required(MeshEndpoint, nameof(MeshEndpoint)),
             Select(customer, CustomerStreamEndpoint, nameof(CustomerStreamEndpoint)),
@@ -62,8 +62,8 @@ public sealed class SampleTopologyOptions
 }
 
 public sealed record SampleTopology(
-    string RedisEndpoint,
-    string RedisKeyPrefix,
+    string LocationEndpoint,
+    string LocationNamespace,
     string DispatchHttpUrl,
     string MeshEndpoint,
     string CustomerStreamEndpoint,

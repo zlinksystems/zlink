@@ -1,7 +1,7 @@
 <Project>
   <Import Project="../Directory.Build.props" />
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFrameworks>$(ZLinkFrameworkTargetFrameworks)</TargetFrameworks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <!-- The perf runner sets both variables. Without them (a plain solution build), the shared
          FrameworkReference defaults apply: the repository's VERSION and local project references. -->
@@ -14,13 +14,13 @@
     <_ZLinkPerfFrameworkProjects>;ZLink.Framework.Perf.ServerSupport;</_ZLinkPerfFrameworkProjects>
     <_ZLinkPerfContractsProjects>;ZLink.Framework.Perf.Shared;</_ZLinkPerfContractsProjects>
     <_ZLinkPerfAspNetCoreProjects>;ZLink.Framework.Perf.ServerSupport;</_ZLinkPerfAspNetCoreProjects>
-    <_ZLinkPerfRedisProjects>;ZLink.Framework.Perf.ServerSupport;</_ZLinkPerfRedisProjects>
+    <_ZLinkPerfLocationProjects>;ZLink.Framework.Perf.ServerSupport;</_ZLinkPerfLocationProjects>
     <_ZLinkPerfConnectorProjects>;ZLink.Framework.Perf.Shared;ZLink.Framework.Perf.Client;</_ZLinkPerfConnectorProjects>
   </PropertyGroup>
   <ItemGroup>
     <ZLinkFrameworkReference Include="Zlink.Framework" Condition="$(_ZLinkPerfFrameworkProjects.Contains(';$(MSBuildProjectName);'))" />
     <ZLinkFrameworkReference Include="Zlink.Framework.AspNetCore" Condition="$(_ZLinkPerfAspNetCoreProjects.Contains(';$(MSBuildProjectName);'))" />
-    <ZLinkFrameworkReference Include="Zlink.Framework.Locations.Redis" Condition="$(_ZLinkPerfRedisProjects.Contains(';$(MSBuildProjectName);'))" />
+    <ZLinkFrameworkReference Include="Zlink.Framework.Locations.Etcd" Condition="$(_ZLinkPerfLocationProjects.Contains(';$(MSBuildProjectName);'))" />
     <ZLinkFrameworkReference Include="Zlink.Framework.Contracts" Condition="$(_ZLinkPerfContractsProjects.Contains(';$(MSBuildProjectName);'))" />
     <ZLinkFrameworkReference Include="Zlink.Stream.Connector" Condition="$(_ZLinkPerfConnectorProjects.Contains(';$(MSBuildProjectName);'))" />
   </ItemGroup>

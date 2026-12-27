@@ -6,9 +6,9 @@ readonly ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS=10
 
 # A role that has to be SIGKILLed to stop is a sample failure, not a teardown
 # detail. `zlink_sample_stop_processes` is the only place that escalates a role from
-# SIGTERM to SIGKILL, so it names the roles it had to force and
-# `zlink_sample_assert_graceful_teardown` turns that into the run's verdict;
-# `sample_runner.ps1`'s `Stop-SampleProcesses` states the same rule for PowerShell.
+# SIGTERM to SIGKILL, so it records the roles it had to force; the common teardown
+# decides the run's verdict. `sample_runner.ps1`'s `Stop-SampleProcesses` states the
+# same rule for PowerShell.
 declare -ag ZLINK_SAMPLE_FORCED_TEARDOWN_ROLES=()
 
 zlink_sample_role_name_for_pid() {
@@ -74,28 +74,36 @@ zlink_sample_stop_processes() {
   done
 }
 
-# The run's verdict on teardown. Bash keeps the shell's exit status across an EXIT
-# trap unless the trap itself exits, so `cleanup` cannot report a forced kill by
-# returning non-zero; the failure has to be an explicit `exit` from here. The
-# diagnostic is printed here rather than where the kill happens so that it survives
-# a sample that redirects its cleanup output.
+# Report forced role termination. The common teardown owns the exit-code decision,
+# while this function keeps the diagnostic outside sample cleanup redirections.
 zlink_sample_assert_graceful_teardown() {
   local failure=""
   (( ${#ZLINK_SAMPLE_FORCED_TEARDOWN_ROLES[@]} > 0 )) || return 0
   for failure in "${ZLINK_SAMPLE_FORCED_TEARDOWN_ROLES[@]}"; do
     printf '%s\n' "${failure}" >&2
   done
-  exit 137
+  return 137
 }
 
-# Every sample installs this as its EXIT trap instead of its own `cleanup`, so the
-# teardown verdict is stated once for all of them. Samples that tear down early and
-# then drop the trap call `zlink_sample_assert_graceful_teardown` themselves.
+zlink_sample_teardown() {
+  local status="$1" cleanup_status=0 forced_status=0
+  cleanup || cleanup_status=$?
+  if (( cleanup_status != 0 )); then
+    printf 'Sample run exit %s, cleanup exit %s.\n' "${status}" "${cleanup_status}" >&2
+  fi
+  zlink_sample_assert_graceful_teardown || forced_status=$?
+  if (( status == 0 )); then
+    if (( forced_status != 0 )); then
+      status="${forced_status}"
+    elif (( cleanup_status != 0 )); then
+      status="${cleanup_status}"
+    fi
+  fi
+  return "${status}"
+}
+
 zlink_sample_exit_trap() {
-  local status=$?
-  cleanup
-  zlink_sample_assert_graceful_teardown
-  exit "${status}"
+  zlink_sample_teardown "$?" || exit $?
 }
 
 remove_owned_pid() {
@@ -191,8 +199,12 @@ zlink_redis_remove_by_id() {
   local docker_timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
 
   [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1
-  timeout -k 2s "${docker_timeout_seconds}s" docker rm -fv "${container_id}" \
-    >/dev/null 2>&1
+  local status
+  timeout -k 2s "${docker_timeout_seconds}s" docker rm -fv "${container_id}" >/dev/null || {
+    status=$?
+    printf 'Failed to remove Redis container %s (exit %s).\n' "${container_id}" "${status}" >&2
+    return "${status}"
+  }
 }
 
 zlink_redis_remove_attempt() {

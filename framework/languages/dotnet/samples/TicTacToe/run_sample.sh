@@ -4,6 +4,7 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../redis-common.sh"
+source "${SCRIPT_DIR}/../location-common.sh"
 RUN_DIR="$(mktemp -d)"
 RUN_ID="$(basename "${RUN_DIR}")-$$-${RANDOM}"
 LOG_DIR="${RUN_DIR}/logs"
@@ -12,24 +13,26 @@ TICTACTOE_LOG_DIR="${SAMPLE_LOG_DIR}"
 mkdir -p "${LOG_DIR}" "${TICTACTOE_LOG_DIR}"
 
 PIDS=()
-REDIS_CONTAINER_ID=""
 RUN_SUCCEEDED=0
-TICTACTOE_REDIS_KEY_PREFIX="tictactoe:dotnet:${RUN_ID}:"
 
 cleanup() {
+  local cleanup_status=0
   find "${RUN_DIR}" -type f -name "*.json" -delete 2>/dev/null || true
   zlink_sample_stop_processes "${PIDS[@]}"
-  if [[ -n "${REDIS_CONTAINER_ID}" ]]; then
-    zlink_redis_remove_by_id "${REDIS_CONTAINER_ID}" || true
-  fi
+  zlink_location_remove_by_id "${LOCATION_OUTPUT%% *}" || cleanup_status=$?
   zlink_sample_copy_evidence "${RUN_DIR}" "TicTacToe"
   if [[ "${RUN_SUCCEEDED}" == "1" ]]; then
     rm -rf "${RUN_DIR}"
   else
     echo "runDir=${RUN_DIR}"
   fi
+  return "${cleanup_status}"
+
 }
+LOCATION_OUTPUT=""
 trap zlink_sample_exit_trap EXIT
+LOCATION_OUTPUT="$(zlink_location_start_scoped dotnet-tictactoe)" || exit $?
+read -r _ ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"${LOCATION_OUTPUT}" || exit $?
 
 read -r -a PORTS <<<"$(zlink_sample_pick_ports 10)"
 
@@ -55,20 +58,18 @@ if ! command -v docker >/dev/null 2>&1; then
   echo "Docker is required to run the TicTacToe sample." >&2
   exit 1
 fi
-zlink_redis_start_scoped_assign REDIS_CONTAINER_ID TICTACTOE_REDIS_ENDPOINT "zlink-tictactoe-dotnet-redis" redis:7.2-alpine
-REDIS_ENDPOINT="${TICTACTOE_REDIS_ENDPOINT}"
 
 cat >"$API_A_CONFIG_FILE" <<EOF
-{"Sample":{"InstanceName":"api-a","ApiBindUrl":"${API_A_BIND_URL}","MeshEndpoint":"${API_A_MESH_ENDPOINT}","PeerMeshEndpoints":["${PLAY_A_MESH_ENDPOINT}","${PLAY_B_MESH_ENDPOINT}"],"ApiChannelListenEndpoint":"${API_A_CHANNEL_ENDPOINT}","PlayEndpoints":["${PLAY_A_ENDPOINT}","${PLAY_B_ENDPOINT}"],"RedisEndpoint":"${REDIS_ENDPOINT}","RedisKeyPrefix":"${TICTACTOE_REDIS_KEY_PREFIX}","LogDirectory":"${SAMPLE_LOG_DIR}"}}
+{"Sample":{"InstanceName":"api-a","ApiBindUrl":"${API_A_BIND_URL}","MeshEndpoint":"${API_A_MESH_ENDPOINT}","PeerMeshEndpoints":["${PLAY_A_MESH_ENDPOINT}","${PLAY_B_MESH_ENDPOINT}"],"ApiChannelListenEndpoint":"${API_A_CHANNEL_ENDPOINT}","PlayEndpoints":["${PLAY_A_ENDPOINT}","${PLAY_B_ENDPOINT}"],"LocationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","LocationNamespace":"${ZLINK_LOCATION_NAMESPACE}","LogDirectory":"${SAMPLE_LOG_DIR}"}}
 EOF
 cat >"$API_B_CONFIG_FILE" <<EOF
-{"Sample":{"InstanceName":"api-b","ApiBindUrl":"${API_B_BIND_URL}","MeshEndpoint":"${API_B_MESH_ENDPOINT}","PeerMeshEndpoints":["${PLAY_A_MESH_ENDPOINT}","${PLAY_B_MESH_ENDPOINT}"],"ApiChannelListenEndpoint":"${API_B_CHANNEL_ENDPOINT}","PlayEndpoints":["${PLAY_A_ENDPOINT}","${PLAY_B_ENDPOINT}"],"RedisEndpoint":"${REDIS_ENDPOINT}","RedisKeyPrefix":"${TICTACTOE_REDIS_KEY_PREFIX}","LogDirectory":"${SAMPLE_LOG_DIR}"}}
+{"Sample":{"InstanceName":"api-b","ApiBindUrl":"${API_B_BIND_URL}","MeshEndpoint":"${API_B_MESH_ENDPOINT}","PeerMeshEndpoints":["${PLAY_A_MESH_ENDPOINT}","${PLAY_B_MESH_ENDPOINT}"],"ApiChannelListenEndpoint":"${API_B_CHANNEL_ENDPOINT}","PlayEndpoints":["${PLAY_A_ENDPOINT}","${PLAY_B_ENDPOINT}"],"LocationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","LocationNamespace":"${ZLINK_LOCATION_NAMESPACE}","LogDirectory":"${SAMPLE_LOG_DIR}"}}
 EOF
 cat >"$PLAY_A_CONFIG_FILE" <<EOF
-{"Sample":{"InstanceName":"play-a","MeshEndpoint":"${PLAY_A_MESH_ENDPOINT}","PeerMeshEndpoints":[],"ApiChannelPeerEndpoints":["${API_A_CHANNEL_ENDPOINT}","${API_B_CHANNEL_ENDPOINT}"],"PlayEndpoint":"${PLAY_A_ENDPOINT}","PlayEndpoints":["${PLAY_A_ENDPOINT}","${PLAY_B_ENDPOINT}"],"RedisEndpoint":"${REDIS_ENDPOINT}","RedisKeyPrefix":"${TICTACTOE_REDIS_KEY_PREFIX}","LogDirectory":"${SAMPLE_LOG_DIR}"}}
+{"Sample":{"InstanceName":"play-a","MeshEndpoint":"${PLAY_A_MESH_ENDPOINT}","PeerMeshEndpoints":[],"ApiChannelPeerEndpoints":["${API_A_CHANNEL_ENDPOINT}","${API_B_CHANNEL_ENDPOINT}"],"PlayEndpoint":"${PLAY_A_ENDPOINT}","PlayEndpoints":["${PLAY_A_ENDPOINT}","${PLAY_B_ENDPOINT}"],"LocationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","LocationNamespace":"${ZLINK_LOCATION_NAMESPACE}","LogDirectory":"${SAMPLE_LOG_DIR}"}}
 EOF
 cat >"$PLAY_B_CONFIG_FILE" <<EOF
-{"Sample":{"InstanceName":"play-b","MeshEndpoint":"${PLAY_B_MESH_ENDPOINT}","PeerMeshEndpoints":["${PLAY_A_MESH_ENDPOINT}"],"ApiChannelPeerEndpoints":["${API_A_CHANNEL_ENDPOINT}","${API_B_CHANNEL_ENDPOINT}"],"PlayEndpoint":"${PLAY_B_ENDPOINT}","PlayEndpoints":["${PLAY_A_ENDPOINT}","${PLAY_B_ENDPOINT}"],"RedisEndpoint":"${REDIS_ENDPOINT}","RedisKeyPrefix":"${TICTACTOE_REDIS_KEY_PREFIX}","LogDirectory":"${SAMPLE_LOG_DIR}"}}
+{"Sample":{"InstanceName":"play-b","MeshEndpoint":"${PLAY_B_MESH_ENDPOINT}","PeerMeshEndpoints":["${PLAY_A_MESH_ENDPOINT}"],"ApiChannelPeerEndpoints":["${API_A_CHANNEL_ENDPOINT}","${API_B_CHANNEL_ENDPOINT}"],"PlayEndpoint":"${PLAY_B_ENDPOINT}","PlayEndpoints":["${PLAY_A_ENDPOINT}","${PLAY_B_ENDPOINT}"],"LocationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","LocationNamespace":"${ZLINK_LOCATION_NAMESPACE}","LogDirectory":"${SAMPLE_LOG_DIR}"}}
 EOF
 cat >"$CLIENT_CONFIG_FILE" <<EOF
 {"Sample":{"ApiPublicUrls":["${API_A_PUBLIC_URL}"],"LogDirectory":"${SAMPLE_LOG_DIR}"}}
@@ -134,7 +135,6 @@ start_server() {
 
 dotnet build "${SCRIPT_DIR}/TicTacToe.sln" --maxcpucount:1
 
-wait_port redis "tcp://${REDIS_ENDPOINT}"
 
 start_server play-a "${SCRIPT_DIR}/Server/Play/bin/Debug/net8.0/TicTacToe.Server.Play.dll" "${PLAY_A_CONFIG_FILE}"
 wait_port play-a-stream "${PLAY_A_ENDPOINT}"

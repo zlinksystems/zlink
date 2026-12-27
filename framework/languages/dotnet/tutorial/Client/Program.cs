@@ -9,7 +9,7 @@ using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Spots;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 
 var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 var builder = WebApplication.CreateBuilder(args);
@@ -23,10 +23,10 @@ builder.Services.AddZLinkFramework(options =>
     // Rooms and players are looked up by whoever calls them, so a node that
     // hosts none still needs the store, pointed at the same prefix.
     options.AddLocationStore(
-        new ZLinkRedisLocationStore(redis =>
+        new ZLinkEtcdLocationStore(etcd =>
         {
-            redis.ConnectionString = "127.0.0.1:6379";
-            redis.KeyPrefix = "zlink-tutorial";
+            etcd.Endpoints.Add("http://127.0.0.1:2379");
+            etcd.Namespace = "zlink-tutorial";
         })
     );
     // --8<-- [end:location-store-client]

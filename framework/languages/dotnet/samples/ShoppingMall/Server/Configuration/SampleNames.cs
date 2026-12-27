@@ -30,6 +30,8 @@ public static class SampleTimings
 public sealed record SampleTopology(
     string RedisEndpoint,
     string RedisKeyPrefix,
+    string LocationEndpoint,
+    string LocationNamespace,
     string ApiAHttpUrl,
     string ApiBHttpUrl,
     string WorkflowAHttpUrl,
@@ -59,6 +61,8 @@ public sealed record SampleTopology(
         var topology = new SampleTopology(
             settings.RedisEndpoint,
             settings.RedisKeyPrefix,
+            settings.LocationEndpoint,
+            settings.LocationNamespace,
             settings.ApiAHttpUrl,
             settings.ApiBHttpUrl,
             settings.WorkflowAHttpUrl,
@@ -98,6 +102,8 @@ public sealed class SampleConfiguration
     public string LogDirectory { get; init; } = "";
     public string RedisEndpoint { get; init; } = "";
     public string RedisKeyPrefix { get; init; } = "";
+    public string LocationEndpoint { get; init; } = "";
+    public string LocationNamespace { get; init; } = "";
     public string ApiAHttpUrl { get; init; } = "";
     public string ApiBHttpUrl { get; init; } = "";
     public string WorkflowAHttpUrl { get; init; } = "";
@@ -113,6 +119,8 @@ public sealed class SampleConfiguration
         Require(LogDirectory, nameof(LogDirectory));
         Require(RedisEndpoint, nameof(RedisEndpoint));
         Require(RedisKeyPrefix, nameof(RedisKeyPrefix));
+        Require(LocationEndpoint, nameof(LocationEndpoint));
+        Require(LocationNamespace, nameof(LocationNamespace));
         var suffix = InstanceId.EndsWith("-b", StringComparison.Ordinal) ? "b" : "a";
         if (role == "api")
         {

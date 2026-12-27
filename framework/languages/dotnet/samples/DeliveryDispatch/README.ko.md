@@ -84,8 +84,8 @@ PowerShell:
 ./run_sample.ps1
 ```
 
-`run_sample.sh`와 `run_sample.ps1`은 실행마다 전용 Docker Redis 컨테이너를
-location store로 시작한다. 외부 Redis endpoint를 재사용하지 않는다. 실행별 key
+`run_sample.sh`와 `run_sample.ps1`은 실행마다 전용 etcd Location server 컨테이너를
+시작한다. 외부 Location server endpoint를 재사용하지 않는다. 실행별 namespace
 prefix와 log directory를 사용하므로 동시에 실행한 샘플이 상태를 공유하지 않는다.
 
 ## 성공 조건

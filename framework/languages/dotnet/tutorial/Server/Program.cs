@@ -10,7 +10,7 @@ using Tutorial.Shared;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -22,21 +22,15 @@ builder.Services.AddZLinkFramework(options =>
 {
     // --8<-- [start:location-store]
     // Rooms and players are addressed by id, not by host, so their current
-    // location is kept here. Every node reads and writes the same store under
-    // the same prefix.
+    // location is kept here. Every node reads and writes the same namespace.
     options.AddLocationStore(
-        new ZLinkRedisLocationStore(redis =>
+        new ZLinkEtcdLocationStore(etcd =>
         {
-            redis.ConnectionString = "127.0.0.1:6379";
-            redis.KeyPrefix = "zlink-tutorial";
+            etcd.Endpoints.Add("http://127.0.0.1:2379");
+            etcd.Namespace = "zlink-tutorial";
         })
     );
     // --8<-- [end:location-store]
-
-    // --8<-- [start:relocation-store]
-    // Registering any instance-spot factory requires this store, even with
-    // relocation turned off: the registration itself is the condition.
-    // --8<-- [end:relocation-store]
 
     // --8<-- [start:filter-register]
     // Registration order is execution order. Filters wrap handlers this node

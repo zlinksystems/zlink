@@ -21,7 +21,7 @@
     <ZLinkFrameworkReference Include="Zlink.Framework" Condition="$(_ZLinkSampleFrameworkProjects.Contains(';$(MSBuildProjectName);'))" />
     <ZLinkFrameworkReference Include="Zlink.Framework.Codecs.Protobuf" Condition="$(_ZLinkSampleProtobufProjects.Contains(';$(MSBuildProjectName);'))" />
     <ZLinkFrameworkReference Include="Zlink.Framework.AspNetCore" Condition="$(_ZLinkSampleServerIntegrationProjects.Contains(';$(MSBuildProjectName);'))" />
-    <ZLinkFrameworkReference Include="Zlink.Framework.Locations.Redis" Condition="$(_ZLinkSampleServerIntegrationProjects.Contains(';$(MSBuildProjectName);'))" />
+    <ZLinkFrameworkReference Include="Zlink.Framework.Locations.Etcd" Condition="$(_ZLinkSampleServerIntegrationProjects.Contains(';$(MSBuildProjectName);'))" />
     <ZLinkFrameworkReference Include="Zlink.HttpClient" Condition="$(_ZLinkSampleHttpClientProjects.Contains(';$(MSBuildProjectName);'))" />
   </ItemGroup>
 

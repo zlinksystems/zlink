@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "bingo-dotnet"
 $RunId = "$PID-$([Guid]::NewGuid().ToString('N'))"
@@ -11,6 +12,7 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 New-Item -ItemType Directory -Force -Path $SampleLogDir | Out-Null
 $BINGO_LOG_DIR = $SampleLogDir
 $RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 
 function Set-DefaultValue {
@@ -49,6 +51,7 @@ function Wait-LogCount {
     throw "Expected $Expected matches for '$Pattern' in $Path, found $count."
 }
 
+$runFailure = $null
 try {
     $BINGO_REDIS_KEY_PREFIX = "bingo:dotnet:${RunId}:"
 
@@ -68,6 +71,8 @@ try {
     Set-DefaultValue "BINGO_API_A_MATCHMAKING_ENDPOINT" "tcp://127.0.0.1:$($ports[8])"
     Set-DefaultValue "BINGO_API_B_MATCHMAKING_ENDPOINT" "tcp://127.0.0.1:$($ports[9])"
     Set-DefaultValue "BINGO_MATCHMAKING_MESH_ENDPOINT" "tcp://127.0.0.1:$($ports[10])"
+    $location = Start-SampleLocationContainer -Scope "dotnet-bingo"
+    $LocationContainer = $location.ContainerId
     $redis = Start-SampleRedisContainer "zlink-bingo-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     $BINGO_REDIS_ENDPOINT = $redis.Endpoint
@@ -77,6 +82,8 @@ try {
         LogDirectory = $SampleLogDir
         RedisEndpoint = $BINGO_REDIS_ENDPOINT
         RedisKeyPrefix = $BINGO_REDIS_KEY_PREFIX
+        LocationEndpoint = $location.Endpoint
+        LocationNamespace = $location.Namespace
     }
     $roles = @{
         "api-a" = $common + @{ NodeName = "a"; MeshEndpoint = $BINGO_API_A_MESH_ENDPOINT; MatchmakingMeshEndpoint = $BINGO_API_A_MATCHMAKING_ENDPOINT }
@@ -173,11 +180,15 @@ try {
     Write-Host "bingo-placement=completed"
     $RunSucceeded = $true
 }
+catch {
+    $runFailure = $_
+}
 finally {
-    Remove-SampleConfigurationFiles -RunDirectory $RunDir
-    Stop-SampleProcesses
+    $cleanupFailures = @()
+    try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
+    try { Stop-SampleProcesses } catch { $cleanupFailures += "Process cleanup failed: $($_.Exception.Message)" }
     if ($RedisContainer) {
-        Remove-SampleRedisContainer $RedisContainer
+        try { Remove-SampleRedisContainer $RedisContainer } catch { $cleanupFailures += "Redis cleanup failed: $($_.Exception.Message)" }
     }
     if (-not $RunSucceeded -or $env:BINGO_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
@@ -185,4 +196,10 @@ finally {
     else {
         Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
     }
+    if ($LocationContainer) {
+        try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
+        catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
+    }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }

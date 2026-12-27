@@ -9,6 +9,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$ROOT_DIR/../redis-common.sh"
+source "$ROOT_DIR/../location-common.sh"
 # 샘플 검증은 client connector 경로만 돌린다. node·cpp ZoneWorld runner에는 브라우저
 # 단계가 없으므로 기본 실행 범위를 맞춘다. 브라우저 smoke는 --browser-smoke로 따로 켠다.
 BROWSER_SMOKE=0
@@ -91,14 +92,21 @@ PIDS=()
 REDIS_CONTAINER=""
 
 cleanup() {
+  local cleanup_status=0
   find "${RUN_DIR}" -type f -name "*.json" -delete 2>/dev/null || true
   zlink_sample_stop_processes "${PIDS[@]}"
+  zlink_location_remove_by_id "${LOCATION_OUTPUT%% *}" || cleanup_status=$?
   if [[ -n "$REDIS_CONTAINER" ]]; then
-    zlink_redis_remove_by_id "$REDIS_CONTAINER" || true
+    zlink_redis_remove_by_id "$REDIS_CONTAINER" || cleanup_status=$?
   fi
   zlink_sample_copy_evidence "$RUN_DIR" "ZoneWorld"
+  return "${cleanup_status}"
+
 }
+LOCATION_OUTPUT=""
 trap zlink_sample_exit_trap EXIT
+LOCATION_OUTPUT="$(zlink_location_start_scoped dotnet-zoneworld)" || exit $?
+read -r _ ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<"${LOCATION_OUTPUT}" || exit $?
 
 run_child() {
   local child_pid status=0
@@ -147,7 +155,7 @@ write_zone_node_config() {
     test_zone_claim='"zone-se"'
   fi
   cat >"$CONFIG_DIR/$name.json" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"zoneNode":{"nodeId":"${name%-replacement}","zoneCapacity":$(case "${name%-replacement}" in zone-node-1) echo 1;; zone-node-2) echo 3;; *) echo 0;; esac),"meshEndpoint":"tcp://127.0.0.1:${mesh_port}","faultTickZone":${fault_tick_zone},"disableBots":${disable_bots},"subscriberOnly":${subscriber_only},"allowEmptyZoneSet":${allow_empty_zone_set},"testZoneClaim":${test_zone_claim},"testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","locationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","locationNamespace":"${ZLINK_LOCATION_NAMESPACE}","logDirectory":"${LOG_DIR}"},"zoneNode":{"nodeId":"${name%-replacement}","zoneCapacity":$(case "${name%-replacement}" in zone-node-1) echo 1;; zone-node-2) echo 3;; *) echo 0;; esac),"meshEndpoint":"tcp://127.0.0.1:${mesh_port}","faultTickZone":${fault_tick_zone},"disableBots":${disable_bots},"subscriberOnly":${subscriber_only},"allowEmptyZoneSet":${allow_empty_zone_set},"testZoneClaim":${test_zone_claim},"testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
 EOF
 }
 
@@ -158,10 +166,10 @@ write_zone_node_config zone-node-3 "${PORTS[2]}" null false true
 write_zone_node_config zone-node-1-replacement "${PORTS[9]}" null true false true
 write_zone_node_config zone-node-2-replacement "${PORTS[3]}" null true false true
 cat >"$CONFIG_DIR/ops.json" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"ops":{"streamEndpoint":"ws://127.0.0.1:${PORTS[4]}","meshEndpoint":"tcp://127.0.0.1:${PORTS[5]}"}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","locationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","locationNamespace":"${ZLINK_LOCATION_NAMESPACE}","logDirectory":"${LOG_DIR}"},"ops":{"streamEndpoint":"ws://127.0.0.1:${PORTS[4]}","meshEndpoint":"tcp://127.0.0.1:${PORTS[5]}"}}
 EOF
 cat >"$CONFIG_DIR/gateway.json" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"gateway":{"streamEndpoint":"ws://127.0.0.1:${PORTS[6]}","meshEndpoint":"tcp://127.0.0.1:${PORTS[7]}"}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","locationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","locationNamespace":"${ZLINK_LOCATION_NAMESPACE}","logDirectory":"${LOG_DIR}"},"gateway":{"streamEndpoint":"ws://127.0.0.1:${PORTS[6]}","meshEndpoint":"tcp://127.0.0.1:${PORTS[7]}"}}
 EOF
 
 declare -A NODE_PID
@@ -272,7 +280,7 @@ client_config() {
   local stream_trace=false
   [[ "$TRACE_STREAM" == "1" ]] && stream_trace=true
   cat >"$path" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"client":{"gatewayEndpoint":"${GATEWAY_ENDPOINT}","opsEndpoint":"${OPS_ENDPOINT}","scenarios":"${scenarios}","streamTrace":${stream_trace},"testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","locationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","locationNamespace":"${ZLINK_LOCATION_NAMESPACE}","logDirectory":"${LOG_DIR}"},"client":{"gatewayEndpoint":"${GATEWAY_ENDPOINT}","opsEndpoint":"${OPS_ENDPOINT}","scenarios":"${scenarios}","streamTrace":${stream_trace},"testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
 EOF
   printf '%s\n' "$path"
 }

@@ -14,7 +14,7 @@ namespace ZLink.Framework.Perf;
 // Yield (default) hands the turn back while the worker runs, ordinary keeps it. The worker callback is the
 // self-contained xorshift32-v1 task of worker-task-millis (no sleep); it checks time and cancellation every 1024
 // iterations. Public worker options carry min/max threads and idle timeout; worker calls use the phase deadline.
-// worker-offload; payload 1024 bytes. Store: run Docker Redis (Spot addresses). Null: worker queue depth and Spot
+// worker-offload; payload 1024 bytes. Store: run the etcd Location server (Spot addresses). Null: worker queue depth and Spot
 // internals have no public observation; remote call, Actor, fanout do not apply.
 public sealed class SpotWorkerOffloadEchoScenario(
     IZLinkSpotClient spots,

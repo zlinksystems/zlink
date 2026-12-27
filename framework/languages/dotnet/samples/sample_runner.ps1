@@ -81,7 +81,11 @@ function Remove-SampleRedisContainer {
     param([Parameter(Mandatory = $true)][string]$ContainerId)
 
     if ($ContainerId -notmatch '^[0-9a-f]{12,64}$') { return }
-    Invoke-SampleDockerCommand -Arguments @("rm", "-fv", $ContainerId) -AllowFailure | Out-Null
+    $removed = Invoke-SampleDockerCommand -Arguments @("rm", "-fv", $ContainerId) -AllowFailure
+    if ($removed.ExitCode -eq 0) { return }
+    $lookup = Invoke-SampleDockerCommand -Arguments @("inspect", "--type", "container", $ContainerId) -AllowFailure
+    if ($lookup.ExitCode -ne 0 -and "$($lookup.StdOut)`n$($lookup.StdErr)" -match '(?i)no such (object|container)') { return }
+    throw "Failed to remove Redis container $ContainerId. $($removed.StdErr) $($lookup.StdErr)"
 }
 
 function Test-SampleTcpPortAvailable {
@@ -546,17 +550,17 @@ function Stop-SampleProcess {
 
     if ($Process.HasExited) { return }
     if (-not $Force) {
-        if ($IsWindows) {
-            try {
+        try {
+            if ($IsWindows) {
                 [Zlink.SampleWindowsProcessGroup]::SendBreak($Process.Id)
             }
-            catch {
-                $Process.Refresh()
-                if (-not $Process.HasExited) { throw }
+            else {
+                Send-SampleProcessSigterm -ProcessId $Process.Id
             }
         }
-        else {
-            try { [void]$Process.CloseMainWindow() } catch {}
+        catch {
+            $Process.Refresh()
+            if (-not $Process.HasExited) { throw }
         }
         if ($Process.WaitForExit($GraceMilliseconds)) { return }
     }
@@ -569,6 +573,24 @@ function Stop-SampleProcess {
     if (-not $Process.WaitForExit(5000)) {
         throw "Sample process $($Process.Id) did not exit after termination."
     }
+}
+
+function Send-SampleProcessSigterm {
+    param([Parameter(Mandatory = $true)][int]$ProcessId)
+
+    $killCommand = Get-Command kill -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1
+    & $killCommand.Source -TERM $ProcessId
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not send SIGTERM to sample process $ProcessId."
+    }
+}
+
+function Unregister-SampleProcess {
+    param([Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process)
+
+    $script:SampleProcesses = @($script:SampleProcesses | Where-Object { $_.Id -ne $Process.Id })
+    [void]$script:SampleProcessNames.Remove($Process.Id)
 }
 
 function Wait-SampleProcess {
@@ -611,7 +633,7 @@ function Stop-SampleProcesses {
                     [Zlink.SampleWindowsProcessGroup]::SendBreak($process.Id)
                 }
                 else {
-                    $process.CloseMainWindow() | Out-Null
+                    Send-SampleProcessSigterm -ProcessId $process.Id
                 }
                 Start-Sleep -Milliseconds 100
             }

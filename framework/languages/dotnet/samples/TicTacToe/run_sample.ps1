@@ -2,15 +2,15 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "tictactoe-dotnet"
-$RunId = "$PID-$([Guid]::NewGuid().ToString('N'))"
 $LogDir = Join-Path $RunDir "logs"
 $SampleLogDir = Join-Path $RunDir "sample-logs"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 New-Item -ItemType Directory -Force -Path $SampleLogDir | Out-Null
 $TICTACTOE_LOG_DIR = $SampleLogDir
-$redisContainerId = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 
 function Wait-LogCount {
@@ -35,9 +35,8 @@ function Wait-LogCount {
     throw "Expected $Expected '$Pattern' entries in $($Path -join ', '), but the count did not converge."
 }
 
+$runFailure = $null
 try {
-    $TICTACTOE_REDIS_KEY_PREFIX = "tictactoe:dotnet:${RunId}:"
-
     $ports = New-SamplePorts -Count 10 -BasePort 0
 
     $apiABindUrl = "http://127.0.0.1:$($ports[0])"
@@ -58,11 +57,8 @@ try {
     $playBConfigFile = Join-Path $RunDir "appsettings.play-b.json"
     $clientConfigFile = Join-Path $RunDir "appsettings.client.json"
 
-    $redis = Start-SampleRedisContainer "zlink-tictactoe-dotnet-redis"
-    $redisContainerId = $redis.ContainerId
-    $TICTACTOE_REDIS_ENDPOINT = $redis.Endpoint
-    $redisEndpoint = $TICTACTOE_REDIS_ENDPOINT
-
+    $location = Start-SampleLocationContainer -Scope "dotnet-tictactoe"
+    $LocationContainer = $location.ContainerId
     function New-TicTacToeApiSettings {
         param(
             [string]$InstanceName,
@@ -79,8 +75,8 @@ try {
                 PeerMeshEndpoints = @($playAMeshEndpoint, $playBMeshEndpoint)
                 ApiChannelListenEndpoint = $ApiChannelListenEndpoint
                 PlayEndpoints = @($playAEndpoint, $playBEndpoint)
-                RedisEndpoint = $redisEndpoint
-                RedisKeyPrefix = $TICTACTOE_REDIS_KEY_PREFIX
+                LocationEndpoint = $location.Endpoint
+                LocationNamespace = $location.Namespace
                 LogDirectory = (Join-Path $SampleLogDir $InstanceName)
             }
         }
@@ -102,8 +98,8 @@ try {
                 ApiChannelPeerEndpoints = $ApiChannelPeerEndpoints
                 PlayEndpoint = $PlayEndpoint
                 PlayEndpoints = @($playAEndpoint, $playBEndpoint)
-                RedisEndpoint = $redisEndpoint
-                RedisKeyPrefix = $TICTACTOE_REDIS_KEY_PREFIX
+                LocationEndpoint = $location.Endpoint
+                LocationNamespace = $location.Namespace
                 LogDirectory = (Join-Path $SampleLogDir $InstanceName)
             }
         }
@@ -115,8 +111,6 @@ try {
     @{ Sample = @{ ApiPublicUrls = @($apiAPublicUrl); LogDirectory = $LogDir } } | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -Path $clientConfigFile
 
     Invoke-SampleDotnetBuild (Join-Path $ScriptDir "TicTacToe.sln")
-
-    Wait-SampleTcpEndpoint "redis" "tcp://$redisEndpoint"
 
     Start-SampleDotnetAssembly -Name "play-a" -Project (Join-Path $ScriptDir "Server/Play/TicTacToe.Server.Play.csproj") -LogDirectory $LogDir -Arguments @("--config", $playAConfigFile) | Out-Null
     Wait-SampleTcpEndpoint "play-a-stream" $playAEndpoint
@@ -166,16 +160,23 @@ try {
     $RunSucceeded = $true
     Write-Host "tictactoe-placement=completed"
 }
+catch {
+    $runFailure = $_
+}
 finally {
-    Remove-SampleConfigurationFiles -RunDirectory $RunDir
-    Stop-SampleProcesses
-    if ($redisContainerId) {
-        Remove-SampleRedisContainer $redisContainerId
-    }
+    $cleanupFailures = @()
+    try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
+    try { Stop-SampleProcesses } catch { $cleanupFailures += "Process cleanup failed: $($_.Exception.Message)" }
     if (-not $RunSucceeded -or $env:TICTACTOE_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
     }
     else {
         Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
     }
+    if ($LocationContainer) {
+        try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
+        catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
+    }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }

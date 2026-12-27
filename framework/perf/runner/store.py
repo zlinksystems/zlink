@@ -1,8 +1,8 @@
 """Docker Store lifecycle for perf runs (§20).
 
-Java, Kotlin, and Node use a cell-dedicated Location Server container (etcd provider,
-`http://127.0.0.1:<port>`) with a cell-dedicated namespace. .NET and C++ continue to use a
-run-owned Redis container (`127.0.0.1:<port>`) with a per-cell namespace until migrated.
+Java, Kotlin, Node and .NET use a cell-dedicated Location Server container (etcd provider,
+`http://127.0.0.1:<port>`) with a cell-dedicated namespace. C++ uses a
+run-owned Redis container (`127.0.0.1:<port>`) with a per-cell namespace.
 Host Store instances are never used.
 """
 from __future__ import annotations
@@ -27,10 +27,11 @@ STORE_PROVIDERS = {
     "java": "etcd",
     "kotlin": "etcd",
     "node": "etcd",
-    "dotnet": "redis",
+    "dotnet": "etcd",
     "cpp": "redis",
 }
 LOCATION_IMAGE_FILES = {
+    "dotnet": ROOT / "framework/languages/dotnet/location-server-image.txt",
     "java": ROOT / "framework/languages/java/location-server-image.txt",
     "kotlin": ROOT / "framework/languages/java/location-server-image.txt",
     "node": ROOT / "framework/languages/node/location-server-image.txt",

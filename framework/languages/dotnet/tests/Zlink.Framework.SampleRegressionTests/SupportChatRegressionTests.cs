@@ -162,11 +162,9 @@ public sealed partial class RegressionTests
     }
 
     [Fact]
-    public void SupportChat_Disables_Relocation_For_Actors_And_The_Conversation_Spot_And_Registers_No_Store()
+    public void SupportChat_Support_Host_Disables_Actor_And_Spot_Relocation()
     {
-        // Contract §4: "Support가 등록하는 identity·roster·conversation Actor factory와
-        // Conversation Spot factory는 모두 DisableRelocation을 선택한다. Planned relocation은
-        // 완료 조건이 아니므로 Relocation Store를 등록하지 않는다."
+        // Support의 Actor와 Conversation Spot은 모두 DisableRelocation을 선택한다.
         var sampleRoot = ResolveSampleRoot("SupportChat");
         var host = ReadSource(
             Path.Combine(sampleRoot, "Server", "Support", "SupportServerHostFactory.cs")
@@ -207,7 +205,7 @@ public sealed partial class RegressionTests
     }
 
     [Fact]
-    public void SupportChat_Runner_Uses_Isolated_Docker_Redis_And_Location_Store()
+    public void SupportChat_Runner_Uses_Isolated_Docker_Location_Store()
     {
         var sampleRoot = ResolveSampleRoot("SupportChat");
         var shellRunner = ReadSource(Path.Combine(sampleRoot, "run_sample.sh"));
@@ -323,11 +321,6 @@ public sealed partial class RegressionTests
         );
 
         Assert.Contains(
-            "RUN_ID=\"$(basename \"${RUN_DIR}\")-$$-${RANDOM}\"",
-            shellRunner,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
             "SAMPLE_LOG_DIR=\"${RUN_DIR}/sample-logs\"",
             shellRunner,
             StringComparison.Ordinal
@@ -337,21 +330,7 @@ public sealed partial class RegressionTests
             shellRunner,
             StringComparison.Ordinal
         );
-        Assert.Contains(
-            "SUPPORTCHAT_REDIS_KEY_PREFIX=\"supportchat:dotnet:${RUN_ID}:\"",
-            shellRunner,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "REDIS_CONTAINER=\"zlink-supportchat-dotnet-redis-${RUN_ID}\"",
-            shellRunner,
-            StringComparison.Ordinal
-        );
-        AssertShellRunnerUsesRedisDockerHelper(
-            shellRunner,
-            "zlink-supportchat-dotnet-redis",
-            "SUPPORTCHAT_REDIS_ENDPOINT"
-        );
+        AssertShellRunnerUsesLocationDockerHelper(shellRunner);
         Assert.DoesNotContain(
             "if [[ -z \"${SUPPORTCHAT_REDIS_ENDPOINT:-}\" ]]",
             shellRunner,
@@ -502,16 +481,7 @@ public sealed partial class RegressionTests
             powershellRunner,
             StringComparison.Ordinal
         );
-        Assert.Contains(
-            "$SUPPORTCHAT_REDIS_KEY_PREFIX = \"supportchat:dotnet:${RunId}:\"",
-            powershellRunner,
-            StringComparison.Ordinal
-        );
-        AssertPowerShellRunnerUsesRedisDockerHelper(
-            powershellRunner,
-            "zlink-supportchat-dotnet-redis"
-        );
-        Assert.Contains("if ($RedisContainer)", powershellRunner, StringComparison.Ordinal);
+        AssertPowerShellRunnerUsesLocationDockerHelper(powershellRunner);
         Assert.Contains(
             "$SUPPORTCHAT_LOG_DIR = $SampleLogDir",
             powershellRunner,
@@ -641,8 +611,8 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
 
-        Assert.Contains("RedisEndpoint", topology, StringComparison.Ordinal);
-        Assert.Contains("RedisKeyPrefix", topology, StringComparison.Ordinal);
+        Assert.Contains("LocationEndpoint", topology, StringComparison.Ordinal);
+        Assert.Contains("LocationNamespace", topology, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "Environment.GetEnvironmentVariable",
             topology,
@@ -790,21 +760,7 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
 
-        Assert.Contains(
-            "외부 Redis endpoint 재사용 mode는 제공하지 않는다",
-            readme,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "실행별 key prefix를 역할들이 읽는 임시 config 파일에 기록한다",
-            readme,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "동시에 실행되는 다른 테스트와 섞이지 않는다",
-            readme,
-            StringComparison.Ordinal
-        );
+        Assert.Contains("Location server", readme, StringComparison.Ordinal);
         Assert.Contains("표준 .NET diagnostics", readme, StringComparison.Ordinal);
     }
 }

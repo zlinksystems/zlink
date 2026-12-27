@@ -151,4 +151,4 @@ order. Stop with the IDE's Stop button.
 - `Client/Program.cs` and the `AddZLinkFramework` block: `Channel("greeting").Client()`,
   `PeerConnections.Connect`, and `RequestToChannel(...).Async<Greeting>()`.
 - A production service normally replaces the manual peer connection with a location store,
-  such as Redis. This quickstart omits that service dependency.
+  through a Location server backed by etcd. This quickstart omits that service dependency.

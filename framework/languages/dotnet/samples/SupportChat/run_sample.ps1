@@ -2,10 +2,11 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "supportchat-dotnet"
 $RunId = "$PID-$([Guid]::NewGuid().ToString('N'))"
-$RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 $LogDir = Join-Path $RunDir "logs"
 $SampleLogDir = Join-Path $RunDir "sample-logs"
@@ -46,6 +47,7 @@ function Wait-SupportChatLogCount {
     throw "Timed out waiting for at least $Expected occurrence(s) of '$Pattern'."
 }
 
+$runFailure = $null
 try {
     $ports = New-SamplePorts -Count 4 -BasePort 0
 
@@ -53,16 +55,12 @@ try {
     $SUPPORTCHAT_API_MESH_ENDPOINT = "tcp://127.0.0.1:$($ports[1])"
     $SUPPORTCHAT_SESSION_MESH_ENDPOINT = "tcp://127.0.0.1:$($ports[2])"
     $SUPPORTCHAT_STREAM_ENDPOINT = "tcp://127.0.0.1:$($ports[3])"
-    $SUPPORTCHAT_REDIS_KEY_PREFIX = "supportchat:dotnet:${RunId}:"
-
-    $redis = Start-SampleRedisContainer "zlink-supportchat-dotnet-redis"
-    $RedisContainer = $redis.ContainerId
-    $SUPPORTCHAT_REDIS_ENDPOINT = $redis.Endpoint
-    Wait-SampleTcpEndpoint "redis" "tcp://$SUPPORTCHAT_REDIS_ENDPOINT" -Attempts $SupportChatWaitAttempts
+    $location = Start-SampleLocationContainer -Scope "dotnet-supportchat"
+    $LocationContainer = $location.ContainerId
     $common = @{
         LogDirectory = $SampleLogDir
-        RedisEndpoint = $SUPPORTCHAT_REDIS_ENDPOINT
-        RedisKeyPrefix = $SUPPORTCHAT_REDIS_KEY_PREFIX
+        LocationEndpoint = $location.Endpoint
+        LocationNamespace = $location.Namespace
     }
     $supportConfigFile = Join-Path $RunDir "appsettings.support.json"
     $apiConfigFile = Join-Path $RunDir "appsettings.api.json"
@@ -115,18 +113,25 @@ try {
     Wait-SupportChatLogCount -Path $apiAndSupportLogs -Pattern "supportchat-conversation status=Closed conversation="
     $RunSucceeded = $true
 }
+catch {
+    $runFailure = $_
+}
 finally {
-    Remove-SampleConfigurationFiles -RunDirectory $RunDir
-    Stop-SampleProcesses
-    if ($RedisContainer) {
-        Remove-SampleRedisContainer $RedisContainer
-    }
+    $cleanupFailures = @()
+    try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
+    try { Stop-SampleProcesses } catch { $cleanupFailures += "Process cleanup failed: $($_.Exception.Message)" }
     if (-not $RunSucceeded -or $env:SUPPORTCHAT_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
     }
     else {
         Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
     }
+    if ($LocationContainer) {
+        try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
+        catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
+    }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }
 
 Write-Host "supportchat-placement=completed"

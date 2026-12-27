@@ -2,12 +2,13 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 $RunDir = New-SampleRunDirectory "gamequest-dotnet"
 $RunId = "$PID-$([Guid]::NewGuid().ToString('N'))"
 $RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
-$RunFinalized = $false
 $GameQuestWaitAttempts = 300
 $LogDir = Join-Path $RunDir "logs"
 $SampleLogDir = Join-Path $RunDir "sample-logs"
@@ -56,6 +57,7 @@ function Wait-GameQuestTotalAtLeast {
     throw "Timed out waiting for $Expected '$Pattern' row(s)"
 }
 
+$runFailure = $null
 try {
     $ports = New-SamplePorts -Count 10 -BasePort 0
 
@@ -78,6 +80,8 @@ try {
 
     Invoke-SampleDotnetBuild (Join-Path $ScriptDir "GameQuest.csproj")
 
+    $location = Start-SampleLocationContainer -Scope "dotnet-gamequest"
+    $LocationContainer = $location.ContainerId
     $redis = Start-SampleRedisContainer "zlink-gamequest-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     $GAMEQUEST_REDIS_ENDPOINT = $redis.Endpoint
@@ -86,6 +90,8 @@ try {
         LogDirectory = $SampleLogDir
         RedisEndpoint = $GAMEQUEST_REDIS_ENDPOINT
         RedisKeyPrefix = $GAMEQUEST_REDIS_KEY_PREFIX
+        LocationEndpoint = $location.Endpoint
+        LocationNamespace = $location.Namespace
     }
     $configFiles = @{}
     $roles = @{
@@ -191,6 +197,9 @@ try {
     if ($IsWindows) { Stop-Process -Id $ownerProcess.Id -Force }
     else { $ownerProcess.Kill($true) }
     $ownerProcess.WaitForExit()
+    if (-not $IsWindows -and $ownerProcess.ExitCode -ne 137) { throw "GameQuest owner process failed with exit code $($ownerProcess.ExitCode) after termination" }
+    Unregister-SampleProcess -Process $ownerProcess
+    $ownerProcess.Dispose()
     New-Item -ItemType File -Path $GAMEQUEST_OWNER_LOSS_RELEASE_FILE | Out-Null
     $clientProcess.WaitForExit()
     if ($clientProcess.ExitCode -ne 0) { throw "GameQuest client failed with exit code $($clientProcess.ExitCode)" }
@@ -210,32 +219,29 @@ try {
     if ((Get-GameQuestLogCount $clientLog "gamequest-server-evidence=completed") -ne 1) { throw "Client server-evidence marker is missing" }
 
     $RunSucceeded = $true
-    Remove-SampleConfigurationFiles -RunDirectory $RunDir
-    Stop-SampleProcesses
+}
+catch {
+    $runFailure = $_
+}
+finally {
+    $cleanupFailures = @()
+    try { Remove-SampleConfigurationFiles -RunDirectory $RunDir } catch { $cleanupFailures += "Configuration cleanup failed: $($_.Exception.Message)" }
+    try { Stop-SampleProcesses } catch { $cleanupFailures += "Process cleanup failed: $($_.Exception.Message)" }
     if ($RedisContainer) {
-        Remove-SampleRedisContainer $RedisContainer
+        try { Remove-SampleRedisContainer $RedisContainer } catch { $cleanupFailures += "Redis cleanup failed: $($_.Exception.Message)" }
     }
-    if ($env:GAMEQUEST_KEEP_RUN_DIR -eq "1") {
+    if ($LocationContainer) {
+        try { Remove-SampleLocationContainer $LocationContainer; $LocationContainer = $null }
+        catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
+    }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
+    if (-not $RunSucceeded -or $cleanupFailures.Count -gt 0 -or $env:GAMEQUEST_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
     }
     else {
         Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
     }
-    $RunFinalized = $true
-    Write-Host "gamequest-placement=completed"
+    if ($cleanupFailures.Count -gt 0) { throw ($cleanupFailures -join [Environment]::NewLine) }
 }
-finally {
-    if (-not $RunFinalized) {
-        Remove-SampleConfigurationFiles -RunDirectory $RunDir
-        Stop-SampleProcesses
-        if ($RedisContainer) {
-            Remove-SampleRedisContainer $RedisContainer
-        }
-        if (-not $RunSucceeded -or $env:GAMEQUEST_KEEP_RUN_DIR -eq "1") {
-            Write-Host "runDir=$RunDir"
-        }
-        else {
-            Remove-Item -Recurse -Force $RunDir -ErrorAction SilentlyContinue
-        }
-    }
-}
+
+Write-Host "gamequest-placement=completed"

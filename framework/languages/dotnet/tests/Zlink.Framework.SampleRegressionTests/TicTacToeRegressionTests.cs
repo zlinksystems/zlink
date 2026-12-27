@@ -393,7 +393,7 @@ public sealed partial class RegressionTests
     }
 
     [Fact]
-    public void TicTacToe_Runner_Uses_Isolated_Docker_Redis()
+    public void TicTacToe_Runner_Uses_Isolated_Docker_Location_Server()
     {
         var sampleRoot = ResolveSampleRoot("TicTacToe");
         var shellRunner = ReadSource(Path.Combine(sampleRoot, "run_sample.sh"));
@@ -408,17 +408,7 @@ public sealed partial class RegressionTests
             shellRunner,
             StringComparison.Ordinal
         );
-        Assert.Contains(
-            "TICTACTOE_REDIS_KEY_PREFIX=\"tictactoe:dotnet:${RUN_ID}:\"",
-            shellRunner,
-            StringComparison.Ordinal
-        );
-        AssertShellRunnerUsesRedisDockerHelper(
-            shellRunner,
-            "zlink-tictactoe-dotnet-redis",
-            "TICTACTOE_REDIS_ENDPOINT",
-            "REDIS_CONTAINER_ID"
-        );
+        AssertShellRunnerUsesLocationDockerHelper(shellRunner);
         Assert.Contains(
             "SAMPLE_LOG_DIR=\"${RUN_DIR}/sample-logs\"",
             shellRunner,
@@ -492,9 +482,8 @@ public sealed partial class RegressionTests
             shellRunner,
             StringComparison.Ordinal
         );
-        Assert.Contains("TICTACTOE_REDIS_KEY_PREFIX", shellRunner, StringComparison.Ordinal);
         Assert.Contains(
-            "\"RedisKeyPrefix\":\"${TICTACTOE_REDIS_KEY_PREFIX}\"",
+            "\"LocationNamespace\":\"${ZLINK_LOCATION_NAMESPACE}\"",
             shellRunner,
             StringComparison.Ordinal
         );
@@ -526,27 +515,7 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
 
-        Assert.Contains(
-            "$RunId = \"$PID-$([Guid]::NewGuid().ToString('N'))\"",
-            powershellRunner,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "$TICTACTOE_REDIS_KEY_PREFIX = \"tictactoe:dotnet:${RunId}:\"",
-            powershellRunner,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "Start-SampleRedisContainer \"zlink-tictactoe-dotnet-redis\"",
-            powershellRunner,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "Remove-SampleRedisContainer $redisContainerId",
-            powershellRunner,
-            StringComparison.Ordinal
-        );
-        Assert.DoesNotContain("docker run", powershellRunner, StringComparison.Ordinal);
+        AssertPowerShellRunnerUsesLocationDockerHelper(powershellRunner);
         Assert.Contains(
             "$SampleLogDir = Join-Path $RunDir \"sample-logs\"",
             powershellRunner,
@@ -648,9 +617,8 @@ public sealed partial class RegressionTests
             powershellRunner,
             StringComparison.Ordinal
         );
-        Assert.Contains("TICTACTOE_REDIS_KEY_PREFIX", powershellRunner, StringComparison.Ordinal);
         Assert.Contains(
-            "RedisKeyPrefix = $TICTACTOE_REDIS_KEY_PREFIX",
+            "LocationNamespace = $location.Namespace",
             powershellRunner,
             StringComparison.Ordinal
         );
@@ -667,30 +635,18 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
         Assert.Contains(
-            "RequireString(section, nameof(RedisEndpoint))",
+            "RequireString(section, nameof(LocationEndpoint))",
             settings,
             StringComparison.Ordinal
         );
         Assert.Contains(
-            "RequireString(section, nameof(RedisKeyPrefix))",
+            "RequireString(section, nameof(LocationNamespace))",
             settings,
             StringComparison.Ordinal
         );
 
-        Assert.Contains(
-            "Redis is required as the sample's official Location Store provider",
-            readme,
-            StringComparison.Ordinal
-        );
-        Assert.Contains("always provisions a", readme, StringComparison.Ordinal);
-        Assert.Contains("does not", readme, StringComparison.Ordinal);
-        Assert.Contains(
-            "reuse an externally supplied Redis endpoint",
-            readme,
-            StringComparison.Ordinal
-        );
-        Assert.Contains("sample name and execution id", readme, StringComparison.Ordinal);
-        Assert.Contains("`TICTACTOE_REDIS_KEY_PREFIX`", readme, StringComparison.Ordinal);
+        Assert.Contains("Location server", readme, StringComparison.Ordinal);
+        Assert.Contains("LocationNamespace", settings, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -791,7 +747,7 @@ public sealed partial class RegressionTests
     }
 
     [Fact]
-    public void TicTacToe_Framework_LocationStore_Uses_The_Sample_Redis_Prefix()
+    public void TicTacToe_Framework_LocationStore_Uses_The_Sample_Namespace()
     {
         var sampleRoot = ResolveSampleRoot("TicTacToe");
         var settings = ReadSource(
@@ -799,15 +755,15 @@ public sealed partial class RegressionTests
         );
         var playServer = ReadSource(Path.Combine(sampleRoot, "Server", "Play", "PlayServer.cs"));
 
-        Assert.Contains("string RedisKeyPrefix", settings, StringComparison.Ordinal);
+        Assert.Contains("string LocationNamespace", settings, StringComparison.Ordinal);
         Assert.Contains(
-            "RequireString(section, nameof(RedisKeyPrefix))",
+            "RequireString(section, nameof(LocationNamespace))",
             settings,
             StringComparison.Ordinal
         );
-        Assert.DoesNotContain("\"--redis-key-prefix\"", settings, StringComparison.Ordinal);
+        Assert.DoesNotContain("RedisKeyPrefix", settings, StringComparison.Ordinal);
         Assert.Contains(
-            "KeyPrefix = settings.RedisKeyPrefix",
+            "Namespace = settings.LocationNamespace",
             playServer,
             StringComparison.Ordinal
         );
@@ -940,7 +896,7 @@ public sealed partial class RegressionTests
         Assert.Contains("Two API roles", samplesReadme, StringComparison.Ordinal);
         Assert.Contains("two Play roles", samplesReadme, StringComparison.Ordinal);
         Assert.Contains("Manual MeshNode peers", samplesReadme, StringComparison.Ordinal);
-        Assert.Contains("Redis room route store", samplesReadme, StringComparison.Ordinal);
+        Assert.Contains("etcd Location Store", samplesReadme, StringComparison.Ordinal);
         Assert.Contains(
             "Server.Play -- --config ./appsettings.play-a.json",
             samplesReadme,

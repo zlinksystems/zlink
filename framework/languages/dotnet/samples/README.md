@@ -16,10 +16,9 @@ The sample scripts have not been verified on macOS.
 
 - **.NET SDK 8.0** -- `dotnet --version` reports an `8.0.x` SDK, on PATH.
 - **Docker Desktop** (or another Docker Engine), running and reachable from
-  the shell that starts a sample. Every `run_sample.sh`/`run_sample.ps1`
-  starts and removes its own single-use Redis container (`redis:7.2-alpine`,
-  ports 22000-22099) for that run -- nothing else needs Redis installed
-  separately, and no container is left behind after a run finishes.
+  the shell that starts a sample. Each runner starts and removes a pinned
+  Location server container. Bingo, GameQuest, ShoppingMall, and ZoneWorld
+  also start a separate Redis container for application data.
 - **PowerShell** for the `.ps1` runners: Windows PowerShell 5.1 (built into
   Windows) or PowerShell 7 both work.
 - ZoneWorld's `--browser-smoke` flag additionally needs
@@ -171,16 +170,16 @@ processes and Redis container either way.
 
 | Sample | Purpose | Peer topology |
 |---|---|---|
-| [TicTacToe](TicTacToe) | Two API roles and two Play roles demonstrate room lookup, Actor turns, and real-time game messages. | Manual MeshNode peers; Redis room route store |
-| [Bingo](Bingo) | Session admission, Entry and room Spots, Actor binding, timer draws, and bound-session notifications. | Redis location store |
-| [SupportChat](SupportChat) | API, Support, and Session roles demonstrate conversation ownership, reconnect, idle timeout, and close notifications. | Redis location store |
-| [ShoppingMall](ShoppingMall) | Commerce API and order workflow roles demonstrate event-sourced orders, projections, and fanout events. | Redis location store |
-| [DeliveryDispatch](DeliveryDispatch) | Dispatch, courier, tracking, and customer gateway roles demonstrate timeout reassignment and session push. | Redis location store |
-| [GameQuest](GameQuest) | Session and player quest owner roles demonstrate event-sourced quest progress and projections. | Redis location store |
-| [ZoneWorld](ZoneWorld) | Gateway, ZoneNode, and Ops roles demonstrate Actor transfer, zone Logical Multicast, Node direct operations, runtime events, and browser visualization. | Redis location store |
+| [TicTacToe](TicTacToe) | Two API roles and two Play roles demonstrate room lookup, Actor turns, and real-time game messages. | Manual MeshNode peers; etcd Location Store |
+| [Bingo](Bingo) | Session admission, Entry and room Spots, Actor binding, timer draws, and bound-session notifications. | etcd Location Store; Redis match reservation data |
+| [SupportChat](SupportChat) | API, Support, and Session roles demonstrate conversation ownership, reconnect, idle timeout, and close notifications. | etcd Location Store |
+| [ShoppingMall](ShoppingMall) | Commerce API and order workflow roles demonstrate event-sourced orders, projections, and fanout events. | etcd Location Store; Redis commerce state |
+| [DeliveryDispatch](DeliveryDispatch) | Dispatch, courier, tracking, and customer gateway roles demonstrate timeout reassignment and session push. | etcd Location Store |
+| [GameQuest](GameQuest) | Session and player quest owner roles demonstrate event-sourced quest progress and projections. | etcd Location Store; Redis quest state |
+| [ZoneWorld](ZoneWorld) | Gateway, ZoneNode, and Ops roles demonstrate Actor transfer, zone Logical Multicast, Node direct operations, runtime events, and browser visualization. | etcd Location Store; Redis maintenance state |
 
 TicTacToe is the only sample that configures MeshNode peers manually. Every
-other sample uses the Redis location store to resolve Spot and Actor locations
+other sample uses the etcd Location Store to resolve Spot and Actor locations
 and establish MeshNode peers.
 
 ## MeshNode And Channel Names

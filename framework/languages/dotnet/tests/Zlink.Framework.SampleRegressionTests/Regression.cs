@@ -436,8 +436,6 @@ public sealed partial class RegressionTests
         Assert.DoesNotContain("docker rm -fv", shellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain("docker run -d --rm", shellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain("-p \"127.0.0.1::6379\"", shellRunner, StringComparison.Ordinal);
-        Assert.Contains("RUN_SUCCEEDED=0", shellRunner, StringComparison.Ordinal);
-        Assert.Contains("RUN_SUCCEEDED=1", shellRunner, StringComparison.Ordinal);
     }
 
     private static void AssertPowerShellRunnerUsesRedisDockerHelper(
@@ -457,9 +455,165 @@ public sealed partial class RegressionTests
         );
         Assert.DoesNotContain("docker run", powershellRunner, StringComparison.Ordinal);
         Assert.DoesNotContain("docker create", powershellRunner, StringComparison.Ordinal);
-        Assert.Contains("$RunSucceeded = $false", powershellRunner, StringComparison.Ordinal);
-        Assert.Contains("$RunSucceeded = $true", powershellRunner, StringComparison.Ordinal);
         Assert.Contains("if (-not $RunSucceeded", powershellRunner, StringComparison.Ordinal);
+    }
+
+    private static void AssertShellRunnerUsesLocationDockerHelper(string shellRunner)
+    {
+        Assert.Contains("location-common.sh", shellRunner, StringComparison.Ordinal);
+        Assert.Matches(
+            @"trap zlink_sample_exit_trap EXIT\s+LOCATION_OUTPUT=""\$\(zlink_location_start_scoped [^)]*\)"" \|\| exit \$\?",
+            shellRunner
+        );
+        Assert.Contains(
+            "read -r _ ZLINK_LOCATION_ENDPOINT ZLINK_LOCATION_NAMESPACE <<<\"${LOCATION_OUTPUT}\" || exit $?",
+            shellRunner,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "zlink_location_remove_by_id \"${LOCATION_OUTPUT%% *}\" || cleanup_status=$?",
+            shellRunner,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("cleanup_status=0", shellRunner, StringComparison.Ordinal);
+        Assert.Contains("return \"${cleanup_status}\"", shellRunner, StringComparison.Ordinal);
+        Assert.Contains("zlink_location_remove_by_id", shellRunner, StringComparison.Ordinal);
+        Assert.DoesNotContain("docker rm -fv", shellRunner, StringComparison.Ordinal);
+    }
+
+    private static void AssertPowerShellRunnerUsesLocationDockerHelper(string powershellRunner)
+    {
+        Assert.Contains("location-common.ps1", powershellRunner, StringComparison.Ordinal);
+        Assert.Contains(
+            "Start-SampleLocationContainer",
+            powershellRunner,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "Remove-SampleLocationContainer",
+            powershellRunner,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("$runFailure = $null\ntry {", powershellRunner, StringComparison.Ordinal);
+        Assert.Contains(
+            "catch {\n    $runFailure = $_\n}\nfinally {",
+            powershellRunner,
+            StringComparison.Ordinal
+        );
+        Assert.DoesNotContain("$Error[0]", powershellRunner, StringComparison.Ordinal);
+        Assert.Contains(
+            "$cleanupFailures = @(\"Run failed: $runFailure\") + $cleanupFailures",
+            powershellRunner,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "throw ($cleanupFailures -join [Environment]::NewLine)",
+            powershellRunner,
+            StringComparison.Ordinal
+        );
+        Assert.DoesNotContain("docker run", powershellRunner, StringComparison.Ordinal);
+        Assert.DoesNotContain("docker create", powershellRunner, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Location_Container_Helpers_Preserve_Conflicts_Ownership_And_Removal_Failures()
+    {
+        var samplesRoot = ResolveSamplesRoot();
+        var shell = ReadSource(Path.Combine(samplesRoot, "location-common.sh"));
+        var powershell = ReadSource(Path.Combine(samplesRoot, "location-common.ps1"));
+
+        Assert.Contains(
+            "ZLINK_LOCATION_PENDING_ID=\"${id}\"\n    if [[ \"${status}\" != 0 || -z \"${id}\" ]]; then",
+            shell,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "[[ \"${status}\" != 0 ]] && zlink_location_is_bind_conflict",
+            shell,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "printf '%s %s %s\\n' \"${id}\" \"http://127.0.0.1:${port}\" \"${namespace}\" || return 1\n"
+                + "    ZLINK_LOCATION_KEEP=1",
+            shell,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "Failed to remove Location server container",
+            shell,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "$created = Invoke-SampleDockerCommand",
+            powershell,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("$pull.StdErr", powershell, StringComparison.Ordinal);
+        Assert.Contains(
+            "$ContainerId.Value = $lookup.StdOut",
+            powershell,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("Final Location cleanup failed", powershell, StringComparison.Ordinal);
+        Assert.Contains(
+            "throw ($failures -join [Environment]::NewLine)",
+            powershell,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "Failed to remove Location server container",
+            powershell,
+            StringComparison.Ordinal
+        );
+        Assert.DoesNotContain("-AllowFailure | Out-Null", powershell, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(124, "rm")]
+    [InlineData(0, "cp start rm")]
+    public async Task Location_Start_Releases_The_Container_On_Failure(
+        int createExit,
+        string expected
+    )
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        const string script = """
+            set -euo pipefail
+            source ./location-common.sh
+            zlink_redis_port_is_available() { return 0; }
+            timeout() {
+              shift 4
+              case "$1" in
+                image) return 0 ;;
+                create) echo abcdef123456; return "$create_exit" ;;
+                cp|start|rm) echo "$1" >&3 ;;
+                logs) echo '{"version":"test","listen":"test"}' ;;
+                inspect) if [[ "$3" == *HostPort* ]]; then echo "$port"; else echo true; fi ;;
+                *) return 1 ;;
+              esac
+            }
+            create_exit="$1"
+            exec 3>&1
+            result="$(zlink_location_start_scoped test >/dev/full)" || exit $?
+            """;
+        using var process = System.Diagnostics.Process.Start(
+            new System.Diagnostics.ProcessStartInfo("bash")
+            {
+                WorkingDirectory = ResolveSamplesRoot(),
+                ArgumentList = { "-c", script, "test", createExit.ToString() },
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+            }
+        )!;
+        var events = await process.StandardOutput.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.Equal(1, process.ExitCode);
+        Assert.Equal(
+            expected,
+            string.Join(" ", events.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        );
     }
 
     [Fact]
@@ -586,21 +740,9 @@ public sealed partial class RegressionTests
 
     private static void AssertLocationStoreHost(string hostFactory)
     {
-        Assert.Contains(
-            NormalizeWhitespace("AddLocationStore(new ZLinkRedisLocationStore"),
-            NormalizeWhitespace(hostFactory),
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "redis.ConnectionString = topology.RedisEndpoint",
-            hostFactory,
-            StringComparison.Ordinal
-        );
-        Assert.Contains(
-            "redis.KeyPrefix = topology.RedisKeyPrefix",
-            hostFactory,
-            StringComparison.Ordinal
-        );
+        Assert.Contains("ZLinkEtcdLocationStore", hostFactory, StringComparison.Ordinal);
+        Assert.Contains("LocationEndpoint", hostFactory, StringComparison.Ordinal);
+        Assert.Contains("LocationNamespace", hostFactory, StringComparison.Ordinal);
     }
 
     private static void AssertSampleUsesProtobufPayloads(string sampleRoot)

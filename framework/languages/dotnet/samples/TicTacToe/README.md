@@ -59,17 +59,14 @@ the role-specific configuration files, starts the servers, and runs the client.
 Each role reads `Sample` settings from the config file through
 `Microsoft.Extensions.Configuration`. The runner writes temporary role-specific
 settings, starts `play-a`, `play-b`, `api-a`, and `api-b` with `--config`, waits
-for stream, MeshNode, HTTP, and Redis endpoints, and
+for stream, MeshNode, HTTP, and Location server endpoints, and
 then runs the standalone client. The runner fails if the logs do not contain
 observer milestone verification,
 `LeaveGameMsg` completion for both players, entry-spot actor destroy evidence
 for both players. Framework diagnostics use the standard .NET
 `ActivitySource` and `Meter` surfaces instead of a sample-owned trace file.
 
-Redis is required as the sample's official Location Store provider. The runner always provisions a
-dedicated Redis Docker container for the current execution, asks Docker to
-assign a free loopback host port, derives `TICTACTOE_REDIS_ENDPOINT` from that
-container, and removes only that container on success or failure. It does not
-reuse an externally supplied Redis endpoint. The runner also supplies a
-`TICTACTOE_REDIS_KEY_PREFIX` that includes the sample name and execution id so
-parallel sample runs do not share Location Store keys.
+The runner provisions a pinned Location server container for each execution,
+assigns it a free loopback host port, and removes that container on success or
+failure. Each run receives a separate Location namespace, so parallel runs do
+not share Location Store data.

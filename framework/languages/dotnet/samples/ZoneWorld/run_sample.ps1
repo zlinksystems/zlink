@@ -8,6 +8,7 @@ Set-StrictMode -Version Latest
 
 $ScriptDir = $PSScriptRoot
 . (Join-Path $ScriptDir "../sample_runner.ps1")
+. (Join-Path $ScriptDir "../location-common.ps1")
 
 function Resolve-ZoneWorldRunnerArguments {
     param([string[]]$Arguments)
@@ -55,6 +56,7 @@ $LogDir = Join-Path $RunDir "logs"
 $ConfigDir = Join-Path $RunDir "config"
 New-Item -ItemType Directory -Force -Path $LogDir, $ConfigDir | Out-Null
 $RedisContainer = $null
+$LocationContainer = $null
 $RunSucceeded = $false
 $NodeProcesses = @{}
 $ClientRunNumber = 0
@@ -285,6 +287,8 @@ function Stop-ZoneWorldNode {
     $process = $NodeProcesses[$Name]
     Write-Host "    stopping $Name (pid $($process.Id))"
     Stop-SampleProcess -Process $process -Force:(-not $Graceful)
+    Unregister-SampleProcess -Process $process
+    $process.Dispose()
     $NodeProcesses.Remove($Name)
 }
 
@@ -527,6 +531,7 @@ function Invoke-ZoneWorldBrowserSmoke {
     Stop-SampleProcess -Process $preview -Force
 }
 
+$runFailure = $null
 try {
     if (-not $BrowserChild -and -not $G4Child -and (Test-ZoneWorldScenario "ZW-G4")) {
         Invoke-ZoneWorldChild "g4-child" @("--g4-child", "--no-browser-smoke", "ZW-G4")
@@ -546,12 +551,16 @@ try {
     $GatewayEndpoint = "ws://127.0.0.1:$($ports[6])"
     $OpsEndpoint = "ws://127.0.0.1:$($ports[4])"
     $BrowserPreviewPort = $ports[8]
+    $location = Start-SampleLocationContainer -Scope "dotnet-zoneworld"
+    $LocationContainer = $location.ContainerId
     $redis = Start-SampleRedisContainer "zlink-zoneworld-dotnet-redis"
     $RedisContainer = $redis.ContainerId
     Wait-SampleTcpEndpoint "redis" "tcp://$($redis.Endpoint)"
     $SharedSettings = @{
         redisEndpoint = $redis.Endpoint
         redisKeyPrefix = "zoneworld-$([Guid]::NewGuid().ToString('N')):"
+        locationEndpoint = $location.Endpoint
+        locationNamespace = $location.Namespace
         logDirectory = $LogDir
     }
 
@@ -823,6 +832,9 @@ try {
     }
     $RunSucceeded = $true
 }
+catch {
+    $runFailure = $_
+}
 finally {
     $cleanupFailures = @()
     try { Remove-SampleConfigurationFiles -RunDirectory $RunDir }
@@ -833,6 +845,14 @@ finally {
         try { Remove-SampleRedisContainer $RedisContainer }
         catch { $cleanupFailures += "Redis cleanup failed: $($_.Exception.Message)" }
     }
+    if ($LocationContainer) {
+        try {
+            Remove-SampleLocationContainer $LocationContainer
+            $LocationContainer = $null
+        }
+        catch { $cleanupFailures += "Location cleanup failed: $($_.Exception.Message)" }
+    }
+    if ($null -ne $runFailure) { $cleanupFailures = @("Run failed: $runFailure") + $cleanupFailures }
     if (-not $RunSucceeded -or $cleanupFailures.Count -gt 0 -or $env:ZONEWORLD_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
     }

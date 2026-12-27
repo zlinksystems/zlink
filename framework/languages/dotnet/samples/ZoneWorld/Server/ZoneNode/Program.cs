@@ -3,7 +3,7 @@ using StackExchange.Redis;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Dispatch;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 using ZoneWorld.Server.Configuration;
 using ZoneWorld.Server.ZoneNode.Application.Node;
 using ZoneWorld.Server.ZoneNode.Application.Zone;
@@ -58,10 +58,10 @@ builder.Services.AddZLinkFramework(options =>
     locations.RouteCacheMaxAge = TimeSpan.Zero;
     locations.MessageFollowDuration = TimeSpan.FromSeconds(5);
     options.AddLocationStore(
-        new ZLinkRedisLocationStore(redis =>
+        new ZLinkEtcdLocationStore(etcd =>
         {
-            redis.ConnectionString = shared.RedisEndpoint;
-            redis.KeyPrefix = shared.RedisKeyPrefix;
+            etcd.Endpoints.Add(shared.LocationEndpoint);
+            etcd.Namespace = shared.LocationNamespace;
         })
     );
     options

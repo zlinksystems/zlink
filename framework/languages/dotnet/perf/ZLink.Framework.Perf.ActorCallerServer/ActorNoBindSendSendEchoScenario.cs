@@ -10,7 +10,7 @@ namespace ZLink.Framework.Perf;
 // plus the Server of a run/cell-only return ChannelName, this file) x1, Actor (Object Server) x1.
 // One operation: the correlation is registered and SendToActor starts; it ends when the return Channel handler
 // validates the echo (§13). Separately, actor.sourceAdmission.* is the same call's start to the SendToActor terminal.
-// send-send, ordinary; 4096 bytes; one unbound Actor per logical stream. Store: run Docker Redis.
+// send-send, ordinary; 4096 bytes; one unbound Actor per logical stream. Store: run the etcd Location server.
 // Null: physical connections, Spot, worker, fanout; the remote mailbox acceptance time is not publicly observable.
 public sealed class ActorNoBindSendSendEchoScenario(
     IZLinkActorClient actorClient,
