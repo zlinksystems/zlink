@@ -30,8 +30,6 @@ namespace zlink::framework::runtime::stateful
 
 class public_aggregate_authority_adapter_t;
 
-;
-
 class public_authority_store_adapter_t final : public authority_relocation_port_t
 {
   public:

@@ -27,13 +27,6 @@ namespace m6c_test
 
 using namespace zlink::framework::runtime::stateful;
 
-namespace
-{
-
-;
-
-} // namespace
-
 void test_public_authority_store_adapter (test_context_t &test)
 {
     {

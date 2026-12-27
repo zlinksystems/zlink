@@ -403,6 +403,4 @@ TEST_P (LocationUnknownCommitContract, UnknownCommitReconstruction)
 }
 
 
-;
-
 } // namespace zlink::framework::test

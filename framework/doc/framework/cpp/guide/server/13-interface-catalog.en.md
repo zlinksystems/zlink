@@ -150,9 +150,8 @@ its shape differs from the other four languages ([STREAM](23-stream.en.md)).
 
 | Type | Nature |
 | --- | --- |
-| `location_store_t` · `relocation_store_t` | Implement directly or use a provided implementation |
+| `location_store_t` | Implement directly or use a provided implementation |
 | `redis_location_store_t` · `redis_location_options_t` | The Redis implementation and its settings |
-| `redis_relocation_store_t` · `redis_relocation_options_t` | Same, for relocation |
 | `location_options_t` | Behavior values ([16. Options](16-options.en.md) §5) |
 | `location_readiness_t` | Whether the required peers are Ready |
 | `location_runtime_query_t` | Status and topology queries |

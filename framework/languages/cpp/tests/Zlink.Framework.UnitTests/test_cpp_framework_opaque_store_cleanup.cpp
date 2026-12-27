@@ -272,6 +272,35 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, LookupDoesNotWaitForRegistryTurn)
 }
 #endif
 
+TEST (ZLinkFrameworkOpaqueStoreProviders, StoreReleasePreservesAnInProgressResolution)
+{
+    service_collection_t services;
+    std::promise<void> entered, release;
+    auto started = entered.get_future ();
+    auto resume = release.get_future ();
+    services.add_factory<location_store_t> (
+      [&] (service_provider_t &) -> std::shared_ptr<location_store_t> {
+          entered.set_value ();
+          resume.wait ();
+          return std::make_shared<in_memory_location_store_t> ();
+      },
+      service_lifetime_t::singleton);
+    auto consumer = services.build_provider ();
+    auto owner = services.build_provider ();
+    auto resolving = std::async (std::launch::async, [&] {
+        return detail::service_scope_access_t::get_required_shared<location_store_t> (consumer);
+    });
+    started.wait ();
+    detail::service_scope_access_t::release_store_instances (owner);
+    release.set_value ();
+    auto store = resolving.get ();
+    std::weak_ptr<location_store_t> observed = store;
+    EXPECT_TRUE (store);
+    EXPECT_FALSE (owner.get<location_store_t> ());
+    store.reset ();
+    EXPECT_TRUE (observed.expired ());
+}
+
 TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownHandsOffUnresponsiveOwnerCleanup)
 {
     auto probe = std::make_shared<owner_cleanup_probe_t> ();

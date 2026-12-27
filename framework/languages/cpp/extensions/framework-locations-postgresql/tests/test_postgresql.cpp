@@ -128,7 +128,6 @@ TEST_F (PostgreSqlProvider, PutExpiryUpperBoundRejectsWholeBatch)
       std::holds_alternative<store_missing_t> (store.read ({"too-late"}).result ().value ()));
 }
 
-// 08 §9: AlreadyStored changes the expiry using this Put's retention.
 TEST_F (PostgreSqlProvider, ExpiryBetweenConditionAndCommitRechecksVersion)
 {
     postgresql_location_store_t store (db->options);

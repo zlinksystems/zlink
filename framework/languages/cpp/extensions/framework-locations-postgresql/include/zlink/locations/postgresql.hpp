@@ -31,5 +31,4 @@ class postgresql_location_store_t final : public location_store_t
     std::shared_ptr<impl_t> _impl;
 };
 
-;
 } // namespace zlink::framework::postgresql

@@ -47,8 +47,6 @@ struct redis_location_options_t
     std::chrono::milliseconds operation_timeout{default_operation_timeout};
 };
 
-;
-
 class redis_location_options_builder_t
 {
   public:
@@ -78,8 +76,6 @@ class redis_location_options_builder_t
   private:
     std::shared_ptr<redis_location_options_t> _options;
 };
-
-;
 
 namespace detail
 {
@@ -232,7 +228,5 @@ class redis_location_store_t final : public location_store_t
 
     std::unique_ptr<location_store_t> _store;
 };
-
-;
 
 } // namespace zlink::framework::redis

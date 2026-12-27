@@ -253,6 +253,4 @@ class in_memory_location_store_t final : public location_store_t
     std::uint64_t _next_snapshot = 0;
 };
 
-;
-
 } // namespace zlink::framework::runtime
