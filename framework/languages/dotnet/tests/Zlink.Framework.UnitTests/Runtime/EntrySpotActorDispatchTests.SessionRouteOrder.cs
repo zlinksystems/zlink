@@ -666,7 +666,9 @@ public sealed partial class EntrySpotActorDispatchTests
             await drain.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(0, stage.Published);
             Assert.Equal(0, stage.AdmissionOpened);
-            Assert.False(stage.RelocatedInitialization!.IsCompletedSuccessfully);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                stage.RelocatedInitialization!.WaitAsync(TimeSpan.FromSeconds(5))
+            );
             Assert.Equal(1, probe.Calls);
             Assert.DoesNotContain(
                 callbackEvents,
