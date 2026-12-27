@@ -1740,40 +1740,45 @@ void spot_context_state_t::close_application_then_release_location (
       .get ();
 }
 
+bool retire_lost_entry_queue (spot_context_state_t &context, const std::string &key)
+{
+    if (!context.is_entry_spot () || !context.spot_serial_executor)
+        return false;
+    const auto old = context.spot_serial_executor->find_actor_executor (key);
+    if (!old
+        || old->queue ()->execution_status ()
+             != runtime::serial_execution_queue_t::execution_status_t::ownership_lost)
+        return false;
+    context.spot_serial_executor->erase_actor_queue (key);
+    return true;
+}
+
 task_t<void> spot_node_runtime_t::track_reserved_actor (actor_ref_t actor)
 {
     auto state = _state;
     return state->lane.run_task ([state, actor = std::move (actor)] {
         const auto key = actor_key (actor);
         // Entry survives a claim and can retain a FIFO after its Actor has moved (§5.1).
-        using status_t = runtime::serial_execution_queue_t::execution_status_t;
         const auto entry = state->snapshot.entry_spot_name
                              ? state->spot_ids_by_name.find (*state->snapshot.entry_spot_name)
                              : state->spot_ids_by_name.end ();
         const auto context = entry != state->spot_ids_by_name.end ()
                                ? spot_node_runtime_t (state).find_context_core (entry->second)
                                : std::nullopt;
-        if (context && context->_state->spot_serial_executor) {
-            const auto &serial = context->_state->spot_serial_executor;
-            const auto old = serial->find_actor_executor (key);
-            if (old && old->queue ()->execution_status () == status_t::ownership_lost) {
-                const auto previous = state->actor_generations.find (key);
-                const auto location = state->actor_spot_ids.find (key);
-                if (previous != state->actor_generations.end ()
-                    && previous->second < actor.object_generation ()
-                    && location != state->actor_spot_ids.end ()
-                    && location->second == entry->second) {
-                    const auto type = std::string (actor_ref_access_t::actor_type (actor));
-                    const auto id = std::string (actor.actor_id ().value ());
-                    const auto retired = actor_ref_access_t::make (context->_state->node_rid, type,
-                                                                   id, previous->second);
-                    spot_node_runtime_t (state).erase_local_actor_on_lane (
-                      retired, framework_error_kind_t::unavailable);
-                    state->actor_types_by_id.insert_or_assign (id, type);
-                    state->mesh_runtime_owned_native_actor_ids.insert (id);
-                } else {
-                    serial->erase_actor_queue (key);
-                }
+        if (context && retire_lost_entry_queue (*context->_state, key)) {
+            const auto previous = state->actor_generations.find (key);
+            const auto location = state->actor_spot_ids.find (key);
+            if (previous != state->actor_generations.end ()
+                && previous->second < actor.object_generation ()
+                && location != state->actor_spot_ids.end () && location->second == entry->second) {
+                const auto type = std::string (actor_ref_access_t::actor_type (actor));
+                const auto id = std::string (actor.actor_id ().value ());
+                const auto retired =
+                  actor_ref_access_t::make (context->_state->node_rid, type, id, previous->second);
+                spot_node_runtime_t (state).erase_local_actor_on_lane (
+                  retired, framework_error_kind_t::unavailable);
+                state->actor_types_by_id.insert_or_assign (id, type);
+                state->mesh_runtime_owned_native_actor_ids.insert (id);
             }
         }
         // A failed creation can be discarded before Entry Spot membership is published.

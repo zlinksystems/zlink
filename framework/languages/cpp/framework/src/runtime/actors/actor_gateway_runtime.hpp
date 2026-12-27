@@ -507,7 +507,8 @@ class actor_gateway_runtime_t
                                     const actor_context_t &right) const noexcept;
     result_t<void> update_actor_ref (const actor_ref_t &actor_ref);
     result_t<void> destroy_actor (const actor_ref_t &actor_ref);
-    task_t<result_t<void>> destroy_actor_async (actor_ref_t actor_ref);
+    task_t<result_t<void>> destroy_actor_async (actor_ref_t actor_ref,
+                                                std::optional<std::uint64_t> owner = std::nullopt);
     static actor_session_binding_snapshot_t bind_session_stream_owned (
       const std::shared_ptr<actor_gateway_state_t> &state,
       const std::string &actor_id,
@@ -669,7 +670,8 @@ class actor_gateway_runtime_t
   private:
     result_t<void>
     destroy_actor_on_lane (const actor_ref_t &actor_ref,
-                           actor_gateway_state_t::bound_session_send_queues_t &cancelled);
+                           actor_gateway_state_t::bound_session_send_queues_t &cancelled,
+                           std::optional<std::uint64_t> owner = std::nullopt);
     std::shared_ptr<actor_gateway_state_t> _state;
 };
 

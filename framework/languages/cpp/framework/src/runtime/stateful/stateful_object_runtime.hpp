@@ -381,7 +381,12 @@ class stateful_object_runtime_t
                             std::optional<authority_snapshot_t> snapshot,
                             runtime::serial_execution_queue_t::ready_confirmation_t writer,
                             std::chrono::steady_clock::time_point at);
-    task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
+    struct discarded_execution_t
+    {
+        std::vector<std::pair<authority_key_t, authority_snapshot_t>> authorities;
+        std::map<std::string, std::uint64_t> actor_owners;
+    };
+    task_t<discarded_execution_t>
     discard_location_execution (runtime::serial_execution_queue_t::execution_admission_t lost);
     // Closes the admission of each isolated ID (Location runtime §3.5, step 2). Returns the IDs
     // that still have a local transition, so their cleanup cannot end yet.

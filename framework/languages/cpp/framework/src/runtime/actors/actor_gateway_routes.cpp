@@ -543,17 +543,22 @@ result_t<void> actor_gateway_runtime_t::destroy_actor (const actor_ref_t &actor_
     return result;
 }
 
-task_t<result_t<void>> actor_gateway_runtime_t::destroy_actor_async (actor_ref_t actor_ref)
+task_t<result_t<void>>
+actor_gateway_runtime_t::destroy_actor_async (actor_ref_t actor_ref,
+                                              std::optional<std::uint64_t> owner)
 {
     actor_gateway_state_t::bound_session_send_queues_t cancelled;
-    const auto result = co_await _state->lane.run_task (
-      [this, actor_ref, &cancelled] { return destroy_actor_on_lane (actor_ref, cancelled); });
+    const auto result = co_await _state->lane.run_task ([this, actor_ref, owner, &cancelled] {
+        return destroy_actor_on_lane (actor_ref, cancelled, owner);
+    });
     actor_gateway_state_t::finish_bound_session_sends (cancelled);
     co_return result;
 }
 
 result_t<void> actor_gateway_runtime_t::destroy_actor_on_lane (
-  const actor_ref_t &actor_ref, actor_gateway_state_t::bound_session_send_queues_t &cancelled)
+  const actor_ref_t &actor_ref,
+  actor_gateway_state_t::bound_session_send_queues_t &cancelled,
+  std::optional<std::uint64_t> owner)
 {
     if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
         return result_t<void>::failure (framework_error_kind_t::not_found, "actor ref is empty");
@@ -566,7 +571,9 @@ result_t<void> actor_gateway_runtime_t::destroy_actor_on_lane (
         return result_t<void>::failure (framework_error_kind_t::type_mismatch,
                                         "actor id is already bound to another type");
     }
-    if (found->second.ref.object_generation () != actor_ref.object_generation ()) {
+    if (found->second.ref.object_generation () != actor_ref.object_generation ()
+        || (owner && found->second.bound_session_route
+            && found->second.bound_session_route->authority_owner_generation > *owner)) {
         return result_t<void>::success ();
     }
     _state->take_bound_session_sends_on_lane (found->first, cancelled);

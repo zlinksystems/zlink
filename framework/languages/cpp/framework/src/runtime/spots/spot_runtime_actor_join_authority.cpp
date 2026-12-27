@@ -327,6 +327,7 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
                 || reservation->second != target_spot_id) {
                 return false;
             }
+            detail::retire_lost_entry_queue (target, key);
             const auto coordinator = target.ensure_spot_serial_executor ();
             if (!coordinator || !coordinator->ensure_actor_queue (key))
                 return false;

@@ -1055,10 +1055,11 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
             actor_ref_t actor;
             std::shared_ptr<void> instance;
             std::shared_ptr<runtime::serial_execution_queue_t> queue;
+            std::uint64_t owner_generation = 0;
         };
         std::shared_ptr<service::spot_t> native;
         std::vector<member_t> members;
-        task_t<bool> retire (std::function<task_t<result_t<void>> (actor_ref_t)> cleanup);
+        task_t<bool> retire (std::function<task_t<result_t<void>> (const member_t &)> cleanup);
     };
     std::unique_ptr<discarded_membership_t> discarded_membership;
     spot_timer_registry_t timers;
@@ -2216,9 +2217,10 @@ task_t<void> await_actor_relocation_publication (location_repository_t &reposito
                                                  actor_ref_t actor,
                                                  std::chrono::steady_clock::time_point deadline);
 
-task_t<result_t<void>> cleanup_local_actor_resources (std::shared_ptr<service::mesh_node_t> native,
-                                                      std::optional<service_provider_t> services,
-                                                      actor_ref_t actor,
-                                                      bool discarded_member = false);
+task_t<result_t<void>>
+cleanup_local_actor_resources (std::shared_ptr<service::mesh_node_t> native,
+                               std::optional<service_provider_t> services,
+                               actor_ref_t actor,
+                               std::optional<std::uint64_t> discarded_owner = std::nullopt);
 
 } // namespace zlink::framework::detail

@@ -707,7 +707,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<std::function<task_t<void> (std::optional<authority_snapshot_t>)>>
     prepare_store_ready (stateful::object_ref_t object);
     task_t<stateful::stateful_error_t>
-    destroy_application_actor_async (std::string actor_id, std::uint64_t object_generation);
+    destroy_application_actor_async (std::string actor_id,
+                                     std::uint64_t object_generation,
+                                     std::optional<std::uint64_t> owner = std::nullopt);
     stateful::stream_session_registry_t &sessions () noexcept;
     void
     configure_maintenance (stateful::maintenance_provider_set_t providers,

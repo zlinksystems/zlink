@@ -12,6 +12,8 @@ namespace zlink::framework::detail
 
 class bound_session_delivery_fence_t;
 
+bool retire_lost_entry_queue (spot_context_state_t &context, const std::string &key);
+
 struct handoff_terminal_route_t
 {
     // Destination: the node that recorded the pending reply token.

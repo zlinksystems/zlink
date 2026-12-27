@@ -374,6 +374,7 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
                       && current_fence->second.owner_lease_generation != 0));
             if (!current_is_newer_same_target)
                 _state->actor_authority_fences.insert_or_assign (key, staged_fence);
+            detail::retire_lost_entry_queue (*context, key);
             if (const auto coordinator = context->ensure_spot_serial_executor ())
                 (void) coordinator->ensure_actor_queue (key);
             update_registry = _state->update_actor_registry_ref;

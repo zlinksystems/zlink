@@ -373,6 +373,30 @@ struct public_host_runtime_test_access_t
                                                 pending_operation_t &operation,
                                                 std::chrono::milliseconds timeout);
 
+    static task_t<bool> restore_member (public_host_runtime_t &host,
+                                        stateful::frozen_object_state_t source,
+                                        stateful::object_ref_t target,
+                                        stateful::relocation_restore_identity_t identity,
+                                        stateful::actor_relocation_spot_t spot)
+    {
+        auto pending = std::make_shared<public_host_runtime_t::pending_relocation_assembly_t> (
+          public_host_runtime_t::pending_relocation_assembly_t{
+            .assembly = stateful::relocation_state_assembly_t{{}, 0, {}, {}, {}}});
+        auto staging = std::make_shared<public_host_runtime_t::relocation_assembly_staging_t> ();
+        staging->sources.push_back (source.owner);
+        staging->targets.push_back (target);
+        staging->wire_objects.push_back ({protocol::relocation_object_kind_t::actor,
+                                          source.stable_type, target.key, target.object_generation,
+                                          source.owner.authority_owner_generation});
+        staging->frozen.push_back (std::move (source));
+        staging->restore_identity = std::move (identity);
+        if (!co_await host.restore_relocation_assembly (pending, staging, spot))
+            co_return false;
+        co_await host.publish_reserved_actor_async (staging->wire_objects.front ().stable_type,
+                                                    target, std::nullopt, false);
+        co_return true;
+    }
+
     static task_t<bool> restore_accepted_spot (public_host_runtime_t &host,
                                                std::shared_ptr<location_repository_t> store,
                                                const protocol::request_source_fence_t &source,

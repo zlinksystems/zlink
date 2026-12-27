@@ -212,21 +212,22 @@ task_t<result_t<void>>
 cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> native,
                                std::optional<service_provider_t> services,
                                actor_ref_t actor,
-                               bool discarded_member)
+                               std::optional<std::uint64_t> discarded_owner)
 {
     if (services) {
         if (auto gateway = services->get<actor_gateway_runtime_t> ()) {
-            const auto cleaned = co_await gateway->get ().destroy_actor_async (actor);
+            const auto cleaned =
+              co_await gateway->get ().destroy_actor_async (actor, discarded_owner);
             if (!cleaned)
                 co_return cleaned;
         }
     }
     if (native) {
         const auto cleaned = co_await native->destroy_application_actor_async (
-          std::string (actor.actor_id ().value ()), actor.object_generation ());
+          std::string (actor.actor_id ().value ()), actor.object_generation (), discarded_owner);
         if (cleaned != runtime::stateful::stateful_error_t::none
             && cleaned != runtime::stateful::stateful_error_t::not_found
-            && !(discarded_member
+            && !(discarded_owner
                  && cleaned == runtime::stateful::stateful_error_t::generation_stale))
             co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
                                                "Local Actor native cleanup failed");

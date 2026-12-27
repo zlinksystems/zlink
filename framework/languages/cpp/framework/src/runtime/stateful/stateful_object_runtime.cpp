@@ -450,20 +450,27 @@ task_t<void> stateful_object_runtime_t::confirm_location_ready (
     return _lane.run_task (std::move (confirm));
 }
 
-task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
+task_t<stateful_object_runtime_t::discarded_execution_t>
 stateful_object_runtime_t::discard_location_execution (
   runtime::serial_execution_queue_t::execution_admission_t lost)
 {
     return _lane.run_task ([this, lost = std::move (lost)] {
-        std::vector<std::pair<authority_key_t, authority_snapshot_t>> authorities;
-        for (auto &[_, object] : _objects) {
-            auto key = object.reference.kind == object_kind_t::actor
-                         ? actor_authority_key (object.reference.key)
-                         : spot_authority_key (object.reference.key);
+        discarded_execution_t discarded;
+        for (auto &[identity, object] : _objects) {
             const auto gate = object.execution_gate.lock ();
-            if (!gate
-                || lost (*gate)
+            // A Restore reserves the incoming reference before it enters the Spot lane.
+            if (!gate && _relocation_restore_reservations.contains (identity))
+                continue;
+            if (gate
+                && lost (*gate)
                      != runtime::serial_execution_queue_t::execution_status_t::ownership_lost)
+                continue;
+            // A member can lose execution before Ready binds its queue, or after isolation
+            // transferred Store cleanup. Its native reference still identifies that owner (§5.1).
+            if (object.reference.kind == object_kind_t::actor)
+                discarded.actor_owners.emplace (object.reference.key,
+                                                object.reference.authority_owner_generation);
+            if (!gate)
                 continue;
             object.ownership_lost = true;
             // cancel_pending installs the existing terminal before scheduling
@@ -471,11 +478,15 @@ stateful_object_runtime_t::discard_location_execution (
             gate->cancel_pending (
               runtime::serial_execution_queue_t::execution_status_t::ownership_lost);
             if (object.location_fence) {
-                authorities.emplace_back (std::move (key), std::move (*object.location_fence));
+                auto key = object.reference.kind == object_kind_t::actor
+                             ? actor_authority_key (object.reference.key)
+                             : spot_authority_key (object.reference.key);
+                discarded.authorities.emplace_back (std::move (key),
+                                                    std::move (*object.location_fence));
                 object.location_fence.reset ();
             }
         }
-        return authorities;
+        return discarded;
     });
 }
 

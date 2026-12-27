@@ -5,7 +5,10 @@
 #include "../support/location_runtime_outage_fixture.hpp"
 #include "../support/owner_lease_options.hpp"
 #include "../support/spot_authority_fixture.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/host/app_test_access.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
@@ -22,6 +25,7 @@
 #include <mutex>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -550,6 +554,8 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
 
 class LocalPlacementOwner : public LocationOutageDuringCreation
 {
+  protected:
+    void verify_relocation_membership (bool to_entry);
 };
 
 TEST_F (LocalPlacementOwner, UsesTheOwnerLeaseHeldByThisHost)
@@ -836,6 +842,186 @@ TEST_F (LocalPlacementOwner, RoomMembershipFollowsLocationRuntimeSectionFive)
     const auto member = ask (caller (), object_t::actor);
     ASSERT_TRUE (member);
     EXPECT_EQ (4, member.value ().value);
+}
+
+TEST_F (LocalPlacementOwner, MembershipFollowsHostRelocationSectionFourteen)
+{
+    verify_relocation_membership (false);
+}
+
+TEST_F (LocalPlacementOwner, EntryFollowsHostRelocationSectionFourteen)
+{
+    verify_relocation_membership (true);
+}
+
+void LocalPlacementOwner::verify_relocation_membership (bool to_entry)
+{
+    using namespace rt::stateful;
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false, true));
+    ASSERT_TRUE (create (caller (), object_t::user_spot).succeeded);
+    ASSERT_TRUE (create (caller (), object_t::actor).succeeded);
+    const auto key = key_of (object_t::actor);
+    const auto original = read (key);
+    ASSERT_TRUE (original);
+    auto entry = rt::read_actor_authority_payload (original->payload, created_actor);
+    auto &client = caller ().get_required<fw::actor_client_t> ();
+    ASSERT_TRUE (
+      client.send (fw::actor_id_t (created_actor), move_t{created_room}).async ().result ());
+    const auto joined = gate->first_join.task ().result_for (wait_budget);
+    ASSERT_TRUE (joined && *joined);
+    ASSERT_TRUE (ask (caller (), object_t::actor));
+    const auto node = gate->node.lock ();
+    ASSERT_TRUE (node);
+    auto native = node->native_node.lock ();
+    ASSERT_TRUE (native);
+    auto &objects = native->objects ();
+    const auto previous =
+      objects.find_async (object_kind_t::actor, created_actor).result ().value ();
+    ASSERT_TRUE (previous);
+    const auto held = read (key);
+    ASSERT_TRUE (held);
+    const fw::actor_id_t other ("host-relocation-member");
+    const auto extra = caller ()
+                         .get_required<fw::actor_manager_t> ()
+                         .get_or_create (other, actor_type)
+                         .timeout (creation_timeout)
+                         .async ()
+                         .result ();
+    ASSERT_TRUE (extra && std::holds_alternative<fw::actor_create_created_t> (extra.value ()));
+    ASSERT_TRUE (client.send (other, move_t{created_room}).async ().result ());
+    const auto arrived =
+      client.request (other, probe_t{}).timeout (wait_budget).async<probe_t> ().result ();
+    ASSERT_TRUE (arrived);
+    EXPECT_EQ (3, arrived.value ().value);
+    const auto old_member =
+      objects.find_async (object_kind_t::actor, std::string (other.value ())).result ().value ();
+    ASSERT_TRUE (old_member);
+    const auto sealed = objects.try_seal_relocation_aggregate ({*previous}).result ().value ();
+    ASSERT_EQ (sealed.error, stateful_error_t::none);
+    ASSERT_EQ (objects.begin_relocation_boundary (sealed.seal.token).first, stateful_error_t::none);
+    ASSERT_EQ (objects.finalize_relocation_cutover (sealed.seal.token).result ().value (),
+               stateful_error_t::none);
+    auto &gateway = owner_services->get_required<fw::detail::actor_gateway_runtime_t> ();
+    const auto departing = fw::detail::actor_ref_access_t::make (
+      node->node_rid, actor_type, old_member->key, old_member->object_generation);
+    fw::serializer_registry_t serializers;
+    ASSERT_TRUE (gateway.bind_session_route (
+      departing, native, serializers, "member", zlink::routing_id_t::from (old_member->node_id),
+      fw::stream_codec_t::message_pack, true, zlink::routing_id_t::from ("previous-session")));
+    const auto departing_route = gateway.bound_session_route_async (departing).result ().value ();
+    ASSERT_TRUE (departing_route);
+    ASSERT_EQ (0u, departing_route->authority_owner_generation);
+    if (!to_entry) {
+        const auto isolated = std::make_shared<const std::set<std::string>> (
+          std::set<std::string>{rt::actor_authority_key (old_member->key).value});
+        ASSERT_TRUE (objects.isolate_location_execution (isolated).result ().value ().empty ());
+        ASSERT_EQ (objects.find_async (old_member->kind, old_member->key).result ().value (),
+                   old_member);
+    }
+    gate->hold_close = true;
+    struct release_t
+    {
+        creation_gate_t &gate;
+        bool held = true;
+        ~release_t ()
+        {
+            if (held)
+                gate.release ();
+        }
+    } release{*gate};
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    const auto closing = gate->closing.task ().result_for (wait_budget);
+    ASSERT_TRUE (closing && *closing);
+    ASSERT_FALSE (gate->first_member.expired ());
+    auto target = *previous;
+    const auto token = runtime ().current_owner_token ();
+    ASSERT_TRUE (token);
+    if (!to_entry) {
+        constexpr auto destination = "host-relocation-target";
+        const auto room = caller ()
+                            .get_required<fw::spot_manager_t> ()
+                            .get_or_create (fw::spot_id_t (destination), room_type)
+                            .timeout (creation_timeout)
+                            .async ()
+                            .result ();
+        ASSERT_TRUE (room);
+        const auto placement_row = read (rt::spot_authority_key (destination));
+        ASSERT_TRUE (placement_row);
+        entry.current_spot_id = destination;
+        entry.current_spot_kind = rt::actor_authority_spot_kind_t::user;
+        entry.current_spot_generation = placement_row->object_generation;
+    }
+    auto placement = held->allocation.target;
+    placement.owner = *token;
+    entry.owner_id = token->owner_id;
+    entry.owner_lease_generation = token->lease_generation;
+    const auto changed =
+      repository
+        .compare_exchange_authority (
+          key, held->store_version,
+          fw::authority_retarget_t{rt::encode_actor_authority_payload (entry), placement})
+        .result ()
+        .value ();
+    ASSERT_TRUE (std::holds_alternative<fw::authority_stored_t> (changed));
+    target.authority_owner_generation =
+      std::get<fw::authority_stored_t> (changed).snapshot.authority_owner_generation;
+    auto source = sealed.seal.participants.front ();
+    source.owner.node_id = "peer";
+    const relocation_restore_identity_t identity{"host-relocation-14"};
+    const actor_relocation_spot_t destination_spot{
+      entry.current_spot_id, entry.current_spot_generation, entry.current_spot_kind};
+    ASSERT_TRUE (rt::host::public_host_runtime_test_access_t::restore_member (
+                   *native, source, target, identity, destination_spot)
+                   .result ()
+                   .value ());
+    ASSERT_EQ (rt::host::public_host_runtime_test_access_t::advance_authority (
+                 *native, target, std::get<fw::authority_stored_t> (changed).snapshot)
+                 .result ()
+                 .value (),
+               stateful_error_t::none);
+    ASSERT_EQ (objects.commit_relocation_restore (target, identity), stateful_error_t::none);
+    const auto returned = objects.find_async (target.kind, target.key).result ().value ();
+    ASSERT_TRUE (returned);
+    ASSERT_EQ (returned->object_generation, previous->object_generation);
+    ASSERT_GT (returned->authority_owner_generation, previous->authority_owner_generation);
+    auto application = fw::detail::spot_node_runtime_t (node)
+                         .actor_application_queue (created_actor)
+                         .result ()
+                         .value ();
+    ASSERT_TRUE (application);
+    EXPECT_EQ (application->execution_status (),
+               rt::serial_execution_queue_t::execution_status_t::allowed);
+    const auto actor = fw::detail::actor_ref_access_t::make (
+      node->node_rid, actor_type, created_actor, target.object_generation);
+    const auto session = zlink::routing_id_t::from ("session-14");
+    ASSERT_TRUE (gateway.record_bound_session_route (
+      actor, zlink::routing_id_t::from (target.node_id), session,
+      placement.node_lifecycle_generation, target.authority_owner_generation,
+      token->lease_generation, 1));
+    ASSERT_TRUE (gateway.bound_session_route_async (actor).result ().value ());
+    release.held = false;
+    gate->release ();
+    const auto retired = gate->retired.task ().result_for (wait_budget);
+    ASSERT_TRUE (retired && *retired);
+    EXPECT_FALSE (objects.find_async (old_member->kind, old_member->key).result ().value ());
+    EXPECT_FALSE (gateway.bound_session_route_async (departing).result ().value ());
+    EXPECT_EQ (objects.find_async (target.kind, target.key).result ().value (), target);
+    const auto route = gateway.bound_session_route_async (actor).result ().value ();
+    ASSERT_TRUE (route);
+    EXPECT_EQ (route->session_rid, session);
+    EXPECT_EQ (route->authority_owner_generation, target.authority_owner_generation);
+    ASSERT_FALSE (application->closed ());
+    ASSERT_EQ (application->execution_status (),
+               rt::serial_execution_queue_t::execution_status_t::allowed);
+    ASSERT_EQ (
+      objects.find_async (target.kind, target.key, object_state_t::ready).result ().value (),
+      target);
+    ASSERT_EQ (rt::host::public_host_runtime_test_access_t::published_actor (*native, target.key),
+               target);
+    ASSERT_EQ (read (key)->authority_owner_generation, target.authority_owner_generation);
+    const auto reply = ask (caller (), object_t::actor);
+    ASSERT_TRUE (reply) << reply.error ()->what ();
+    EXPECT_EQ (to_entry ? 4 : 5, reply.value ().value);
 }
 
 TEST_P (LocationOutageDuringCreation, UnfinishedCreationEndsWithoutTheApplication)

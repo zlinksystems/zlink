@@ -393,6 +393,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
                   std::string (committed.actor_id ().value ()))) {
                 _state->native_actors.emplace (key, std::move (native_actor));
             }
+            detail::retire_lost_entry_queue (target_state, key);
             detail::record_actor_context_route_unlocked (*_state, key, plan.node_rid, target_state,
                                                          committed.object_generation ());
             committed_membership_epoch = _state->actor_membership_epochs[key];

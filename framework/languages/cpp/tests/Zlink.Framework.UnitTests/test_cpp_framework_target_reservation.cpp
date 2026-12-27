@@ -2297,8 +2297,8 @@ TEST (TargetReservationTest, MembershipFollowsHostRelocationSectionFourteen)
     std::vector<std::string> calls;
     const auto result =
       retired
-        .retire ([&] (actor_ref_t actor) -> task_t<result_t<void>> {
-            calls.emplace_back (actor.actor_id ().value ());
+        .retire ([&] (const auto &member) -> task_t<result_t<void>> {
+            calls.emplace_back (member.actor.actor_id ().value ());
             if (calls.size () == 1)
                 co_return result_t<void>::failure (framework_error_kind_t::unavailable, "first");
             if (calls.size () == 2)

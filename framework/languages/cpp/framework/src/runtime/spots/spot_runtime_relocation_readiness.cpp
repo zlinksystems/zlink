@@ -441,15 +441,24 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
           runtime::serial_execution_queue_t::execution_admission_t allowed,
           std::function<task_t<void> (authority_key_t, authority_snapshot_t, task_t<void>)> cleanup,
           std::shared_ptr<const settlements_t> settlements,
+          std::shared_ptr<std::vector<discarded_spot_t>> spots,
           std::vector<spot_serial_executor_t::queue_ptr_t> member_queues)
         {
             if (!native)
                 co_return;
-            auto authorities =
+            auto discarded =
               co_await native->objects ().discard_location_execution (std::move (allowed));
             member_queues.clear ();
+            for (const auto &item : *spots)
+                if (auto &membership = item.spot->discarded_membership)
+                    for (auto &member : membership->members) {
+                        const auto found = discarded.actor_owners.find (
+                          std::string (member.actor.actor_id ().value ()));
+                        if (found != discarded.actor_owners.end ())
+                            member.owner_generation = found->second;
+                    }
             if (cleanup)
-                for (auto &[key, fence] : authorities) {
+                for (auto &[key, fence] : discarded.authorities) {
                     const auto found = settlements->find (key.value);
                     // An object without local work to end has settled already.
                     task_t<void> settled (result_t<void>::success ());
@@ -654,7 +663,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
               });
               auto prepared = std::make_shared<task_t<void>> (cleanup_t::prepare (
                 state->native_node.lock (), allowed, state->discarded_authority_cleanup,
-                settlements, std::move (member_queues)));
+                settlements, spots, std::move (member_queues)));
               if (spots->empty () && actors.empty ()) {
                   settled->complete (result_t<void>::success ());
               } else {

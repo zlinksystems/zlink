@@ -390,16 +390,16 @@ public_host_runtime_t::accept_committed_actor_message (
     co_return authority;
 }
 
-task_t<stateful::stateful_error_t>
-public_host_runtime_t::destroy_application_actor_async (std::string actor_id,
-                                                        std::uint64_t object_generation)
+task_t<stateful::stateful_error_t> public_host_runtime_t::destroy_application_actor_async (
+  std::string actor_id, std::uint64_t object_generation, std::optional<std::uint64_t> owner)
 {
     const auto host = shared_from_this ();
     stateful::object_ref_t object;
     const auto generation_stale = co_await host->_spot_actor_index_lane.run_task ([&] {
         const auto found = host->_actors.find (std::string (actor_id));
         if (found != host->_actors.end ()) {
-            if (found->second.second.object_generation != object_generation)
+            if (found->second.second.object_generation != object_generation
+                || (owner && found->second.second.authority_owner_generation > *owner))
                 return true;
             object = found->second.second;
         }
@@ -412,7 +412,8 @@ public_host_runtime_t::destroy_application_actor_async (std::string actor_id,
                                                                std::string (actor_id));
         if (!local)
             co_return stateful::stateful_error_t::not_found;
-        if (local->object_generation != object_generation)
+        if (local->object_generation != object_generation
+            || (owner && local->authority_owner_generation > *owner))
             co_return stateful::stateful_error_t::generation_stale;
         object = *local;
     }
