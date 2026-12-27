@@ -919,15 +919,17 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
-        if (stage.Spot.Existing || Volatile.Read(ref stage.RelocatedInitializationCompleted) != 0)
+        if (stage.Spot.Existing)
             return;
-        await stage
+
+        // PublishGate serializes publication attempts. Only the wait belongs to the caller.
+        stage.RelocatedInitialization ??= stage
             .Spot.Activation.InitializeRelocatedSpotAsync(
                 stage.TargetAdmissionSeal,
-                cancellationToken
+                runtime.ForceStopToken
             )
-            .ConfigureAwait(false);
-        Volatile.Write(ref stage.RelocatedInitializationCompleted, 1);
+            .AsTask();
+        await stage.RelocatedInitialization.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     internal async ValueTask DrainTargetAttemptsAsync(CancellationToken forceStopToken)
@@ -2847,7 +2849,7 @@ internal sealed record TargetStage(
     public int AdmittedSpotJobCount;
     public int LocalCatalogPublished;
     public int RelocationReadyDelivered;
-    public int RelocatedInitializationCompleted;
+    internal Task? RelocatedInitialization { get; set; }
     private readonly ZLinkStateLane _lane = new();
     private Lazy<Task>? _canonicalCutoverWarning;
     private int _sessionRouteConvergenceRunning;

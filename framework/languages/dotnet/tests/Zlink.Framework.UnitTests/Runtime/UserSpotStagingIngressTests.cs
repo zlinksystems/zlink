@@ -1297,7 +1297,10 @@ public sealed class UserSpotStagingIngressTests
     )
     {
         var roots = new SynchronizedRelocationStore();
-        await using var source = await StartRelocatableUserSpotHostAsync(relocationStore: roots);
+        await using var source = await StartRelocatableUserSpotHostAsync(
+            relocationStore: roots,
+            preserveState: true
+        );
         var spotRef = (
             await source
                 .Manager.Create(RelocatableUserSpotType)
@@ -1308,7 +1311,8 @@ public sealed class UserSpotStagingIngressTests
         await using var target = await StartRelocatableUserSpotHostAsync(
             source.Store,
             relocationStore: roots,
-            separateStore: true
+            separateStore: true,
+            preserveState: true
         );
         await using var caller = await StartRelocatableUserSpotHostAsync(
             source.Store,
@@ -1354,6 +1358,8 @@ public sealed class UserSpotStagingIngressTests
             .AsTask();
 
         await WaitUntilAsync(() => activation._serial.HasRelocationBarrier);
+        await callerClient.SendToSpot(spotId, new RelocatableUserSpotMessage("relay")).Async();
+        await WaitUntilAsync(() => activation._serial.PendingApplicationCount == 3);
         sourceTracker.ReleaseSend.TrySetResult();
 
         await target.Store.PutHeld.Task.WaitAsync(deadline.Token);
@@ -1421,7 +1427,7 @@ public sealed class UserSpotStagingIngressTests
             instanceSpotType: null
         ).Async();
         await WaitUntilAsync(() => targetState.Routes.Count == 2);
-        Assert.Equal(1, stagedTarget.Spot.Activation._serial.PendingApplicationCount);
+        Assert.Equal(2, stagedTarget.Spot.Activation._serial.PendingApplicationCount);
         Assert.Equal(2, targetState.Routes.Count);
         Assert.Empty(targetTracker.Executed);
 
@@ -1430,11 +1436,17 @@ public sealed class UserSpotStagingIngressTests
         Assert.True(result.Completed, result.ToString());
         Assert.Equal(1UL, result.CommittedUnitCount);
 
-        await WaitUntilAsync(() => targetTracker.Executed.Count == 3);
+        await new ZLinkRouteSpotSendCall<RelocatableUserSpotMessage>(
+            caller.Runtime,
+            handle,
+            new("post-open")
+        ).Async();
+        await WaitUntilAsync(() => targetTracker.Executed.Contains("post-open"));
         Assert.Equal(
-            new[] { "saved-work", "during-commit-gap", "during-initialize" },
+            new[] { "saved-work", "relay", "during-commit-gap", "during-initialize", "post-open" },
             targetTracker.Executed
         );
+        Assert.Equal(new[] { 42, 42, 42, 42, 42 }, targetTracker.ObservedState);
         Assert.Equal(1, targetTracker.Initializations);
         if (targetTracker.InitializationFailure is { } failure)
             Assert.Single(failures, item => ReferenceEquals(item, failure));
@@ -2126,7 +2138,8 @@ public sealed class UserSpotStagingIngressTests
         SpotCloseFaultStore? sharedStore = null,
         IZLinkRelocationStore? relocationStore = null,
         bool clientOnly = false,
-        bool separateStore = false
+        bool separateStore = false,
+        bool preserveState = false
     )
     {
         var store =
@@ -2161,10 +2174,14 @@ public sealed class UserSpotStagingIngressTests
                 .AddEntrySpot<RelocatableEntrySpot>()
                 .AddSpotFactory<RelocatableUserSpot>(
                     RelocatableUserSpotType,
-                    static factory =>
-                        factory
-                            .ExecutionMode(ZLinkUserSpotExecutionMode.SpotWide)
-                            .RecreateOnRelocation()
+                    factory =>
+                    {
+                        factory.ExecutionMode(ZLinkUserSpotExecutionMode.SpotWide);
+                        if (preserveState)
+                            factory.PreserveStateWith<RelocatableUserSpotAdapter>();
+                        else
+                            factory.RecreateOnRelocation();
+                    }
                 );
         });
         var provider = services.BuildServiceProvider();
@@ -2597,6 +2614,7 @@ public sealed class UserSpotStagingIngressTests
     private sealed class RelocatableUserSpotTracker
     {
         internal bool HoldNextSend { get; set; }
+        internal ConcurrentQueue<int> ObservedState { get; } = new();
         internal bool HoldInitialize { get; set; }
         internal Exception? InitializationFailure { get; set; }
         internal int Initializations;
@@ -2628,6 +2646,7 @@ public sealed class UserSpotStagingIngressTests
     {
         public IZLinkSpotContext Context { get; } = context;
         internal RelocatableUserSpotTracker Tracker { get; } = tracker;
+        internal byte State { get; set; }
 
         public void Configure() { }
 
@@ -2644,6 +2663,25 @@ public sealed class UserSpotStagingIngressTests
         }
     }
 
+    private sealed class RelocatableUserSpotAdapter
+        : IZLinkSpotRelocationAdapter<RelocatableUserSpot>
+    {
+        public ValueTask<byte[]> CaptureAsync(
+            RelocatableUserSpot spot,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(new[] { spot.State });
+
+        public ValueTask RestoreAsync(
+            RelocatableUserSpot spot,
+            ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken
+        )
+        {
+            spot.State = payload.Span[0];
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private sealed class RelocatableUserSpotMessageHandler
         : IZLinkSpotPacketHandler<RelocatableUserSpot, RelocatableUserSpotMessage>
     {
@@ -2656,11 +2694,13 @@ public sealed class UserSpotStagingIngressTests
         {
             if (spot.Tracker.HoldNextSend)
             {
+                spot.State = 42;
                 spot.Tracker.HoldNextSend = false;
                 spot.Tracker.SendEntered.TrySetResult((ZLinkSpotActivation)spot.Context);
                 await spot.Tracker.ReleaseSend.Task.WaitAsync(cancellationToken);
                 return;
             }
+            spot.Tracker.ObservedState.Enqueue(spot.State);
             spot.Tracker.Executed.Enqueue(message.Marker);
         }
     }
