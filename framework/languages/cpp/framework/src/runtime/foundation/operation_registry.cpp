@@ -109,12 +109,17 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
                              std::optional<request_identity_t> request,
                              std::stop_token cancellation,
                              operation_submission_t *submission,
-                             bool blocks_drain);
+                             bool submitted,
+                             operation_scope_t scope);
     bool continue_operation (call_id_t id,
                              callback_t &&callback,
                              std::vector<std::uint8_t> target_routing_id,
-                             operation_submission_t *submission);
+                             operation_submission_t *submission,
+                             bool submitted);
     operation_submission_t begin_submission (const call_id_t &id);
+    bool mark_submitted (const call_id_t &id) noexcept;
+    std::size_t cancel_unsent (clock_t::time_point deadline);
+    bool is_draining () const noexcept;
     std::optional<clock_t::time_point> deadline (const call_id_t &id) const;
     bool contains (const call_id_t &id) const;
     std::size_t fail_target (const std::vector<std::uint8_t> &target_routing_id,
@@ -161,8 +166,27 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
         pending_t *deadline_previous = nullptr;
         pending_t *deadline_next = nullptr;
         std::optional<request_identity_t> request;
-        bool blocks_drain = true;
+        bool submitted = false;
+        operation_scope_t scope = operation_scope_t::request;
+
+        bool blocks_drain () const noexcept
+        {
+            return scope == operation_scope_t::request
+                   || scope == operation_scope_t::relocation_unit;
+        }
     };
+
+    // Registration, cancellation and the final submit claim all hold _mutex.
+    bool admits (operation_scope_t scope, bool submitted = false) const noexcept
+    {
+        if (_closed)
+            return false;
+        if (!_drain_deadline || submitted)
+            return true;
+        const bool control = scope == operation_scope_t::session_cleanup
+                             || scope == operation_scope_t::relocation_unit;
+        return control && _now () < *_drain_deadline;
+    }
 
     template <typename Map> static auto find_pending (Map &pending, const call_id_t &id)
     {
@@ -177,7 +201,7 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
         auto completion = std::exchange (pending.completion, {});
         if (completion) {
             --_pending_count;
-            if (pending.blocks_drain)
+            if (pending.blocks_drain ())
                 --_drain_blocking_count;
         }
         return completion;
@@ -211,6 +235,7 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
     clock_t::time_point _scan_minimum_deadline;
     std::size_t _visit_slot = deadline_slot_count;
     pending_t *_deadline_cursor = nullptr;
+    std::optional<clock_t::time_point> _drain_deadline;
     bool _closed = false;
 };
 
@@ -375,16 +400,35 @@ void post_completions (operation_completion_chain_t completions) noexcept
 
 } // namespace
 
-void operation_submission_t::begin (operation_completion_item_t &item) noexcept
+void operation_submission_t::begin (operation_registry_state_t &registry,
+                                    call_id_t id,
+                                    operation_completion_item_t &item) noexcept
 {
     assert (!_item && !item.submitting.load (std::memory_order_relaxed));
     item.submitting.store (true, std::memory_order_relaxed);
+    _registry = &registry;
+    _id = id;
     _item = &item;
+}
+
+bool operation_submission_t::commit_submit () noexcept
+{
+    if (!_registry || !_item)
+        return false;
+    std::lock_guard lock (_registry->_mutex);
+    const auto entry = operation_registry_state_t::find_pending (_registry->_entries, _id);
+    if (entry == _registry->_entries.end () || entry->second.completion.get () != _item
+        || !_registry->admits (entry->second.scope))
+        return false;
+    entry->second.submitted = true;
+    return true;
 }
 
 void operation_submission_t::end (std::unique_ptr<waiting_submission_t> waiting) noexcept
 {
     auto *item = std::exchange (_item, nullptr);
+    _registry = nullptr;
+    _id = {};
     if (!item)
         return;
     if (waiting)
@@ -486,7 +530,8 @@ bool operation_registry_state_t::register_operation (call_id_t id,
                                                      std::optional<request_identity_t> request,
                                                      std::stop_token cancellation,
                                                      operation_submission_t *submission,
-                                                     bool blocks_drain)
+                                                     bool submitted,
+                                                     operation_scope_t scope)
 {
     if (!callback) {
         throw std::invalid_argument ("operation callback is required");
@@ -499,7 +544,8 @@ bool operation_registry_state_t::register_operation (call_id_t id,
     prepared.request = std::move (request);
     prepared.id = id;
     prepared.deadline = deadline;
-    prepared.blocks_drain = blocks_drain;
+    prepared.submitted = submitted;
+    prepared.scope = scope;
     auto storage = callback.completion_storage ();
     auto *completion =
       storage
@@ -518,15 +564,17 @@ bool operation_registry_state_t::register_operation (call_id_t id,
     std::exception_ptr publication_error;
     {
         std::lock_guard lock (_mutex);
-        if (_closed || find_pending (_entries, id) != _entries.end ())
+        if (!admits (scope, submitted) || find_pending (_entries, id) != _entries.end ())
             return false;
+        if (_drain_deadline && !submitted)
+            prepared.deadline = std::min (deadline, *_drain_deadline);
         // Allocate the node and any buckets before transferring the stop
         // subscription. Allocation failure must not join cancellation under C1.
         auto position = _entries.emplace (id, pending_t{});
         position->second = std::move (prepared);
         auto *entry = &position->second;
         ++_pending_count;
-        if (entry->blocks_drain)
+        if (entry->blocks_drain ())
             ++_drain_blocking_count;
         entry->completion->request_metric.start ();
         if (_owner && runtime::state_lane_t::current () != _owner) {
@@ -559,14 +607,14 @@ bool operation_registry_state_t::register_operation (call_id_t id,
                 _entries.erase (position);
             }
         } else {
-            earlier = index_deadline (id, deadline, *entry);
+            earlier = index_deadline (id, entry->deadline, *entry);
         }
         // C1 publication transfers delivery ownership before any later
         // deadline reservation or cancellation can throw or deliver.
         if (accepted) {
             entry->completion->callback = std::move (callback);
             if (submission)
-                submission->begin (*entry->completion);
+                submission->begin (*this, id, *entry->completion);
         }
     }
     if (publication_error)
@@ -764,20 +812,23 @@ bool operation_registry_state_t::unregister (const call_id_t &id)
 bool operation_registry_state_t::continue_operation (call_id_t id,
                                                      callback_t &&callback,
                                                      std::vector<std::uint8_t> target_routing_id,
-                                                     operation_submission_t *submission)
+                                                     operation_submission_t *submission,
+                                                     bool submitted)
 {
     callback_t previous;
     completion_item_ptr_t expired;
     {
         std::lock_guard lock (_mutex);
         auto entry = find_pending (_entries, id);
-        if (entry == _entries.end ())
+        if (entry == _entries.end () || !admits (entry->second.scope, submitted))
             return false;
         if (entry->second.deadline > _now ()) {
             previous = std::exchange (entry->second.completion->callback, std::move (callback));
             entry->second.target_routing_id = std::move (target_routing_id);
+            if (submitted)
+                entry->second.submitted = true;
             if (submission)
-                submission->begin (*entry->second.completion);
+                submission->begin (*this, id, *entry->second.completion);
         } else
             expired = take_completion (entry->second);
     }
@@ -794,9 +845,45 @@ operation_submission_t operation_registry_state_t::begin_submission (const call_
     operation_submission_t submission;
     std::lock_guard lock (_mutex);
     const auto entry = find_pending (_entries, id);
-    if (entry != _entries.end ())
-        submission.begin (*entry->second.completion);
+    if (entry != _entries.end () && admits (entry->second.scope, entry->second.submitted))
+        submission.begin (*this, id, *entry->second.completion);
     return submission;
+}
+
+bool operation_registry_state_t::mark_submitted (const call_id_t &id) noexcept
+{
+    std::lock_guard lock (_mutex);
+    const auto entry = find_pending (_entries, id);
+    if (entry == _entries.end () || !admits (entry->second.scope))
+        return false;
+    entry->second.submitted = true;
+    return true;
+}
+
+std::size_t operation_registry_state_t::cancel_unsent (clock_t::time_point deadline)
+{
+    operation_completion_chain_t completions;
+    {
+        std::lock_guard lock (_mutex);
+        if (!_drain_deadline)
+            _drain_deadline = deadline;
+        if (!_closed) {
+            for (auto &[id, pending] : _entries) {
+                static_cast<void> (id);
+                if (pending.completion && !admits (pending.scope, pending.submitted))
+                    completions.append (take_completion (pending), operation_terminal_t::shutdown);
+            }
+        }
+    }
+    const auto cancelled = completions.size;
+    post_completions (std::move (completions));
+    return cancelled;
+}
+
+bool operation_registry_state_t::is_draining () const noexcept
+{
+    std::lock_guard lock (_mutex);
+    return _drain_deadline.has_value () || _closed;
 }
 
 std::optional<operation_registry_state_t::clock_t::time_point>
@@ -1033,26 +1120,43 @@ bool operation_registry_t::register_operation (call_id_t id,
                                                std::optional<request_identity_t> request,
                                                std::stop_token cancellation,
                                                operation_submission_t *submission,
-                                               bool blocks_drain)
+                                               bool submitted,
+                                               operation_scope_t scope)
 {
     return _state->register_operation (std::move (id), std::move (deadline), std::move (callback),
                                        std::move (target_routing_id), std::move (request_metric),
                                        std::move (request), std::move (cancellation), submission,
-                                       blocks_drain);
+                                       submitted, scope);
 }
 
 bool operation_registry_t::continue_operation (call_id_t id,
                                                callback_t &&callback,
                                                std::vector<std::uint8_t> target_routing_id,
-                                               operation_submission_t *submission)
+                                               operation_submission_t *submission,
+                                               bool submitted)
 {
     return _state->continue_operation (id, std::move (callback), std::move (target_routing_id),
-                                       submission);
+                                       submission, submitted);
 }
 
 operation_submission_t operation_registry_t::begin_submission (const call_id_t &id)
 {
     return _state->begin_submission (id);
+}
+
+bool operation_registry_t::mark_submitted (const call_id_t &id) noexcept
+{
+    return _state->mark_submitted (id);
+}
+
+std::size_t operation_registry_t::cancel_unsent (clock_t::time_point deadline)
+{
+    return _state->cancel_unsent (deadline);
+}
+
+bool operation_registry_t::is_draining () const noexcept
+{
+    return _state->is_draining ();
 }
 
 std::optional<operation_registry_t::clock_t::time_point>
