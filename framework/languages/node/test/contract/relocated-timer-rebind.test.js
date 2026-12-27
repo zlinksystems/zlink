@@ -355,63 +355,114 @@ test('an abort after synchronous OnInitialize failure keeps the app exception di
   }
 });
 
-test('host shutdown drain aborts publication while OnInitialize is pending', async () => {
-  const clock = createClock();
-  const initialized = createDeferred();
-  let initializeSignal;
-  const ticks = [];
-  class TickHandler {
-    handle(_spot, tick) {
-      ticks.push(tick);
+for (const scenario of ['complete', 'exception', 'deadline', 'verified cutover']) {
+  test(`shutdown waits for OnInitialize: ${scenario}`, { timeout: 5000 }, async () => {
+    const clock = createClock();
+    const initialized = createDeferred();
+    const completion = createDeferred();
+    const preparing = createDeferred();
+    const errors = [];
+    const errorSink = new ZLinkRuntimeTaskErrorSink();
+    errorSink.onRuntimeTaskException((failure) => errors.push(failure));
+    class TickHandler {
+      handle() {}
     }
-  }
-  class StageSpot {
-    configure() {
-      this.context.handlers.addTimerHandler(TickHandler);
+    class StageSpot {
+      configure() {
+        this.context.handlers.addTimerHandler(TickHandler);
+      }
+      onInitialize(signal) {
+        initialized.resolve(signal);
+        return this.context.addTimer('tick', 50, TickHandler).then(() => completion.promise);
+      }
     }
-    onInitialize(signal) {
-      initializeSignal = signal;
-      initialized.resolve();
-      this.context.addTimer('tick', 50, TickHandler);
-      return new Promise(() => {});
+    const { manager, runtime } = relocationTarget(StageSpot, clock, {
+      closeErrorSink: errorSink
+    });
+    const restored = await restoreTarget(runtime, [restoredTimer()]);
+    const activation = activationOf(restored);
+    const address = `inproc://target-init-${process.pid}-${scenario.replace(' ', '-')}`;
+    const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
+      builder.addRouteMesh(MESH).listen(address).routingId('target');
+    });
+    const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+    try {
+      await host.start();
+      const target = host.serviceRelocation;
+      const stage = {
+        ...restored,
+        phase: 'ready',
+        lane: Promise.resolve(),
+        cutoverReceived: true,
+        offer: {
+          prepareFingerprint: 'target-init',
+          reservation: { prepared: {}, plan: { targetDescriptor: { meshName: MESH } } }
+        },
+        releaseActivation() {},
+        releaseJoinAdmission() {}
+      };
+      const preparation = target.targetPreparationStop.signal;
+      const startsDuringDrain = scenario === 'verified cutover';
+      target.commitTargetReservation = async () => {
+        assert.equal(preparation.aborted, startsDuringDrain);
+        return committedAuthority;
+      };
+      target.clearTargetRelocationPublication = async (_stage, authority) => authority;
+      const stagingId = stage.staging.id;
+      target.targetStages.set(stagingId, stage);
+      preparation.addEventListener('abort', () => preparing.resolve(), { once: true });
+      target.targetPrepareOperations.set('pending', { promise: preparing.promise });
+      if (!startsDuringDrain) {
+        void target.beginTargetFinalize(MESH, stagingId, stage, new AbortController().signal);
+        await initialized.promise;
+      }
+      const expires = scenario === 'deadline';
+      const shutdown = host.shutdown({ deadlineMs: expires ? 250 : 2000 });
+      await preparing.promise;
+      const signal = await initialized.promise;
+      assert.equal(preparation.aborted, true);
+      assert.ok(signal instanceof AbortSignal);
+      assert.equal(signal.aborted, false);
+      assert.equal(manager.activeSpotCount(MESH), 0);
+      assert.equal(clock.pending, 0);
+      if (expires) {
+        const rejected = assert.rejects(
+          stage.finalize,
+          (error) =>
+            error.name === 'ServiceRelocationPostCommitError' && error.cause?.name === 'AbortError'
+        );
+        const result = await shutdown;
+        assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.ForceStopped);
+        assert.equal(result.reason, framework.ZLinkFrameworkTerminationReason.DeadlineExceeded);
+        await rejected;
+        assert.equal(signal.aborted, true);
+        assert.equal(signal.reason.name, 'DeadlineExceededError');
+        assert.equal(manager.activeSpotCount(MESH), 0);
+        assert.deepEqual(manager.relocationActivations(MESH), []);
+        assert.equal(clock.pending, 0);
+      } else {
+        const failure = new Error('initialization failed during drain');
+        if (scenario === 'exception') completion.reject(failure);
+        else completion.resolve();
+        const result = await shutdown;
+        assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);
+        await stage.finalize;
+        assert.equal(stage.phase, 'open');
+        assert.equal(manager.resolveRelocationActivation(MESH, SPOT_ID), activation);
+        assert.equal(clock.pending, 1);
+        assert.equal(errors.length, scenario === 'exception' ? 1 : 0);
+        if (scenario === 'exception') {
+          assert.equal(errors[0].taskName, `relocated Spot '${SPOT_ID}' OnInitialize`);
+          assert.equal(errors[0].error, failure);
+        }
+      }
+    } finally {
+      completion.resolve();
+      await host.stop();
+      await manager.abortRelocationSpot(activation);
     }
-  }
-  const { manager, runtime } = relocationTarget(StageSpot, clock);
-  const restored = await restoreTarget(runtime, [restoredTimer()], 'user_spot');
-  const stage = {
-    ...restored,
-    phase: 'ready',
-    lane: Promise.resolve(),
-    cutoverReceived: true,
-    offer: { reservation: { plan: { targetDescriptor: { meshName: MESH } } } },
-    releaseActivation() {},
-    releaseJoinAdmission() {}
-  };
-  runtime.commitTargetReservation = async () => committedAuthority;
-  const stagingId = stage.staging.id;
-  runtime.targetStages.set(stagingId, stage);
-  const activation = activationOf(stage);
-  const caller = new AbortController();
-  const publication = runtime.beginTargetFinalize(MESH, stagingId, stage, caller.signal);
-  try {
-    await initialized.promise;
-    assert.ok(initializeSignal instanceof AbortSignal);
-    assert.equal(initializeSignal.aborted, false);
-    const aborted = (error) =>
-      error.name === 'ServiceRelocationPostCommitError' && error.cause?.name === 'AbortError';
-    await Promise.all([
-      assert.rejects(runtime.drainTargetAttempts(), aborted),
-      assert.rejects(publication, aborted)
-    ]);
-    assert.equal(initializeSignal.aborted, true);
-    assert.equal(manager.activeSpotCount(MESH), 0);
-    assert.deepEqual(manager.relocationActivations(MESH), []);
-    assert.equal(clock.pending, 0);
-    assert.deepEqual(ticks, []);
-  } finally {
-    await manager.abortRelocationSpot(activation);
-  }
-});
+  });
+}
 
 function envelope(
   timers,

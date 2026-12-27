@@ -633,6 +633,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
    */
   private disposed = false;
   private readonly targetPreparationStop = new AbortController();
+  private readonly targetPublicationStop = new AbortController();
 
   constructor(readonly options: ZLinkHostRelocationOptions) {}
 
@@ -865,7 +866,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 
   /** Host shutdown waits for the existing attempt terminal before releasing its lease. */
-  async drainTargetAttempts(): Promise<void> {
+  async drainTargetAttempts(deadline = this.options.shutdownDeadline?.()): Promise<void> {
+    // A verified cutover may start publication during drain or already be waiting in OnInitialize.
+    const expire = (): void => this.targetPublicationStop.abort(deadline?.reason);
+    if (deadline?.aborted === true) expire();
+    else deadline?.addEventListener('abort', expire, { once: true });
+    try {
+      await this.settleTargetAttempts();
+    } finally {
+      deadline?.removeEventListener('abort', expire);
+    }
+  }
+
+  private async settleTargetAttempts(): Promise<void> {
     const shuttingDownError = new ZLinkFrameworkException(
       ZLinkFrameworkErrorKind.ShuttingDown,
       'Relocation target is shutting down.'
@@ -4765,8 +4778,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         }
         const publishSignal = combineAbortSignals(
           signal === undefined
-            ? [this.targetPreparationStop.signal]
-            : [signal, this.targetPreparationStop.signal]
+            ? [this.targetPublicationStop.signal]
+            : [signal, this.targetPublicationStop.signal]
         );
         try {
           await stage.owner.publish(stage.staging, authority, publishSignal.signal);
