@@ -34,9 +34,7 @@
         <ProjectReference Include="../../src/Zlink.Framework.AspNetCore/Zlink.Framework.AspNetCore.csproj"/>
         <ProjectReference Include="../../src/Zlink.Framework.Codecs.MessagePack/Zlink.Framework.Codecs.MessagePack.csproj"/>
         <ProjectReference Include="../../src/Zlink.Framework.Codecs.Protobuf/Zlink.Framework.Codecs.Protobuf.csproj"/>
-        <ProjectReference Include="../../src/Zlink.Framework.Locations.Redis/Zlink.Framework.Locations.Redis.csproj"/>
         <ProjectReference Include="../../src/Zlink.Framework.Locations.Etcd/Zlink.Framework.Locations.Etcd.csproj"/>
-        <ProjectReference Include="../../src/Zlink.Framework.Locations.Postgresql/Zlink.Framework.Locations.Postgresql.csproj"/>
         <PackageReference Include="Xunit.SkippableFact"/>
         <ProjectReference Include="../../src/Zlink.Framework.Provider.Abstractions/Zlink.Framework.Provider.Abstractions.csproj"/>
         <ProjectReference Include="../../src/Zlink.HttpClient/Zlink.HttpClient.csproj"/>
@@ -57,16 +55,11 @@
         <Compile Include="Configuration/ObjectAndChannelRoleBuilderContracts.cs"/>
         <Compile Include="Configuration/RouteMeshRuntimeContracts.cs"/>
         <Compile Include="Coverage/ContractSurfaceCoverage.cs"/>
-        <Compile Include="Coverage/PostgresqlCreationContentionContracts.cs"/>
-        <Compile Include="../Common/LocationCreationContentionContract.cs" Link="Common/LocationCreationContentionContract.cs"/>
-        <Compile Include="../Common/LocationContentionFixture.cs" Link="Common/LocationContentionFixture.cs"/>
-        <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
         <Compile Include="Coverage/SourceLayoutContracts.cs"/>
         <Compile Include="Coverage/TerminatorInventoryTests.cs"/>
         <Compile Include="Locations/AuthorityStoreContracts.cs"/>
         <Compile Include="Locations/AuthorityIsolationContracts.cs"/>
         <Compile Include="../Common/EtcdTestNamespace.cs" Link="Common/EtcdTestNamespace.cs"/>
-        <Compile Include="../Zlink.Framework.Locations.Redis.Tests/RedisTestFixture.cs" Link="Common/RedisTestFixture.cs"/>
         <Compile Include="../Zlink.Framework.UnitTests/Runtime/ControllableTimeProvider.cs" Link="Common/ControllableTimeProvider.cs"/>
         <Compile Include="Locations/LocationContracts.cs"/>
         <Compile Include="Locations/ProviderStoreContracts.cs"/>
@@ -84,5 +77,4 @@
         <Compile Include="../../scripts/PublicContractSnapshot.cs" Link="Support/PublicContractSnapshot.cs"/>
     </ItemGroup>
 
-    <Import Project="../Common/PostgresqlTestDatabase.targets"/>
 </Project>

@@ -18,11 +18,7 @@ internal static class LoginAdmissionQueue
     {
         services.AddZLinkFramework(framework =>
         {
-            framework.AddLocationStore(
-                options.CreateLocationStore(
-                    missingError: "Missing required option --redis-endpoint."
-                )
-            );
+            framework.AddLocationStore(options.CreateLocationStore());
 
             var role = Role;
             var objects = framework

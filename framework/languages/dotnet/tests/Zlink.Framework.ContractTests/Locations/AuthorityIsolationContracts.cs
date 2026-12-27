@@ -2,8 +2,6 @@ using System.Text.Json;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Locations.Etcd;
-using Zlink.Framework.Locations.Postgresql;
-using Zlink.Framework.Locations.Redis.Tests;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Tests;
 using Zlink.Framework.UnitTests;
@@ -17,34 +15,6 @@ public sealed class AuthorityIsolationContracts
     {
         var time = new ControllableTimeProvider();
         return VerifyAsync(new ZLinkInMemoryProviderLocationStore(time), time);
-    }
-
-    [SkippableFact]
-    public async Task Redis()
-    {
-        var fixture = new RedisTestFixture();
-        await fixture.InitializeAsync();
-        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
-        try
-        {
-            await using var store = fixture.CreateStore();
-            await VerifyAsync(store);
-        }
-        finally
-        {
-            await fixture.DisposeAsync();
-        }
-    }
-
-    [SkippableFact]
-    public async Task Postgresql()
-    {
-        var skip = PostgresqlTestDatabase.SkipReason;
-        Skip.If(skip is not null, skip ?? string.Empty);
-        await using var database = await PostgresqlTestDatabase.CreateAsync();
-        await using var admin = database.StartClockProcess();
-        await using var store = new ZLinkPostgresqlLocationStore(database.Options());
-        await VerifyAsync(store);
     }
 
     [SkippableFact]

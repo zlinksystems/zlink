@@ -21,8 +21,6 @@ internal sealed record TestHostOptions(
     string? NodeRid,
     string? BindEndpoint,
     string? PeerEndpoint,
-    string? RedisEndpoint,
-    string? RedisKeyPrefix,
     string? ActorId,
     string? SpotId,
     int? PayloadBytes,
@@ -42,45 +40,25 @@ internal sealed record TestHostOptions(
     string? EtcdNamespace = null
 )
 {
-    internal IZLinkLocationStore CreateLocationStore(
-        string? defaultRedisKeyPrefix = null,
-        string? missingError = null
-    )
+    internal IZLinkLocationStore CreateLocationStore()
     {
-        if (EtcdEndpoints is not null)
-        {
-            var endpoints = EtcdEndpoints.Split(
-                ',',
-                StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries
-            );
-            if (endpoints.Length == 0)
-                throw new InvalidOperationException(
-                    "--etcd-endpoints must contain at least one endpoint."
-                );
-            if (string.IsNullOrWhiteSpace(EtcdNamespace))
-                throw new InvalidOperationException(
-                    "--etcd-namespace is required when --etcd-endpoints is set."
-                );
-            return new ZLinkEtcdLocationStore(etcd =>
-            {
-                foreach (var endpoint in endpoints)
-                    etcd.Endpoints.Add(endpoint);
-                etcd.Namespace = EtcdNamespace;
-            });
-        }
-
-        if (string.IsNullOrWhiteSpace(RedisEndpoint))
+        var endpoints = (EtcdEndpoints ?? string.Empty).Split(
+            ',',
+            StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries
+        );
+        if (endpoints.Length == 0)
             throw new InvalidOperationException(
-                missingError ?? "Requires --etcd-endpoints or --redis-endpoint."
+                "--etcd-endpoints must contain at least one endpoint."
             );
-        var prefix = !string.IsNullOrWhiteSpace(RedisKeyPrefix)
-            ? RedisKeyPrefix
-            : defaultRedisKeyPrefix
-                ?? throw new InvalidOperationException("Requires --redis-key-prefix.");
-        return new ZLinkRedisLocationStore(redis =>
+        if (string.IsNullOrWhiteSpace(EtcdNamespace))
+            throw new InvalidOperationException(
+                "--etcd-namespace is required when --etcd-endpoints is set."
+            );
+        return new ZLinkEtcdLocationStore(etcd =>
         {
-            redis.ConnectionString = RedisEndpoint;
-            redis.KeyPrefix = $"{prefix}:location";
+            foreach (var endpoint in endpoints)
+                etcd.Endpoints.Add(endpoint);
+            etcd.Namespace = EtcdNamespace;
         });
     }
 
@@ -148,8 +126,6 @@ internal sealed record TestHostOptions(
         public string? PeerEndpoint { get; set; }
         public string? EtcdEndpoints { get; set; }
         public string? EtcdNamespace { get; set; }
-        public string? RedisEndpoint { get; set; }
-        public string? RedisKeyPrefix { get; set; }
         public string? ActorId { get; set; }
         public string? SpotId { get; set; }
         public int? PayloadBytes { get; set; }
@@ -252,12 +228,6 @@ internal sealed record TestHostOptions(
                 case "--etcd-namespace":
                     EtcdNamespace = readValue();
                     break;
-                case "--redis-endpoint":
-                    RedisEndpoint = readValue();
-                    break;
-                case "--redis-key-prefix":
-                    RedisKeyPrefix = readValue();
-                    break;
                 case "--actor-id":
                     ActorId = readValue();
                     break;
@@ -298,8 +268,6 @@ internal sealed record TestHostOptions(
                 NodeRid,
                 BindEndpoint,
                 PeerEndpoint,
-                RedisEndpoint,
-                RedisKeyPrefix,
                 ActorId,
                 SpotId,
                 PayloadBytes,

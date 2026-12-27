@@ -403,8 +403,8 @@ FRAMEWORK_SCALAR_FIELDS = (
     FrameworkField(
         "framework/languages/dotnet/tutorial/Directory.Packages.props",
         "dotnet",
-        "tutorial PackageVersion Zlink.Framework.Locations.Redis",
-        rf'(<PackageVersion Include="Zlink\.Framework\.Locations\.Redis" Version=")(?P<version>{SEMVER})(" />)',
+        "tutorial PackageVersion Zlink.Framework.Locations.Etcd",
+        rf'(<PackageVersion Include="Zlink\.Framework\.Locations\.Etcd" Version=")(?P<version>{SEMVER})(" />)',
         required=False,
     ),
     FrameworkField(

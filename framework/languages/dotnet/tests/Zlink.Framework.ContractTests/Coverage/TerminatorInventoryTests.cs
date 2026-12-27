@@ -137,14 +137,6 @@ public sealed class TerminatorInventoryTests
                 "Zlink.Framework.Locations.Etcd",
                 typeof(global::Zlink.Framework.Locations.Etcd.ZLinkEtcdLocationOptions).Assembly
             ),
-            (
-                "Zlink.Framework.Locations.Postgresql",
-                typeof(global::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions).Assembly
-            ),
-            (
-                "Zlink.Framework.Locations.Redis",
-                typeof(global::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions).Assembly
-            ),
         ],
         ["shared"] =
         [
@@ -162,10 +154,6 @@ public sealed class TerminatorInventoryTests
         .Values.SelectMany(packages => packages.Select(package => package.Assembly))
         .Append(FrameworkAssembly)
         .ToHashSet();
-    private static readonly Dictionary<string, string> ExcludedPackages = new()
-    {
-        ["zlink-location-postgresql-admin"] = "Packaged command-line tool with no library surface.",
-    };
 
     [Fact]
     public void Dotnet_packable_projects_match_the_scan()
@@ -176,7 +164,6 @@ public sealed class TerminatorInventoryTests
         var expected = Packages
             .Values.SelectMany(packages => packages.Select(package => package.Id))
             .Append("Zlink.Framework")
-            .Concat(ExcludedPackages.Keys)
             .Order(StringComparer.Ordinal)
             .ToArray();
         Assert.Equal(
@@ -186,39 +173,20 @@ public sealed class TerminatorInventoryTests
                 .EnumerateArray()
                 .Select(item => item.GetString())
         );
-        Assert.Equal(
-            ExcludedPackages.OrderBy(item => item.Key, StringComparer.Ordinal),
-            inventory
-                .GetProperty("excludedPackages")
-                .EnumerateArray()
-                .Select(item =>
-                    KeyValuePair.Create(
-                        item.GetProperty("name").GetString()!,
-                        item.GetProperty("reason").GetString()!
-                    )
-                )
-        );
+        Assert.Empty(inventory.GetProperty("excludedPackages").EnumerateArray());
         var dotnet = Path.Combine(root, "framework/languages/dotnet");
-        var packed = Directory
+        var packedIds = Directory
             .EnumerateFiles(Path.Combine(dotnet, "src"), "*.csproj", SearchOption.AllDirectories)
             .Select(path => (Path: path, Project: XDocument.Load(path)))
             .Where(item =>
                 item.Project.Descendants("IsPackable").Any(value => value.Value.Trim() == "true")
             )
             .Select(item =>
-                (
-                    Id: item.Project.Descendants("PackageId").SingleOrDefault()?.Value.Trim()
-                        ?? Path.GetFileNameWithoutExtension(item.Path),
-                    Tool: item.Project.Descendants("PackAsTool")
-                        .Any(value => value.Value.Trim() == "true")
-                )
+                item.Project.Descendants("PackageId").SingleOrDefault()?.Value.Trim()
+                ?? Path.GetFileNameWithoutExtension(item.Path)
             )
+            .Order(StringComparer.Ordinal)
             .ToArray();
-        Assert.Equal(
-            ExcludedPackages.Keys.Order(StringComparer.Ordinal),
-            packed.Where(item => item.Tool).Select(item => item.Id).Order(StringComparer.Ordinal)
-        );
-        var packedIds = packed.Select(item => item.Id).Order(StringComparer.Ordinal).ToArray();
         Assert.True(
             expected.SequenceEqual(packedIds),
             $"Packable projects [{string.Join(", ", packedIds)}] differ from the fixed scan [{string.Join(", ", expected)}]."

@@ -51,11 +51,9 @@ env:
     Zlink.Framework.Codecs.Protobuf
     Zlink.Framework.Contracts
     Zlink.Framework.Locations.Etcd
-    Zlink.Framework.Locations.Redis
     Zlink.Framework.Provider.Abstractions
     Zlink.HttpClient
-  # Built and tested, but not published.
-  DOTNET_PACKAGES_UNPUBLISHED: Zlink.Framework.Locations.Postgresql Zlink.Framework.Locations.Postgresql.Admin
+  DOTNET_PACKAGES_UNPUBLISHED: ""
 
 jobs:
   resolve-dotnet-binding:

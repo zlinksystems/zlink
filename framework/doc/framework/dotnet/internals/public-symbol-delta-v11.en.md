@@ -24,7 +24,7 @@ reflection, and native symbol bypass options are not exposed in the public API.
 | Object location | global `SpotId`, `ActorId`, and immutable `SpotRef`/`ActorRef` |
 | Host lifecycle | `IZLinkFrameworkRuntime.RelocateAsync(...)`, `ShutdownAsync(...)`, and status/result |
 | Provider SPI | `IZLinkLocationStore` |
-| Redis extension | `ZLinkRedisLocationStore` |
+| etcd extension | `ZLinkEtcdLocationStore` |
 | Internal only | authority record, reservation, recovery state machine, wire command, and raw socket |
 
 An Actor/Spot application doesn't need to know about provider records or wire commands. A provider

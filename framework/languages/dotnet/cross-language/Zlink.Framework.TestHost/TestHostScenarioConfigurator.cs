@@ -304,13 +304,7 @@ internal static class TestHostScenarioConfigurator
         {
             if (!string.IsNullOrWhiteSpace(options.EventFilePath))
                 framework.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-            var keyPrefix = options.RedisKeyPrefix ?? "zlink-cross-relocation";
-            framework.AddLocationStore(
-                options.CreateLocationStore(
-                    "zlink-cross-relocation",
-                    "entry-spot-source/target mode requires --redis-endpoint."
-                )
-            );
+            framework.AddLocationStore(options.CreateLocationStore());
             var meshName =
                 options.MeshName
                 ?? throw new InvalidOperationException(
@@ -409,18 +403,9 @@ internal static class TestHostScenarioConfigurator
         {
             if (!string.IsNullOrWhiteSpace(options.EventFilePath))
                 framework.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-            var keyPrefix = options.RedisKeyPrefix ?? "zlink-cross-user-spot-join";
             OutageLocationStore.ConfigureProfile(framework.ConfigureLocations(), options);
             framework.AddLocationStore(
-                OutageLocationStore.Wrap(
-                    services,
-                    options.CreateLocationStore(
-                        "zlink-cross-user-spot-join",
-                        "user-spot-target mode requires --redis-endpoint."
-                    ),
-                    options,
-                    false
-                )
+                OutageLocationStore.Wrap(services, options.CreateLocationStore(), options, false)
             );
             var meshName =
                 options.MeshName
@@ -487,18 +472,9 @@ internal static class TestHostScenarioConfigurator
         {
             if (!string.IsNullOrWhiteSpace(options.EventFilePath))
                 framework.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-            var keyPrefix = options.RedisKeyPrefix ?? "zlink-cross-user-spot-join";
             OutageLocationStore.ConfigureProfile(framework.ConfigureLocations(), options);
             framework.AddLocationStore(
-                OutageLocationStore.Wrap(
-                    services,
-                    options.CreateLocationStore(
-                        "zlink-cross-user-spot-join",
-                        "user-spot-source mode requires --redis-endpoint."
-                    ),
-                    options,
-                    true
-                )
+                OutageLocationStore.Wrap(services, options.CreateLocationStore(), options, true)
             );
             var meshName =
                 options.MeshName

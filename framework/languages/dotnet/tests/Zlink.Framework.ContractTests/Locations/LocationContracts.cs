@@ -41,7 +41,7 @@ public sealed class LocationContracts
         Assert.Null(assembly.GetType("Zlink.Framework.Contracts.Locations.ZLinkOwnerLeaseRenewal"));
 
         var publicMethods =
-            typeof(Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore).GetMethods();
+            typeof(Zlink.Framework.Locations.Etcd.ZLinkEtcdLocationStore).GetMethods();
         var publicMethodNames = publicMethods
             .Select(static method => method.Name)
             .ToHashSet(StringComparer.Ordinal);
