@@ -54,6 +54,12 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
         co_return result_t<spot_create_result_t>::failure (selected.error_kind (),
                                                            selected.error ()->what ());
     const auto source = selected.value ();
+    const auto native = source->pin_creation_node ();
+    if (!native)
+        co_return result_t<spot_create_result_t>::failure (framework_error_kind_t::shutting_down,
+                                                           "User Spot creation source is stopping");
+    const auto source_status = native->status ();
+    const auto selected_mesh = mesh_name.value_or (source->mesh_name ());
     if (!spot_id) {
         spot_id = detail::new_user_spot_id ();
     } else {
@@ -108,8 +114,6 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
                          : "Host is shutting down and rejects User Spot creation");
     }
 
-    const auto selected_mesh = mesh_name.value_or (source->mesh_name ());
-    const auto source_status = source->native_node ().status ();
     const protocol::wire_operation_id_t wire_op{
       source_status.lifecycle_generation (),
       next_mesh_operation.fetch_add (1, std::memory_order_relaxed)};
@@ -134,7 +138,7 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
         run (mesh_node_host_service_t *self,
              std::string mesh,
              std::string type,
-             std::shared_ptr<detail::mesh_node_runtime_t> origin,
+             std::shared_ptr<host::public_host_runtime_t> origin,
              std::chrono::steady_clock::time_point until,
              std::set<std::pair<std::string, std::uint64_t>> excluded,
              spot_id_t id)
@@ -193,10 +197,16 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::deadline_exceeded,
               "Timed out waiting for User Spot authority");
+        if (_stop.load ())
+            co_return result_t<spot_create_result_t>::failure (
+              framework_error_kind_t::shutting_down, "User Spot creation source is stopping");
         if (source_attempt.discarded ())
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::unavailable, "User Spot creation source is no longer active");
         auto read = co_await _location_store->read_authority (spot_authority_key (*spot_id));
+        if (_stop.load () || native->status ().state != host::node_status_t::state_t::serving)
+            co_return result_t<spot_create_result_t>::failure (
+              framework_error_kind_t::shutting_down, "User Spot creation source is stopping");
         if (auto *current = std::get_if<authority_snapshot_t> (&read)) {
             if (exclusive)
                 co_return result_t<spot_create_result_t>::failure (
@@ -259,7 +269,10 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
 
         // Source does NOT reserve (§7): choose candidate and send cmd 47 directly with frame 2.
         const auto placement_target = co_await select_user_spot_target_t::run (
-          this, selected_mesh, stable_type, source, deadline, excluded_targets, *spot_id);
+          this, selected_mesh, stable_type, native, deadline, excluded_targets, *spot_id);
+        if (_stop.load () || native->status ().state != host::node_status_t::state_t::serving)
+            co_return result_t<spot_create_result_t>::failure (
+              framework_error_kind_t::shutting_down, "User Spot creation source is stopping");
         if (!placement_target) {
             auto raced = co_await _location_store->read_authority (spot_authority_key (*spot_id));
             if (!std::holds_alternative<authority_missing_t> (raced))
@@ -306,8 +319,8 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
                 {true, terminal, std::move (outcome), std::move (application_reply)}));
           };
         try {
-            auto accepted = source->native_node ().create_user_spot_remote (
-              target.rid, std::move (command), request_body, remaining, on_complete);
+            auto accepted = native->create_user_spot_remote (target.rid, std::move (command),
+                                                             request_body, remaining, on_complete);
             detail::observe_task_completion (
               accepted, [completion] (const result_t<bool> &result) mutable {
                   if (result && result.value ())

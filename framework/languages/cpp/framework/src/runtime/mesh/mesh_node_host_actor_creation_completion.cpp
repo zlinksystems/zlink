@@ -209,7 +209,8 @@ std::vector<std::byte> target_actor_authority_payload (actor_authority_state_t s
 
 task_t<std::optional<actor_create_result_t>>
 mesh_node_host_service_t::complete_remote_actor_creation (
-  std::shared_ptr<detail::mesh_node_runtime_t> source,
+  std::shared_ptr<host::public_host_runtime_t> source,
+  host::node_status_t source_status,
   mesh_node_descriptor_t target,
   std::chrono::steady_clock::time_point deadline,
   std::chrono::system_clock::time_point operation_deadline,
@@ -222,7 +223,10 @@ mesh_node_host_service_t::complete_remote_actor_creation (
   bool &stale_authority_retry)
 {
     stale_authority_retry = false;
-    const auto source_status = source->native_node ().status ();
+    using remote_result_t = result_t<std::optional<actor_create_result_t>>;
+    if (!source || source->status ().state != host::node_status_t::state_t::serving)
+        co_return remote_result_t::failure (framework_error_kind_t::shutting_down,
+                                            "Actor creation source is stopping");
     protocol::actor_create_header_t command;
     command.operation = {operation.operation_id.high, operation.operation_id.low};
     command.source_node_routing_id = source_status.routing_id ().to_bytes ();
@@ -236,7 +240,6 @@ mesh_node_host_service_t::complete_remote_actor_creation (
     command.target_node_generation = target.lifecycle_generation;
     command.payload_descriptor = {std::string (protocol::kCreationRequestPacketName),
                                   std::move (content_type)};
-    using remote_result_t = result_t<std::optional<actor_create_result_t>>;
     const auto now = std::chrono::steady_clock::now ();
     if (now >= deadline)
         co_return remote_result_t::failure (framework_error_kind_t::deadline_exceeded,
@@ -252,7 +255,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
     auto remote = std::make_shared<task_completion_source_t<remote_actor_create_completion_t>> ();
     std::optional<result_t<actor_create_result_t>> incomplete_result;
     try {
-        const auto accepted = co_await source->native_node ().create_actor_remote (
+        const auto accepted = co_await source->create_actor_remote (
           target.rid, std::move (command), std::move (creation_payload),
           std::chrono::ceil<std::chrono::milliseconds> (remaining),
           [remote] (foundation::operation_terminal_t terminal, protocol::actor_create_reply_t reply,
@@ -384,6 +387,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
   target_reservation_ops_t ops,
   std::shared_ptr<location_repository_t> store,
   std::shared_ptr<detail::mesh_node_runtime_t> node,
+  std::shared_ptr<host::public_host_runtime_t> owner,
   std::shared_ptr<void> admission,
   serializer_registry_t *serializers,
   std::chrono::steady_clock::time_point deadline,
@@ -413,7 +417,6 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         }
     } local{node, created, std::move (admission)};
     const auto &owns_live = ops.owns_live;
-    const auto owner = node->native_node ().shared_from_this ();
     const auto joined = co_await observe_until (std::move (joining), deadline, attempt.stop ());
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
           attempt, operation_deadline, joined.exception ())) {

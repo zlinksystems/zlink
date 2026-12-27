@@ -56,8 +56,9 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     const auto native = source_node->pin_creation_node ();
     if (!native)
         co_return result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::unavailable, "Actor creation source MeshNode is not available");
+          framework_error_kind_t::shutting_down, "Actor creation source MeshNode is stopping");
     const auto source_status = native->status ();
+    const auto selected_mesh = source_node->mesh_name ();
     operation.source_node_rid = node_rid_t::from_string (source_status.routing_id ().to_string ());
     operation.source_node_generation = source_status.lifecycle_generation ();
     // Actor model §6.5: a turn that destroyed the Actor creates it again only after it ends.
@@ -111,7 +112,6 @@ mesh_node_host_service_t::create_actor (bool exclusive,
 
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     const auto operation_deadline = std::chrono::system_clock::now () + timeout;
-    const auto selected_mesh = source_node->mesh_name ();
     const auto source_rid = source_status.routing_id ();
 
     // A missing epoch excludes the whole host execution generation; a value excludes a replaced peer.
@@ -148,14 +148,21 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     const auto source_attempt =
       _location_runtime ? _location_runtime->begin_creation () : object_creation_t{};
     while (std::chrono::steady_clock::now () < deadline) {
+        if (_stop.load ())
+            co_return result_t<actor_create_result_t>::failure (
+              framework_error_kind_t::shutting_down, "Actor creation source is stopping");
         if (source_attempt.discarded ())
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::unavailable, "Actor creation source is no longer active");
         const auto terminal = co_await _location_store->read_creation_terminal (operation);
         const auto current = co_await reader.read_authority (authority_key);
         const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
+        const auto current_status = native->status ();
+        if (_stop.load () || current_status.state != host::node_status_t::state_t::serving)
+            co_return result_t<actor_create_result_t>::failure (
+              framework_error_kind_t::shutting_down, "Actor creation source is stopping");
         if (!source_live ()
-            || native->status ().lifecycle_generation () != operation.source_node_generation)
+            || current_status.lifecycle_generation () != operation.source_node_generation)
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::unavailable, "Actor creation source is no longer active");
         if (terminal)
@@ -208,36 +215,43 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         // (or run the local target-owned procedure when target is this node).
         auto candidates = co_await placement_candidates (
           _services->get_required<live_location_reader_t> (), selected_mesh,
-          placement_object_kind_t::actor, stable_type, source_node, current_location_owner (),
-          deadline, [&] (const mesh_node_descriptor_t &descriptor) {
+          placement_object_kind_t::actor, stable_type, native, current_location_owner (), deadline,
+          [&] (const mesh_node_descriptor_t &descriptor) {
               if (unavailable_targets.contains (
                     {descriptor.rid.to_hex (), descriptor.lifecycle_generation, std::nullopt}))
                   return true;
-              const auto epoch =
-                source_node->admitted_peer_epoch (descriptor.rid, descriptor.lifecycle_generation);
+              const auto epoch = detail::mesh_node_runtime_t::admitted_peer_epoch (
+                *native, descriptor.rid, descriptor.lifecycle_generation);
               return epoch
                      && unavailable_targets.contains (
                        {descriptor.rid.to_hex (), descriptor.lifecycle_generation, *epoch});
           });
+        if (_stop.load ())
+            co_return result_t<actor_create_result_t>::failure (
+              framework_error_kind_t::shutting_down, "Actor creation is stopping");
         if (candidates.empty ())
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::unavailable, "No eligible Actor placement target is ready");
 
         auto target = choose_placement_target (candidates, actor_id.value ());
         auto target_runtime = _nodes.end ();
+        std::shared_ptr<host::public_host_runtime_t> owner;
         for (auto it = _nodes.begin (); it != _nodes.end (); ++it) {
-            const auto [node_mesh, rid] = co_await (*it)->identity_async ();
-            if (node_mesh == target.mesh_name && rid && rid->to_hex () == target.rid.to_hex ()) {
+            auto candidate = *it == source_node ? native : (*it)->pin_creation_node ();
+            if (!candidate || (*it)->mesh_name () != target.mesh_name)
+                continue;
+            if (candidate->status ().routing_id ().to_hex () == target.rid.to_hex ()) {
                 target_runtime = it;
+                owner = std::move (candidate);
                 break;
             }
         }
 
         if (target_runtime == _nodes.end ()) {
-            const auto target_peer_epoch =
-              target.rid == source_rid
-                ? std::optional<std::uint64_t>{}
-                : source_node->admitted_peer_epoch (target.rid, target.lifecycle_generation);
+            const auto target_peer_epoch = target.rid == source_rid
+                                             ? std::optional<std::uint64_t>{}
+                                             : detail::mesh_node_runtime_t::admitted_peer_epoch (
+                                                 *native, target.rid, target.lifecycle_generation);
             if (!target_peer_epoch) {
                 unavailable_targets.insert (
                   {target.rid.to_hex (), target.lifecycle_generation, std::nullopt});
@@ -245,7 +259,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             }
             bool stale_authority_retry = false;
             auto remote = co_await await_result (complete_remote_actor_creation (
-              source_node, target, deadline, operation_deadline, actor_id, stable_type,
+              native, source_status, target, deadline, operation_deadline, actor_id, stable_type,
               request_body, request_content_type, operation, cancellation, stale_authority_retry));
             if (!remote)
                 co_return detail::propagate_failure<actor_create_result_t> (
@@ -367,7 +381,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                                                 "Local Actor reservation failed");
 
         const auto local_result = co_await await_result (create_local_actor (
-          target_runtime, target, actor_id, stable_type, std::move (request_body),
+          *target_runtime, owner, target, actor_id, stable_type, std::move (request_body),
           request_content_type, deadline, key, winner->fence, operation, operation_deadline,
           reserved_outcome.value ().tracked, attempt));
         if (!local_result) {

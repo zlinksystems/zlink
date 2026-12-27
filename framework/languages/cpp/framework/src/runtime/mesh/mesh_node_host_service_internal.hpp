@@ -55,7 +55,7 @@ placement_candidates (live_location_reader_t &discovery,
                       std::string mesh_name,
                       placement_object_kind_t kind,
                       std::string stable_type,
-                      std::shared_ptr<detail::mesh_node_runtime_t> source,
+                      std::shared_ptr<host::public_host_runtime_t> source,
                       std::optional<location_owner_token_t> local_owner,
                       std::chrono::steady_clock::time_point deadline,
                       std::function<bool (const mesh_node_descriptor_t &)> excluded);

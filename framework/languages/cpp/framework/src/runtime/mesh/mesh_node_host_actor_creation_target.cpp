@@ -85,6 +85,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         co_return;
     }
     const auto status = native->status ();
+    const auto entry_id = native->entry_spot ().spot_id ();
     const auto live_check = [&] { return !owns_live || owns_live (); };
     // Pre-reserve validation: no reservation exists in Store, so routeNotConnected is valid (§7).
     if (!store || request.target_node_routing_id != status.routing_id ().to_bytes ()
@@ -177,7 +178,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     target.mesh_name = node->mesh_name ();
     target.rid = status.routing_id ();
     target.lifecycle_generation = status.lifecycle_generation ();
-    target.entry_spot_id = native->entry_spot ().spot_id ();
+    target.entry_spot_id = entry_id;
     target.owner_id = owner_observation->owner_id;
     target.lease_generation = owner_observation->lease_generation;
     const object_creation_key_t key{placement_object_kind_t::actor, request.actor_id};
@@ -355,7 +356,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
 
     auto created = co_await await_result (node->create_application_actor_async (
       request.stable_type, request.actor_id, fence.object_generation,
-      fence.authority_owner_generation));
+      fence.authority_owner_generation, native));
     if (created)
         actor.emplace (created.value ());
     if (const auto interrupted =
@@ -376,7 +377,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       [joining] (result_t<detail::actor_join_reply_t> result) {
           joining->complete (std::move (result));
       },
-      request.payload_descriptor.content_type));
+      request.payload_descriptor.content_type, native));
     if (!submitted || !submitted.value ()) {
         const auto error = submitted ? submitted.value ().exception () : submitted.exception ();
         if (const auto interrupted = creation_interruption (attempt, deadline_sys, error))
@@ -519,10 +520,11 @@ void execute_actor_create_operation_target (
 {
     auto answered = std::make_shared<std::atomic<bool>> (false);
     host::actor_create_operation_target_completion_t once =
-      [answered,
+      [answered, state = registration->spot_state,
        completion = std::move (completion)] (host::actor_create_operation_result_t result) {
           if (!answered->exchange (true))
-              completion (std::move (result));
+              completion (state->stopping.load () ? actor_create_suppressed ()
+                                                  : std::move (result));
       };
     auto target = run_actor_create_target (
       std::move (node), std::move (store), std::move (registration), std::move (attempt), request,

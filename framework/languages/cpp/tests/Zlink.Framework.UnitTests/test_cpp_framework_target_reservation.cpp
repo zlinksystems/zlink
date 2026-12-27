@@ -27,9 +27,11 @@
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/state_lane_test_access.hpp"
 #include "service-wire-v1.pb.h"
 
 #include <algorithm>
+#include <future>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -2087,19 +2089,99 @@ class reg_test_entry_spot_t final : public zlink::framework::entry_spot_t<reg_te
 };
 } // namespace
 
+TEST (TargetReservationTest, CancellationSectionFive)
+{
+    using lane_access = runtime::state_lane_test_access_t;
+    for (const bool joining : {false, true}) {
+        auto builder = zlink::framework::test::runtime_failure_builder ();
+        builder.add_route_mesh ("entry-mesh")
+          .set_object_role (object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from ("entry-target"))
+          .listen (0)
+          .add_entry_spot<reg_test_entry_spot_t> (
+            [] (zlink::framework::entry_spot_context_t context) {
+                return std::make_shared<reg_test_entry_spot_t> (std::move (context));
+            })
+          .add_actor_factory<reg_test_actor_t, reg_test_actor_factory_t> (
+            "worker", std::make_shared<reg_test_actor_factory_t> (),
+            [] (auto &factory) { factory.recreate_on_relocation (); });
+        auto registration =
+          zlink::framework::detail::mesh_node_runtime_t::registrations (builder).front ();
+        registration->core_context = std::make_shared<zlink::context_t> ();
+        auto node = std::make_shared<zlink::framework::detail::mesh_node_runtime_t> (registration);
+        node->start ().result ().value ();
+        auto &lane = joining ? runtime::host::public_host_runtime_test_access_t::actor_lookup_lane (
+                                 node->native_node ())
+                             : registration->spot_state->lane;
+        auto release = lane_access::hold_lane (lane);
+        const auto rid = node_rid_t::from_string ("entry-target");
+        const auto actor =
+          zlink::framework::detail::actor_ref_access_t::make (rid, "worker", "entry-worker", 1);
+        runtime::host::pending_operation_t op;
+        std::atomic_int callbacks{0};
+        const auto wait_for_shutdown = [&] {
+            EXPECT_TRUE (lane_access::has_pending_work (lane));
+            auto shutdown = std::async (std::launch::async, [node] { node->stop (); });
+            const auto until = std::chrono::steady_clock::now () + 2s;
+            while (!registration->spot_state->stopping.load ()
+                   && std::chrono::steady_clock::now () < until)
+                std::this_thread::yield ();
+            EXPECT_TRUE (registration->spot_state->stopping.load ());
+            release.set_value ();
+            return shutdown;
+        };
+        if (joining) {
+            auto pending = node->submit_application_actor_entry_spot_join (
+              actor, rid, zlink::message_t::from (std::string ("{}")),
+              std::chrono::steady_clock::now () + 5s, op, [&] (auto) { ++callbacks; });
+            auto shutdown = wait_for_shutdown ();
+            const auto completed = pending.result_for (2s);
+            shutdown.get ();
+            ASSERT_TRUE (completed && *completed);
+            ASSERT_FALSE (completed->value ());
+            EXPECT_EQ (framework_error_kind_t::shutting_down, completed->value ().error_kind ());
+        } else {
+            auto pending = node->create_application_actor_async ("worker", "entry-worker", 1, 1);
+            auto shutdown = wait_for_shutdown ();
+            const auto completed = pending.result_for (2s);
+            shutdown.get ();
+            ASSERT_TRUE (completed);
+            ASSERT_FALSE (*completed);
+            EXPECT_EQ (framework_error_kind_t::shutting_down, completed->error_kind ());
+        }
+        EXPECT_EQ (0, callbacks.load ());
+    }
+}
+
 TEST (TargetReservationTest, ActorLocationSectionSeven)
 {
     enum class phase_t
     {
         settlement,
         subscription,
-        initial_read
+        initial_read,
+        registration_lane,
+        lookup_lane
     };
-    for (const auto phase : {phase_t::settlement, phase_t::subscription, phase_t::initial_read}) {
+    for (const auto phase : {phase_t::settlement, phase_t::subscription, phase_t::initial_read,
+                             phase_t::registration_lane, phase_t::lookup_lane}) {
         const bool lose_during_subscribe = phase == phase_t::subscription;
         const bool stop = phase == phase_t::initial_read;
         struct repository_t final : in_memory_location_repository_t
         {
+            bool defer_reservation = false;
+            task_completion_source_t<void> reserved;
+            task_t<object_reserve_result_t> reserve_core (object_reserve_request_t request,
+                                                          std::stop_token token = {}) override
+            {
+                auto result = co_await in_memory_location_repository_t::reserve_core (
+                  std::move (request), token);
+                if (defer_reservation) {
+                    reserved.complete (result_t<void>::success ());
+                    co_await resume.task ();
+                }
+                co_return result;
+            }
             task_completion_source_t<void> resume;
             bool pause = false;
             bool reading = false;
@@ -2117,6 +2199,8 @@ TEST (TargetReservationTest, ActorLocationSectionSeven)
         };
         auto backing = std::make_shared<repository_t> ();
         backing->pause = stop;
+        backing->defer_reservation =
+          phase == phase_t::registration_lane || phase == phase_t::lookup_lane;
         backing->configure_release_wait (0ms);
         const auto claimed = backing->claim_owner_lease ("actor-reg-owner", 30s).result ().value ();
         const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
@@ -2216,6 +2300,61 @@ TEST (TargetReservationTest, ActorLocationSectionSeven)
                 target_done.complete (result_t<void>::success ());
             });
 
+        if (backing->defer_reservation) {
+            using access = runtime::state_lane_test_access_t;
+            const auto reserved = backing->reserved.task ().result_for (2s);
+            ASSERT_TRUE (reserved && *reserved);
+            const auto key = actor_authority_key (req.actor_id);
+            const auto before = backing->read_authority (key).result ().value ();
+            const auto *snapshot = std::get_if<authority_snapshot_t> (&before);
+            ASSERT_TRUE (snapshot && snapshot->pending_creation);
+            ASSERT_EQ (placement_allocation_state_t::reserved, snapshot->allocation.state);
+            auto &spots = registration->spot_state->lane;
+            auto &actors = runtime::host::public_host_runtime_test_access_t::actor_lookup_lane (
+              node->native_node ());
+            const auto wait_pending = [] (state_lane_t &lane) {
+                const auto until = std::chrono::steady_clock::now () + 2s;
+                while (!access::has_pending_work (lane)
+                       && std::chrono::steady_clock::now () < until)
+                    std::this_thread::yield ();
+                EXPECT_TRUE (access::has_pending_work (lane));
+            };
+            auto release = access::hold_lane (spots);
+            backing->resume.complete (result_t<void>::success ());
+            wait_pending (spots);
+            if (phase == phase_t::lookup_lane) {
+                // Hold actor publication until registration finishes, then hold tracking
+                // until the next Actor lookup can be isolated (§7).
+                auto publish = access::hold_lane (actors);
+                release.set_value ();
+                wait_pending (actors);
+                auto tracking = access::hold_lane (spots);
+                publish.set_value ();
+                wait_pending (spots);
+                release = access::hold_lane (actors);
+                tracking.set_value ();
+                wait_pending (actors);
+            }
+            auto stopping = std::async (std::launch::async, [node] { node->stop (); });
+            const auto until = std::chrono::steady_clock::now () + 2s;
+            while (!registration->spot_state->stopping.load ()
+                   && std::chrono::steady_clock::now () < until)
+                std::this_thread::yield ();
+            EXPECT_TRUE (registration->spot_state->stopping.load ());
+            release.set_value ();
+            const auto done = target_done.task ().result_for (2s);
+            stopping.get ();
+            ASSERT_TRUE (done && *done);
+            EXPECT_TRUE (suppressed.load ());
+            EXPECT_EQ (0, wire_replies.load ());
+            const auto after = backing->read_authority (key).result ().value ();
+            EXPECT_TRUE (std::holds_alternative<authority_missing_t> (after));
+            const creation_operation_identity_t operation{node_rid_t::from_string ("src"),
+                                                          req.source_node_generation,
+                                                          {req.operation.high, req.operation.low}};
+            EXPECT_FALSE (backing->read_creation_terminal (operation).result ().value ());
+            continue;
+        }
         if (stop) {
             EXPECT_TRUE (backing->reading);
             EXPECT_FALSE (finished.load ());

@@ -646,11 +646,7 @@ std::size_t mesh_node_runtime_t::admitted_peer_count () const
 bool mesh_node_runtime_t::has_admitted_peer (const zlink::routing_id_t &peer_rid,
                                              std::uint64_t lifecycle_generation) const
 {
-    if (!_node || lifecycle_generation == 0)
-        return false;
-    const auto peer = _node->transport ().topology ().peer (peer_rid.to_bytes ());
-    return peer && peer->ready && peer->descriptor.lifecycle_generation == lifecycle_generation
-           && peer->descriptor.state == runtime::mesh::service_node_state_t::serving;
+    return admitted_peer_epoch (peer_rid, lifecycle_generation).has_value ();
 }
 
 bool mesh_node_runtime_t::has_admitted_peer (const zlink::routing_id_t &peer_rid) const
@@ -667,9 +663,17 @@ mesh_node_runtime_t::admitted_peer_epoch (const zlink::routing_id_t &peer_rid,
                                           std::uint64_t lifecycle_generation) const
 {
     const auto native = pin_creation_node ();
-    if (!native || lifecycle_generation == 0)
+    return native ? admitted_peer_epoch (*native, peer_rid, lifecycle_generation) : std::nullopt;
+}
+
+std::optional<std::uint64_t>
+mesh_node_runtime_t::admitted_peer_epoch (host::public_host_runtime_t &native,
+                                          const zlink::routing_id_t &peer_rid,
+                                          std::uint64_t lifecycle_generation)
+{
+    if (lifecycle_generation == 0)
         return std::nullopt;
-    const auto peer = native->transport ().topology ().peer (peer_rid.to_bytes ());
+    const auto peer = native.transport ().topology ().peer (peer_rid.to_bytes ());
     if (!peer || !peer->ready || peer->descriptor.lifecycle_generation != lifecycle_generation
         || peer->descriptor.state != runtime::mesh::service_node_state_t::serving)
         return std::nullopt;
@@ -685,7 +689,7 @@ void mesh_node_runtime_t::signal_dispatch_activity ()
 std::shared_ptr<host::public_host_runtime_t> mesh_node_runtime_t::pin_creation_node () const
 {
     std::lock_guard lock (_peer_callback_gate->mutex);
-    return _node;
+    return _peer_callback_gate->stopping ? nullptr : _node;
 }
 
 host::public_host_runtime_t &mesh_node_runtime_t::native_node ()
@@ -728,12 +732,15 @@ mesh_node_runtime_t::create_application_actor (std::string actor_type,
     }
 }
 
-task_t<actor_ref_t>
-mesh_node_runtime_t::create_application_actor_async (std::string actor_type,
-                                                     std::string actor_id,
-                                                     std::uint64_t object_generation,
-                                                     std::uint64_t authority_owner_generation)
+task_t<actor_ref_t> mesh_node_runtime_t::create_application_actor_async (
+  std::string actor_type,
+  std::string actor_id,
+  std::uint64_t object_generation,
+  std::uint64_t authority_owner_generation,
+  std::shared_ptr<host::public_host_runtime_t> owner)
 {
+    if (!owner)
+        owner = pin_creation_node ();
     // State lanes §blocking boundary (06:211-226): this internal coroutine awaits its lane turns.
     std::optional<std::uint64_t> discarded_generation;
     co_await _state->spot_state->lane.run_task ([&] {
@@ -747,14 +754,18 @@ mesh_node_runtime_t::create_application_actor_async (std::string actor_type,
     });
     std::exception_ptr failure;
     try {
-        if (!_node)
-            throw configuration_error ("MeshNode has not started");
+        if (!owner || _state->spot_state->stopping.load ())
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Actor creation is stopping");
         // Finish native cleanup for a discarded older incarnation before reserving the new one.
         if (discarded_generation)
-            (void) co_await _node->destroy_application_actor_async (actor_id,
+            (void) co_await owner->destroy_application_actor_async (actor_id,
                                                                     *discarded_generation);
-        const auto &descriptor = _node->transport ().startup_descriptor ();
-        auto native = co_await _node->create_reserved_actor_async (
+        if (_state->spot_state->stopping.load ())
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Actor creation is stopping");
+        const auto &descriptor = owner->transport ().startup_descriptor ();
+        auto native = co_await owner->create_reserved_actor_async (
           actor_type, runtime::stateful::object_ref_t{
                         runtime::stateful::object_kind_t::actor, actor_id, object_generation,
                         authority_owner_generation, descriptor.mesh_name,

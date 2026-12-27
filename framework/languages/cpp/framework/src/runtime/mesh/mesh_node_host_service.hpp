@@ -119,7 +119,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     //  and settles the creation terminal. Returns empty when target answered
     //  routeNotConnected (exclude host run), or stale outcome via optional sentinel.
     task_t<std::optional<actor_create_result_t>>
-    complete_remote_actor_creation (std::shared_ptr<detail::mesh_node_runtime_t> source,
+    complete_remote_actor_creation (std::shared_ptr<host::public_host_runtime_t> source,
+                                    host::node_status_t source_status,
                                     mesh_node_descriptor_t target,
                                     std::chrono::steady_clock::time_point deadline,
                                     std::chrono::system_clock::time_point operation_deadline,
@@ -132,25 +133,27 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                                     bool &stale_authority_retry);
     // The reference parameters and target_runtime point into the caller's coroutine frame: the caller
     // must co_await this task at once (mesh_node_host_operations.cpp does), never store or detach it.
-    task_t<actor_create_result_t> create_local_actor (
-      std::vector<std::shared_ptr<detail::mesh_node_runtime_t>>::iterator target_runtime,
-      const mesh_node_descriptor_t &target,
-      actor_id_t &actor_id,
-      std::string &stable_type,
-      std::vector<std::uint8_t> creation_payload,
-      std::string content_type,
-      std::chrono::steady_clock::time_point deadline,
-      const object_creation_key_t &reserve_key,
-      const object_reservation_fence_t &fence,
-      const creation_operation_identity_t &operation,
-      std::chrono::system_clock::time_point operation_deadline,
-      unconfirmed_reservation_tracker_t::handle_t tracked,
-      object_creation_t attempt);
+    task_t<actor_create_result_t>
+    create_local_actor (std::shared_ptr<detail::mesh_node_runtime_t> node,
+                        std::shared_ptr<host::public_host_runtime_t> owner,
+                        const mesh_node_descriptor_t &target,
+                        actor_id_t &actor_id,
+                        std::string &stable_type,
+                        std::vector<std::uint8_t> creation_payload,
+                        std::string content_type,
+                        std::chrono::steady_clock::time_point deadline,
+                        const object_creation_key_t &reserve_key,
+                        const object_reservation_fence_t &fence,
+                        const creation_operation_identity_t &operation,
+                        std::chrono::system_clock::time_point operation_deadline,
+                        unconfirmed_reservation_tracker_t::handle_t tracked,
+                        object_creation_t attempt);
     static task_t<actor_create_result_t>
     complete_local_actor_creation (task_t<zlink::framework::detail::actor_join_reply_t> joining,
                                    target_reservation_ops_t ops,
                                    std::shared_ptr<location_repository_t> store,
                                    std::shared_ptr<detail::mesh_node_runtime_t> node,
+                                   std::shared_ptr<host::public_host_runtime_t> owner,
                                    std::shared_ptr<void> admission,
                                    serializer_registry_t *serializers,
                                    std::chrono::steady_clock::time_point deadline,

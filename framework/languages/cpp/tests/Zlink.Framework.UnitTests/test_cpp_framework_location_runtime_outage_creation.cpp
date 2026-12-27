@@ -236,7 +236,16 @@ class reply_holding_store_t final : public fw::location_store_t
   public:
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
     {
-        return _inner->read (std::move (key));
+        bool block = false;
+        {
+            std::lock_guard lock (_mutex);
+            block = key.value == _key && std::exchange (hold_read, false);
+        }
+        if (block) {
+            reading.complete (fw::result_t<void>::success ());
+            co_await resume_read.task ();
+        }
+        co_return co_await _inner->read (std::move (key));
     }
 
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
@@ -285,6 +294,14 @@ class reply_holding_store_t final : public fw::location_store_t
         _puts = 0;
     }
 
+    void pause_read (const fw::authority_key_t &key)
+    {
+        watch (key, false);
+        std::lock_guard lock (_mutex);
+        hold_read = true;
+    }
+    fw::task_completion_source_t<void> reading;
+    fw::task_completion_source_t<void> resume_read;
     void hold_removal () { _hold_removal = true; }
     int puts ()
     {
@@ -296,6 +313,7 @@ class reply_holding_store_t final : public fw::location_store_t
     fw::task_completion_source_t<void> reply;
 
   private:
+    bool hold_read = false;
     std::atomic_bool _hold_removal{false};
     const std::shared_ptr<fw::location_store_t> _inner =
       std::make_shared<rt::in_memory_location_store_t> ();
@@ -580,8 +598,8 @@ TEST_F (LocalPlacementOwner, UsesTheOwnerLeaseHeldByThisHost)
     const auto candidates =
       rt::mesh_node_host_service_detail::placement_candidates (
         discovery, creation_mesh, fw::placement_object_kind_t::actor, actor_type,
-        host->nodes ().front (), owner_token, std::chrono::steady_clock::now () + wait_budget,
-        [] (const auto &) { return false; })
+        host->nodes ().front ()->pin_creation_node (), owner_token,
+        std::chrono::steady_clock::now () + wait_budget, [] (const auto &) { return false; })
         .result ()
         .value ();
     ASSERT_EQ (1u, candidates.size ());
@@ -1029,6 +1047,36 @@ void LocalPlacementOwner::verify_relocation_membership (bool to_entry)
     const auto reply = ask (caller (), object_t::actor);
     ASSERT_TRUE (reply) << reply.error ()->what ();
     EXPECT_EQ (to_entry ? 4 : 5, reply.value ().value);
+}
+
+TEST_P (LocationOutageDuringCreation, CancellationSectionFive)
+{
+    const auto [object, remote] = GetParam ();
+    if (!remote || object == object_t::instance_spot)
+        GTEST_SKIP ();
+    ASSERT_NO_FATAL_FAILURE (start_hosts (true));
+    auto *source = fw::detail::app_test_access_t::mesh_host (client.app);
+    ASSERT_NE (source, nullptr);
+    std::weak_ptr<rt::host::public_host_runtime_t> pinned =
+      source->nodes ().front ()->native_node ().shared_from_this ();
+    store->pause_read (key_of (object));
+    auto pending = std::async (std::launch::async,
+                               [this, object = object] { return create (caller (), object); });
+    const auto entered = store->reading.task ().result_for (wait_budget);
+    if (!entered || !*entered) {
+        store->resume_read.complete (fw::result_t<void>::success ());
+        FAIL () << "The source did not reach the Store read";
+    }
+    client.app.request_stop ();
+    client.thread.join ();
+    EXPECT_EQ (std::future_status::timeout, pending.wait_for (0ms));
+    EXPECT_FALSE (pinned.expired ());
+    store->resume_read.complete (fw::result_t<void>::success ());
+    ASSERT_EQ (std::future_status::ready, pending.wait_for (wait_budget));
+    const auto result = pending.get ();
+    EXPECT_FALSE (result.succeeded);
+    EXPECT_EQ (fw::framework_error_kind_t::shutting_down, result.error) << result.message;
+    EXPECT_EQ (0, gate->instances.load ());
 }
 
 TEST_P (LocationOutageDuringCreation, LocationSectionSeven)

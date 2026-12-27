@@ -88,13 +88,16 @@ placement_candidates (live_location_reader_t &discovery,
                       std::string mesh_name,
                       placement_object_kind_t kind,
                       std::string stable_type,
-                      std::shared_ptr<detail::mesh_node_runtime_t> source,
+                      std::shared_ptr<host::public_host_runtime_t> source,
                       std::optional<location_owner_token_t> local_owner,
                       std::chrono::steady_clock::time_point deadline,
                       std::function<bool (const mesh_node_descriptor_t &)> excluded)
 {
     bool refresh_available = true;
     while (std::chrono::steady_clock::now () < deadline) {
+        if (source->status ().state != host::node_status_t::state_t::serving)
+            co_return result_t<std::vector<mesh_node_descriptor_t>>::failure (
+              framework_error_kind_t::shutting_down, "Creation source is stopping");
         const auto observation = discovery.mesh_observation (mesh_name);
         std::vector<mesh_node_descriptor_t> serving;
         bool wait_for_refresh = false;
@@ -116,8 +119,9 @@ placement_candidates (live_location_reader_t &discovery,
                 if (descriptor.state == framework_runtime_state_t::serving
                     && (descriptor.rid == local.routing_id ()
                           ? descriptor.lifecycle_generation == local.lifecycle_generation ()
-                          : source->has_admitted_peer (descriptor.rid,
-                                                       descriptor.lifecycle_generation)))
+                          : detail::mesh_node_runtime_t::admitted_peer_epoch (
+                              *source, descriptor.rid, descriptor.lifecycle_generation)
+                              .has_value ()))
                     serving.push_back (descriptor);
                 else
                     wait_for_refresh = true;
@@ -154,11 +158,14 @@ mesh_node_host_service_t::select_actor_entry_spot (actor_ref_t actor,
     if (!source)
         co_return result_t<mesh_node_descriptor_t>::failure (
           framework_error_kind_t::unavailable, "Actor source MeshNode is unavailable");
-    const auto identity = co_await source->identity_async ();
+    const auto native = source->pin_creation_node ();
+    if (!native)
+        co_return result_t<mesh_node_descriptor_t>::failure (framework_error_kind_t::shutting_down,
+                                                             "Actor source is stopping");
     const auto candidates = co_await mesh_node_host_service_detail::placement_candidates (
-      _services->get_required<live_location_reader_t> (), identity.first,
+      _services->get_required<live_location_reader_t> (), source->mesh_name (),
       placement_object_kind_t::actor, std::string (detail::actor_ref_access_t::actor_type (actor)),
-      source, current_location_owner (), deadline,
+      native, current_location_owner (), deadline,
       [] (const mesh_node_descriptor_t &) { return false; });
     if (candidates.empty ())
         co_return result_t<mesh_node_descriptor_t>::failure (

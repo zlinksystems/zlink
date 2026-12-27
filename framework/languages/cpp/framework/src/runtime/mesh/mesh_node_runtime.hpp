@@ -364,10 +364,12 @@ class mesh_node_runtime_t
                               std::string actor_id,
                               const std::optional<zlink::message_t> &creation_payload,
                               std::chrono::milliseconds timeout);
-    task_t<actor_ref_t> create_application_actor_async (std::string actor_type,
-                                                        std::string actor_id,
-                                                        std::uint64_t object_generation,
-                                                        std::uint64_t authority_owner_generation);
+    task_t<actor_ref_t>
+    create_application_actor_async (std::string actor_type,
+                                    std::string actor_id,
+                                    std::uint64_t object_generation,
+                                    std::uint64_t authority_owner_generation,
+                                    std::shared_ptr<host::public_host_runtime_t> owner = {});
     task_t<actor_join_reply_t> fail_actor_join_start (
       actor_ref_t actor, std::chrono::steady_clock::time_point deadline, std::exception_ptr error);
     task_t<actor_join_reply_t> join_application_actor_to_entry_spot (
@@ -379,14 +381,15 @@ class mesh_node_runtime_t
       bool completion_requested,
       std::optional<zlink::routing_id_t> bound_session_node_rid = {},
       std::optional<zlink::routing_id_t> bound_session_rid = {});
-    task_t<result_t<void>>
-    submit_application_actor_entry_spot_join (actor_ref_t actor,
-                                              node_rid_t target_node,
-                                              zlink::message_t request,
-                                              std::chrono::steady_clock::time_point deadline,
-                                              host::pending_operation_t &operation,
-                                              actor_join_completion_t completion,
-                                              std::string content_type = {});
+    task_t<result_t<void>> submit_application_actor_entry_spot_join (
+      actor_ref_t actor,
+      node_rid_t target_node,
+      zlink::message_t request,
+      std::chrono::steady_clock::time_point deadline,
+      host::pending_operation_t &operation,
+      actor_join_completion_t completion,
+      std::string content_type = {},
+      std::shared_ptr<host::public_host_runtime_t> owner = {});
 
     void settle_application_actor_creation (const actor_ref_t &actor, bool ready);
 
@@ -483,6 +486,9 @@ class mesh_node_runtime_t
     bool has_admitted_peer (const zlink::routing_id_t &peer_rid,
                             std::uint64_t lifecycle_generation) const;
     bool has_admitted_peer (const zlink::routing_id_t &peer_rid) const;
+    static std::optional<std::uint64_t> admitted_peer_epoch (host::public_host_runtime_t &native,
+                                                             const zlink::routing_id_t &peer_rid,
+                                                             std::uint64_t lifecycle_generation);
     std::optional<std::uint64_t> admitted_peer_epoch (const zlink::routing_id_t &peer_rid,
                                                       std::uint64_t lifecycle_generation) const;
     struct observed_spot_authority_t

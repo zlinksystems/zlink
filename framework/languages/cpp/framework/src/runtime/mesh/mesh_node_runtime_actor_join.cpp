@@ -171,19 +171,26 @@ task_t<result_t<void>> mesh_node_runtime_t::submit_application_actor_entry_spot_
   std::chrono::steady_clock::time_point deadline,
   host::pending_operation_t &operation,
   actor_join_completion_t completion,
-  std::string content_type)
+  std::string content_type,
+  std::shared_ptr<host::public_host_runtime_t> owner)
 {
     if (!completion)
         co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
                                            "Actor entry Spot join completion is required");
-    std::optional<runtime::stateful::object_ref_t> current;
-    if (_node)
-        current = co_await _node->resolve_actor_async (actor);
+    if (!owner)
+        owner = pin_creation_node ();
+    if (!owner)
+        co_return result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                           "Actor creation is stopping");
+    const auto current = co_await owner->resolve_actor_async (actor);
+    if (_state->spot_state->stopping.load ())
+        co_return result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                           "Actor creation is stopping");
     if (!current)
         co_return result_t<void>::failure (framework_error_kind_t::not_found,
                                            "local Actor handle was not found");
 
-    host::actor_handle_t handle (_node, actor, *current);
+    host::actor_handle_t handle (owner, actor, *current);
     auto pending = operation.completion->task ();
     detail::observe_task_completion (
       pending, [actor, state = _state, completion = std::move (completion)] (

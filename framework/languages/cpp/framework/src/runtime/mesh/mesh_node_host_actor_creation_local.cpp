@@ -22,7 +22,8 @@ namespace zlink::framework::runtime
 using mesh_node_host_service_detail::make_target_reservation_ops;
 
 task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
-  std::vector<std::shared_ptr<detail::mesh_node_runtime_t>>::iterator target_runtime,
+  std::shared_ptr<detail::mesh_node_runtime_t> node,
+  std::shared_ptr<host::public_host_runtime_t> owner,
   const mesh_node_descriptor_t &target,
   actor_id_t &actor_id,
   std::string &stable_type,
@@ -55,7 +56,6 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
         co_return cancel (*interrupted);
     }
 
-    const auto node = *target_runtime;
     // MeshNode §5.1: hold admission until the reservation is settled.
     std::shared_ptr<void> activation_admission;
     std::optional<framework_exception_t> admission_error;
@@ -82,7 +82,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
 
     const auto created = co_await await_result (node->create_application_actor_async (
       stable_type, std::string (actor_id.value ()), fence.object_generation,
-      fence.authority_owner_generation));
+      fence.authority_owner_generation, owner));
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
           attempt, operation_deadline, created.exception ())) {
         const bool confirmed =
@@ -109,7 +109,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
       [joining] (result_t<zlink::framework::detail::actor_join_reply_t> reply) {
           joining->complete (std::move (reply));
       },
-      std::move (content_type)));
+      std::move (content_type), owner));
     if (!submitted || !submitted.value ()) {
         const auto failure = submitted ? submitted.value ().exception () : submitted.exception ();
         const auto interrupted = mesh_node_host_service_detail::creation_interruption (
@@ -142,10 +142,10 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
     creating_snapshot.pending_creation = pending_object_creation_t{fence.reservation_id};
 
     auto creation = complete_local_actor_creation (
-      joining->task (), ops, _location_store, node, std::move (activation_admission), _serializers,
-      deadline, target, created.value (), std::move (actor_id), std::move (stable_type),
-      reserve_key, fence, std::move (creating_snapshot), operation, operation_deadline,
-      std::move (tracked), attempt);
+      joining->task (), ops, _location_store, node, owner, std::move (activation_admission),
+      _serializers, deadline, target, created.value (), std::move (actor_id),
+      std::move (stable_type), reserve_key, fence, std::move (creating_snapshot), operation,
+      operation_deadline, std::move (tracked), attempt);
     // The caller's deadline does not cancel the target's Store settlement.
     co_return co_await observe_until (std::move (creation), deadline);
 }

@@ -22,6 +22,11 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static state_lane_t &actor_lookup_lane (public_host_runtime_t &host)
+    {
+        return host._spot_actor_index_lane;
+    }
+
     static void observe_store_ready (public_host_runtime_t &host,
                                      serial_execution_queue_t::ready_confirmation_t confirm)
     {
