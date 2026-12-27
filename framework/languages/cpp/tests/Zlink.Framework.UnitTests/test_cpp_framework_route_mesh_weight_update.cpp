@@ -486,15 +486,17 @@ bool pump_until (mesh::raw_mesh_node_owner_t &source,
                  const std::function<bool ()> &condition)
 {
     const auto deadline = std::chrono::steady_clock::now () + 2s;
-    while (!condition () && std::chrono::steady_clock::now () < deadline) {
+    bool satisfied = condition ();
+    while (!satisfied && std::chrono::steady_clock::now () < deadline) {
         const auto now = mesh::service_liveness_registry_t::clock_t::now ();
         (void) source.observe_routes ();
         (void) target.observe_routes ();
         (void) await_task (source.pump_one (now));
         (void) await_task (target.pump_one (now));
         std::this_thread::yield ();
+        satisfied = condition ();
     }
-    return condition ();
+    return satisfied;
 }
 
 std::optional<int> peer_channel_weight (mesh::raw_mesh_node_owner_t &source,

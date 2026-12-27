@@ -415,11 +415,13 @@ TEST (FrameworkRelocationSealContract, ReadyInstanceOneWayKeepsTheOriginalSender
     };
     const auto wait = [&] (const auto &condition) {
         const auto deadline = std::chrono::steady_clock::now () + 5s;
-        while (!condition () && std::chrono::steady_clock::now () < deadline) {
+        bool satisfied = condition ();
+        while (!satisfied && std::chrono::steady_clock::now () < deadline) {
             pump ();
             std::this_thread::yield ();
+            satisfied = condition ();
         }
-        return condition ();
+        return satisfied;
     };
     ASSERT_TRUE (wait ([&] {
         return ready (from, old) && ready (relay, original) && ready (relay, current)
