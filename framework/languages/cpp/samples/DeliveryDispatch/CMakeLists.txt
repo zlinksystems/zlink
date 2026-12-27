@@ -40,31 +40,31 @@ add_executable(zdd_dispatch Server/Dispatch/main.cpp)
 set_target_properties(zdd_dispatch PROPERTIES
   OUTPUT_NAME sample_cpp_framework_deliverydispatch_dispatch)
 target_link_libraries(zdd_dispatch PRIVATE
-  zlink::framework zlink::framework_locations_redis zlink::http_client)
+  zlink::framework zlink::framework_locations_etcd zlink::http_client)
 
 add_executable(zdd_courier_actor_node Server/CourierActorNode/main.cpp)
 set_target_properties(zdd_courier_actor_node PROPERTIES
   OUTPUT_NAME sample_cpp_framework_deliverydispatch_courier_actor_node)
 target_link_libraries(zdd_courier_actor_node PRIVATE
-  zlink::framework zlink::framework_locations_redis)
+  zlink::framework zlink::framework_locations_etcd)
 
 add_executable(zdd_customer_gateway Server/CustomerGateway/main.cpp)
 set_target_properties(zdd_customer_gateway PROPERTIES
   OUTPUT_NAME sample_cpp_framework_deliverydispatch_customer_gateway)
 target_link_libraries(zdd_customer_gateway PRIVATE
-  zlink::framework zlink::framework_locations_redis)
+  zlink::framework zlink::framework_locations_etcd)
 
 add_executable(zdd_courier_session Server/CourierSession/main.cpp)
 set_target_properties(zdd_courier_session PROPERTIES
   OUTPUT_NAME sample_cpp_framework_deliverydispatch_courier_session)
 target_link_libraries(zdd_courier_session PRIVATE
-  zlink::framework zlink::framework_locations_redis)
+  zlink::framework zlink::framework_locations_etcd)
 
 add_executable(zdd_tracking Server/Tracking/main.cpp)
 set_target_properties(zdd_tracking PROPERTIES
   OUTPUT_NAME sample_cpp_framework_deliverydispatch_tracking)
 target_link_libraries(zdd_tracking PRIVATE
-  zlink::framework zlink::framework_locations_redis)
+  zlink::framework zlink::framework_locations_etcd)
 
 add_executable(zdd_client Client/main.cpp)
 set_target_properties(zdd_client PROPERTIES

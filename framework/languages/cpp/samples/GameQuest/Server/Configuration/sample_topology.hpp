@@ -17,8 +17,8 @@ inline zlink::framework::spot_id_t player_spot_id (const std::string &player_id)
 
 struct sample_topology_t
 {
-    std::string redis_endpoint;
-    std::string redis_key_prefix;
+    std::string location_endpoint;
+    std::string location_namespace;
     std::string api_a_stream_endpoint;
     std::string api_b_stream_endpoint;
     std::string api_a_http_url;
@@ -41,8 +41,8 @@ struct sample_topology_t
     static sample_topology_t bind (const zlink::framework::configuration_section_t &section)
     {
         sample_topology_t topology;
-        topology.redis_endpoint = section.require ("redisEndpoint");
-        topology.redis_key_prefix = section.require ("redisKeyPrefix");
+        topology.location_endpoint = section.require ("locationEndpoint");
+        topology.location_namespace = section.require ("locationNamespace");
         topology.api_a_stream_endpoint = section.require ("apiAStreamEndpoint");
         topology.api_b_stream_endpoint = section.require ("apiBStreamEndpoint");
         topology.api_a_http_url = section.require ("apiAHttpUrl");

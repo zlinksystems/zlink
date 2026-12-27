@@ -38,15 +38,15 @@ endif()
 
 add_executable(sample_cpp_framework_supportchat_api Server/Api/main.cpp)
 target_link_libraries(sample_cpp_framework_supportchat_api PRIVATE
-  zlink::framework zlink::framework_locations_redis)
+  zlink::framework zlink::framework_locations_etcd)
 
 add_executable(sample_cpp_framework_supportchat_session Server/Session/main.cpp)
 target_link_libraries(sample_cpp_framework_supportchat_session PRIVATE
-  zlink::framework zlink::framework_locations_redis zlink::stream_connector)
+  zlink::framework zlink::framework_locations_etcd zlink::stream_connector)
 
 add_executable(sample_cpp_framework_supportchat_support Server/Support/main.cpp)
 target_link_libraries(sample_cpp_framework_supportchat_support PRIVATE
-  zlink::framework zlink::framework_locations_redis)
+  zlink::framework zlink::framework_locations_etcd)
 
 add_executable(sample_cpp_framework_supportchat_client Client/main.cpp)
 target_link_libraries(sample_cpp_framework_supportchat_client PRIVATE

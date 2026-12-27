@@ -9,7 +9,8 @@
 #include "../host_support.hpp"
 #include "Sessions/bingo_session.hpp"
 
-#include <zlink/locations/redis.hpp>
+#include <memory>
+#include <zlink/locations/etcd.hpp>
 
 namespace zlink::samples::bingo
 {
@@ -34,9 +35,11 @@ class session_server_host_factory_t
         auto &options = app.add_zlink_framework ();
         options.configure_dispatch ().message_flow (topology.diagnostics_level);
         options.services ().add_scoped<authenticate_session_handler_t, channel_client_t> ();
-        options.add_location_store<redis::redis_location_store_t> ()
-          .set_connection_string (topology.redis_endpoint)
-          .set_key_prefix (topology.redis_key_prefix + "location:");
+        options.add_location_store (
+          std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+            zlink::framework::etcd::etcd_location_options_t{
+              .endpoints = {topology.location_endpoint},
+              .key_namespace = topology.location_namespace}));
         // --8<-- [start:doc-bingo-session-register]
         options.add_client_server_channel (sample_names_t::api_channel).client ();
         auto room_mesh = options.add_route_mesh (sample_names_t::room_spot_mesh);

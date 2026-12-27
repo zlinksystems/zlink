@@ -42,7 +42,7 @@ bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 
 | C++20 컴파일러 | Visual Studio 2022 17.4 이상 또는 Visual Studio 2026, **Desktop development with C++** 워크로드 | GCC 13 이상 (13.3으로 확인) |
 | CMake | 3.24 이상 (Visual Studio가 설치하는 3.31로 확인) | 3.24 이상 (3.28로 확인) |
 | Ninja | 필요 없음 | 권장. 없으면 Makefile로 빌드한다 |
-| Docker Desktop | Redis container를 실행한다. 설치되어 실행 중이어야 한다 | 같다 (WSL integration 또는 Linux의 Docker Engine) |
+| Docker Desktop | etcd Location server container를 실행한다. 설치되어 실행 중이어야 한다 | 같다 (WSL integration 또는 Linux의 Docker Engine) |
 
 이 밖에는 zlink 저장소, package manager, Node.js, 시스템 패키지의 Boost가 필요 없다.
 bootstrap은 공개 prefix를 내려받아 풀고, 이후 설치는 로컬에 남은 prefix를 재사용한다.
@@ -81,17 +81,21 @@ Core `zlink.dll`과 서드파티 DLL이 실행 파일 옆에 함께 복사된다
 
 ## 실행
 
-Redis가 `127.0.0.1:6379`에서 실행 중이어야 한다. Spot·Actor·Location 단계는 이를 Location Store로 사용한다.
-아래 블록은 Redis를 Docker로 실행하고 Server와 Client를 시작한 뒤 두 process의 `/ops/ready`가
+etcd Location server가 `http://127.0.0.1:2379`에서 실행 중이어야 한다. 아래 블록은 tutorial namespace로 server를 Docker에서 실행하고 Server와 Client를 시작한 뒤 두 process의 `/ops/ready`가
 HTTP 200을 반환할 때까지 기다린다. Actor 요청은 두 host가 `Serving` 상태에 도달한 뒤 보낸다.
-비어 있는 Redis에서 Server는 `Serving`까지 약 20초가 걸린다. 고정 routing id를 쓰므로 fencing margin의
+새 Location server에서 Server는 `Serving`까지 약 20초가 걸린다. 고정 routing id를 쓰므로 fencing margin의
 세 배(기본 15초)를 기다린 뒤 그 id를 claim하고, 다음 lease 갱신 때 descriptor를 게시하기 때문이다.
 handler와 filter의 로그는 **stderr**로 기록된다.
 
 **Linux · macOS · WSL — bash**
 
 ```bash title="linux"
-docker run -d --rm --name zlink-tutorial-redis -p 127.0.0.1:6379:6379 redis:7-alpine && until docker exec zlink-tutorial-redis redis-cli ping 2>/dev/null | grep -q PONG; do sleep 0.2; done
+printf '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}\n' > location.json && image="$(cat ../location-server-image.txt)" && docker run -d --rm --name zlink-tutorial-location -p 127.0.0.1:2379:2379 -v "$PWD/location.json:/etc/zlink-location/location.json:ro" "$image"
+for i in $(seq 1 60); do
+  if docker logs zlink-tutorial-location 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$'; then break; fi
+  sleep 1
+done
+docker logs zlink-tutorial-location 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$' || { echo 'Location server did not become ready' >&2; exit 1; }
 ./build/tutorial_server > server.log 2>&1 &
 echo $! > server.pid
 ./build/tutorial_client > client.log 2>&1 &
@@ -114,7 +118,9 @@ fi
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-docker run -d --rm --name zlink-tutorial-redis -p 127.0.0.1:6379:6379 redis:7-alpine | Out-Null; if ($LASTEXITCODE -eq 0) { while (-not ((docker exec zlink-tutorial-redis redis-cli ping 2>$null) -match 'PONG')) { Start-Sleep -Milliseconds 200 } }
+$locationConfig = Join-Path $PWD "location.json"; '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}' | Set-Content -LiteralPath $locationConfig; $image = (Get-Content -Raw ../location-server-image.txt).Trim(); docker run -d --rm --name zlink-tutorial-location -p 127.0.0.1:2379:2379 --mount "type=bind,source=$locationConfig,target=/etc/zlink-location/location.json,readonly" $image | Out-Null
+for ($i = 0; $i -lt 60; $i++) { if ((docker logs zlink-tutorial-location 2>&1 | Out-String) -match '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') { break }; Start-Sleep -Seconds 1 }
+if ((docker logs zlink-tutorial-location 2>&1 | Out-String) -notmatch '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') { throw 'Location server did not become ready' }
 $server = Start-Process -NoNewWindow .\build\Release\tutorial_server.exe -RedirectStandardOutput server.out -RedirectStandardError server.log -PassThru
 $server.Id | Set-Content server.pid
 $client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -RedirectStandardOutput client.out -RedirectStandardError client.log -PassThru
@@ -149,13 +155,13 @@ curl -X POST http://127.0.0.1:5180/rooms -H 'Content-Type: application/json' -d 
 STREAM 단계의 외부 client는 `tutorial_stream_client`이고 HTTP client 단계의 외부 client는
 `tutorial_http_client`다. 두 프로그램은 Server와 Client가 실행 중일 때 자체 검증을 마친 뒤 종료한다.
 
-정리할 때는 Server·Client process와 Redis container를 종료한다.
+정리할 때는 Server·Client process와 Location server container를 종료한다.
 
 ```powershell
 Get-Content client.pid, server.pid | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
-docker stop zlink-tutorial-redis
+docker stop zlink-tutorial-location
 ```
 
 ```bash
@@ -163,7 +169,7 @@ for pid in "$(cat client.pid)" "$(cat server.pid)"; do
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
 done
-docker stop zlink-tutorial-redis
+docker stop zlink-tutorial-location
 ```
 
 쓰는 port는 아래와 같다. 다른 언어의 tutorial과 같은 기계에서 함께 돌릴 수 있도록
@@ -188,7 +194,7 @@ examples-smoke는 이 블록을 그대로 실행한다.
 | `cmake -P bootstrap.cmake` | 마지막 줄 `-- bootstrap complete; build with: cmake --build build ...`. `.zlink/install/lib/cmake/zlink_framework/zlink_frameworkConfig.cmake`가 있다 |
 | 빌드 | `tutorial_server`·`tutorial_client`·`tutorial_stream_client`·`tutorial_http_client` 실행 파일이 생성된다 |
 | 첫 요청 | `curl http://127.0.0.1:5180/players/p1/profile`이 `{"level":1,"nickname":"rookie","playerId":"p1"}`를 낸다 |
-| Spot (Redis) | 방을 여는 요청이 방 id 문자열(`"9e78fd70-…"`)을 낸다 |
+| Spot (etcd Location server) | 방을 여는 요청이 방 id 문자열(`"9e78fd70-…"`)을 낸다 |
 | Instance Spot | 같은 대기열 id로 두 번 요청하면 `waiting`이 1, 2로 이어진다 |
 | STREAM | `tutorial_stream_client`가 `pushed: speedy, actor: p1`을 기록한 뒤 p1·p2의 handle별 push를 기록하고 0으로 종료한다 |
 
@@ -228,7 +234,7 @@ for pid in "$(cat client.pid)" "$(cat server.pid)"; do
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
 done
-docker rm -f zlink-tutorial-redis 2>/dev/null || true
+docker rm -f zlink-tutorial-location 2>/dev/null || true
 ```
 
 **Windows — PowerShell 7**
@@ -239,7 +245,7 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Linux 블록의 `|| true`와 같다. 지울 컨테이너가 없어도 종료는 성공이다.
-docker rm -f zlink-tutorial-redis *>$null || $null
+docker rm -f zlink-tutorial-location *>$null || $null
 ```
 
 ## IDE에서 실행
@@ -267,24 +273,13 @@ IDE가 같은 `build/`를 이어서 쓴다. 이 파일은 bootstrap이 매번 �
 | `error LNK2038: mismatch detected for 'RuntimeLibrary'` | 푼 prefix 또는 build tree가 선택한 toolchain과 맞지 않는다. `.zlink/`와 `build`를 지우고 bootstrap부터 다시 한다 |
 | Windows에서 실행 파일이 아무 출력 없이 즉시 끝난다 (종료 코드 `-1073741515`, `STATUS_DLL_NOT_FOUND`) | `zlink.dll`이 실행 파일 옆에 없다. `cmake --build build --config Release`를 다시 실행하면 post-build 단계가 `build\Release\`에 복사한다 |
 | `docker: error during connect` / `Cannot connect to the Docker daemon` | Docker Desktop이 실행 중이 아니다. 시작한 뒤 `docker run ...`을 다시 실행한다 |
-| `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:6379 failed` | 6379를 다른 Redis가 쓰고 있다. 아래와 같이 이 tutorial의 키를 삭제한 뒤 사용하거나, 6379에서 새 Redis를 실행한다 |
-| Server 로그에 `Location Store` 연결 실패 | Redis가 없다. Channel 단계까지는 그대로 돌지만 Spot·Actor·Location 단계는 실패한다 |
-| 종료 후 Server가 바로 준비되지 않는다 | 이전 owner lease는 최대 30초 동안 유효할 수 있다([owner lease TTL 기본값](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)). Lease가 유효해 시작에 실패하면 만료 뒤 다시 실행한다. Fixed RID는 lease 무효·Missing을 처음 관찰한 뒤에도 `3·margin`(기본값 15초) 동안 `Preparing`에 머문 후 자동으로 게시한다. 정상 종료 뒤 재시작도 이 대기를 거친다. 남은 tutorial record를 정리하려면 이전 tutorial process를 종료하고 아래 명령으로 이 tutorial의 키를 삭제한다. 키를 삭제해도 Fixed RID의 Missing 관찰 대기는 적용된다 |
+| `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:2379 failed` | 2379를 다른 Location server가 쓰고 있다. tutorial에서 만든 이름 지정 container를 종료한 뒤 다시 실행한다 |
+| Server 로그에 `Location Store` 연결 실패 | Location server가 없다. Channel 단계까지는 그대로 돌지만 Spot·Actor·Location 단계는 실패한다 |
+| 종료 후 Server가 바로 준비되지 않는다 | 이전 owner lease는 최대 30초 동안 유효할 수 있다([owner lease TTL 기본값](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)). Lease가 유효해 시작에 실패하면 만료 뒤 다시 실행한다. Fixed RID는 lease 무효·Missing을 처음 관찰한 뒤에도 `3·margin`(기본값 15초) 동안 `Preparing`에 머문 후 자동으로 게시한다. 정상 종료 뒤 재시작도 이 대기를 거친다. 각 실행은 새 Location server container의 전용 namespace를 사용하므로 이전 container를 종료하고 다시 실행한다. |
 | `bind: Address already in use` / `Only one usage of each socket address` | 위 표의 port를 다른 process가 사용 중이다. 이전 실행의 `tutorial_server`·`tutorial_client`가 아직 실행 중인지 확인한다 |
 | `curl: (7) Failed to connect to 127.0.0.1 port 5180` | Client가 아직 뜨지 않았거나 죽었다. Client의 stderr를 본다 |
 
-기존 Redis를 사용하려면 이전에 실행한 이 tutorial의 process를 먼저 종료하고 Location Store와
-Relocation Store의 기록을 삭제한다. 사용하는 셸에서 다음 명령을 실행한 뒤 [실행](#실행) 블록에서
-`docker run` 행만 생략한다. 이 명령은 이 tutorial의 `zlink-tutorial-cpp:` 접두사에 속한 키만
-삭제하며, 6379의 Redis에 연결된 `redis-cli`가 필요하다.
-
-```bash title="linux"
-redis-cli --scan --pattern 'zlink-tutorial-cpp:*' | while IFS= read -r key; do redis-cli DEL "$key" >/dev/null; done
-```
-
-```powershell title="windows"
-redis-cli --scan --pattern 'zlink-tutorial-cpp:*' | ForEach-Object { redis-cli DEL $_ | Out-Null }
-```
+각 실행은 전용 namespace를 가진 새 Location server container를 사용한다. 다음 실행 전에 tutorial process를 종료하고 이름을 지정한 container를 제거한다.
 
 ## 프로젝트 구성
 
@@ -573,8 +568,7 @@ $ curl http://127.0.0.1:5180/rooms/9e78fd70-edee-47b4-8433-d1539862917f
 
 C++ 쪽에서 알아 둘 것은 다음과 같다.
 
-- **Spot 하나를 등록하는 순간 Location Store와 Relocation Store가 모두 필요하다.** 등록
-  자체가 조건이라 relocation을 꺼도 Relocation Store를 요구한다.
+- **Spot 등록은 etcd Location server를 사용한다.**
 - **mesh node의 Object role을 `none`으로 두지 않는다.** 앞 단계까지는 `none`이었다. Spot을
   등록하려면 Server, 부르려면 Client여야 한다.
 - **C++ user Spot은 admit할 actor 타입을 언제나 이름 짓는다.** 이 방은 actor를 받지 않으므로
@@ -763,7 +757,7 @@ Spot 단계가 더한 마커는 아래와 같다.
 |---|---|
 | `spot-contracts` | `Shared/contracts.hpp` |
 | `spot-class` · `spot-handlers` | `Server/spots/game_room.hpp` |
-| `location-store` · `relocation-store` | `Server/main.cpp` |
+| `location-store` | `Server/main.cpp` |
 | `object-server` · `spot-register` | `Server/main.cpp` |
 | `location-store-client` · `spot-client-register` | `Client/main.cpp` |
 | `spot-create-call` · `spot-message-call` | `Client/main.cpp` |
@@ -837,7 +831,7 @@ Spot 단계가 더한 마커는 아래와 같다.
 
 | 내용 | .NET | C++ |
 |---|---|---|
-| Location Store | Redis store를 걸고, fanout 구독자가 publisher를 자동으로 찾는다 | store가 없다. 구독자에게 publisher endpoint를 직접 적는다. 대신 mesh node에 `set_object_role(object_role_t::none)`이 필요하다. 이 값을 두지 않으면 mesh node가 Object Server가 되고, 그 role은 Location Store를 요구한다 |
+| Location Store | etcd Location server를 사용해 fanout 구독자가 publisher를 자동으로 찾는다 | store가 없다. 구독자에게 publisher endpoint를 직접 적는다. 대신 mesh node에 `set_object_role(object_role_t::none)`이 필요하다. 이 값을 두지 않으면 mesh node가 Object Server가 되고, 그 role은 Location Store를 요구한다 |
 | fanout handler 등록 | `AddFanoutChannel(...).AddHandler<...>()` | handler group을 거친다. channel builder에 handler를 직접 다는 API가 없다 |
 | ClientServer 호출자 | `IZLinkRouteClient`가 mesh channel과 ClientServer channel을 함께 다룬다 | 타입이 나뉜다. mesh는 `route_client_t`, ClientServer는 `channel_client_t` |
 | fanout publish의 topic | `Publish("broadcast", notice)` — topic을 적지 않는다 | `publish("broadcast", topic, notice)` — topic을 적는다. 구독자 handler가 듣는 topic의 기본값이 event 타입의 packet 이름이므로 그 값을 적는다 |

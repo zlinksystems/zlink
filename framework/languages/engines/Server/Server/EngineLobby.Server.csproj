@@ -5,7 +5,7 @@
   <ItemGroup>
     <ProjectReference Include="../Shared/EngineLobby.Shared.csproj" />
     <PackageReference Include="Zlink.Framework.AspNetCore" />
-    <PackageReference Include="Zlink.Framework.Locations.Redis" />
+    <PackageReference Include="Zlink.Framework.Locations.Etcd" />
     <PackageReference Include="Zlink.Stream.Connector" />
   </ItemGroup>
 </Project>

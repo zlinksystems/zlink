@@ -186,7 +186,7 @@ def preflight(args: argparse.Namespace, environment: dict) -> None:
 
 
 class OwnedProcesses:
-    def __init__(self, cell: Path, store_container_id: str | None, store_provider: str = "redis"):
+    def __init__(self, cell: Path, store_container_id: str | None, store_provider: str = "etcd"):
         self.cell = cell
         self.store_container_id = store_container_id
         self.store_provider = store_provider
@@ -272,11 +272,8 @@ class OwnedProcesses:
             "ownedProcesses": process_results,
             "storeProvider": self.store_provider if self.store_container_id else None,
             "storeContainerId": self.store_container_id,
-            "storeReason": (
-                "Cell-dedicated Docker Location server; removed by this container ID when the cell ends (store.json)."
-                if self.store_provider == "etcd"
-                else "Run-owned Docker Redis; removed by this container ID when the run ends (store.json)."
-            ) if self.store_container_id else "This scenario needs no Store.",
+            "storeReason": "Cell-dedicated Docker Location server; removed by this container ID when the cell ends (store.json)."
+                if self.store_container_id else "This scenario needs no Store.",
         })
         for log in self.logs:
             log.close()
@@ -585,7 +582,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
     for folder in ("logs", "tmp", "role-configs"):
         (cell / folder).mkdir()
     write_json(cell / "config.json", config)
-    owned = OwnedProcesses(cell, None, getattr(store, "provider", "redis"))
+    owned = OwnedProcesses(cell, None, getattr(store, "provider", "etcd"))
     clients: list[ClientControl] = []
     client_files = [f"client-{i}.json" for i in range(config["workload"]["clientCount"])]
     owners = owner_files(scenario, client_files, cell_spec.subscriber_count)
@@ -912,8 +909,6 @@ def main(argv: list[str]) -> int:
     results = []
     try:
         for cell in expand(args, args.operation == "matrix"):
-            if cell.scenario.store and store.provider == "redis":
-                store.acquire()  # a Redis Store cell runs only against the run's own Redis; failing to start it fails the run
             results.append(cell_run(args, cell, env, store))
             # A failed cell remains a failed cell. Matrix progression does not resubmit its measured operations.
     finally:

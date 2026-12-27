@@ -43,6 +43,8 @@ struct workflow_instance_topology_t
 
 struct sample_topology_t
 {
+    std::string location_endpoint;
+    std::string location_namespace;
     std::string redis_endpoint;
     std::string redis_key_prefix;
     std::string api_a_http_url;
@@ -65,6 +67,8 @@ struct sample_topology_t
     static sample_topology_t bind (const zlink::framework::configuration_section_t &section)
     {
         sample_topology_t topology;
+        topology.location_endpoint = section.require ("locationEndpoint");
+        topology.location_namespace = section.require ("locationNamespace");
         topology.redis_endpoint = section.require ("redisEndpoint");
         topology.redis_key_prefix = section.require ("redisKeyPrefix");
         topology.api_a_http_url = section.require ("apiAHttpUrl");

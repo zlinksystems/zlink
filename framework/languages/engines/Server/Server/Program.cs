@@ -1,6 +1,6 @@
 using EngineLobby.Server;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Locations.Redis;
+using Zlink.Framework.Locations.Etcd;
 
 if (args is ["probe", var probeEndpoint])
 {
@@ -20,10 +20,10 @@ builder.WebHost.UseUrls(settings.HttpEndpoint);
 builder.Services.AddZLinkFramework(options =>
 {
     options.AddLocationStore(
-        new ZLinkRedisLocationStore(redis =>
+        new ZLinkEtcdLocationStore(etcd =>
         {
-            redis.ConnectionString = settings.RedisEndpoint;
-            redis.KeyPrefix = settings.RedisKeyPrefix;
+            etcd.Endpoints.Add(settings.LocationEndpoint);
+            etcd.Namespace = settings.LocationNamespace;
         })
     );
 

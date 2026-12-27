@@ -11,5 +11,5 @@ reconnect 뒤 상태 유지, idle 이후 재활성화, close 전이를 확인한
 ```
 
 별도 빌드 디렉터리를 사용할 때만 `ZLINK_CPP_BUILD_DIR`로 configure가 끝난 디렉터리를 지정한다.
-runner는 Redis location store endpoint를 준비하고 `Api`, `Session`, `Support`, `Client`
+runner는 etcd Location server endpoint를 준비하고 `Api`, `Session`, `Support`, `Client`
 target을 빌드한 뒤 client self-check marker와 role별 message-flow 로그를 검증한다.

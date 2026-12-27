@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include <memory>
 #include <zlink/json.hpp>
 
 #include "../Configuration/configuration.hpp"
 #include "../../Shared/world_rules.hpp"
 
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 #include <array>
 #include <iostream>
@@ -259,9 +260,10 @@ int main (int argc, char **argv)
 
     auto &options = app.add_zlink_framework ();
     options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
-    options.add_location_store<fw::redis::redis_location_store_t> ()
-      .set_connection_string (configuration.redis_endpoint)
-      .set_key_prefix (configuration.redis_key_prefix + "location:");
+    options.add_location_store (std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+      zlink::framework::etcd::etcd_location_options_t{
+        .endpoints = {configuration.location_endpoint},
+        .key_namespace = configuration.location_namespace}));
     auto mesh = options.add_route_mesh (names_t::mesh);
     mesh.set_automatic_routing_id_prefix ("gw");
     mesh.channel (names_t::zone_channel).client ();

@@ -16,9 +16,13 @@ using namespace framework;
 
 struct sample_topology_t
 {
+    std::string location_endpoint;
+    std::string location_namespace;
     static sample_topology_t bind (const configuration_section_t &section)
     {
         sample_topology_t topology;
+        topology.location_endpoint = section.require ("locationEndpoint");
+        topology.location_namespace = section.require ("locationNamespace");
         topology.api_channel_endpoint = section.get ("apiChannelEndpoint")
                                           .value_or (topology.api_channel_endpoint);
         topology.api_a_channel_endpoint = section.get ("apiAChannelEndpoint")

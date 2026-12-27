@@ -298,6 +298,10 @@ jobs:
       - name: Unpack the trees
         run: tar -xf examples-trees.tar
 
+      - name: Load the unpublished Location server image
+        shell: bash
+        run: if [ -f examples/location-server-image.tar.gz ]; then docker load -i examples/location-server-image.tar.gz; fi
+
       - name: Confirm this job never checked out the repository and ZLINK_* is unset
         run: |
           set -euo pipefail
@@ -370,7 +374,7 @@ jobs:
             fi
           done
 
-      - name: Stop server and Redis
+      - name: Stop server and Location server
         if: always()
         working-directory: examples/zlink-engine-server
         run: bash ../run_readme_step.sh README.ko.md 종료 linux
@@ -413,7 +417,7 @@ jobs:
         working-directory: examples/zlink-engine-server
         shell: bash
         run: bash ../run_readme_step.sh README.ko.md 빌드 windows
-      # Windows owns the build lane; Linux owns the Redis-backed run and verify lane.
+      # Windows owns the build lane; Linux owns the Location server and etcd-backed run and verify lane.
 
   dotnet:
     name: dotnet / ${{ matrix.runner }} (no checkout)
@@ -790,6 +794,9 @@ jobs:
       - name: Install Engine Lobby server (README)
         working-directory: examples/zlink-engine-server
         run: bash ../run_readme_step.sh README.ko.md "내려받기와 설치" linux
+      - name: Load the unpublished Location server image
+        shell: bash
+        run: if [ -f examples/location-server-image.tar.gz ]; then docker load -i examples/location-server-image.tar.gz; fi
       - name: Build Engine Lobby server (README)
         working-directory: examples/zlink-engine-server
         run: bash ../run_readme_step.sh README.ko.md 빌드 linux
@@ -861,7 +868,7 @@ jobs:
               echo '::endgroup::'
             fi
           done
-      - name: Stop Engine Lobby server and Redis
+      - name: Stop Engine Lobby server and Location server
         if: always()
         working-directory: examples/zlink-engine-server
         run: bash ../run_readme_step.sh README.ko.md 종료 linux

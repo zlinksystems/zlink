@@ -520,8 +520,8 @@ FRAMEWORK_SCALAR_FIELDS = (
     FrameworkField(
         "framework/languages/engines/Server/Directory.Packages.props",
         "dotnet",
-        "engine server Zlink.Framework.AspNetCore, Locations.Redis and Stream.Connector",
-        rf'(<PackageVersion Include="Zlink\.(?:Framework\.AspNetCore|Framework\.Locations\.Redis|Stream\.Connector)" Version=")(?P<version>{SEMVER})(" />)',
+        "engine server Zlink.Framework.AspNetCore, Locations.Etcd and Stream.Connector",
+        rf'(<PackageVersion Include="Zlink\.(?:Framework\.AspNetCore|Framework\.Locations\.Etcd|Stream\.Connector)" Version=")(?P<version>{SEMVER})(" />)',
         3,
     ),
     FrameworkField(
@@ -1391,8 +1391,12 @@ def synchronize_connector_examples(sync: Synchronizer, pins: dict[str, str], loc
 
 
 def synchronize_location_server(sync: Synchronizer, version: str) -> None:
-    """Every sample and template starts the server image of this version."""
-    for path in sorted(REPO_ROOT.glob("framework/languages/*/location-server-image.txt")):
+    """Every sample, engine server, and template starts the server image of this version."""
+    paths = [
+        *REPO_ROOT.glob("framework/languages/*/location-server-image.txt"),
+        REPO_ROOT / "framework/languages/engines/Server/location-server-image.txt",
+    ]
+    for path in sorted(paths):
         sync.regex(
             path.relative_to(REPO_ROOT).as_posix(),
             rf"\A(?P<prefix>ghcr\.io/zlinksystems/zlink-location:){SEMVER}\n\Z",
