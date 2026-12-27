@@ -15,6 +15,7 @@ sys.modules[spec.name] = sync_version
 spec.loader.exec_module(sync_version)
 
 IMAGE = "framework/languages/java/location-server-image.txt"
+SERVER_IMAGE = "framework/languages/engines/Server/location-server-image.txt"
 TEMPLATES = "framework/languages/java/templates/TEMPLATE_VERSIONS"
 OTHER_TEMPLATES = "framework/languages/cpp/templates/TEMPLATE_VERSIONS"
 
@@ -26,6 +27,7 @@ class LocationServerVersionTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.write("framework/location-server/VERSION", "ZLINK_LOCATION_SERVER_VERSION=1.2.3\n")
         self.write(IMAGE, "ghcr.io/zlinksystems/zlink-location:1.2.3\n")
+        self.write(SERVER_IMAGE, "ghcr.io/zlinksystems/zlink-location:1.2.3\n")
         self.write(TEMPLATES, "ZLINK_TEMPLATE_FRAMEWORK_VERSION=1.0.0\nZLINK_TEMPLATE_LOCATION_SERVER_VERSION=1.2.3\n")
         self.write(OTHER_TEMPLATES, "ZLINK_TEMPLATE_FRAMEWORK_VERSION=1.0.0\n")
         patch = mock.patch.object(sync_version, "REPO_ROOT", self.root)
@@ -46,7 +48,7 @@ class LocationServerVersionTests(unittest.TestCase):
         self.assertEqual([], self.changed())
 
     def test_a_sample_or_template_with_another_version_is_reported_and_rewritten(self):
-        for relative in (IMAGE, TEMPLATES):
+        for relative in (IMAGE, SERVER_IMAGE, TEMPLATES):
             with self.subTest(relative):
                 path = self.root / relative
                 expected = path.read_text(encoding="utf-8")
@@ -64,9 +66,13 @@ class LocationServerVersionTests(unittest.TestCase):
                 self.assertEqual(expected, (self.root / TEMPLATES).read_text(encoding="utf-8"))
 
     def test_another_image_name_is_refused(self):
-        self.write(IMAGE, "ghcr.io/example/location:1.2.3\n")
-        with self.assertRaises(sync_version.SyncError):
-            self.changed()
+        for relative in (IMAGE, SERVER_IMAGE):
+            with self.subTest(relative):
+                self.write(IMAGE, "ghcr.io/zlinksystems/zlink-location:1.2.3\n")
+                self.write(SERVER_IMAGE, "ghcr.io/zlinksystems/zlink-location:1.2.3\n")
+                self.write(relative, "ghcr.io/example/location:1.2.3\n")
+                with self.assertRaises(sync_version.SyncError):
+                    self.changed()
 
 
 if __name__ == "__main__":

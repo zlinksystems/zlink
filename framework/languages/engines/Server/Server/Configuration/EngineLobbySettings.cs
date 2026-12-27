@@ -3,8 +3,8 @@ using System.Text.Json;
 namespace EngineLobby.Server;
 
 public sealed record EngineLobbySettings(
-    string RedisEndpoint,
-    string RedisKeyPrefix,
+    string LocationEndpoint,
+    string LocationNamespace,
     string MeshEndpoint,
     string StreamEndpoint,
     string HttpEndpoint
@@ -21,8 +21,8 @@ public sealed record EngineLobbySettings(
         foreach (
             var value in new[]
             {
-                settings.RedisEndpoint,
-                settings.RedisKeyPrefix,
+                settings.LocationEndpoint,
+                settings.LocationNamespace,
                 settings.MeshEndpoint,
                 settings.StreamEndpoint,
                 settings.HttpEndpoint,

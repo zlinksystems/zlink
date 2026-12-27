@@ -42,8 +42,8 @@ session에 bind된 Actor가 lobby fan-out을 수행한다.
 
 ## 실행
 
-Runner는 이 실행만 사용하는 Redis container를 만들고 RouteMesh, WebSocket STREAM과 HTTP
-readiness port를 배정한 뒤 server를 시작한다.
+Runner는 이 실행만 사용하는 etcd 기반 Location server container를 만들고 RouteMesh,
+WebSocket STREAM과 HTTP readiness port를 배정한 뒤 server를 시작한다.
 
 **Linux · macOS · WSL — bash**
 
@@ -78,7 +78,7 @@ readiness port를 배정한 뒤 server를 시작한다.
 
 ## 종료
 
-실행 절에서 기록한 정확한 server PID와 Redis container ID만 종료한다.
+실행 절에서 기록한 정확한 server PID와 Location server container ID만 종료한다.
 
 **Linux · macOS · WSL — bash**
 
