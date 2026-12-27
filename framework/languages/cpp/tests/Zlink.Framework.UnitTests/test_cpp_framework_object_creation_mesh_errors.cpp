@@ -8,6 +8,7 @@
 #include <zlink/framework.hpp>
 
 #include "../support/instance_spot_activation_messages.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "../support/require.hpp"
 #include "../support/spot_authority_fixture.hpp"
 
@@ -246,7 +247,8 @@ void verify_missing_placement (const std::vector<mesh_spec_t> &meshes,
     auto app = app_t::create ();
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin = 1ms;
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.configure_locations ().polling_interval = 10ms;
     options.add_location_store (std::make_shared<runtime::in_memory_location_store_t> ());
     options.add_relocation_store (std::make_shared<runtime::in_memory_relocation_store_t> ());
