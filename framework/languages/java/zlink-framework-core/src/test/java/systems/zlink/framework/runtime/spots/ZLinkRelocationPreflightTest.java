@@ -10,9 +10,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime.RelocationBlockedException;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -256,6 +261,46 @@ final class ZLinkRelocationPreflightTest {
 
         assertEquals(List.of("settled"), result);
         assertEquals(List.of("target", "close", "check:settled", "target"), settlingHost.events);
+    }
+
+    @Test
+    void closedRoundSkipsClosingUnitStillListedAfterAuthorityRecheck() {
+        host.units.addAll(List.of("closing", "ready"));
+        var checks = new HashMap<String, Runnable>();
+        var confirmed = new ArrayList<String>();
+        // The local owner missed the CAS reply and its first read. Cleanup has since finished.
+        ZLinkAuthorityReadResult removed = new ZLinkAuthorityMissing(Instant.EPOCH);
+        var read = CompletableFuture.completedFuture(removed);
+        var sealed = new IllegalStateException("sealed by Close");
+        var inventory =
+                new ZLinkRelocationPreflight<>(
+                                host,
+                                units -> {
+                                    ZLinkRelocationPreflight.targetChecks(units, checks)
+                                            .forEach(Runnable::run);
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                unit -> {
+                                    if (unit.equals("ready")) {
+                                        checks.put(unit, () -> confirmed.add(unit));
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    return ZLinkRelocationClosingRace.settle(
+                                                    () -> null,
+                                                    () -> read,
+                                                    current -> current == removed,
+                                                    () -> false,
+                                                    () -> CompletableFuture.failedFuture(sealed))
+                                            .thenAccept(result -> assertTrue(result.isEmpty()));
+                                },
+                                cancellation,
+                                Runnable::run)
+                        .run()
+                        .toCompletableFuture()
+                        .join();
+
+        assertEquals(List.of("closing", "ready"), inventory);
+        assertEquals(List.of("ready"), confirmed);
     }
 
     @Test

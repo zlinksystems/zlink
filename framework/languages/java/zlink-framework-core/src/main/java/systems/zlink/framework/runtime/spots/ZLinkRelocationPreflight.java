@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -62,6 +63,11 @@ final class ZLinkRelocationPreflight<U> {
         this.check = Objects.requireNonNull(check, "check");
         this.cancellationSignal = Objects.requireNonNull(cancellationSignal, "cancellationSignal");
         this.executor = Objects.requireNonNull(executor, "executor");
+    }
+
+    // Authority can confirm Closing before local removal. Such a unit selected no target (§12).
+    static <U, C> List<C> targetChecks(List<U> units, Map<U, C> checks) {
+        return units.stream().map(checks::get).filter(Objects::nonNull).toList();
     }
 
     /** Returns the inventory. Placement is closed when the stage succeeds. */

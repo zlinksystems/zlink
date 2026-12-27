@@ -503,7 +503,7 @@ public final class ZLinkUserSpotRetireRuntime {
                         new HostWorkload(spots, actors, registrations, closePlacement),
                         units ->
                                 targetPopulationPreflight.apply(
-                                        units.stream().map(checks::get).toList()),
+                                        ZLinkRelocationPreflight.targetChecks(units, checks)),
                         unit -> {
                             var policy = targetPolicy.recording(check -> checks.put(unit, check));
                             return unit.spot() == null
