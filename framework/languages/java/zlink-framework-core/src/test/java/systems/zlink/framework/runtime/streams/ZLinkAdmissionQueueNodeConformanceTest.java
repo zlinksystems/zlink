@@ -18,6 +18,7 @@ import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.NodeR
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.ReleasePermit;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -62,7 +63,7 @@ final class ZLinkAdmissionQueueNodeConformanceTest {
         }
 
         @Override
-        public CompletionStage<EnqueueReply> enqueue(Enqueue enqueue) {
+        public CompletionStage<EnqueueReply> enqueue(Enqueue enqueue, Duration timeout) {
             throw new AssertionError("enqueue is not part of the node scenarios");
         }
 
@@ -119,7 +120,12 @@ final class ZLinkAdmissionQueueNodeConformanceTest {
                             stageOneInFlight::get,
                             push -> {},
                             spot,
-                            clock::get);
+                            clock::get,
+                            Duration.ofSeconds(30),
+                            System::nanoTime,
+                            (callback, delay) -> {
+                                throw new AssertionError("Unexpected enqueue");
+                            });
             if (given.hasNonNull("reportedEpoch")) {
                 node.reportOnce().toCompletableFuture().join();
             }

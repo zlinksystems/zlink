@@ -3,10 +3,13 @@ package systems.zlink.framework.runtime.streams;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.AdmitPermit;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.AdmitPermitReply;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.ConnectionRef;
@@ -16,6 +19,7 @@ import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.NodeR
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.NodeReportReply;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.ReleasePermit;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -23,9 +27,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkAdmissionQueueSubmissionTest {
     private static final int LIMIT = 16;
@@ -34,6 +41,7 @@ final class ZLinkAdmissionQueueSubmissionTest {
             new ZLinkAdmissionTickets(AdmissionQueueFixture.KEY, null);
     private final ZLinkAdmissionQueueState state =
             new ZLinkAdmissionQueueState(tickets, null, () -> 0L, 1L);
+    private final Clock clock = new Clock();
     private final Spot spot = new Spot();
 
     @Test
@@ -87,7 +95,7 @@ final class ZLinkAdmissionQueueSubmissionTest {
     }
 
     @Test
-    void repeatedRegistrationsKeepTheirOrderAndConsultTheSpotAgain() {
+    void registrationsShareOnePositionUntilCompletion() {
         var node = node(1);
         fill(node, LIMIT);
         var first = enqueue(node, LIMIT);
@@ -96,16 +104,17 @@ final class ZLinkAdmissionQueueSubmissionTest {
         assertEquals(LIMIT, spot.calls.size());
         spot.reply(0);
         spot.reply(1);
-        spot.reply(2);
+        var active = enqueue(node, LIMIT);
+        assertEquals(LIMIT + 2, spot.calls.size());
         spot.reply(LIMIT);
         spot.reply(LIMIT + 1);
-        spot.reply(LIMIT + 2);
-        assertTrue(first.isDone() && other.isDone() && repeated.isDone());
-        assertEquals(4, first.join().delivery().position());
-        assertEquals(5, other.join().delivery().position());
+        assertTrue(first.isDone() && other.isDone() && repeated.isDone() && active.isDone());
+        assertEquals(first.join(), active.join());
+        assertEquals(3, first.join().delivery().position());
+        assertEquals(4, other.join().delivery().position());
         assertEquals(first.join(), repeated.join());
         var again = enqueue(node, LIMIT);
-        spot.reply(LIMIT + 3);
+        spot.reply(LIMIT + 2);
         assertTrue(again.isDone());
         assertEquals(first.join(), again.join());
         node.close();
@@ -186,10 +195,11 @@ final class ZLinkAdmissionQueueSubmissionTest {
         var waiting = ZLinkAdmissionQueueNode.class.getDeclaredField("waiting");
         index.setAccessible(true);
         waiting.setAccessible(true);
-        assertTrue(((Map<?, ?>) index.get(node)).isEmpty());
+        assertEquals(LIMIT, ((Map<?, ?>) index.get(node)).size());
         assertTrue(((Set<?>) waiting.get(node)).isEmpty());
         assertTrue(node.buildReport().endedSessions().isEmpty());
         node.close();
+        assertTrue(((Map<?, ?>) index.get(node)).isEmpty());
     }
 
     @Test
@@ -298,6 +308,210 @@ final class ZLinkAdmissionQueueSubmissionTest {
         assertEquals(0, spot.inFlight(1));
     }
 
+    @Test
+    void waitingUsesTheSpotRequestBudget() {
+        var node = node(1);
+        fill(node, LIMIT);
+        var first = enqueue(node, LIMIT);
+        clock.advance(7);
+        var repeated = enqueue(node, LIMIT);
+        clock.advance(23);
+        assertExpired(first);
+        assertFalse(repeated.isDone());
+        assertEquals(LIMIT, spot.calls.size());
+        spot.reply(0);
+        assertEquals(Duration.ofSeconds(7), spot.calls.get(LIMIT).timeout());
+        spot.reply(LIMIT);
+        assertTrue(repeated.isDone());
+        assertEquals(2, repeated.join().delivery().position());
+        assertTrue(clock.alarms.isEmpty());
+        node.close();
+    }
+
+    @Test
+    void activeRegistrationsKeepTheirOwnDeadlines() {
+        var node = node(1);
+        var first = enqueue(node, 1);
+        clock.advance(10);
+        var repeated = enqueue(node, 1);
+        clock.advance(20);
+        assertExpired(first);
+        assertFalse(repeated.isDone());
+        assertEquals(1, spot.calls.size());
+        spot.reply(0);
+        assertTrue(repeated.isDone());
+        assertEquals(1, repeated.join().delivery().position());
+        assertTrue(clock.alarms.isEmpty());
+        node.close();
+    }
+
+    @Test
+    void expiredRegistrationsLeaveTheQueueBeforeSubmission() throws ReflectiveOperationException {
+        var node = node(1);
+        fill(node, LIMIT);
+        var waiting = new ArrayList<CompletableFuture<EnqueueReply>>();
+        for (int i = LIMIT; i < LIMIT + 1000; i++) {
+            waiting.add(enqueue(node, i));
+        }
+        clock.advance(5);
+        var repeated = enqueue(node, LIMIT + 500);
+        var ended = enqueue(node, LIMIT + 501);
+        node.sessionEnded(STREAM, rid(LIMIT + 501));
+        assertTrue(ended.isCancelled());
+        assertEquals(1, clock.alarms.size());
+        clock.advance(25);
+        for (int i = 0; i < waiting.size(); i++) {
+            if (i == 501) {
+                assertTrue(waiting.get(i).isCancelled());
+            } else {
+                assertExpired(waiting.get(i));
+            }
+        }
+        assertFalse(repeated.isDone());
+        spot.reply(0);
+        assertEquals(LIMIT + 1, spot.calls.size());
+        var call = spot.calls.get(LIMIT);
+        assertEquals(encoded(LIMIT + 500), call.request().connection().sessionRid());
+        assertEquals(Duration.ofSeconds(5), call.timeout());
+        node.close();
+        assertTrue(repeated.isCancelled());
+        assertTrue(clock.alarms.isEmpty());
+        for (String field : List.of("waiting", "deadlines", "inFlight")) {
+            var entries = ZLinkAdmissionQueueNode.class.getDeclaredField(field);
+            entries.setAccessible(true);
+            assertTrue(((Set<?>) entries.get(node)).isEmpty());
+        }
+        var index = ZLinkAdmissionQueueNode.class.getDeclaredField("bySession");
+        index.setAccessible(true);
+        assertTrue(((Map<?, ?>) index.get(node)).isEmpty());
+    }
+
+    @Test
+    void submissionChecksTheDeadlineEvenBeforeTheTimerRuns() {
+        var node = node(1);
+        var results = fill(node, LIMIT + 1);
+        clock.now = Duration.ofSeconds(30).toNanos();
+        spot.reply(0);
+        assertExpired(results.get(LIMIT));
+        assertEquals(LIMIT, spot.calls.size());
+        node.close();
+        assertTrue(clock.alarms.isEmpty());
+    }
+
+    @Test
+    void mergedSubmissionUsesTheLatestCallerBudget() {
+        var node = node(1);
+        fill(node, LIMIT);
+        var first = enqueue(node, LIMIT);
+        clock.advance(25);
+        var latest = enqueue(node, LIMIT);
+        clock.advance(1);
+        spot.reply(0);
+        assertEquals(17, spot.calls.size());
+        assertEquals(Duration.ofSeconds(29), spot.calls.get(LIMIT).timeout());
+        spot.reply(LIMIT);
+        assertTrue(first.isDone() && latest.isDone());
+        node.close();
+    }
+
+    @Test
+    void deadlineExceededSubmissionRetriesForCallersStillWithinTheirDeadlines() {
+        var node = node(1);
+        var results = fill(node, LIMIT);
+        clock.advance(25);
+        var latest = enqueue(node, 0);
+        var competitor = enqueue(node, LIMIT);
+        clock.advance(5);
+        spot.failDeadline(0);
+        assertExpired(results.get(0));
+        assertEquals(LIMIT + 1, spot.calls.size());
+        assertEquals(encoded(0), spot.calls.get(LIMIT).request().connection().sessionRid());
+        assertEquals(Duration.ofSeconds(25), spot.calls.get(LIMIT).timeout());
+        spot.reply(LIMIT);
+        assertTrue(latest.isDone());
+        assertEquals(1, latest.join().delivery().position());
+        assertEquals(LIMIT + 2, spot.calls.size());
+        assertEquals(encoded(LIMIT), spot.calls.get(LIMIT + 1).request().connection().sessionRid());
+        spot.reply(LIMIT + 1);
+        assertTrue(competitor.isDone());
+        node.close();
+    }
+
+    @Test
+    void expiredSubmissionIsNotSentAndReturnsItsSlot() throws ReflectiveOperationException {
+        var node = node(1);
+        var entered = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var checks = new AtomicInteger();
+        var submitted =
+                CompletableFuture.supplyAsync(
+                        () ->
+                                node.enqueue(
+                                                STREAM,
+                                                rid(1),
+                                                () -> {
+                                                    if (checks.incrementAndGet() == 3) {
+                                                        entered.complete(null);
+                                                        release.join();
+                                                    }
+                                                    return false;
+                                                })
+                                        .toCompletableFuture());
+        entered.orTimeout(5, TimeUnit.SECONDS).join();
+        clock.advance(30);
+        release.complete(null);
+        var result = submitted.join();
+        assertExpired(result);
+        assertTrue(spot.calls.isEmpty());
+        assertTrue(inFlight(node).isEmpty());
+        var next = enqueue(node, 2);
+        assertEquals(1, spot.calls.size());
+        spot.reply(0);
+        assertTrue(next.isDone());
+        node.close();
+    }
+
+    private static Set<?> inFlight(ZLinkAdmissionQueueNode node)
+            throws ReflectiveOperationException {
+        var field = ZLinkAdmissionQueueNode.class.getDeclaredField("inFlight");
+        field.setAccessible(true);
+        return (Set<?>) field.get(node);
+    }
+
+    private static void assertExpired(CompletableFuture<EnqueueReply> result) {
+        assertTrue(result.isDone());
+        var failure = assertThrows(CompletionException.class, result::join);
+        var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, error.kind());
+    }
+
+    private static final class Clock implements ZLinkAdmissionQueueNode.Scheduler {
+        private record Alarm(long at, Runnable callback) {}
+
+        private long now;
+        private final List<Alarm> alarms = new ArrayList<>();
+
+        @Override
+        public synchronized Runnable schedule(Runnable callback, long delayNanos) {
+            var alarm = new Alarm(now + delayNanos, callback);
+            alarms.add(alarm);
+            return () -> cancel(alarm);
+        }
+
+        private synchronized void cancel(Alarm alarm) {
+            alarms.remove(alarm);
+        }
+
+        void advance(int seconds) {
+            now += Duration.ofSeconds(seconds).toNanos();
+            for (var alarm : List.copyOf(alarms)) {
+                if (alarm.at() <= now && alarms.remove(alarm)) {
+                    alarm.callback().run();
+                }
+            }
+        }
+    }
+
     private ZLinkAdmissionQueueNode node(int id) {
         return new ZLinkAdmissionQueueNode(
                 tickets,
@@ -308,11 +522,14 @@ final class ZLinkAdmissionQueueSubmissionTest {
                 () -> 0,
                 delivery -> {},
                 spot,
-                () -> 0L);
+                () -> 0L,
+                Duration.ofSeconds(30),
+                () -> clock.now,
+                clock);
     }
 
     private static byte[] rid(int id) {
-        return new byte[] {(byte) id};
+        return new byte[] {(byte) (id >>> 8), (byte) id};
     }
 
     private static String encoded(int id) {
@@ -332,7 +549,7 @@ final class ZLinkAdmissionQueueSubmissionTest {
         return results;
     }
 
-    private record Call(Enqueue request, CompletableFuture<EnqueueReply> reply) {}
+    private record Call(Enqueue request, CompletableFuture<EnqueueReply> reply, Duration timeout) {}
 
     private final class Spot implements ZLinkAdmissionQueueNode.SpotLink {
         final List<Call> calls = Collections.synchronizedList(new ArrayList<>());
@@ -354,15 +571,25 @@ final class ZLinkAdmissionQueueSubmissionTest {
             call.reply().complete(state.enqueue(call.request().connection()));
         }
 
+        void failDeadline(int index) {
+            calls.get(index)
+                    .reply()
+                    .completeExceptionally(
+                            new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                    "Admission enqueue deadline expired.",
+                                    new TimeoutException()));
+        }
+
         @Override
-        public CompletionStage<EnqueueReply> enqueue(Enqueue request) {
+        public CompletionStage<EnqueueReply> enqueue(Enqueue request, Duration timeout) {
             onSubmit.run();
             if (failNext) {
                 failNext = false;
                 throw new IllegalStateException();
             }
             var reply = new CompletableFuture<EnqueueReply>();
-            calls.add(new Call(request, reply));
+            calls.add(new Call(request, reply, timeout));
             return reply;
         }
 

@@ -730,7 +730,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         this::sendAdmissionPush,
                         ZLinkStreamAdmissionQueueSupport.link(
                                 admissionRouteClient, queue.spotId(), queue.meshName()),
-                        System::currentTimeMillis);
+                        System::currentTimeMillis,
+                        registration.defaultRequestTimeout(),
+                        nanoTime,
+                        (callback, delay) -> {
+                            var task =
+                                    livenessExecutor.schedule(
+                                            callback, delay, TimeUnit.NANOSECONDS);
+                            return () -> task.cancel(false);
+                        });
         admissionQueue = node;
         // The report cadence rides the runtime's existing timer owner (§3.5.3).
         livenessExecutor.scheduleAtFixedRate(
