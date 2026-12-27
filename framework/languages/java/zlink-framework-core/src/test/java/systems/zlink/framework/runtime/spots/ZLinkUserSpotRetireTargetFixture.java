@@ -432,6 +432,7 @@ final class ZLinkUserSpotRetireTargetFixture {
         boolean lifecycleOpen;
         int admittedTurns;
         private final List<Supplier<WireRecord>> queuedRecords = new ArrayList<>();
+        final CompletableFuture<Void> restoreStarted = new CompletableFuture<>();
         final CompletableFuture<Void> restoreRelease = new CompletableFuture<>();
         final ZLinkActorRuntime actorRuntime;
         private final ZLinkInternalSpotNode sessionNode;
@@ -508,6 +509,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                 CompletionStage<Void> install(Map<String, Long> generations) {
                     assertEquals(List.of("actor-a", "spot"), live);
                     assertFalse(lifecycleOpen, "binding must be restored before admission opens");
+                    restoreStarted.complete(null);
                     return restoreRelease.thenCompose(ignored -> super.install(generations));
                 }
             };

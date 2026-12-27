@@ -1238,6 +1238,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                 assertEquals(0, recoveredBackend.admittedTurns, "replay must await restoration");
                 assertFalse(recoveredBackend.operations.contains("command44"));
                 if (stopping) {
+                    recoveredBackend.executor.drainUntil(recoveredBackend.restoreStarted);
                     assertTrue(recoveredBackend.operations.contains("publish"));
                     recoveredEndpoint.bindStopDeadline(() -> true);
                 }
