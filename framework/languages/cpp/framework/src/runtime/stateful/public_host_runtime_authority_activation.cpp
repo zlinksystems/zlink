@@ -691,9 +691,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     co_await _lifecycle_configuration_lane.run_task ([&] {
         const auto tail = _instance_spot_activation_admissions.find (request.target.spot_id);
         if (tail != _instance_spot_activation_admissions.end () && !settled ()) {
-            auto &received = operation->received.emplace ();
+            auto &received = *operation->received;
             if (!operation_key.empty ())
-                received.insert (operation_key);
+                received.insert_or_assign (operation_key, operation);
             tail->second->creator = operation;
         }
     });

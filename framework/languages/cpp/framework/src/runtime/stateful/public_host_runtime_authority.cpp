@@ -1035,21 +1035,43 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
                 throw framework_exception_t (framework_error_kind_t::shutting_down,
                                              "Instance Spot activation target stopped");
             const auto found = _instance_spot_activation_admissions.find (spot_id);
+            std::shared_ptr<instance_activation_operation_t> tail;
             if (found != _instance_spot_activation_admissions.end ()) {
-                creator = found->second->creator.lock ();
-                if (creator && creator->admission.task ().await_ready ())
+                tail = found->second;
+                creator = tail->creator.lock ();
+                if (creator && creator->admission.task ().await_ready ()) {
+                    creator->received->clear ();
                     creator.reset ();
+                }
             }
             // Location runtime §7.1: until the creator opens the queue, an operation that
             // arrives again is dropped by its identity alone. Its first copy owns the reply.
             // A message placed again after a Close is still the same accepted copy.
-            duplicate = creator && !replaced && creator->received->contains (operation_key);
+            auto received = creator                                           ? creator->received
+                            : tail && !tail->admission.task ().await_ready () ? tail->received
+                                                                              : nullptr;
+            if (received) {
+                for (auto item = received->begin (); item != received->end ();) {
+                    const auto admitted = item->second.lock ();
+                    if (!admitted || admitted->admission.task ().await_ready ())
+                        item = received->erase (item);
+                    else
+                        ++item;
+                }
+            }
+            duplicate = received && !replaced && !operation_key.empty ()
+                        && received->contains (operation_key);
             if (duplicate)
                 return std::shared_ptr<instance_activation_operation_t>{};
             operation = std::make_shared<instance_activation_operation_t> ();
             operation->creator = creator;
-            if (creator && !operation_key.empty ())
-                creator->received->insert (operation_key);
+            operation->received =
+              received
+                ? received
+                : std::make_shared<
+                    std::map<std::string, std::weak_ptr<instance_activation_operation_t>>> ();
+            if (!operation_key.empty ())
+                operation->received->insert_or_assign (operation_key, operation);
             return std::exchange (_instance_spot_activation_admissions[spot_id], operation);
         });
     }

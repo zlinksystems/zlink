@@ -1051,8 +1051,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         task_completion_source_t<void> terminal;
         // The FIFO tail identifies the activation open to new arrivals (§4.2).
         std::weak_ptr<instance_activation_operation_t> creator;
-        // A creator keeps every operation received until its queue opens or it fails.
-        std::optional<std::set<std::string>> received;
+        // Operations in one activation share identities until each admission settles.
+        std::shared_ptr<std::map<std::string, std::weak_ptr<instance_activation_operation_t>>>
+          received;
     };
     task_t<void> dispatch_instance_spot_activation (
       protocol::instance_activation_message_t command,
