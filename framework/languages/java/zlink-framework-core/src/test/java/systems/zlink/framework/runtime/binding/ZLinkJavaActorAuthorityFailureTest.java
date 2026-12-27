@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
+import systems.zlink.internal.ContractAccess;
 
 import zlink.framework.service.v1.ServiceWireV1.MeshOperationKind;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
@@ -39,14 +40,19 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 /** Exercises authority failures through the actor ingress without constructing a socket. */
-final class ZLinkJavaActorAuthorityFailureTest {
+public final class ZLinkJavaActorAuthorityFailureTest {
     @Test
     void unexpectedFailureRetainsInternalFailureAndNextMessageIsChecked() throws Exception {
         int[] pair = ZLinkRequestFailureMapping.outgoing(ZLinkFrameworkErrorKind.INTERNAL_FAILURE);
@@ -217,10 +223,41 @@ final class ZLinkJavaActorAuthorityFailureTest {
         }
     }
 
+    public static final class CloseProbe implements AutoCloseable {
+        private final Fixture fixture;
+
+        public CloseProbe(
+                ZLinkServiceM6BWireCodec.BoundSessionClose request,
+                BiFunction<
+                                ZLinkServiceM6BWireCodec.BoundSessionClose,
+                                BooleanSupplier,
+                                CompletionStage<Void>>
+                        handler)
+                throws Exception {
+            fixture = new Fixture(MeshOperationKind.MESH_OPERATION_KIND_STREAM_CLOSE);
+            fixture.node.setBoundSessionCloseHandler(handler);
+            var body = new ZLinkServiceM6BWireCodec().encodeBoundSessionClose(request);
+            var received =
+                    ContractAccess.received(fixture.source, new Message[] {Message.from(body)});
+            ReceivedTesting.setRouteGeneration(received, 1);
+            fixture.node.dispatch(
+                    new ZLinkJavaRawServicePort.Inbound(fixture.source, fixture.token, received));
+        }
+
+        public List<ZLinkServiceM6AWireCodec.Reply> replies() {
+            return List.copyOf(fixture.replies);
+        }
+
+        @Override
+        public void close() {
+            fixture.close();
+        }
+    }
+
     static final class Fixture implements AutoCloseable {
         final RoutingId source = RoutingId.from("authority-source");
         final RoutingId target = RoutingId.from("authority-target");
-        final List<ZLinkServiceM6AWireCodec.Reply> replies = new ArrayList<>();
+        final List<ZLinkServiceM6AWireCodec.Reply> replies = new CopyOnWriteArrayList<>();
         final AtomicInteger lookups = new AtomicInteger();
         CompletableFuture<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>> authority =
                 new CompletableFuture<>();
@@ -249,13 +286,17 @@ final class ZLinkJavaActorAuthorityFailureTest {
         }
 
         Fixture(MeshOperationKind operationKind) throws Exception {
+            var pendingReply = new AtomicReference<ZLinkServiceM6AWireCodec.Reply>();
             ReplySubmitOperation submit =
                     (ReplySubmitOperation)
                             Proxy.newProxyInstance(
                                     ReplySubmitOperation.class.getClassLoader(),
                                     new Class<?>[] {ReplySubmitOperation.class},
                                     (proxy, method, args) -> {
-                                        if (method.getName().equals("submit")) return null;
+                                        if (method.getName().equals("submit")) {
+                                            replies.add(pendingReply.get());
+                                            return null;
+                                        }
                                         if (method.getName().equals("message")) return proxy;
                                         throw new AssertionError(method.getName());
                                     });
@@ -268,7 +309,7 @@ final class ZLinkJavaActorAuthorityFailureTest {
                         ZLinkServiceM6AWireCodec.validatePayload(
                                 record, 0, operationKind.getNumber());
                         assertTrue(record.hasReply());
-                        replies.add(ZLinkServiceM6AWireCodec.replyStatus(record.getReply()));
+                        pendingReply.set(ZLinkServiceM6AWireCodec.replyStatus(record.getReply()));
                         return submit;
                     };
             router =
@@ -353,9 +394,7 @@ final class ZLinkJavaActorAuthorityFailureTest {
                         ZLinkRouteMeshApplicationWire.messages(
                                 ZLinkRouteMeshApplicationWire.spot(header), List.of(message));
             }
-            var received =
-                    systems.zlink.internal.ContractAccess.received(
-                            source, frames.toArray(Message[]::new));
+            var received = ContractAccess.received(source, frames.toArray(Message[]::new));
             ReceivedTesting.setRouteGeneration(received, 1);
             var inbound = new ZLinkJavaRawServicePort.Inbound(source, token, received);
             node.dispatch(inbound);
@@ -379,9 +418,7 @@ final class ZLinkJavaActorAuthorityFailureTest {
                                         header, MetadataFrame.getDefaultInstance()),
                                 List.of(message));
             }
-            var received =
-                    systems.zlink.internal.ContractAccess.received(
-                            source, frames.toArray(Message[]::new));
+            var received = ContractAccess.received(source, frames.toArray(Message[]::new));
             ReceivedTesting.setRouteGeneration(received, 1);
             var inbound =
                     new ZLinkJavaRawServicePort.Inbound(source, request ? token : null, received);

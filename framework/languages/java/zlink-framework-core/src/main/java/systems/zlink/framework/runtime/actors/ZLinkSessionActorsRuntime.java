@@ -94,7 +94,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private final List<ZLinkSessionActor> bound = new CopyOnWriteArrayList<>();
     private final ConcurrentHashMap<String, StoredBindingRoute> bindingRoutes =
             new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, CompletableFuture<Void>> bindingTransitions =
+    private final ConcurrentHashMap<String, BindingTransition> bindingTransitions =
             new ConcurrentHashMap<>();
     //  Command 42 `sealed` result records keyed by (relocation identity, ActorId)
     //  (Session-Actor binding §8.3). A binding keeps its open seal record and at
@@ -445,15 +445,10 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
 
     private CompletionStage<ZLinkSessionActor> bindActorRef(ActorRef actor) {
         long started = nanoTime.getAsLong();
-        Optional<ZLinkSessionActor> existing =
-                bound.stream().filter(boundActor -> sameRef(boundActor.ref(), actor)).findFirst();
-        if (existing.isPresent()) {
-            return CompletableFuture.completedFuture(existing.orElseThrow());
-        }
         ZLinkBackendActorRef ref =
                 new ZLinkBackendActorRef(
                         actor.nodeRid(), actor.actorId(), actor.objectGeneration());
-        return bindBackendRef(ref, actor.meshName(), started);
+        return bindBackendRef(ref, actor, started);
     }
 
     @Override
@@ -632,7 +627,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     }
 
     private CompletionStage<ZLinkSessionActor> bindBackendRef(
-            ZLinkBackendActorRef ref, String meshName, long started) {
+            ZLinkBackendActorRef ref, ActorRef target, long started) {
         if (actors != null) {
             Optional<ZLinkActor> localActor = actors.localActor(ref.actorId());
             if (localActor.isPresent()) {
@@ -644,85 +639,87 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 }
             }
         }
-        CompletionStage<Void> authorityReady =
-                actors == null
-                        ? CompletableFuture.completedFuture(null)
-                        : actors.prepareRemoteSessionBinding(ref);
-        return authorityReady
-                .thenCompose(
-                        ignored ->
-                                replaceBinding(
-                                        ref.actorId(),
-                                        () -> {
-                                            ActorSlot allocatedActorSlot = allocateActorSlot();
-                                            return ZLinkBoundSessionRuntime.bindActorWithRetry(
-                                                            stream,
-                                                            sessionRid,
-                                                            ref,
-                                                            allocatedActorSlot,
-                                                            ZLinkRequestCalls.remainingTimeout(
-                                                                    RELAY_SUBMIT_TIMEOUT,
-                                                                    started,
-                                                                    nanoTime))
-                                                    .thenApply(
-                                                            bindIgnored -> {
-                                                                AtomicReference<ZLinkBoundActor>
-                                                                        binding =
-                                                                                new AtomicReference<>();
-                                                                long bindingGeneration =
-                                                                        currentRouteBindingGeneration(
-                                                                                ref.actorId());
-                                                                ZLinkBoundActor actor =
-                                                                        new ZLinkBoundActor(
-                                                                                stream,
-                                                                                sessionRid,
-                                                                                ref,
-                                                                                meshName,
-                                                                                Optional.empty(),
-                                                                                actors,
-                                                                                serializer,
-                                                                                0,
-                                                                                disconnectIdentity(
-                                                                                        bindingGeneration),
-                                                                                allocatedActorSlot,
-                                                                                null,
-                                                                                true,
-                                                                                defaultCodec,
-                                                                                relayHeaders,
-                                                                                flow,
-                                                                                () ->
-                                                                                        isCurrentBinding(
-                                                                                                binding
-                                                                                                        .get()),
-                                                                                operation ->
-                                                                                        admitIngress(
-                                                                                                binding
-                                                                                                        .get(),
-                                                                                                operation),
-                                                                                metadataPolicy);
-                                                                binding.set(actor);
-                                                                actor.setDrainSignal(drainSignal);
-                                                                actor.setUnbindListener(
-                                                                        () -> removeBinding(actor));
-                                                                return actor;
-                                                            });
-                                        }))
-                .whenComplete(
-                        (actor, error) -> {
-                            if (error != null && actor != null) {
-                                removeBinding(actor);
-                            }
-                        })
-                .thenApply(actor -> (ZLinkSessionActor) actor);
+        var attempt = pushRoutes.attempt();
+        return replaceBinding(
+                target,
+                attempt,
+                () -> {
+                    CompletionStage<Void> authorityReady =
+                            actors == null
+                                    ? CompletableFuture.completedFuture(null)
+                                    : actors.prepareRemoteSessionBinding(ref);
+                    return authorityReady.thenCompose(
+                            ignored -> {
+                                attempt.requireActive();
+                                ActorSlot allocatedActorSlot = allocateActorSlot();
+                                return submitBinding(
+                                                attempt,
+                                                ref,
+                                                allocatedActorSlot,
+                                                ZLinkRequestCalls.remainingTimeout(
+                                                        RELAY_SUBMIT_TIMEOUT, started, nanoTime))
+                                        .thenApply(
+                                                bindIgnored -> {
+                                                    AtomicReference<ZLinkBoundActor> binding =
+                                                            new AtomicReference<>();
+                                                    long bindingGeneration =
+                                                            currentRouteBindingGeneration(
+                                                                    ref.actorId());
+                                                    ZLinkBoundActor actor =
+                                                            new ZLinkBoundActor(
+                                                                    stream,
+                                                                    sessionRid,
+                                                                    ref,
+                                                                    target.meshName(),
+                                                                    Optional.empty(),
+                                                                    actors,
+                                                                    serializer,
+                                                                    0,
+                                                                    disconnectIdentity(
+                                                                            bindingGeneration),
+                                                                    allocatedActorSlot,
+                                                                    null,
+                                                                    true,
+                                                                    defaultCodec,
+                                                                    relayHeaders,
+                                                                    flow,
+                                                                    () ->
+                                                                            isCurrentBinding(
+                                                                                    binding.get()),
+                                                                    operation ->
+                                                                            admitIngress(
+                                                                                    binding.get(),
+                                                                                    operation),
+                                                                    metadataPolicy);
+                                                    binding.set(actor);
+                                                    actor.setDrainSignal(drainSignal);
+                                                    actor.setUnbindListener(
+                                                            () -> removeBinding(actor));
+                                                    return actor;
+                                                });
+                            });
+                });
     }
 
-    private static boolean sameRef(ActorRef left, ActorRef right) {
-        return left != null
-                && right != null
-                && left.actorId().equals(right.actorId())
-                && left.nodeRid().equals(right.nodeRid())
-                && left.objectGeneration() == right.objectGeneration()
-                && left.meshName().equals(right.meshName());
+    private CompletionStage<Void> submitBinding(
+            ZLinkStreamBindingIndex.Attempt attempt,
+            ZLinkBackendActorRef ref,
+            ActorSlot slot,
+            Duration timeout) {
+        var operation = stream.bindActor(sessionRid, ref, slot.number(), slot.udpGeneration());
+        if (operation instanceof ZLinkBackendActorBindOperation.Prepared prepared) {
+            return attempt.prepare(ref, prepared.generation())
+                    .thenCompose(
+                            ignored -> {
+                                attempt.requireActive();
+                                return prepared.submit(timeout, attempt::requireActive);
+                            });
+        }
+        long generation = stream.boundActorBindingGeneration(sessionRid, ref.actorId());
+        if (generation <= 0) return operation.submit(timeout);
+        return attempt.prepare(ref, generation)
+                .thenCompose(ignored -> operation.submit(timeout))
+                .thenRun(attempt::requireActive);
     }
 
     private CompletionStage<ZLinkSessionActor> bindManagedAsyncCore(
@@ -733,110 +730,90 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                             "managed actor binding requires an actor runtime"));
         }
         ZLinkBackendActorRef ref = actors.refFor(actor);
-        Optional<ZLinkSessionActor> existing =
-                bound.stream()
-                        .filter(
-                                boundActor ->
-                                        boundActor.actorId().equals(ref.actorId())
-                                                && boundActor.ref().nodeRid().equals(ref.nodeRid())
-                                                && boundActor.ref().objectGeneration()
-                                                        == ref.generation())
-                        .findFirst();
-        if (existing.isPresent()) {
-            return CompletableFuture.completedFuture(existing.orElseThrow());
-        }
+        var attempt = pushRoutes.attempt();
         return replaceBinding(
-                        actor.context().actorId(),
-                        () -> {
-                            ActorSlot actorSlot = allocateActorSlot();
-                            CompletionStage<Void> nativeBinding =
-                                    nativeSessionRelayAttached
-                                            ? ZLinkBoundSessionRuntime.bindActorWithRetry(
-                                                    stream,
-                                                    sessionRid,
-                                                    ref,
-                                                    actorSlot,
-                                                    ZLinkRequestCalls.remainingTimeout(
-                                                            RELAY_SUBMIT_TIMEOUT,
-                                                            started,
-                                                            nanoTime))
-                                            : CompletableFuture.completedFuture(null);
-                            return nativeBinding.thenCompose(
-                                    ignored -> {
-                                        long bindingGeneration =
-                                                currentRouteBindingGeneration(ref.actorId());
-                                        ZLinkBoundSessionRuntime boundSession =
-                                                new ZLinkBoundSessionRuntime(
-                                                        stream,
-                                                        spotNode,
-                                                        sessionRid,
-                                                        ref.actorId(),
-                                                        serializer,
-                                                        actors,
-                                                        actor,
-                                                        actorSlot,
-                                                        defaultCodec,
-                                                        metadataPolicy);
-                                        RoutingId sourceNodeRid =
-                                                nativeSessionRelayAttached && spotNode != null
-                                                        ? spotNode.routingId()
-                                                        : null;
-                                        RoutingId sourceSessionRid =
-                                                nativeSessionRelayAttached ? sessionRid : null;
-                                        return actors.bindSession(
-                                                        actor,
-                                                        boundSession,
-                                                        sourceNodeRid,
-                                                        sourceSessionRid)
-                                                .thenApply(
-                                                        bindingToken -> {
-                                                            AtomicReference<ZLinkBoundActor>
-                                                                    binding =
-                                                                            new AtomicReference<>();
-                                                            ZLinkBoundActor boundActor =
-                                                                    new ZLinkBoundActor(
-                                                                            stream,
-                                                                            sessionRid,
-                                                                            ref,
-                                                                            actors.meshName(),
-                                                                            Optional.of(actor),
-                                                                            actors,
-                                                                            serializer,
-                                                                            bindingToken,
-                                                                            disconnectIdentity(
-                                                                                    bindingGeneration),
-                                                                            actorSlot,
-                                                                            localActorDispatcher,
-                                                                            nativeSessionRelayAttached,
-                                                                            defaultCodec,
-                                                                            relayHeaders,
-                                                                            flow,
-                                                                            () ->
-                                                                                    isCurrentBinding(
-                                                                                            binding
-                                                                                                    .get()),
-                                                                            operation ->
-                                                                                    admitIngress(
-                                                                                            binding
-                                                                                                    .get(),
-                                                                                            operation),
-                                                                            metadataPolicy);
-                                                            binding.set(boundActor);
-                                                            boundActor.setDrainSignal(drainSignal);
-                                                            boundActor.setUnbindListener(
+                new ActorRef(ref.actorId(), ref.generation(), actors.meshName(), ref.nodeRid()),
+                attempt,
+                () -> {
+                    ActorSlot actorSlot = allocateActorSlot();
+                    CompletionStage<Void> nativeBinding =
+                            nativeSessionRelayAttached
+                                    ? submitBinding(
+                                            attempt,
+                                            ref,
+                                            actorSlot,
+                                            ZLinkRequestCalls.remainingTimeout(
+                                                    RELAY_SUBMIT_TIMEOUT, started, nanoTime))
+                                    : CompletableFuture.completedFuture(null);
+                    return nativeBinding.thenCompose(
+                            ignored -> {
+                                long bindingGeneration =
+                                        currentRouteBindingGeneration(ref.actorId());
+                                ZLinkBoundSessionRuntime boundSession =
+                                        new ZLinkBoundSessionRuntime(
+                                                stream,
+                                                spotNode,
+                                                sessionRid,
+                                                ref.actorId(),
+                                                serializer,
+                                                actors,
+                                                actor,
+                                                actorSlot,
+                                                defaultCodec,
+                                                metadataPolicy);
+                                RoutingId sourceNodeRid =
+                                        nativeSessionRelayAttached && spotNode != null
+                                                ? spotNode.routingId()
+                                                : null;
+                                RoutingId sourceSessionRid =
+                                        nativeSessionRelayAttached ? sessionRid : null;
+                                return actors.bindSession(
+                                                actor,
+                                                boundSession,
+                                                sourceNodeRid,
+                                                sourceSessionRid)
+                                        .thenApply(
+                                                bindingToken -> {
+                                                    AtomicReference<ZLinkBoundActor> binding =
+                                                            new AtomicReference<>();
+                                                    ZLinkBoundActor boundActor =
+                                                            new ZLinkBoundActor(
+                                                                    stream,
+                                                                    sessionRid,
+                                                                    ref,
+                                                                    actors.meshName(),
+                                                                    Optional.of(actor),
+                                                                    actors,
+                                                                    serializer,
+                                                                    bindingToken,
+                                                                    disconnectIdentity(
+                                                                            bindingGeneration),
+                                                                    actorSlot,
+                                                                    localActorDispatcher,
+                                                                    nativeSessionRelayAttached,
+                                                                    defaultCodec,
+                                                                    relayHeaders,
+                                                                    flow,
                                                                     () ->
-                                                                            removeBinding(
-                                                                                    boundActor));
-                                                            boundSession.setRebindListener(
-                                                                    target ->
-                                                                            recordNativeRebind(
-                                                                                    boundActor,
-                                                                                    target));
-                                                            return boundActor;
-                                                        });
-                                    });
-                        })
-                .thenApply(value -> (ZLinkSessionActor) value);
+                                                                            isCurrentBinding(
+                                                                                    binding.get()),
+                                                                    operation ->
+                                                                            admitIngress(
+                                                                                    binding.get(),
+                                                                                    operation),
+                                                                    metadataPolicy);
+                                                    binding.set(boundActor);
+                                                    boundActor.setDrainSignal(drainSignal);
+                                                    boundActor.setUnbindListener(
+                                                            () -> removeBinding(boundActor));
+                                                    boundSession.setRebindListener(
+                                                            target ->
+                                                                    recordNativeRebind(
+                                                                            boundActor, target));
+                                                    return boundActor;
+                                                });
+                            });
+                });
     }
 
     public CompletionStage<java.util.OptionalLong> refreshActorLease(
@@ -874,52 +851,69 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         return bindingTransitions.containsKey(actorId);
     }
 
-    private CompletionStage<ZLinkBoundActor> replaceBinding(
-            String actorId, Supplier<CompletionStage<ZLinkBoundActor>> createBinding) {
-        CompletableFuture<Void> tail = new CompletableFuture<>();
-        CompletableFuture<Void> previousTransition =
+    private record BindingTransition(
+            ActorRef target, CompletableFuture<ZLinkSessionActor> result) {}
+
+    private CompletionStage<ZLinkSessionActor> replaceBinding(
+            ActorRef target,
+            ZLinkStreamBindingIndex.Attempt attempt,
+            Supplier<CompletionStage<ZLinkBoundActor>> createBinding) {
+        String actorId = target.actorId();
+        var transition = new BindingTransition(target, new CompletableFuture<>());
+        var previous =
                 inStateLane(
                         () -> {
-                            CompletableFuture<Void> previous = bindingTransitions.get(actorId);
-                            bindingTransitions.put(actorId, tail);
-                            return previous;
+                            var current = bindingTransitions.get(actorId);
+                            if (current != null && current.target().equals(target)) return current;
+                            bindingTransitions.put(actorId, transition);
+                            return current;
                         });
+        if (previous != null && previous.target().equals(target)) {
+            return previous.result().copy();
+        }
+        var result = transition.result();
+        attempt.track(result);
         CompletionStage<Void> ready =
-                previousTransition == null
+                previous == null
                         ? CompletableFuture.completedFuture(null)
-                        : previousTransition.handle((ignored, failure) -> null);
-        CompletionStage<ZLinkBoundActor> installation =
-                ready.thenCompose(ignored -> installReplacement(actorId, createBinding));
-        installation.whenComplete(
-                (ignored, failure) -> {
-                    // Complete off the lane so an inline dependent cannot re-enter it.
-                    tail.completeAsync(
-                                    () -> null, ZLinkExecutionSubmission.infrastructureExecutor())
-                            .whenComplete(
-                                    (completed, ignoredError) ->
-                                            stateLane.runNowOrQueue(
-                                                    () ->
-                                                            bindingTransitions.remove(
-                                                                    actorId, tail)));
-                });
-        return installation;
+                        : previous.result()
+                                .handleAsync(
+                                        (ignored, failure) -> null,
+                                        ZLinkExecutionSubmission.infrastructureExecutor());
+        result.whenComplete((actor, failure) -> bindingTransitions.remove(actorId, transition));
+        ready.thenCompose(
+                        ignored -> {
+                            attempt.requireActive();
+                            var existing =
+                                    find(actorId).filter(actor -> target.equals(actor.ref()));
+                            if (existing.isPresent()) {
+                                return CompletableFuture.completedFuture(existing.orElseThrow());
+                            }
+                            return installReplacement(actorId, attempt, createBinding)
+                                    .thenApply(actor -> (ZLinkSessionActor) actor);
+                        })
+                .whenComplete(
+                        (actor, failure) -> {
+                            if (failure == null) result.complete(actor);
+                            else result.completeExceptionally(failure);
+                        });
+        return result;
     }
 
     private CompletionStage<ZLinkBoundActor> installReplacement(
-            String actorId, Supplier<CompletionStage<ZLinkBoundActor>> createBinding) {
+            String actorId,
+            ZLinkStreamBindingIndex.Attempt attempt,
+            Supplier<CompletionStage<ZLinkBoundActor>> createBinding) {
         List<ZLinkBoundActor> previous =
                 bound.stream()
                         .filter(existing -> existing.actorId().equals(actorId))
                         .map(ZLinkBoundActor.class::cast)
                         .toList();
-        CompletionStage<ZLinkBoundActor> created;
-        try {
-            created = createBinding.get();
-        } catch (RuntimeException failure) {
-            throw failure;
-        }
+        attempt.requireActive();
+        var created = attempt.track(createBinding.get());
         return created.thenCompose(
                 actor -> {
+                    attempt.verifyGeneration(actor.bindingGeneration());
                     CompletableFuture<?>[] removals =
                             previous.stream()
                                     .map(this::removeBinding)
@@ -930,32 +924,57 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                     ignored ->
                                             stateLane.runNowOrQueue(
                                                     () -> {
-                                                        BindingCleanup cleanup =
-                                                                installBindingOnLane(actor);
-                                                        CompletionStage<Void> physical =
-                                                                announceBound(actor);
-                                                        stream.publishBoundActor(
-                                                                sessionRid, actor.actorId());
-                                                        CompletionStage<Void> publication =
-                                                                pushRoutes.publish(
-                                                                        actor.actorId(),
-                                                                        actor.ref()
-                                                                                .objectGeneration(),
-                                                                        actor.bindingGeneration(),
-                                                                        actor.actorSlot(),
-                                                                        actor.udpGeneration());
-                                                        return new BindingPublication(
-                                                                cleanup, physical, publication);
+                                                        attempt.requireActive();
+                                                        var cleanup = installBindingOnLane(actor);
+                                                        return new BindingAdmission(
+                                                                cleanup, announceBound(actor));
                                                     }))
                             .thenCompose(
-                                    publication -> {
-                                        finishBindingInstall(actor, publication.cleanup());
-                                        return publication
-                                                .indexed()
-                                                .thenCompose(ignored -> publication.physical())
-                                                .thenApply(ignored -> actor);
-                                    });
+                                    admission -> {
+                                        finishBindingInstall(actor, admission.cleanup());
+                                        return attempt.track(admission.terminal());
+                                    })
+                            .thenCompose(
+                                    ignored ->
+                                            stateLane.runNowOrQueue(
+                                                    () -> {
+                                                        attempt.requireActive();
+                                                        stream.publishBoundActor(
+                                                                sessionRid, actor.actorId());
+                                                        return null;
+                                                    }))
+                            .thenCompose(ignored -> publishBinding(attempt, actor))
+                            .thenApply(ignored -> actor)
+                            .exceptionallyCompose(failure -> rollbackBinding(actor, failure));
                 });
+    }
+
+    private record BindingAdmission(BindingCleanup cleanup, CompletionStage<Void> terminal) {}
+
+    private CompletionStage<ZLinkBoundActor> rollbackBinding(
+            ZLinkBoundActor actor, Throwable failure) {
+        return removeBinding(actor)
+                .thenCompose(
+                        ignored -> {
+                            String id = actor.actorId();
+                            if (!nativeSessionRelayAttached
+                                    || stream.boundActorBindingGeneration(sessionRid, id)
+                                            != actor.bindingGeneration()) {
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            return stream.unbindActor(sessionRid, id).submit(RELAY_SUBMIT_TIMEOUT);
+                        })
+                .thenCompose(ignored -> CompletableFuture.failedFuture(failure));
+    }
+
+    private CompletionStage<Void> publishBinding(
+            ZLinkStreamBindingIndex.Attempt attempt, ZLinkBoundActor actor) {
+        return attempt.publish(
+                actor.actorId(),
+                actor.ref().objectGeneration(),
+                actor.bindingGeneration(),
+                actor.actorSlot(),
+                actor.udpGeneration());
     }
 
     private ActorSlot allocateActorSlot() {
@@ -1192,11 +1211,6 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     }
 
     private record BindingCleanup(List<HeldIngress> held, SealTerminal seal) {}
-
-    private record BindingPublication(
-            BindingCleanup cleanup,
-            CompletionStage<Void> physical,
-            CompletionStage<Void> indexed) {}
 
     private record BindingRemoval(BindingCleanup cleanup, CompletionStage<Void> retired) {}
 
@@ -1576,25 +1590,23 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             BooleanSupplier matchesPhysicalSession,
             BooleanSupplier requestPending,
             BiFunction<Integer, BooleanSupplier, CompletionStage<Void>> close) {
-        return stateLane
-                .<CompletionStage<Void>>runAsync(
-                        () -> {
-                            var route = bindingRoutes.get(request.actorId());
-                            if (!matchesPhysicalSession.getAsBoolean()
-                                    || !sessionRid.equals(request.session().sessionRid())
-                                    || route == null
-                                    || route.objectGeneration() != request.objectGeneration()
-                                    || route.bindingGeneration()
-                                            != request.session().retiredBindingGeneration())
-                                throw new systems.zlink.framework.errors.ZLinkFrameworkException(
-                                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind
-                                                .UNAVAILABLE,
-                                        "The requested session binding is no longer current");
-                            return close.apply(
-                                    currentBoundActor(request.actorId()).actorSlot(),
-                                    requestPending);
-                        })
-                .thenCompose(terminal -> terminal);
+        return pushRoutes.close(
+                request,
+                matchesPhysicalSession,
+                requestPending,
+                () -> {
+                    var route = bindingRoutes.get(request.actorId());
+                    if (route == null
+                            || route.objectGeneration() != request.objectGeneration()
+                            || route.bindingGeneration()
+                                    != request.session().retiredBindingGeneration()) {
+                        throw new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                "The requested session binding is no longer current");
+                    }
+                    return close.apply(
+                            currentBoundActor(request.actorId()).actorSlot(), requestPending);
+                });
     }
 
     /**
