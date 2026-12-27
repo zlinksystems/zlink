@@ -2,9 +2,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  rm,
+  readFile,
+  writeFile,
+  symlink,
+} from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { startProxy } from "./hold-proxy.mjs";
@@ -122,6 +130,87 @@ test("fixture validation rejects omission of every entry targeting a required se
       });
       console.log(`omitted spec section: rejected as expected (${reference})`);
     }
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+test("fixture validation rejects incomplete language-specific verification and §12 exclusions", async () => {
+  const runs = fileURLToPath(new URL("./.runs/", import.meta.url));
+  await mkdir(runs, { recursive: true });
+  const directory = await mkdtemp(join(runs, "language-specific-fixtures-"));
+  try {
+    const fixture = await readJson(fixturePath);
+    const path = join(directory, "invalid.json");
+    const caseIndex = fixture.cases.findIndex(({ infrastructure }) => !infrastructure.includes("etcd-cluster"));
+    assert.notEqual(caseIndex, -1);
+    const invalidFixtures = [
+      {
+        modify: (copy) => { delete copy.cases[caseIndex].sharedRunnerExclusionReason; },
+        message: new RegExp(`${fixture.cases[caseIndex].id}: missing sharedRunnerExclusionReason`),
+      },
+      {
+        modify: (copy) => { delete copy.cases[caseIndex].verifiedBy.node; },
+        message: new RegExp(`${fixture.cases[caseIndex].id}: verifiedBy must cover every language`),
+      },
+      {
+        modify: (copy) => { copy.cases[caseIndex].verifiedBy.node.file = "framework/languages/cpp/extensions/framework-locations-etcd/tests/test_etcd.cpp"; },
+        message: new RegExp(`${fixture.cases[caseIndex].id}: node file must start with framework/languages/node/`),
+      },
+      {
+        modify: (copy) => { copy.cases[caseIndex].verifiedBy.node.test = "nonexistent test identifier"; },
+        message: new RegExp(`${fixture.cases[caseIndex].id}: node test declaration not found`),
+      },
+    ];
+    for (const { modify, message } of invalidFixtures) {
+      const invalid = structuredClone(fixture);
+      modify(invalid);
+      await writeJson(path, invalid);
+      await assert.rejects(validateEtcdFixtures({}, path), message);
+    }
+    const commonIndex = fixture.cases.findIndex(({ infrastructure }) => infrastructure.includes("etcd-cluster"));
+    const swapped = structuredClone(fixture);
+    [swapped.cases[commonIndex].expectedObservation, swapped.cases[caseIndex].expectedObservation] =
+      [swapped.cases[caseIndex].expectedObservation, swapped.cases[commonIndex].expectedObservation];
+    await writeJson(path, swapped);
+    await assert.rejects(
+      validateEtcdFixtures({}, path),
+      new RegExp(`${fixture.cases[caseIndex].id}: expectedObservation must match pinned §12 observation`),
+    );
+
+    const languageTestDirectory = fileURLToPath(
+      new URL("../../framework/languages/node/test/contract/", import.meta.url),
+    );
+    const linkDirectory = await mkdtemp(join(languageTestDirectory, "outside-language-link-"));
+    const linkPath = join(linkDirectory, "outside-language-test-link.js");
+    const linkDirectoryName = linkDirectory.split(/[\\/]/).at(-1);
+    let outside;
+    try {
+      outside = await mkdtemp(join(tmpdir(), "etcd-fixture-outside-"));
+      const outsideFile = join(outside, "outside.test.js");
+      await writeFile(outsideFile, "test('external', () => {});\n");
+      await symlink(outsideFile, linkPath, "file");
+      const linked = structuredClone(fixture);
+      linked.cases[caseIndex].verifiedBy.node.file = `framework/languages/node/test/contract/${linkDirectoryName}/outside-language-test-link.js`;
+      await writeJson(path, linked);
+      await assert.rejects(
+        validateEtcdFixtures({}, path),
+        new RegExp(`${fixture.cases[caseIndex].id}: node file must be inside the repository`),
+      );
+    } finally {
+      await rm(linkDirectory, { recursive: true, force: true });
+      if (outside) await rm(outside, { recursive: true, force: true });
+    }
+    const excluded = structuredClone(fixture);
+    const [moved] = excluded.cases.splice(caseIndex, 1);
+    excluded.excludedRequirements.push({
+      spec: moved.spec,
+      expectedObservation: moved.expectedObservation,
+      reason: "invalid section exclusion",
+    });
+    await writeJson(path, excluded);
+    await assert.rejects(validateEtcdFixtures({}, path), /excluded requirement from unsupported section/);
+    console.log("language-specific metadata and section-12 exclusion: rejected as expected");
   } finally {
     await rm(directory, { recursive: true });
   }
