@@ -724,8 +724,7 @@ public sealed class RelocationClosingRaceTests
     public async Task PerActor_User_Spot_follows_host_relocation_order()
     {
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
-        await using var source = await RaceHost.StartAsync("source", store, roots);
+        await using var source = await RaceHost.StartAsync("source", store);
         var spot = await source.CreatePerActorSpotAsync();
         var ids = new[] { $"a-{Guid.NewGuid():N}", $"b-{Guid.NewGuid():N}" };
         foreach (var id in ids)
@@ -735,7 +734,7 @@ public sealed class RelocationClosingRaceTests
             Assert.Equal($"{spot.SpotId}/2", (await source.PingMemberAsync(id, "initial")).Marker);
         }
         source.Probe.MemberCalls.Clear();
-        await using var target = await RaceHost.StartAsync("target", store, roots);
+        await using var target = await RaceHost.StartAsync("target", store);
         await WaitForPeersAsync(source, target);
         var entered = Signal();
         var release = Signal();
@@ -802,12 +801,11 @@ public sealed class RelocationClosingRaceTests
     public async Task CanonicalTargetStagingRejectsAnOmittedSpotMember()
     {
         var store = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
-        await using var source = await RaceHost.StartAsync("source", store, roots);
+        await using var source = await RaceHost.StartAsync("source", store);
         var spot = await source.CreateUserSpotAsync();
         var actor = await source.CreateActorAsync($"member-{Guid.NewGuid():N}");
         await source.JoinActorToSpotAsync(actor.ActorId, spot.SpotId);
-        await using var target = await RaceHost.StartAsync("target", store, roots);
+        await using var target = await RaceHost.StartAsync("target", store);
         await WaitForPeersAsync(source, target);
 
         var repository = new ZLinkProviderLocationRepository(store);
@@ -957,16 +955,15 @@ public sealed class RelocationClosingRaceTests
     public async Task PerActor_member_destroy_during_capture_fails_with_unavailable_and_restores()
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var captureEntered = Signal();
         var releaseCapture = Signal();
 
-        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        await using var source = await RaceHost.StartAsync("source", rawStore);
         var spot = await source.CreatePerActorSpotAsync();
         var actor = await source.CreateActorAsync($"member-{Guid.NewGuid():N}");
         await source.JoinActorToSpotAsync(actor.ActorId, spot.SpotId);
         Assert.True(source.Runtime.TryGetActorState(actor.ActorId, out _));
-        await using var target = await RaceHost.StartAsync("target", rawStore, roots);
+        await using var target = await RaceHost.StartAsync("target", rawStore);
         await WaitForPeersAsync(source, target);
 
         source.Probe.HoldCapture(actor.ActorId, captureEntered, releaseCapture);
@@ -1002,14 +999,13 @@ public sealed class RelocationClosingRaceTests
     public async Task Empty_PerActor_shell_close_closing_first_skips_shell()
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var cleanupEntered = Signal();
         var releaseCleanup = Signal();
 
-        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        await using var source = await RaceHost.StartAsync("source", rawStore);
         var shell = await source.CreatePerActorSpotAsync();
         var companion = await source.CreateActorAsync($"companion-{Guid.NewGuid():N}");
-        await using var target = await RaceHost.StartAsync("target", rawStore, roots);
+        await using var target = await RaceHost.StartAsync("target", rawStore);
         await WaitForPeersAsync(source, target);
 
         source.Store.HoldDelete(
@@ -1049,13 +1045,12 @@ public sealed class RelocationClosingRaceTests
     public async Task Empty_PerActor_shell_close_during_seal_fails_with_unavailable_and_relocates()
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
         var sealEntered = Signal();
         var releaseSeal = Signal();
 
-        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        await using var source = await RaceHost.StartAsync("source", rawStore);
         var shell = await source.CreatePerActorSpotAsync();
-        await using var target = await RaceHost.StartAsync("target", rawStore, roots);
+        await using var target = await RaceHost.StartAsync("target", rawStore);
         await WaitForPeersAsync(source, target);
 
         source.Store.HoldNextWrite(
