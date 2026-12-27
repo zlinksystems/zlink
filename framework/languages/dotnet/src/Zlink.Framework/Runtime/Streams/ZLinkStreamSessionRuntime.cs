@@ -557,6 +557,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
         internal void MarkDue() => Session._markLivenessDue!(this);
 
+        internal LinkedListNode<LivenessTimer>? DeferredNode { get; set; }
+        internal (long Deadline, long Id) ScheduleKey { get; set; }
         internal long? PendingDeadline { get; set; }
         internal (long Target, long Id) Target { get; set; }
 

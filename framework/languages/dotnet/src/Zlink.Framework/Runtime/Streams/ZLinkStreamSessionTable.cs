@@ -25,7 +25,7 @@ internal sealed class ZLinkStreamSessionTable(
     private const int RejectedCreationLimit = 4096;
     private readonly ZLinkStateLane _lane = new();
     private readonly Dictionary<RoutingId, ZLinkStreamSessionRuntime> _sessions = [];
-    private readonly HashSet<ZLinkStreamSessionRuntime.LivenessTimer> _dueLiveness = [];
+    private HashSet<ZLinkStreamSessionRuntime.LivenessTimer> _dueLiveness = [];
     private readonly Dictionary<
         RoutingId,
         TaskCompletionSource<ZLinkStreamSessionRuntime?>
@@ -312,7 +312,7 @@ internal sealed class ZLinkStreamSessionTable(
             readerLiveness!.TakeWake();
             readerLiveness.Collect(_dueLiveness, resumed);
             var due = _dueLiveness.ToArray();
-            _dueLiveness.Clear();
+            _dueLiveness = [];
             return due;
         });
 

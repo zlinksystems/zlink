@@ -20,6 +20,7 @@ internal sealed class ControllableTimeProvider : TimeProvider
 
     internal Action? TimestampRead { get; set; }
     internal Action? TimerChanging { get; set; }
+    internal Action? TimerDisposed { get; set; }
 
     public override long GetTimestamp()
     {
@@ -234,6 +235,7 @@ internal sealed class ControllableTimeProvider : TimeProvider
                 _disposed = true;
                 _dueAt = null;
                 owner._timers.Remove(this);
+                owner.TimerDisposed?.Invoke();
                 CompleteUpdate();
             }
         }

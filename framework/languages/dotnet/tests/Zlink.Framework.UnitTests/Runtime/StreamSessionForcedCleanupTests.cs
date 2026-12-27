@@ -1453,11 +1453,13 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(ZLinkReceiveBatchBudget.MaximumRecords + 1)]
-    [InlineData(2 * ZLinkReceiveBatchBudget.MaximumRecords + 1)]
+    [InlineData(0, false)]
+    [InlineData(ZLinkReceiveBatchBudget.MaximumRecords + 1, false)]
+    [InlineData(2 * ZLinkReceiveBatchBudget.MaximumRecords + 1, false)]
+    [InlineData(2 * ZLinkReceiveBatchBudget.MaximumRecords + 1, true)]
     public async Task Stream_reader_confirms_expiry_at_the_specified_receive_boundary(
-        int queuedFrames
+        int queuedFrames,
+        bool delayNotification
     )
     {
         var registration = new ZLinkFrameworkRegistration();
@@ -1515,28 +1517,41 @@ public sealed partial class StreamSessionForcedCleanupTests
         using var releaseReceive = new ManualResetEventSlim();
         using var releasePendingFrameReceive = new ManualResetEventSlim();
         using var releaseNextRead = new ManualResetEventSlim();
+        var nextPings = new ConcurrentQueue<RoutingId>();
+        var firstAttempt = 0;
+        var expiryAttempt = new TaskCompletionSource<int>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        // The terminal decision disposes the session timer before asynchronous transport close.
+        time.TimerDisposed = () => expiryAttempt.TrySetResult(socket.RecvPacketCount);
         var closing = new TaskCompletionSource<byte[]>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         socket.FrameSent = (rid, bytes) =>
         {
-            if (
-                rid == silentRid
-                && ZLinkStreamFrameCodec.TryDecode(bytes, out var header, out _)
-                && ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray()).Name
-                    == ZlinkStreamSessionClosingCodec.ControlName
-            )
+            if (!ZLinkStreamFrameCodec.TryDecode(bytes, out var header, out _))
+                return;
+            var name = ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray()).Name;
+            if (rid == silentRid && name == ZlinkStreamSessionClosingCodec.ControlName)
                 closing.TrySetResult(bytes);
+            if (
+                time.GetTimestamp() >= TimeSpan.FromSeconds(8).Ticks
+                && name == ZlinkStreamControlProtocol.HeartbeatPingName
+            )
+                nextPings.Enqueue(rid);
         };
         var boundary = Math.Min(queuedFrames, 2 * ZLinkReceiveBatchBudget.MaximumRecords - 1);
         var blockOnce = 1;
         socket.BeforeRecvPacket = () =>
         {
             if (
-                time.GetTimestamp() >= TimeSpan.FromSeconds(5).Ticks
+                (delayNotification || time.GetTimestamp() >= TimeSpan.FromSeconds(5).Ticks)
                 && Interlocked.Exchange(ref blockOnce, 0) == 1
             )
             {
+                if (delayNotification)
+                    time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(1));
+                firstAttempt = socket.RecvPacketCount;
                 receiveEntered.TrySetResult();
                 releaseReceive.Wait(TimeSpan.FromSeconds(5));
             }
@@ -1546,16 +1561,19 @@ public sealed partial class StreamSessionForcedCleanupTests
                 releasePendingFrameReceive.Wait(TimeSpan.FromSeconds(5));
             }
             if (
-                queuedFrames > 2 * ZLinkReceiveBatchBudget.MaximumRecords
-                && socket.DequeuedPacketCount == 2 * ZLinkReceiveBatchBudget.MaximumRecords
+                socket.DequeuedPacketCount == 2 * ZLinkReceiveBatchBudget.MaximumRecords
+                && expiryAttempt.Task.IsCompleted
             )
                 releaseNextRead.Wait(TimeSpan.FromSeconds(5));
             return true;
         };
         try
         {
-            time.Advance(TimeSpan.FromSeconds(1));
-            await receiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            if (!delayNotification)
+            {
+                time.Advance(TimeSpan.FromSeconds(1));
+                await receiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            }
             var pong = ZLinkStreamProtocolDefaults.EncodeHeader(
                 new ZlinkStreamHeader(
                     ZlinkStreamMessageKind.Control,
@@ -1580,9 +1598,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             for (var index = 0; index < framesToQueue; index++)
             {
                 socket.Emit(
-                    index == ZLinkReceiveBatchBudget.MaximumRecords + 1 && queuedFrames == index
-                        ? silentRid
-                        : activeRid,
+                    index == framesToQueue - 1 ? silentRid : activeRid,
                     Message.From(pong.Span),
                     Message.From(Array.Empty<byte>())
                 );
@@ -1598,9 +1614,13 @@ public sealed partial class StreamSessionForcedCleanupTests
                 if (queuedFrames == ZLinkReceiveBatchBudget.MaximumRecords + 1)
                 {
                     await WaitUntilAsync(() => socket.DequeuedPacketCount == queuedFrames + 1);
-                    await WaitUntilAsync(() => time.HasTimerDueIn(TimeSpan.FromSeconds(3)));
+                    await WaitUntilAsync(() => time.ArmedTimerCount(TimeSpan.FromSeconds(3)) == 2);
                     time.Advance(TimeSpan.FromSeconds(3));
-                    await WaitUntilAsync(() => time.HasTimerDueIn(TimeSpan.FromSeconds(2)));
+                    await WaitUntilAsync(() =>
+                        nextPings.Contains(activeRid) && nextPings.Contains(silentRid)
+                    );
+                    Assert.Contains(activeRid, nextPings);
+                    Assert.Contains(silentRid, nextPings);
                     Assert.Empty(socket.DisconnectedPeers);
                     return;
                 }
@@ -1631,13 +1651,20 @@ public sealed partial class StreamSessionForcedCleanupTests
                 );
             }
             else
+            {
+                Assert.Equal(
+                    firstAttempt + expectedSilentDisconnectFrameCount - 1,
+                    await expiryAttempt.Task.WaitAsync(TimeSpan.FromSeconds(2))
+                );
                 Assert.DoesNotContain(activeRid, socket.DisconnectedPeers);
+            }
         }
         finally
         {
             releaseReceive.Set();
             releasePendingFrameReceive.Set();
             releaseNextRead.Set();
+            time.TimerDisposed = null;
             socket.FrameSent = null;
             socket.BeforeRecvPacket = null;
         }
@@ -1701,6 +1728,12 @@ public sealed partial class StreamSessionForcedCleanupTests
         var silentRid = RoutingId.From("expiry-silent");
         var activeRid = RoutingId.From("expiry-active-0");
         monitor.Emit(ConnectionReady(silentRid));
+        var silentFrames = new ConcurrentQueue<byte[]>();
+        socket.FrameSent = (rid, bytes) =>
+        {
+            if (rid == silentRid)
+                silentFrames.Enqueue(bytes);
+        };
         for (var index = 0; index < 99; index++)
             monitor.Emit(ConnectionReady(RoutingId.From($"expiry-active-{index}")));
         node.Start();
@@ -1764,7 +1797,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             time.Advance(TimeSpan.FromSeconds(1));
             await WaitUntilAsync(() => socket.DisconnectedPeers.Contains(silentRid));
             Assert.Contains(
-                socket.SentFrames,
+                silentFrames,
                 frame =>
                     ZLinkStreamFrameCodec.TryDecode(frame, out var header, out var payload)
                     && ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray()).Name
@@ -1775,6 +1808,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
         finally
         {
+            socket.FrameSent = null;
             time.TimerChanging = null;
         }
 
