@@ -1515,6 +1515,92 @@ public sealed class RelocationLifecycleConformanceTests
     }
 
     [Fact]
+    public async Task Standalone_actor_waits_for_admission_after_target_descriptor_is_serving()
+    {
+        var trace = new RelocationBehaviorTrace();
+        trace.ReleaseJoinHandler.TrySetResult();
+        trace.ReleaseTargetLifecycle.TrySetResult();
+        trace.ReleaseSourceLeave.TrySetResult();
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        var discovery = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var secondScan = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        Action? observeScan = null;
+
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            autoConnectGate: discovery.Task,
+            meshResolverWrapper: inner => new SignalingMeshNodeResolver(
+                inner,
+                () => observeScan?.Invoke()
+            )
+        );
+        await CreateActorAsync(source, $"waiting-actor-{Guid.NewGuid():N}");
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            autoConnectGate: discovery.Task
+        );
+
+        var resolver = source.Runtime.Services.GetRequiredService<ZLinkStoreLocationResolvers>();
+        await WaitUntilAsync(async () =>
+        {
+            var nodes = await resolver.ListLiveMeshNodesAsync(RelocationBehaviorHost.MeshName);
+            return nodes.Any(node =>
+                node.Rid == target.LocalNodeRid && node.State == ZLinkFrameworkRuntimeState.Serving
+            );
+        });
+        var mesh = source.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName).Node;
+        Assert.Equal(0UL, mesh.ObservePeerRoute(target.LocalNodeRid).ReadyGeneration);
+
+        var lifecycle = source.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        var scans = 0;
+        observeScan = () =>
+        {
+            if (Interlocked.Increment(ref scans) == 2)
+                secondScan.TrySetResult(source.Runtime.DrainAdmission.IsDraining);
+        };
+        var relocation = lifecycle
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                    Deadline = DefaultTimeout,
+                }
+            )
+            .AsTask();
+        try
+        {
+            // A descriptor alone must leave admission open on the next target scan.
+            var draining = await secondScan.Task.WaitAsync(DefaultTimeout);
+            Assert.False(draining);
+            Assert.False(relocation.IsCompleted);
+            Assert.Equal(ZLinkFrameworkRuntimeState.Serving, lifecycle.Status.State);
+        }
+        finally
+        {
+            discovery.TrySetResult();
+        }
+
+        var result = await relocation.WaitAsync(DefaultTimeout);
+        Assert.Equal(
+            (ZLinkFrameworkRelocationOutcome.Relocated, ZLinkFrameworkRelocationReason.None),
+            (result.Outcome, result.Reason)
+        );
+    }
+
+    [Fact]
     public async Task Target_wait_keeps_admission_open_when_only_inflight_creation_exists()
     {
         var actorId = $"lc-tw-inflight-{Guid.NewGuid():N}";

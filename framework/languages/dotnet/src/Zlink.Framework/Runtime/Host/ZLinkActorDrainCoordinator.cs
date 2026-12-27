@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.Runtime.Host;
@@ -9,8 +8,7 @@ namespace Zlink.Framework.Runtime.Host;
 internal sealed class ZLinkActorDrainCoordinator(
     ZLinkStandaloneActorRelocationRuntime relocation,
     ZLinkActorSessionManager actorSessions,
-    IServiceProvider services,
-    ZLinkFrameworkRegistration registration
+    ZLinkFrameworkRuntime runtime
 )
 {
     public async ValueTask<ZLinkFrameworkRelocationReason?> PreflightAsync(
@@ -38,7 +36,7 @@ internal sealed class ZLinkActorDrainCoordinator(
                 .Distinct(StringComparer.Ordinal)
         )
         {
-            var sourceNode = registration.SpotNodes.Values.Single(node =>
+            var sourceNode = runtime.Registration.SpotNodes.Values.Single(node =>
                 node.ActorFactories.ContainsKey(actorType!)
             );
             if (
@@ -444,13 +442,10 @@ internal sealed class ZLinkActorDrainCoordinator(
         CancellationToken cancellationToken
     )
     {
-        if (services.GetService<IZLinkMeshNodeLocationResolver>() is not { } peers)
-            return [];
-
-        var meshName = ResolveMeshName(registration, actorType);
+        var meshName = ResolveMeshName(runtime.Registration, actorType);
         if (meshName is null)
             return [];
-        var sourceNode = registration.SpotNodes.Values.Single(node =>
+        var sourceNode = runtime.Registration.SpotNodes.Values.Single(node =>
             node.ActorFactories.ContainsKey(actorType)
         );
         var sourcePolicy = sourceNode.ActorRelocations[actorType];
@@ -468,33 +463,14 @@ internal sealed class ZLinkActorDrainCoordinator(
         };
         if (requiredPolicy == ZLinkObjectMaintenancePolicyKind.Disabled)
             return [];
-        var descriptors = await peers
-            .ListLiveMeshNodesAsync(meshName, cancellationToken)
+        var descriptors = await runtime
+            .ListRelocationTargetsAsync(meshName, selection, cancellationToken)
             .ConfigureAwait(false);
-        var localNodeRids = registration
-            .SpotNodes.Values.Select(static node => node.EffectiveRoutingId)
-            .ToHashSet();
         var targets = new Dictionary<RoutingId, ZLinkActorDrainCandidate>();
         foreach (var descriptor in descriptors)
             if (
-                !localNodeRids.Contains(descriptor.Rid)
-                && descriptor.State == ZLinkFrameworkRuntimeState.Serving
-                && descriptor.ObjectRole == ZLinkMeshNodeObjectRole.Server
-                && descriptor.PlacementWeight > 0
-                && descriptor.LeaseGeneration > 0
-                && descriptor.Rid is { Size: > 0 }
-                && !string.IsNullOrWhiteSpace(descriptor.EntrySpotId)
-                && selection.Matches(descriptor)
-                && (
-                    registration.MaintenanceWave is null
-                    || !StringComparer.Ordinal.Equals(
-                        registration.MaintenanceWave,
-                        descriptor.MaintenanceWave
-                    )
-                )
+                !string.IsNullOrWhiteSpace(descriptor.EntrySpotId)
                 && ZLinkSpotRetireTargetRuntime.HasHeadroom(descriptor.Capacity.Actors, 1)
-                && descriptor.ActivationConcurrency.Limit - descriptor.ActivationConcurrency.Active
-                    >= 1
                 && descriptor.ObjectCapabilities.Any(capability =>
                     capability.ObjectKind == ZLinkPlacementObjectKind.Actor
                     && StringComparer.Ordinal.Equals(capability.StableType, actorType)

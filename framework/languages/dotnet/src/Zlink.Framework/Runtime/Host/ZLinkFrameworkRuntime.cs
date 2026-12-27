@@ -207,8 +207,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         _actorDrainCoordinator = new ZLinkActorDrainCoordinator(
             _standaloneActorRelocationRuntime,
             _actorSessionManager,
-            services,
-            registration
+            this
         );
         _actorMessageFollower = new ZLinkActorMessageFollower(this);
         _spotRouteRouter = new ZLinkSpotRouteRouterDispatcher(GetOrStartState);
