@@ -1962,6 +1962,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             return actorRef;
         }
 
+        public void requireExecution() {
+            if (context.execution != null) context.execution.check(true);
+        }
+
         /** The authority that the relocation committed for this host; publication tracks it. */
         public void setCommittedAuthority(ZLinkAuthoritySnapshot snapshot) {
             committed = snapshot;
