@@ -21,20 +21,30 @@ raise SystemExit("no free port in requested range")
 PY
 }
 
+cleanup_startup() {
+  current_server_pid="${server_pid:-}"
+  if [[ "$current_server_pid" =~ ^[1-9][0-9]*$ ]]; then
+    kill "$current_server_pid" 2>/dev/null || true
+  fi
+  current_location_container="${location_container:-}"
+  if [[ "$current_location_container" =~ ^[0-9a-f]+$ ]]; then
+    timeout 15s docker rm -fv "$current_location_container" >/dev/null 2>&1 || true
+  elif [[ -n "${location_name:-}" ]]; then
+    timeout 15s docker rm -fv "$location_name" >/dev/null 2>&1 || true
+  fi
+  rm -f "$run_dir/server.pid" "$run_dir/location.container" || true
+}
+
 stop_run() {
-  if [[ -f "$run_dir/server.pid" ]]; then
-    server_pid="$(cat "$run_dir/server.pid")"
-    if [[ "$server_pid" =~ ^[0-9]+$ ]]; then
-      kill "$server_pid" 2>/dev/null || true
-    fi
+  file_server_pid="$(cat "$run_dir/server.pid" 2>/dev/null || true)"
+  if [[ "$file_server_pid" =~ ^[1-9][0-9]*$ ]]; then
+    kill "$file_server_pid" 2>/dev/null || true
   fi
-  if [[ -f "$run_dir/redis.container" ]]; then
-    redis_container="$(cat "$run_dir/redis.container")"
-    if [[ "$redis_container" =~ ^[0-9a-f]+$ ]]; then
-      timeout 15s docker rm -fv "$redis_container" >/dev/null 2>&1 || true
-    fi
+  file_location_container="$(cat "$run_dir/location.container" 2>/dev/null || true)"
+  if [[ "$file_location_container" =~ ^[0-9a-f]+$ ]]; then
+    timeout 15s docker rm -fv "$file_location_container" >/dev/null 2>&1 || true
   fi
-  rm -f "$run_dir/server.pid" "$run_dir/redis.container"
+  rm -f "$run_dir/server.pid" "$run_dir/location.container" || true
 }
 
 case "$action" in
@@ -46,52 +56,60 @@ case "$action" in
     ;;
   run)
     mkdir -p "$run_dir"
-    if [[ -f "$run_dir/server.pid" ]] && kill -0 "$(cat "$run_dir/server.pid")" 2>/dev/null; then
-      echo "Engine Lobby is already running" >&2
-      exit 1
+    if [[ -f "$run_dir/server.pid" ]]; then
+      existing_server_pid="$(cat "$run_dir/server.pid" 2>/dev/null || true)"
+      if [[ "$existing_server_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$existing_server_pid" 2>/dev/null; then
+        echo "Engine Lobby is already running" >&2
+        exit 1
+      fi
     fi
 
-    redis_port="$(find_port 22000 22099)"
+    location_port="$(find_port 22000 22099)"
     mesh_port="$(find_port 22100 22699)"
     stream_port="$(find_port 22700 23299)"
     http_port="$(find_port 23300 23999)"
-    redis_name="zlink-redis-dotnet-engine-lobby-$$-$RANDOM"
+    location_name="zlink-location-engine-lobby-$$-$RANDOM"
+    location_image="$(<location-server-image.txt)"
+    location_namespace="engine-lobby-$(date +%s)-$$"
 
-    redis_container="$(
-      timeout 15s docker create --name "$redis_name" --tmpfs /data \
-        -p "127.0.0.1:${redis_port}:6379" redis:7.2-alpine
+    server_pid=""
+    location_container=""
+    trap cleanup_startup EXIT
+    location_container="$(
+      timeout 15s docker create --name "$location_name" \
+        -p "127.0.0.1:${location_port}:2379" "$location_image"
     )"
-    printf '%s\n' "$redis_container" > "$run_dir/redis.container"
-    trap stop_run ERR
-    timeout 15s docker start "$redis_container" >/dev/null
+    printf '%s\n' "$location_container" > "$run_dir/location.container"
+    printf '{"data":"/data/store","namespace":"%s","listen":"0.0.0.0:2379","allowPlaintext":true}\n' \
+      "$location_namespace" > "$run_dir/location.json"
+    timeout 15s docker cp "$run_dir/location.json" \
+      "$location_container:/etc/zlink-location/location.json" >/dev/null
+    timeout 15s docker start "$location_container" >/dev/null
 
-    published="$(
-      timeout 15s docker inspect -f '{{(index (index .NetworkSettings.Ports "6379/tcp") 0).HostPort}}' \
-        "$redis_container"
-    )"
-    if [[ "$published" != "$redis_port" ]]; then
-      echo "Redis published port mismatch: expected $redis_port, got $published" >&2
+    published="$(timeout 15s docker inspect \
+      -f '{{(index (index .NetworkSettings.Ports "2379/tcp") 0).HostPort}}' "$location_container")"
+    if [[ "$published" != "$location_port" ]]; then
+      echo "Location server published port mismatch: expected $location_port, got $published" >&2
       exit 1
     fi
 
     for _ in $(seq 1 60); do
-      if python3 - "$redis_port" <<'PY'
-import socket
-import sys
-with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1):
-    pass
-PY
-      then
+      if timeout 5s docker logs "$location_container" 2>&1 \
+        | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$'; then
         break
       fi
       sleep 1
     done
+    if ! timeout 5s docker logs "$location_container" 2>&1 \
+      | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$'; then
+      echo "Location server did not become ready" >&2
+      exit 1
+    fi
 
-    prefix="engine-lobby-$(date +%s)-$$"
     cat > "$run_dir/settings.json" <<JSON
 {
-  "RedisEndpoint": "127.0.0.1:${redis_port}",
-  "RedisKeyPrefix": "${prefix}",
+  "LocationEndpoint": "http://127.0.0.1:${location_port}",
+  "LocationNamespace": "${location_namespace}",
   "MeshEndpoint": "tcp://127.0.0.1:${mesh_port}",
   "StreamEndpoint": "ws://127.0.0.1:${stream_port}",
   "HttpEndpoint": "http://127.0.0.1:${http_port}"
@@ -102,7 +120,8 @@ JSON
 
     dotnet run --project Server/EngineLobby.Server.csproj -c Release --no-build -- \
       server "$PWD/$run_dir/settings.json" > "$run_dir/server.log" 2> "$run_dir/server.err.log" &
-    printf '%s\n' "$!" > "$run_dir/server.pid"
+    server_pid="$!"
+    printf '%s\n' "$server_pid" > "$run_dir/server.pid"
 
     ready=0
     for _ in $(seq 1 60); do
@@ -110,7 +129,8 @@ JSON
         ready=1
         break
       fi
-      if ! kill -0 "$(cat "$run_dir/server.pid")" 2>/dev/null; then
+      current_server_pid="$(cat "$run_dir/server.pid" 2>/dev/null || true)"
+      if [[ ! "$current_server_pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$current_server_pid" 2>/dev/null; then
         break
       fi
       sleep 1
@@ -119,7 +139,7 @@ JSON
       echo "Engine Lobby did not become ready; see $run_dir/server.err.log" >&2
       exit 1
     fi
-    trap - ERR
+    trap - EXIT
     echo "engine-lobby-server=ready"
     ;;
   verify)
