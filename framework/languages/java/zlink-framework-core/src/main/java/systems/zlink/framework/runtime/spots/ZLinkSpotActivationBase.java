@@ -31,6 +31,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -111,6 +112,68 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             failure = failure.getCause();
         }
         return failure;
+    }
+
+    /** Dispatches an already accepted replay turn on the Spot lifecycle execution context. */
+    final CompletionStage<Void> replayRouteMessage(
+            ZLinkBackendReceived received,
+            ZLinkFlowContext.State inboundFlow,
+            Function<Supplier<CompletionStage<Void>>, CompletionStage<Void>>
+                    runLifecycleExecution) {
+        trackRouteReceived(received);
+        boolean captureFlow = host.flowCaptureEnabled();
+        ParsedPacket packet;
+        try {
+            packet =
+                    ZLinkSpotRuntime.parsePacket(
+                            received.parts(), inboundFlow == null && captureFlow);
+        } catch (systems.zlink.framework.errors.ZLinkFrameworkException invalidEnvelope) {
+            failRouteInvalidFlow(received, invalidEnvelope);
+            return CompletableFuture.completedFuture(null);
+        } catch (RuntimeException failure) {
+            closeRouteReceived(received);
+            return CompletableFuture.failedFuture(failure);
+        }
+        ZLinkFlowContext.State flow = captureFlow ? inboundFlow : null;
+        if (captureFlow && flow == null) {
+            flow = ZLinkSpotFlowFrame.fromEnvelopeHeader(packet.header());
+        }
+        ZLinkFlowContext.State dispatchFlow = flow;
+        return runLifecycleExecution.apply(
+                () -> {
+                    try (var flowScope =
+                            dispatchFlow == null ? null : ZLinkFlowContext.enter(dispatchFlow)) {
+                        return dispatchSpotRouteHandler(received, packet);
+                    }
+                });
+    }
+
+    final CompletionStage<Void> initializeRelocatedSpot(
+            Supplier<CompletionStage<Void>> initialize) {
+        return host.awaitRelocationInitialization(initialize)
+                .handle(
+                        (ignored, failure) -> {
+                            handleRelocationInitializationFailure(
+                                    failure,
+                                    cause ->
+                                            host.reportSpotLifecycleFailure(
+                                                    context.spotId(), cause));
+                            return null;
+                        });
+    }
+
+    static void handleRelocationInitializationFailure(
+            Throwable failure, Consumer<Throwable> report) {
+        if (failure == null) return;
+        var cause = unwrapCompletion(failure);
+        if (isTargetShutdownCancellation(failure)) {
+            throw new CompletionException(cause);
+        }
+        report.accept(cause);
+    }
+
+    static boolean isTargetShutdownCancellation(Throwable failure) {
+        return unwrapCompletion(failure) instanceof TargetShutdownCancellationException;
     }
 
     final ZLinkSpotRuntime host;

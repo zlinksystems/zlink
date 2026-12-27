@@ -41,11 +41,13 @@ void pump (mesh::raw_mesh_node_owner_t &node)
 template <typename Predicate, typename Progress> void until (Predicate predicate, Progress progress)
 {
     const auto deadline = std::chrono::steady_clock::now () + 2s;
-    while (!predicate () && std::chrono::steady_clock::now () < deadline) {
+    bool satisfied = predicate ();
+    while (!satisfied && std::chrono::steady_clock::now () < deadline) {
         progress ();
         std::this_thread::sleep_for (1ms);
+        satisfied = predicate ();
     }
-    assert (predicate ());
+    assert (satisfied);
 }
 
 void connect (mesh::raw_mesh_node_owner_t &source, mesh::raw_mesh_node_owner_t &target)

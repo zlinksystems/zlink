@@ -48,6 +48,8 @@ title: "로그인 버스트에서 인증 입장 제한 값 정하기 · Java"
 5. `MaxConcurrentAuthentications`를 조정한 뒤 같은 부하 단계를 다시 실행해 backend 지연·오류와 거절량을 비교합니다. 여러 node를 쓸 때는 node별 in-flight와 전체 처리량을 확인하고, 필요한 경우 `AdmissionGlobalLimit`도 측정으로 정합니다.
 6. 측정에서 관찰한 대기 시간과 원래 request deadline을 바탕으로 `maxAdmissionWait`를 정합니다. 선택한 값, node 수, backend 구성, 지속 처리량, 평균 인증 시간, 각 버스트 단계의 동시 요청·거절·지연을 기록해 재현할 수 있게 합니다.
 
+로그인 버스트를 측정하거나 배포하기 전에 파일 descriptor(`nofile`), listen backlog, 단일 출발 IP에서 목적지 `IP:포트`로 사용할 수 있는 임시 포트 수를 확인합니다. 대기 중인 연결도 동시 접속 목표에 포함하고, 부하 시험기·proxy·NAT gateway의 출발 포트 한도도 점검합니다. 확인 지점은 [운영체제 연결 한도](12-operations.ko.md#os-connection-limits)를 따릅니다.
+
 ## 4. 언어별 설정 위치
 
 인증 설정은 서버의 STREAM node/session 등록에 둡니다. `maxAdmissionWait`는 client 쪽 Stream Connector 옵션입니다. 옵션 자체는 공통 스펙에서 정의하며 언어별 표기는 다음과 같습니다.

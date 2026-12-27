@@ -34,6 +34,7 @@ title: "12. 운영 — 런타임 메트릭 · graceful drain · readiness · C#/
 
 framework는 메트릭 계기와 host 종료 시의 drain 절차를 제공한다. application은 meter 이름을 수집
 파이프라인에 넣고, 배포 환경이 호출할 readiness endpoint를 공개 runtime 조회 API로 구성한다.
+대규모 접속을 계획할 때는 배포 host의 파일·소켓·포트 한도도 함께 확인한다([운영체제 연결 한도](#os-connection-limits)).
 
 처음 나오는 용어는 다음과 같다.
 
@@ -475,6 +476,24 @@ handler 실행을 막는다. 그 뒤 15초 동안에도 그런 node가 없으면
 STREAM 연결도 끊어질 수 있다. client는 다시 연결하고 로그인부터 다시 한다. 절전하는 PC에 설치하는 앱은 깨어났을 때 잃으면
 안 되는 상태를 자기 저장소에 기록해 두고, Spot과 Actor를 만들 때 그 기록에서 읽는다. 판정 규칙은
 [Location runtime §5.1](../../../common/spec/server/05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)에 있다.
+
+### 8.4 운영체제 연결 한도 {#os-connection-limits}
+
+배포와 부하 시험 전에 host, proxy, NAT gateway, 부하 시험기의 운영체제 한도를 점검한다. 동시 접속 목표에는 로그인 대기 중인 연결도 포함하고, 연결마다 필요한 자원과 내부 연결을 더해 여유를 둔다.
+
+**열 수 있는 파일 수(`nofile`)**는 process의 file descriptor 한도다. 각 동시 STREAM client 연결과 내부 mesh·Store 소켓, 로그 파일이 descriptor를 소비한다. Linux의 흔한 기본 soft limit인 `1024`는 동시 접속이 많은 서비스에서 부족할 수 있다. process 한도에 닿으면 `EMFILE`, 시스템 전체 파일 한도에 닿으면 `ENFILE`이 발생한다. 목표 동시 접속 수와 내부 소켓·로그 등 추가 descriptor를 합산하고 여유를 더해 process 한도를 올린다. 시스템 전체의 `fs.file-max`와 process별 상한인 `fs.nr_open`도 확인한다.
+
+**수신 대기열(listen backlog)**은 새 TCP 연결이 accept될 때까지 기다리는 대기 공간이다. 로그인 버스트처럼 짧은 시간에 연결이 몰릴 때 backlog가 작으면 연결 수립이 지연되거나 드롭될 수 있다. Linux에서는 완료된 연결 대기열의 상한인 `net.core.somaxconn`과 SYN 대기열에 관련된 `net.ipv4.tcp_max_syn_backlog`를 함께 확인한다. 애플리케이션이 요청한 backlog도 커널 상한의 영향을 받는다.
+
+**발신 접속 포트(ephemeral port)**는 한 출발 IP에서 목적지 `IP:포트`로 여는 TCP 연결마다 `(출발 IP, 출발 포트, 목적 IP, 목적 포트)` 조합을 사용한다. 서버의 다른 mesh node, Location Store, 인증·DB backend 연결과 proxy·load balancer에서 앱 서버로 향하는 연결이 여기에 포함된다. 단일 출발 IP와 단일 목적지 `IP:포트` 조합에서 동시에 쓸 수 있는 포트 수는 OS 임시 포트 범위가 제한한다. Linux의 기본 예시는 `32768..60999`(약 28,232개), Windows의 기본 TCP 동적 범위 예시는 `49152..65535`(16,384개)다. 실제 동시 사용 가능량은 범위 전체와 같지 않을 수 있다. 특히 부하 시험기, L4/L7 proxy, NAT gateway 한 곳에서 한 서버 주소와 포트로 수만 개 연결을 만들면 이 한도에 먼저 닿는다. 예를 들어 5만 동시 연결은 임시 포트 범위 확장만으로 단일 출발 IP에서 충족하지 못할 수 있으므로, 출발 IP 또는 목적지 서버 포트를 분산한다.
+
+| 플랫폼 | 확인·조정 지점 |
+|---|---|
+| Linux | `ulimit -n`, systemd unit의 `LimitNOFILE=`, PAM 세션의 `/etc/security/limits.conf`; `sysctl`의 `fs.file-max`, `fs.nr_open`, `net.core.somaxconn`, `net.ipv4.tcp_max_syn_backlog`, `net.ipv4.ip_local_port_range` |
+| Windows | `netsh int ipv4 show dynamicport tcp`와 `netsh int ipv4 set dynamicport tcp`; 레거시 구성의 `MaxUserPort`·`TcpTimedWaitDelay`; 컨테이너와 host 사이 포트 매핑 |
+| macOS | `launchctl limit maxfiles`, `ulimit -n`, `kern.ipc.somaxconn`, `net.inet.ip.portrange.first`·`net.inet.ip.portrange.last` |
+
+컨테이너에서는 process `nofile` ulimit과 host의 시스템 한도 및 포트 매핑을 각각 확인한다. 적용 범위와 재시작 필요 여부는 사용하는 init system, 컨테이너 runtime, OS 버전에 따라 다르므로 배포 환경에서 실제 적용값을 확인한다.
 
 ## 9. 관련 문서
 

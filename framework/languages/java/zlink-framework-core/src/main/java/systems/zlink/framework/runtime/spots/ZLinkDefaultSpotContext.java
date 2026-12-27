@@ -1042,6 +1042,10 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.admitIngress(admission);
     }
 
+    CompletionStage<Void> admitActorIngress(Supplier<CompletionStage<Void>> admission) {
+        return serials.admitActorIngress(admission);
+    }
+
     boolean tryEnqueueSpotLazyRecord(
             Supplier<WireRecord> record,
             Supplier<CompletionStage<Void>> operation,

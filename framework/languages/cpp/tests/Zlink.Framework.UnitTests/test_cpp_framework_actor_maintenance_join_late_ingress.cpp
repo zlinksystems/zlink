@@ -52,6 +52,7 @@ TEST (ActorMaintenanceJoin, LateRequestRequiresSuccessfulJoinCompletion)
               if (event.packet_name == "OnJoinCompleted") {
                   std::lock_guard lock (evidence->mutex);
                   completion_errors->push_back (event);
+                  evidence->changed.notify_all ();
                   return;
               }
               if (event.actor_id != actor_id || event.packet_name != probe_t::packet_name
@@ -159,6 +160,11 @@ TEST (ActorMaintenanceJoin, LateRequestRequiresSuccessfulJoinCompletion)
         EXPECT_TRUE (wait_for_one_way (1)) << "ActorClient send";
         stream.send (probe_t{late_payload + 2}).submit ();
         EXPECT_TRUE (wait_for_one_way (2)) << "one-way Session relay";
+        if (fail_completion) {
+            std::unique_lock lock (evidence->mutex);
+            ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget,
+                                                     [&] { return !completion_errors->empty (); }));
+        }
         {
             std::lock_guard lock (evidence->mutex);
             EXPECT_EQ (*dropped_one_way, fail_completion ? 2 : 0);
@@ -235,6 +241,7 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
           if (event.packet_name == "OnJoinCompleted") {
               std::lock_guard lock (target_evidence->mutex);
               completion_errors->push_back (event);
+              target_evidence->changed.notify_all ();
           }
       });
     target.start ();
@@ -289,6 +296,11 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
       static_cast<int> (std::chrono::duration_cast<std::chrono::milliseconds> (elapsed).count ()));
     EXPECT_EQ (reply.error_kind (), fw::framework_error_kind_t::unavailable);
     EXPECT_LT (elapsed, std::chrono::seconds (1));
+    {
+        std::unique_lock lock (target_evidence->mutex);
+        ASSERT_TRUE (target_evidence->changed.wait_for (
+          lock, wait_budget, [&] { return !completion_errors->empty (); }));
+    }
     {
         std::lock_guard lock (target_evidence->mutex);
         ASSERT_EQ (completion_errors->size (), 1u);

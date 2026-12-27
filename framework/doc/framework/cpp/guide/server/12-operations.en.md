@@ -37,6 +37,8 @@ covered in the `11. Monitoring` chapter.
 The framework provides the metric instruments and the drain procedure at host shutdown. The
 app wires the meter name into its collection pipeline, and composes the readiness endpoint
 the deployment environment calls out of the public runtime query API.
+For large connection targets, also check the deployment host's file, socket, and port limits
+([OS connection limits](#os-connection-limits)).
 
 Terms that appear for the first time:
 
@@ -483,6 +485,24 @@ the next 15 seconds, it discards everything, even though it could not confirm th
 STREAM connections may drop as well. The client reconnects and logs in again. An app installed on a PC that sleeps should record
 the state it cannot lose in its own storage, and read it back when it creates a Spot or an Actor. The exact rules are in
 [Location runtime §5.1](../../../common/spec/server/05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin).
+
+### 8.4 Operating System Connection Limits {#os-connection-limits}
+
+Before deployment or load testing, check the operating system limits on the host, proxy, NAT gateway, and load generator. Include queued login connections in the concurrent connection target, and leave headroom for internal connections and other resources.
+
+**Open files (`nofile`)** are file descriptors available to a process. Each concurrent STREAM client connection, internal mesh or Store socket, and log file consumes descriptors. The common Linux default soft limit of `1024` can be too low for services with many concurrent connections. Reaching a process limit produces `EMFILE`; reaching the system-wide file limit produces `ENFILE`. Add the target concurrent connections, internal sockets, log files, and other descriptors with headroom when setting the process limit. Also check the system-wide `fs.file-max` and the per-process ceiling `fs.nr_open`.
+
+**Listen backlog** is the queue for TCP connections waiting to be accepted. A small backlog can delay or drop connections when many arrive in a short login burst. On Linux, check `net.core.somaxconn`, the cap for the completed connection queue, and `net.ipv4.tcp_max_syn_backlog`, which governs the SYN queue. The kernel cap also affects the backlog requested by the application.
+
+**Ephemeral outbound ports** are used by each TCP connection from a source IP to a destination `IP:port`, consuming a `(source IP, source port, destination IP, destination port)` tuple. This includes server connections to other mesh nodes, the Location Store, authentication or DB backends, and connections from a proxy or load balancer to an application server. The OS ephemeral port range limits the number of simultaneous connections for one source IP and one destination `IP:port`. Example defaults are `32768..60999` on Linux (about 28,232 ports) and `49152..65535` for the Windows TCP dynamic range (16,384 ports). The number actually available at once may be lower than the full range. A load generator, L4/L7 proxy, or NAT gateway making tens of thousands of connections from one source IP to one server address and port can hit this limit first. For example, 50,000 concurrent connections may exceed what one source IP can provide even after expanding its ephemeral range; distribute connections across source IPs or destination server ports.
+
+| Platform | Where to check or adjust |
+|---|---|
+| Linux | `ulimit -n`, systemd unit `LimitNOFILE=`, `/etc/security/limits.conf` for PAM sessions; `sysctl` values `fs.file-max`, `fs.nr_open`, `net.core.somaxconn`, `net.ipv4.tcp_max_syn_backlog`, and `net.ipv4.ip_local_port_range` |
+| Windows | `netsh int ipv4 show dynamicport tcp` and `netsh int ipv4 set dynamicport tcp`; `MaxUserPort` and `TcpTimedWaitDelay` for legacy configurations; container-to-host port mappings |
+| macOS | `launchctl limit maxfiles`, `ulimit -n`, `kern.ipc.somaxconn`, `net.inet.ip.portrange.first` and `net.inet.ip.portrange.last` |
+
+For containers, check the process `nofile` ulimit, host-wide limits, and port mappings separately. The scope of a setting and whether a restart is required depend on the init system, container runtime, and OS version; verify the effective values in the deployment environment.
 
 ## 9. Related Documents
 

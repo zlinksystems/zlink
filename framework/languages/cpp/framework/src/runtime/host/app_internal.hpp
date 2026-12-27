@@ -221,6 +221,8 @@ class app_state_t
     };
 
     void wait_relocation_cleanup ();
+    bool signal_host_stop () noexcept;
+    std::exception_ptr finish_host_termination (bool shutdown_failed);
     std::exception_ptr release_termination_stores () noexcept;
     void complete_termination (termination_result_t terminal);
 

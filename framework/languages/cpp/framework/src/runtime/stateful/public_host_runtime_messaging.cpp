@@ -696,7 +696,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
   std::uint64_t owner_lease_generation,
   std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source,
   std::uint64_t node_generation,
-  bool blocks_drain)
+  foundation::operation_scope_t scope)
 {
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
     ::zlink::framework::detail::test_creation_probe::actor_request_submissions.fetch_add (
@@ -729,7 +729,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
     const auto deadline =
       operation.registry ? operation.registry->deadline (operation.id) : std::nullopt;
     if (operation.registry && !deadline)
-        co_return zlink::submit_result_t::not_connected;
+        co_return operation.registry->is_draining () ? zlink::submit_result_t::terminated
+                                                     : zlink::submit_result_t::not_connected;
     const auto host = shared_from_this ();
     auto public_operation = operation;
     public_operation.receiver = {};
@@ -777,7 +778,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
                                  claimed);
           }}
         : mesh::raw_mesh_node_owner_t::physical_receiver_t{},
-      operation.registry, deadline, blocks_drain);
+      operation.registry, deadline, scope);
     // C1 consumes the callback synchronously at publication. The binding/readiness
     // producer now owns physical delivery even if admission later fails.
     if (!complete_public)
@@ -1029,9 +1030,10 @@ std::chrono::steady_clock::time_point public_host_runtime_t::register_local_comp
         receiver_owner->receiver = std::exchange (operation.receiver, {});
         const auto registered =
           operation.registry
-            ? operation.registry->continue_operation (operation.id, std::move (complete))
-            : _transport->register_prepared_local_operation (reservation, deadline,
-                                                             std::move (complete), request_surface);
+            ? operation.registry->continue_operation (operation.id, std::move (complete), {},
+                                                      nullptr, true)
+            : _transport->register_prepared_local_operation (
+                reservation, deadline, std::move (complete), request_surface, true);
         if (!registered)
             throw framework_exception_t (framework_error_kind_t::shutting_down,
                                          "Operation completion registry is closed");

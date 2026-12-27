@@ -25,6 +25,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <system_error>
 #include <typeindex>
 #include <variant>
 
@@ -1040,6 +1041,8 @@ task_t<termination_result_t> app_t::shutdown (std::chrono::milliseconds deadline
     auto &operation = _state->termination_operation;
     std::shared_ptr<detail::app_state_t::termination_waiter_t> waiter;
     task_t<termination_result_t> task (result_t<termination_result_t>::success ({}));
+    bool first_shutdown = false;
+    std::chrono::steady_clock::time_point deadline_at;
     {
         std::lock_guard lock (operation.mutex);
         if (operation.terminal) {
@@ -1048,20 +1051,39 @@ task_t<termination_result_t> app_t::shutdown (std::chrono::milliseconds deadline
         }
         if (!operation.started) {
             operation.metric_started = std::chrono::steady_clock::now ();
-            _state->delays.request_stop (std::chrono::steady_clock::now () + deadline,
-                                         operation.cleanup_cancellation);
+            deadline_at = operation.metric_started + deadline;
+            _state->delays.request_stop (deadline_at, operation.cleanup_cancellation);
             operation.started = true;
             operation.deadline = deadline;
             operation.deadline_at = std::chrono::system_clock::now () + deadline;
             _state->runtime_state.store (framework_runtime_state_t::draining,
                                          std::memory_order_release);
             _state->draining->store (true, std::memory_order_release);
-            auto *state = _state.get ();
-            operation.worker = std::thread ([state] { run_shared_shutdown (*state); });
+            first_shutdown = true;
         }
         waiter = std::make_shared<detail::app_state_t::termination_waiter_t> ();
         task = waiter->task ();
         operation.waiters.push_back (waiter);
+    }
+    if (first_shutdown) {
+        for (const auto &service : _state->hosted_services) {
+            if (auto *lifecycle = detail::lifecycle_of (service.get ()))
+                lifecycle->begin_drain (deadline_at);
+        }
+        try {
+            std::lock_guard lock (operation.mutex);
+            auto *state = _state.get ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (runtime::before_shutdown_worker_start)
+                runtime::before_shutdown_worker_start ();
+#endif
+            operation.worker = std::thread ([state] { run_shared_shutdown (*state); });
+        }
+        catch (...) {
+            // A running host completes the operation after teardown.
+            if (!_state->signal_host_stop ())
+                (void) _state->finish_host_termination (true);
+        }
     }
     waiter->arm (wait_cancellation);
     return task;
@@ -1111,7 +1133,6 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
 
     for (const auto &service : state.hosted_services) {
         if (auto *lifecycle = detail::lifecycle_of (service.get ())) {
-            lifecycle->begin_drain (deadline_at);
             lifecycle->seal_application_dispatch ();
         }
     }
@@ -1272,11 +1293,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         catch (...) {
         }
     }
-    {
-        std::lock_guard lock (state.termination_teardown_mutex);
-        state.stop_requested.store (true, std::memory_order_release);
-    }
-    state.termination_teardown_changed.notify_all ();
+    state.signal_host_stop ();
     (void) state.teardown.wait_ended_before (deadline_at, [&] {
         if (force_stopped)
             state.termination_operation.cleanup_cancellation.request_stop ();

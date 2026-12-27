@@ -322,7 +322,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     CompletionStage<Void> admitActorIngress(Supplier<CompletionStage<Void>> operation) {
         var hostRejection = host.spotHostAdmissionFailure(context.spotId());
         return hostRejection == null
-                ? context.admitIngress(operation)
+                ? context.admitActorIngress(operation)
                 : CompletableFuture.failedFuture(hostRejection);
     }
 
@@ -439,7 +439,9 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     }
 
     CompletionStage<List<byte[]>> replayAccepted(ZLinkSpotAcceptedJournal.Record record) {
-        return replayAccepted(record, this::dispatchRouteAsync);
+        return replayAccepted(
+                record,
+                received -> context.runLifecycleExecution(() -> dispatchRouteAsync(received)));
     }
 
     private CompletionStage<Void> drainSubscriptionsAsync() {

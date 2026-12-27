@@ -229,9 +229,15 @@ void mesh_node_host_service_t::request_stop () noexcept
 
 void mesh_node_host_service_t::begin_drain (std::chrono::steady_clock::time_point deadline) noexcept
 {
-    std::lock_guard lock (_dispatch_gate_mutex);
-    if (!_linger_disabled)
-        _shutdown_deadline = deadline;
+    {
+        std::lock_guard lock (_dispatch_gate_mutex);
+        if (!_linger_disabled)
+            _shutdown_deadline = deadline;
+    }
+    for (const auto &node : _nodes) {
+        if (node)
+            node->cancel_unsent_operations (deadline);
+    }
 }
 
 void mesh_node_host_service_t::force_close_sessions () noexcept
