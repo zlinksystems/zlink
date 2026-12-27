@@ -360,7 +360,6 @@ for (const scenario of ['complete', 'exception', 'deadline', 'verified cutover']
     const clock = createClock();
     const initialized = createDeferred();
     const completion = createDeferred();
-    const preparing = createDeferred();
     const errors = [];
     const errorSink = new ZLinkRuntimeTaskErrorSink();
     errorSink.onRuntimeTaskException((failure) => errors.push(failure));
@@ -401,26 +400,50 @@ for (const scenario of ['complete', 'exception', 'deadline', 'verified cutover']
         releaseActivation() {},
         releaseJoinAdmission() {}
       };
-      const preparation = target.targetPreparationStop.signal;
       const startsDuringDrain = scenario === 'verified cutover';
       target.commitTargetReservation = async () => {
-        assert.equal(preparation.aborted, startsDuringDrain);
         return committedAuthority;
       };
       target.clearTargetRelocationPublication = async (_stage, authority) => authority;
       const stagingId = stage.staging.id;
       target.targetStages.set(stagingId, stage);
-      preparation.addEventListener('abort', () => preparing.resolve(), { once: true });
-      target.targetPrepareOperations.set('pending', { promise: preparing.promise });
+      const preCutoverAborted = createDeferred();
+      const preCutoverStage = {
+        phase: 'ready',
+        lane: Promise.resolve(),
+        cutoverReceived: false,
+        offer: {
+          prepareFingerprint: 'pre-cutover-shutdown',
+          reservation: {
+            prepared: { actor: {} },
+            plan: { targetDescriptor: { meshName: MESH } }
+          }
+        },
+        staging: {},
+        owner: {
+          async abort() {
+            preCutoverAborted.resolve();
+          },
+          async normalize() {},
+          async publish() {}
+        },
+        releaseActivation() {},
+        releaseJoinAdmission() {}
+      };
+      target.targetStages.set(`${stagingId}-pre-cutover`, preCutoverStage);
       if (!startsDuringDrain) {
         void target.beginTargetFinalize(MESH, stagingId, stage, new AbortController().signal);
         await initialized.promise;
       }
       const expires = scenario === 'deadline';
       const shutdown = host.shutdown({ deadlineMs: expires ? 250 : 2000 });
-      await preparing.promise;
+      await preCutoverAborted.promise;
+      assert.equal(preCutoverStage.phase, 'failed');
+      await assert.rejects(
+        target.handlePrepareControl(MESH, `after-shutdown-${scenario}`, {}, 'source'),
+        (error) => error.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
+      );
       const signal = await initialized.promise;
-      assert.equal(preparation.aborted, true);
       assert.ok(signal instanceof AbortSignal);
       assert.equal(signal.aborted, false);
       assert.equal(manager.activeSpotCount(MESH), 0);
