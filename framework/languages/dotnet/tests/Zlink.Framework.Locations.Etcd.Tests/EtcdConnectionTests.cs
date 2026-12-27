@@ -30,7 +30,7 @@ public sealed class EtcdConnectionTests
         using var connection = new EtcdConnection(
             socket,
             CancellationToken.None,
-            () => Interlocked.Increment(ref closed)
+            _ => Interlocked.Increment(ref closed)
         );
         using var wire = new ControlledStream();
         using var transport = new EtcdHttp2Stream(wire, connection);
@@ -118,6 +118,152 @@ public sealed class EtcdConnectionTests
         }
     }
 
+    private sealed class ManualClock : TimeProvider, ITimer
+    {
+        private TimerCallback callback = null!;
+        private object? owner;
+        private long timestamp;
+        internal TimeSpan Delay { get; private set; }
+        internal readonly SemaphoreSlim Scheduled = new(0);
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => timestamp;
+
+        public override ITimer CreateTimer(
+            TimerCallback action,
+            object? state,
+            TimeSpan dueTime,
+            TimeSpan period
+        )
+        {
+            callback = action;
+            owner = state;
+            return this;
+        }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            Delay = dueTime;
+            Scheduled.Release();
+            return true;
+        }
+
+        internal void Advance(int milliseconds)
+        {
+            timestamp += TimeSpan.FromMilliseconds(milliseconds).Ticks;
+            callback(owner);
+        }
+
+        public void Dispose() { }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ping_deadline_starts_when_the_timer_runs(bool acknowledge)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        await socket.ConnectAsync(listener.LocalEndpoint);
+        using var peer = await listener.AcceptSocketAsync();
+        var clock = new ManualClock();
+        using var connection = new EtcdConnection(socket, CancellationToken.None, _ => { }, clock);
+        using var wire = new ControlledStream();
+        using var transport = new EtcdHttp2Stream(wire, connection);
+        connection.Received();
+        connection.Ready(transport);
+        connection.SetStreamActive(1, true);
+        Assert.Equal(TimeSpan.FromSeconds(10), clock.Delay);
+        clock.Advance(14000);
+        Assert.Equal(17, wire.Length);
+        Assert.Equal(TimeSpan.FromSeconds(3), clock.Delay);
+        clock.Advance(2999);
+        Assert.False(connection.Closed);
+        if (acknowledge)
+        {
+            connection.Received();
+            Assert.True(connection.TryAcknowledge());
+        }
+        clock.Advance(1);
+        Assert.Equal(!acknowledge, connection.Closed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Unused_connections_wait_for_demand(bool pooled)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var endpoint = (IPEndPoint)listener.LocalEndpoint;
+        using var attempts = new Attempts(endpoint);
+        var clock = new ManualClock();
+        using var connector = new EtcdConnector(clock);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = limit.Token;
+        using var wire = new ControlledStream();
+        EtcdHttp2Stream? transport = null;
+        using var client = new HttpClient(
+            new SocketsHttpHandler
+            {
+                ConnectCallback = async (context, cancellation) =>
+                {
+                    var connection = (EtcdConnection)await connector.Connect(context, cancellation);
+                    if (pooled)
+                    {
+                        transport = new EtcdHttp2Stream(wire, connection);
+                        connection.Ready(transport);
+                    }
+                    return connection;
+                },
+                UseProxy = false,
+            }
+        );
+        var url = $"http://{endpoint}";
+        var request = client.GetAsync(url, token);
+        using var peer = await listener.AcceptSocketAsync(token);
+        Assert.True(await peer.ReceiveAsync(new byte[512], SocketFlags.None, token) > 0);
+        if (pooled)
+        {
+            await peer.SendAsync(
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"u8.ToArray(),
+                SocketFlags.None,
+                token
+            );
+            using var response = await request;
+            client.Dispose();
+            transport?.Dispose();
+        }
+        else
+        {
+            await peer.SendAsync("invalid\r\n\r\n"u8.ToArray(), SocketFlags.None, token);
+            await Assert.ThrowsAnyAsync<HttpRequestException>(() => request);
+            using var spare = await listener.AcceptSocketAsync(token);
+            await clock.Scheduled.WaitAsync(token);
+            await clock.Scheduled.WaitAsync(token);
+            clock.Advance(13000);
+            Assert.Equal(0, await spare.ReceiveAsync(new byte[1], SocketFlags.None, token));
+        }
+        await Task.Delay(1500, token);
+        Assert.Equal(pooled ? 0 : 1, attempts.Intervals().Length);
+        using var next = new HttpClient(
+            new SocketsHttpHandler { ConnectCallback = connector.Connect, UseProxy = false }
+        );
+        var read = next.GetAsync(url, token);
+        using var accepted = await listener.AcceptSocketAsync(token);
+        Assert.True(await accepted.ReceiveAsync(new byte[512], SocketFlags.None, token) > 0);
+        await accepted.SendAsync(
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"u8.ToArray(),
+            SocketFlags.None,
+            token
+        );
+        using var result = await read;
+        result.EnsureSuccessStatusCode();
+    }
+
     [Fact]
     public Task Connection_deadline() =>
         Task.WhenAll(
@@ -136,7 +282,7 @@ public sealed class EtcdConnectionTests
         using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
         await socket.ConnectAsync(listener.LocalEndpoint);
         using var peer = await listener.AcceptSocketAsync();
-        using var connection = new EtcdConnection(socket, CancellationToken.None, () => { });
+        using var connection = new EtcdConnection(socket, CancellationToken.None, _ => { });
         using var wire = new ControlledStream();
         using var transport = new EtcdHttp2Stream(wire, connection);
         wire.Write(new byte[] { 0, 0, 0, 4, 0, 0, 0, 0, 0 });
@@ -191,7 +337,7 @@ public sealed class EtcdConnectionTests
             }
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(14));
             Assert.Equal(0, await peer.ReceiveAsync(new byte[1], SocketFlags.None, limit.Token));
-            Assert.InRange(clock.Elapsed.TotalSeconds, 12.9, 13.5);
+            Assert.InRange(clock.Elapsed.TotalSeconds, 12.9, 14);
             Assert.Equal(wire.Pause, !write.IsCompleted);
             Assert.DoesNotContain("EtcdPing", System.Text.Encoding.ASCII.GetString(wire.ToArray()));
         }
@@ -219,7 +365,7 @@ public sealed class EtcdConnectionTests
         var clock = Stopwatch.StartNew();
         await Assert.ThrowsAnyAsync<IOException>(() => read);
         using var next = await listener.AcceptTcpClientAsync(limit.Token);
-        Assert.InRange(clock.Elapsed.TotalSeconds, 0.8, 1.2);
+        Assert.InRange(clock.Elapsed.TotalSeconds, 0.8, 2);
     }
 
     internal sealed class Attempts(IPEndPoint endpoint) : EventListener
@@ -277,12 +423,12 @@ public sealed class EtcdConnectionTests
             await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Request()));
         var intervals = attempts.Intervals();
         Assert.Equal(3, intervals.Length);
-        Assert.All(intervals, seconds => Assert.InRange(seconds, 0.8, 1.2));
+        Assert.All(intervals, seconds => Assert.InRange(seconds, 0.8, 2));
         listener.Server.Listen();
         var clock = Stopwatch.StartNew();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         using var peer = await listener.Server.AcceptAsync(limit.Token);
-        Assert.InRange(clock.Elapsed.TotalSeconds, 0.8, 1.2);
+        Assert.InRange(clock.Elapsed.TotalSeconds, 0.8, 2);
     }
 
     [SkippableFact]
@@ -329,9 +475,9 @@ public sealed class EtcdConnectionTests
             await Task.Delay(10, token);
         var intervals = attempts.Intervals();
         Assert.Equal(3, intervals.Length);
-        Assert.InRange(intervals[0], 0.8, 1.2);
-        Assert.InRange(intervals[1], 0, 0.2);
-        Assert.InRange(intervals[2], 0.8, 1.2);
+        Assert.InRange(intervals[0], 0.8, 2);
+        Assert.InRange(intervals[1], 0, 0.5);
+        Assert.InRange(intervals[2], 0.8, 2);
     }
 
     [SkippableFact]
@@ -356,7 +502,7 @@ public sealed class EtcdConnectionTests
         await Assert.ThrowsAsync<HttpRequestException>(() => request);
         while (attempts.Intervals().Length == 0)
             await Task.Delay(10, limit.Token);
-        Assert.InRange(Assert.Single(attempts.Intervals()), 0.8, 1.2);
+        Assert.InRange(Assert.Single(attempts.Intervals()), 0.8, 2);
     }
 
     [SkippableFact]

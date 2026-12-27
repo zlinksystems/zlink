@@ -4,7 +4,7 @@ using System.Net.Sockets;
 
 namespace Zlink.Framework.Locations.Etcd;
 
-internal sealed class EtcdConnector : DelegatingHandler
+internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHandler
 {
     internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
     private static readonly HttpRequestOptionsKey<EtcdConnection> Connection = new(
@@ -129,7 +129,12 @@ internal sealed class EtcdConnector : DelegatingHandler
             try
             {
                 await socket.ConnectAsync(address, timeout.Token).ConfigureAwait(false);
-                return new EtcdConnection(socket, token, () => Reconnect(address, attempt));
+                return new EtcdConnection(
+                    socket,
+                    token,
+                    idle => Reconnect(address, attempt, canceled: idle, closed: true),
+                    clock
+                );
             }
             catch
             {
@@ -159,16 +164,18 @@ internal sealed class EtcdConnector : DelegatingHandler
         DnsEndPoint address,
         Attempt attempt,
         long? started = null,
-        bool canceled = false
+        bool canceled = false,
+        bool closed = false
     )
     {
         lock (pending)
         {
             if (stopping.IsCancellationRequested)
                 return;
-            if (pending.TryGetValue(address, out var current) && current != attempt)
+            var unclaimed = pending.TryGetValue(address, out var current);
+            if (unclaimed && current != attempt)
                 return;
-            if (canceled && attempt.Waiters == 0)
+            if ((canceled || (closed && unclaimed)) && attempt.Waiters == 0)
                 pending.Remove(address);
             else
                 Start(address, started ?? Stopwatch.GetTimestamp());

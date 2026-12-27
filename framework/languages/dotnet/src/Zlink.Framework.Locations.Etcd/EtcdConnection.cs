@@ -1,17 +1,17 @@
-using System.Diagnostics;
 using System.Net.Sockets;
 
 namespace Zlink.Framework.Locations.Etcd;
 
 internal sealed class EtcdConnection : NetworkStream
 {
-    private readonly Action reconnect;
-    private readonly Timer timer;
+    private readonly Action<bool> onClosed;
+    private readonly ITimer timer;
+    private readonly TimeProvider clock;
     private readonly CancellationTokenRegistration shutdown;
     private readonly HashSet<int> streams = [];
     private long due;
     private long lastReceived;
-    private long PingDue => lastReceived + 10 * Stopwatch.Frequency;
+    private long PingDue => lastReceived + 10 * clock.TimestampFrequency;
     private EtcdHttp2Stream? ready;
 
     private enum Probe
@@ -24,27 +24,35 @@ internal sealed class EtcdConnection : NetworkStream
     private Probe probe;
     internal bool Closed => !CanRead;
 
-    internal EtcdConnection(Socket socket, CancellationToken token, Action reconnect)
+    internal EtcdConnection(
+        Socket socket,
+        CancellationToken token,
+        Action<bool> onClosed,
+        TimeProvider? timeProvider = null
+    )
         : base(socket, true)
     {
-        this.reconnect = reconnect;
-        timer = new Timer(
+        this.onClosed = onClosed;
+        clock = timeProvider ?? TimeProvider.System;
+        timer = clock.CreateTimer(
             static owner => ((EtcdConnection)owner!).Tick(),
             this,
-            Timeout.Infinite,
-            Timeout.Infinite
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan
         );
-        Schedule(Stopwatch.GetTimestamp() + 13 * Stopwatch.Frequency);
+        Schedule(clock.GetTimestamp() + 13 * clock.TimestampFrequency);
         shutdown = token.UnsafeRegister(static owner => ((EtcdConnection)owner!).Dispose(), this);
     }
 
     private void Schedule(long deadline)
     {
         due = deadline;
-        var remaining = deadline - Stopwatch.GetTimestamp();
+        var remaining = deadline - clock.GetTimestamp();
         timer.Change(
-            remaining <= 0 ? 0 : (long)Math.Ceiling(remaining * 1000d / Stopwatch.Frequency),
-            Timeout.Infinite
+            TimeSpan.FromMilliseconds(
+                Math.Max(0, Math.Ceiling(remaining * 1000d / clock.TimestampFrequency))
+            ),
+            Timeout.InfiniteTimeSpan
         );
     }
 
@@ -52,7 +60,7 @@ internal sealed class EtcdConnection : NetworkStream
     {
         lock (streams)
         {
-            lastReceived = Stopwatch.GetTimestamp();
+            lastReceived = clock.GetTimestamp();
             if (probe == Probe.Queued)
             {
                 probe = Probe.None;
@@ -80,10 +88,10 @@ internal sealed class EtcdConnection : NetworkStream
             return;
         if (streams.Count == 0)
         {
-            timer.Change(Timeout.Infinite, Timeout.Infinite);
+            timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             return;
         }
-        var now = Stopwatch.GetTimestamp();
+        var now = clock.GetTimestamp();
         if (now >= PingDue)
             BeginPing(now);
         else
@@ -93,7 +101,7 @@ internal sealed class EtcdConnection : NetworkStream
     private void BeginPing(long start)
     {
         probe = Probe.Queued;
-        Schedule(start + 3 * Stopwatch.Frequency);
+        Schedule(start + 3 * clock.TimestampFrequency);
     }
 
     internal void SetStreamActive(int id, bool open)
@@ -149,7 +157,8 @@ internal sealed class EtcdConnection : NetworkStream
         {
             if (Closed)
                 return;
-            if (Stopwatch.GetTimestamp() < due)
+            var now = clock.GetTimestamp();
+            if (now < due)
             {
                 Schedule(due);
                 return;
@@ -166,7 +175,7 @@ internal sealed class EtcdConnection : NetworkStream
                 Schedule(PingDue);
                 return;
             }
-            BeginPing(due);
+            BeginPing(now);
             stream = ready;
         }
         _ = stream.PingAsync();
@@ -174,6 +183,7 @@ internal sealed class EtcdConnection : NetworkStream
 
     protected override void Dispose(bool disposing)
     {
+        bool idle;
         lock (streams)
         {
             if (!disposing || Closed)
@@ -184,7 +194,8 @@ internal sealed class EtcdConnection : NetworkStream
             base.Dispose(true);
             timer.Dispose();
             shutdown.Unregister();
+            idle = ready is not null && streams.Count == 0 && probe == Probe.None;
         }
-        reconnect();
+        onClosed(idle);
     }
 }
