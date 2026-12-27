@@ -227,8 +227,10 @@ internal abstract partial class ZLinkSpotActivation
                 await publication.ConfigureAwait(false);
             })
             .ConfigureAwait(false);
-        await CaptureAsync(() => DrainFinalizingNativeRoutesAsync(generationShutdown))
-            .ConfigureAwait(false);
+        // Until dispatch attaches, the pump owns the queue through unregistration.
+        if (Volatile.Read(ref _nativeDispatchAttached) != 0)
+            await CaptureAsync(() => DrainFinalizingNativeRoutesAsync(generationShutdown))
+                .ConfigureAwait(false);
         // Closing callbacks have finished with membership intact. Actor terminal
         // barriers still need this parent's gate before its executor can end.
         await CaptureAsync(() =>

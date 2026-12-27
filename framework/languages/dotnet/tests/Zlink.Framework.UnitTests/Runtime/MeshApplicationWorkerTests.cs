@@ -53,8 +53,8 @@ public sealed class MeshApplicationWorkerTests
         for (var owner = 0; owner < workerCount; owner++)
         {
             var spotId = $"source-owner-{owner}";
-            node.GetOrCreateSpot(spotId, out _);
-            var state = pump.RegisterSpot(spotId);
+            var target = (ZLinkManagedSpot)node.GetOrCreateSpot(spotId, out _);
+            var state = pump.RegisterSpot(spotId, target);
             var firstOwner = owner == 0;
             pump.SetDispatchHandler(
                 spotId,
@@ -601,7 +601,7 @@ public sealed class MeshApplicationWorkerTests
         var handlerRelease = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var state = pump.RegisterSpot("local-spot");
+        var state = pump.RegisterSpot("local-spot", (ZLinkManagedSpot)spot);
         pump.SetDispatchHandler("local-spot", info => (DispatchAsync(info), null));
         async ValueTask DispatchAsync(ZLinkBackendSpotDispatchInfo info)
         {
@@ -835,7 +835,7 @@ public sealed class MeshApplicationWorkerTests
             },
             runner
         );
-        var state = pump.RegisterSpot(spotId);
+        var state = pump.RegisterSpot(spotId, (ZLinkManagedSpot)spot);
         var firstStarted = Signal();
         var secondStarted = Signal();
         var release = Signal();
