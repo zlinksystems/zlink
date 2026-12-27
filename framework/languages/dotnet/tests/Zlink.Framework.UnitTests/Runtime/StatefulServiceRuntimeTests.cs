@@ -1924,7 +1924,9 @@ public sealed partial class StatefulServiceRuntimeTests
             );
             return completions.Any(item => item.OperationId == operation);
         });
-        var requestCompletion = Assert.Single(completions.Where(item => item.OperationId == operation));
+        var requestCompletion = Assert.Single(
+            completions.Where(item => item.OperationId == operation)
+        );
         Assert.Equal(operation, requestCompletion.OperationId);
         Assert.Equal((int)RequestResult.Ok, requestCompletion.TerminalResult);
         Assert.False(duplicateReply.Task.IsCompleted);

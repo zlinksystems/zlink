@@ -36,6 +36,10 @@ public final class ManualScheduledExecutor extends ScheduledThreadPoolExecutor {
         return future;
     }
 
+    int scheduledCommandCount() {
+        return scheduledCommands.size();
+    }
+
     public boolean hasTimerDueAt(long nanos) {
         return scheduledCommands.stream()
                 .anyMatch(

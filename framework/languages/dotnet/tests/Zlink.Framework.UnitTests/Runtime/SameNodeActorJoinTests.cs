@@ -638,6 +638,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 )
                 .AsTask();
             await store.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // One membership read and the repository's version check before CAS.
+            Assert.Equal(2, Volatile.Read(ref store.ActorMetaReads));
             Assert.False(join.IsCompleted);
             Assert.Null(actor.Context.SpotId);
             Assert.Equal(0, activation.JoinedActorCount);
@@ -890,6 +892,7 @@ public sealed partial class EntrySpotActorDispatchTests
     private sealed class BlockingActorAuthorityStore(IZLinkLocationStore inner)
         : IZLinkLocationStore
     {
+        internal int ActorMetaReads;
         public ZLinkAuthorityKey? ActorAuthorityKey { get; set; }
         public Exception? Failure { get; set; }
         public TaskCompletionSource Started { get; } =
@@ -900,7 +903,15 @@ public sealed partial class EntrySpotActorDispatchTests
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
             CancellationToken cancellationToken = default
-        ) => inner.ReadAsync(key, cancellationToken);
+        )
+        {
+            if (
+                ActorAuthorityKey is { } actor
+                && key == ZLinkProviderLocationRepository.AuthorityMetaKey(actor)
+            )
+                Interlocked.Increment(ref ActorMetaReads);
+            return inner.ReadAsync(key, cancellationToken);
+        }
 
         public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
             ZLinkStoreWriteRequest request,

@@ -98,6 +98,11 @@ public final class ZLinkSpotCloseCallAccess {
 
         void requireExecution(ZLinkSerialExecutionQueue queue, boolean application);
 
+        CompletionStage<Void> admitIngress(
+                ZLinkSerialExecutionQueue queue,
+                Supplier<CompletionStage<Void>> admission,
+                boolean rejectRelocated);
+
         CompletionStage<Void> enqueueClosing(
                 ZLinkSerialExecutionQueue queue, Supplier<CompletionStage<Void>> operation);
 
@@ -157,6 +162,13 @@ public final class ZLinkSpotCloseCallAccess {
 
     public static void requireExecution(ZLinkSerialExecutionQueue queue, boolean application) {
         selectedAccess().requireExecution(Objects.requireNonNull(queue, "queue"), application);
+    }
+
+    public static CompletionStage<Void> admitIngress(
+            ZLinkSerialExecutionQueue queue,
+            Supplier<CompletionStage<Void>> admission,
+            boolean rejectRelocated) {
+        return selectedAccess().admitIngress(queue, admission, rejectRelocated);
     }
 
     /** Runs OnClosing after a relocation that seals the queue, whether it kept its work or not. */

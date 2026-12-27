@@ -1780,9 +1780,20 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                                 || proposed.CurrentSpotGeneration != payload.CurrentSpotGeneration
                                 || payload.CurrentSpotKind != ZLinkSpotKind.User
                             )
-                            && !ZLinkActorAuthorityPayloadCodec.IsSteadyReady(snapshot.Payload.Span)
                         )
-                            return (RenewAttempt?)null;
+                        {
+                            if (ZLinkAuthorityRelocation.FinishingTarget(snapshot) is not null)
+                                throw new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.Unavailable,
+                                    $"Actor '{actorId}' still has a committed target publication."
+                                );
+                            if (
+                                !ZLinkActorAuthorityPayloadCodec.IsSteadyReady(
+                                    snapshot.Payload.Span
+                                )
+                            )
+                                return (RenewAttempt?)null;
+                        }
                         return (RenewAttempt?)new RenewAttempt(snapshot, proposed);
                     })
                     .ConfigureAwait(false);

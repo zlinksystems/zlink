@@ -230,7 +230,8 @@ public final class ZLinkUserSpotRetireRuntime {
                                                 Objects.requireNonNull(authorities, "authorities")),
                                         "decorated authorities"),
                         spots::isOwnerLeaseValid,
-                        spots::recordAuthorityWrite);
+                        spots::recordAuthorityWrite,
+                        spots::cleanCommitted);
         Objects.requireNonNull(options, "options");
         var transferOptions =
                 new ZLinkRelocationPayloadTransfer.Options(

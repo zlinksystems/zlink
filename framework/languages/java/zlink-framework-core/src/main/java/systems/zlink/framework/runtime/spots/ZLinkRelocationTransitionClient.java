@@ -16,6 +16,11 @@ interface ZLinkRelocationTransitionClient {
         return java.util.Optional.empty();
     }
 
+    default java.util.Optional<java.util.concurrent.CompletableFuture<Void>> actorPublication(
+            String actorId, long generation) {
+        return java.util.Optional.empty();
+    }
+
     /** The source transport's terminal lifecycle, independent of remote failure replies. */
     default boolean sourceStopped() {
         return false;

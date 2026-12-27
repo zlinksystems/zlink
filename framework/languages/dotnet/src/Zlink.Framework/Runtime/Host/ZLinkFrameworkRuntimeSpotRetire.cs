@@ -186,7 +186,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 targetOwnerGeneration,
                 request.MeshName,
                 request.TargetNodeLifecycleGeneration,
-                request.TargetOwnerLeaseGeneration,
+                new(request.TargetOwnerId, request.TargetOwnerLeaseGeneration),
                 request.TargetAttemptGeneration
             )
             {

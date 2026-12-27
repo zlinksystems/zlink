@@ -823,6 +823,225 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
+    @Test
+    void heartbeatExpiryIsRenewedByTheSixtySixthFrameAcrossTwoConnections() throws Exception {
+        FakeStream stream = new FakeStream();
+        stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
+        stream.routes.put(PEER_B, ZLinkStreamRoute.BYTE_STREAM);
+        var clock = new AtomicLong();
+        ZLinkStreamRuntime runtime =
+                startDeterministic(
+                        stream,
+                        clock,
+                        builder -> builder.heartbeat(Duration.ofSeconds(1), Duration.ofSeconds(5)));
+        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+        stream.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
+        assertEquals(2, runtime.sessionContextCount());
+        clock.set(Duration.ofSeconds(5).toNanos() - 1);
+        runLivenessTimers(runtime);
+
+        CountDownLatch firstReceive = new CountDownLatch(1);
+        CountDownLatch releaseFirstReceive = new CountDownLatch(1);
+        CountDownLatch sixtySixthReceive = new CountDownLatch(1);
+        CountDownLatch releaseSixtySixthReceive = new CountDownLatch(1);
+        CountDownLatch emptyAfterHeartbeat = new CountDownLatch(1);
+        stream.receiveAttemptObserver =
+                attempt -> {
+                    if (attempt == 1) {
+                        firstReceive.countDown();
+                        awaitReceiveGate(releaseFirstReceive);
+                    } else if (attempt == 66) {
+                        sixtySixthReceive.countDown();
+                        awaitReceiveGate(releaseSixtySixthReceive);
+                    }
+                };
+        List<String> closeReasons = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (AutoCloseable ignored = installClosedMetricSink(closeReasons)) {
+            clock.set(Duration.ofSeconds(5).toNanos());
+            stream.enqueue(PEER_B, controlFrame(HEARTBEAT_PONG));
+            assertTrue(firstReceive.await(4, TimeUnit.SECONDS));
+            for (int index = 1; index < 65; index++) {
+                stream.enqueue(PEER_B, controlFrame(HEARTBEAT_PONG));
+            }
+            stream.enqueue(PEER_A, controlFrame(HEARTBEAT_PONG));
+            fireLivenessTimers(runtime);
+            releaseFirstReceive.countDown();
+            assertTrue(sixtySixthReceive.await(4, TimeUnit.SECONDS));
+            assertEquals(List.of(), stream.sessionClosingPeers);
+            assertFalse(stream.received.isEmpty(), "the receive socket must remain nonempty");
+            assertEquals(65, stream.successfulReceives.get());
+            stream.emptyReceiveObserver = started -> emptyAfterHeartbeat.countDown();
+            releaseSixtySixthReceive.countDown();
+            assertTrue(emptyAfterHeartbeat.await(4, TimeUnit.SECONDS));
+            // Both recv and waitForReadable report an empty result before expiry confirmation.
+            stream.awaitReaderProgress();
+            assertEquals(List.of(), stream.sessionClosingPeers);
+            assertEquals(List.of(), closeReasons);
+        } finally {
+            releaseFirstReceive.countDown();
+            releaseSixtySixthReceive.countDown();
+            stream.receiveAttemptObserver = ignoredAttempt -> {};
+        }
+    }
+
+    @Test
+    void heartbeatExpiryClosesAtFrameOneHundredTwentyEightAndKeepsTheActiveSession()
+            throws Exception {
+        FakeStream stream = new FakeStream();
+        stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
+        stream.routes.put(PEER_B, ZLinkStreamRoute.BYTE_STREAM);
+        var clock = new AtomicLong();
+        ZLinkStreamRuntime runtime =
+                startDeterministic(
+                        stream,
+                        clock,
+                        builder -> builder.heartbeat(Duration.ofSeconds(1), Duration.ofSeconds(5)));
+        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+        stream.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
+        assertEquals(2, runtime.sessionContextCount());
+        clock.set(Duration.ofSeconds(5).toNanos() - 1);
+        runLivenessTimers(runtime);
+
+        CountDownLatch firstReceive = new CountDownLatch(1);
+        CountDownLatch releaseFirstReceive = new CountDownLatch(1);
+        CountDownLatch beforeLimit = new CountDownLatch(1);
+        CountDownLatch releaseLimit = new CountDownLatch(1);
+        CountDownLatch oneHundredTwentyNinthReceive = new CountDownLatch(1);
+        CountDownLatch releaseOneHundredTwentyNinthReceive = new CountDownLatch(1);
+        stream.receiveAttemptObserver =
+                attempt -> {
+                    if (attempt == 1) {
+                        firstReceive.countDown();
+                        awaitReceiveGate(releaseFirstReceive);
+                    } else if (attempt == 128) {
+                        beforeLimit.countDown();
+                        awaitReceiveGate(releaseLimit);
+                    } else if (attempt == 129) {
+                        oneHundredTwentyNinthReceive.countDown();
+                        awaitReceiveGate(releaseOneHundredTwentyNinthReceive);
+                    }
+                };
+        List<String> closeReasons = new java.util.concurrent.CopyOnWriteArrayList<>();
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
+            clock.set(Duration.ofSeconds(5).toNanos());
+            stream.enqueue(PEER_B, controlFrame(HEARTBEAT_PONG));
+            assertTrue(firstReceive.await(4, TimeUnit.SECONDS));
+            for (int index = 1; index < 129; index++) {
+                stream.enqueue(PEER_B, controlFrame(HEARTBEAT_PONG));
+            }
+            fireLivenessTimers(runtime);
+            releaseFirstReceive.countDown();
+            assertTrue(beforeLimit.await(4, TimeUnit.SECONDS));
+            assertEquals(127, stream.successfulReceives.get());
+            assertEquals(List.of(), stream.sessionClosingPeers);
+            assertEquals(List.of(), closeReasons);
+            releaseLimit.countDown();
+            assertTrue(oneHundredTwentyNinthReceive.await(4, TimeUnit.SECONDS));
+            assertFalse(stream.received.isEmpty(), "the receive socket must remain nonempty");
+            assertEquals(0L, closeReasonRecorded.getCount());
+            assertEquals(List.of(PEER_A), stream.sessionClosingPeers);
+            assertEquals(List.of("heartbeat_timeout"), closeReasons);
+            assertEquals(128, stream.successfulReceives.get());
+            assertEquals(1, stream.received.size(), "the 129th frame must remain unconsumed");
+            assertEquals(1, stream.sessionClosingSends.get());
+        } finally {
+            releaseFirstReceive.countDown();
+            releaseLimit.countDown();
+            releaseOneHundredTwentyNinthReceive.countDown();
+            stream.receiveAttemptObserver = ignoredAttempt -> {};
+        }
+    }
+
+    @Test
+    void heartbeatExpiryIsConfirmedByAnEmptyReceiveBeforeTheFrameLimit() throws Exception {
+        FakeStream stream = new FakeStream();
+        stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
+        var clock = new AtomicLong();
+        ZLinkStreamRuntime runtime =
+                startDeterministic(
+                        stream,
+                        clock,
+                        builder -> builder.heartbeat(Duration.ofSeconds(1), Duration.ofSeconds(5)));
+        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+        assertEquals(1, runtime.sessionContextCount());
+        long deadline = Duration.ofSeconds(5).toNanos();
+        var emptyAfterExpiry = new AtomicBoolean();
+        var emptyAtClose = new AtomicBoolean();
+        stream.readinessClock = clock::get;
+        stream.emptyReceiveObserver =
+                started -> {
+                    if (started >= deadline) emptyAfterExpiry.set(true);
+                };
+
+        List<String> closeReasons = new java.util.concurrent.CopyOnWriteArrayList<>();
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(
+                        closeReasons,
+                        () -> {
+                            emptyAtClose.set(emptyAfterExpiry.get());
+                            closeReasonRecorded.countDown();
+                        })) {
+            clock.set(deadline);
+            runLivenessTimers(runtime);
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
+            assertTrue(emptyAtClose.get(), "closure preceded the first empty poll after expiry");
+            assertEquals(List.of(PEER_A), stream.sessionClosingPeers);
+            assertEquals(List.of("heartbeat_timeout"), closeReasons);
+            assertEquals(0, stream.successfulReceives.get());
+        }
+    }
+
+    @Test
+    void heartbeatTrafficDoesNotExtendApplicationIdleTimeout() throws Exception {
+        FakeStream stream = new FakeStream();
+        stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
+        var clock = new AtomicLong();
+        ZLinkStreamRuntime runtime =
+                startDeterministic(
+                        stream,
+                        clock,
+                        builder ->
+                                builder.heartbeat(Duration.ofSeconds(1), Duration.ofSeconds(10))
+                                        .idleTimeout(Duration.ofSeconds(5)));
+        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+        assertEquals(1, runtime.sessionContextCount());
+
+        for (int second = 1; second < 5; second++) {
+            clock.set(Duration.ofSeconds(second).toNanos());
+            dispatchDeterministic(runtime, HEARTBEAT_PONG, true);
+            runLivenessTimers(runtime);
+            assertEquals(0, stream.sessionClosingSends.get());
+        }
+        assertTrue(stream.heartbeatPingPeers.contains(PEER_A));
+        clock.set(Duration.ofSeconds(5).toNanos());
+        dispatchDeterministic(runtime, HEARTBEAT_PONG, true);
+
+        List<String> closeReasons = new java.util.concurrent.CopyOnWriteArrayList<>();
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
+            runLivenessTimers(runtime);
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of("idle_timeout"), closeReasons);
+            assertEquals(List.of(PEER_A), stream.sessionClosingPeers);
+            assertTrue(stream.heartbeatPingPeers.size() >= 4);
+        }
+    }
+
+    private static void awaitReceiveGate(CountDownLatch release) {
+        try {
+            if (!release.await(5, TimeUnit.SECONDS)) {
+                throw new AssertionError("STREAM receive gate was not released");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("STREAM receive gate was interrupted", interrupted);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"application", "pong"})
     void heartbeatContractAnyInboundExtendsTimeout(String inbound) throws Exception {
@@ -5579,8 +5798,13 @@ final class ZLinkStreamRuntimeIngressTest {
         volatile Runnable readabilityObserver = () -> {};
         private final Queue<ZLinkBackendStreamReceived> received = new ConcurrentLinkedQueue<>();
         private final AtomicInteger successfulReceives = new AtomicInteger();
+        private final AtomicInteger receiveAttempts = new AtomicInteger();
         private final CompletableFuture<Void> secondSuccessfulReceive = new CompletableFuture<>();
         private final AtomicInteger readinessWaits = new AtomicInteger();
+        private volatile java.util.function.LongSupplier readinessClock = () -> 0L;
+        private volatile java.util.function.LongConsumer emptyReceiveObserver = ignored -> {};
+        private final List<RoutingId> sessionClosingPeers =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
         private final AtomicInteger livenessWakes = new AtomicInteger();
         private final AtomicInteger zeroReadinessWaits = new AtomicInteger();
         private final AtomicBoolean receiveReady = new AtomicBoolean();
@@ -5597,6 +5821,7 @@ final class ZLinkStreamRuntimeIngressTest {
         private final CompletableFuture<Void> closingControlCompletion = new CompletableFuture<>();
         private final CountDownLatch firstReceiveEntered = new CountDownLatch(1);
         private final CountDownLatch firstReceiveRelease = new CountDownLatch(1);
+        private volatile java.util.function.IntConsumer receiveAttemptObserver = ignored -> {};
         private volatile boolean blockFirstReceive;
         private volatile boolean ignoreFirstReceiveInterrupt;
         private volatile boolean failHeartbeatPongSend;
@@ -5736,7 +5961,11 @@ final class ZLinkStreamRuntimeIngressTest {
             if (timeout.isZero()) {
                 zeroReadinessWaits.incrementAndGet();
             }
+            long started = readinessClock.getAsLong();
             boolean readable = !received.isEmpty();
+            if (!readable) {
+                emptyReceiveObserver.accept(started);
+            }
             receiveReady.set(readable);
             return readable;
         }
@@ -5768,9 +5997,11 @@ final class ZLinkStreamRuntimeIngressTest {
                     throw new AssertionError("first STREAM receive was interrupted", interrupted);
                 }
             }
+            receiveAttemptObserver.accept(receiveAttempts.incrementAndGet());
             ZLinkBackendStreamReceived next = received.poll();
             if (next == null) {
                 receiveReady.set(false);
+                emptyReceiveObserver.accept(readinessClock.getAsLong());
             }
             if (next != null) {
                 if (successfulReceives.incrementAndGet() == 2) {
@@ -5831,6 +6062,7 @@ final class ZLinkStreamRuntimeIngressTest {
                 return true;
             }
             if (ZLinkSessionClosingControl.NAME.equals(header.packetName())) {
+                sessionClosingPeers.add(routingId);
                 sessionClosingSends.incrementAndGet();
                 sessionClosingSendsLatch.countDown();
             }
@@ -5845,6 +6077,7 @@ final class ZLinkStreamRuntimeIngressTest {
                 heartbeatPongAsyncAttempted.countDown();
             }
             if (ZLinkSessionClosingControl.NAME.equals(header.packetName())) {
+                sessionClosingPeers.add(routingId);
                 sessionClosingSends.incrementAndGet();
                 onSessionClosingSendHook.run();
                 sessionClosingSendsLatch.countDown();
