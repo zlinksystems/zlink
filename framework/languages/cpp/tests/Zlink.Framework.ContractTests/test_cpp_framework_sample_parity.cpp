@@ -1876,7 +1876,7 @@ TEST (CppFrameworkSampleParity, TicTacToeHostsUseManualEndpointScaleOutWithActor
     const auto normalized_play_factory = collapse_whitespace (play_factory);
     const auto location_store =
       collapse_whitespace ("options.add_location_store "
-                           "(std::make_shared<zlink::framework::etcd::etcd_location_store_t>");
+                           "( std::make_shared<zlink::framework::etcd::etcd_location_store_t>");
     EXPECT_NE (normalized_api_factory.find (location_store), std::string::npos);
     EXPECT_NE (normalized_play_factory.find (location_store), std::string::npos);
     EXPECT_EQ (play_factory.find ("options.add_relocation_store"), std::string::npos);
