@@ -157,7 +157,8 @@ internal sealed class ZLinkActorDrainCoordinator(
             commitKnowledge,
             sourceTerminalized,
             authorityError,
-            hasNonCancelUnknownCommit
+            hasNonCancelUnknownCommit,
+            outcomes.Any(static outcome => outcome.Result.WaitingForTarget)
         );
 
         async ValueTask<(
@@ -226,19 +227,8 @@ internal sealed class ZLinkActorDrainCoordinator(
                     ZLinkRelocationCommitKnowledge.NotCommitted,
                     true
                 );
-            //  이유 없이 `Completed=false`만 돌려주면 호출자의 재시도 loop가
-            //  빠져나갈 조건이 없어 deadline을 소진하고 `DeadlineExceeded`로
-            //  보고된다. 실제 이유는 "옮길 대상 node가 없다"이고 그 이름이
-            //  이미 있으므로 그대로 싣는다. Target이 생기기를 기다리는 것은
-            //  drain 이전 preflight의 몫이다(PreflightRetireAsync).
             if (!targetsByActorType.TryGetValue(actorType, out var targets))
-                return new ZLinkActorDrainResult(
-                    false,
-                    ZLinkFrameworkRelocationReason.TargetUnavailable,
-                    0,
-                    ZLinkRelocationCommitKnowledge.NotCommitted,
-                    true
-                );
+                return ZLinkActorDrainResult.PendingTarget;
             var shellPlan = actorState.LiveActivation?.PerActorShellRelocationPlan;
             var eligible = shellPlan is null
                 ? targets.Where(target => target.Target.NodeRid != sourceNode.Value).ToArray()
@@ -253,13 +243,7 @@ internal sealed class ZLinkActorDrainCoordinator(
                     )
                     .ToArray();
             if (eligible.Length == 0)
-                return new ZLinkActorDrainResult(
-                    false,
-                    ZLinkFrameworkRelocationReason.TargetUnavailable,
-                    0,
-                    ZLinkRelocationCommitKnowledge.NotCommitted,
-                    true
-                );
+                return ZLinkActorDrainResult.PendingTarget;
 
             var start = shellPlan is null
                 ? (Interlocked.Increment(ref nextTarget) & int.MaxValue) % eligible.Length
@@ -506,9 +490,13 @@ internal readonly record struct ZLinkActorDrainResult(
     ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
     bool SourceTerminalized = false,
     bool AuthorityError = false,
-    bool HasNonCancelUnknownCommit = false
+    bool HasNonCancelUnknownCommit = false,
+    bool WaitingForTarget = false
 )
 {
+    internal static ZLinkActorDrainResult PendingTarget =>
+        new(false, null, 0, SourceTerminalized: true, WaitingForTarget: true);
+
     internal bool HasCommitted => CommittedUnitCount != 0;
 
     internal bool HasUnknownCommit => CommitKnowledge == ZLinkRelocationCommitKnowledge.Unknown;
@@ -597,7 +585,8 @@ internal readonly record struct ZLinkRelocationWorkloadDrainResult(
     bool SourceTerminalized = false,
     ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
     bool AuthorityError = false,
-    bool HasNonCancelUnknownCommit = false
+    bool HasNonCancelUnknownCommit = false,
+    bool WaitingForTarget = false
 )
 {
     internal bool HasCommitted => CommittedUnitCount != 0;

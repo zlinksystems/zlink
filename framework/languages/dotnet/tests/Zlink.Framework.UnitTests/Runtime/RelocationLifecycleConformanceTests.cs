@@ -1514,6 +1514,117 @@ public sealed class RelocationLifecycleConformanceTests
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, relocated.Outcome);
     }
 
+    [Theory]
+    [InlineData(ZLinkFrameworkRelocationReason.None)]
+    [InlineData(ZLinkFrameworkRelocationReason.TargetUnavailable)]
+    [InlineData(ZLinkFrameworkRelocationReason.ShutdownRequested)]
+    public async Task Actor_drain_waits_for_a_missing_target_after_admission_closes(
+        ZLinkFrameworkRelocationReason expected
+    )
+    {
+        var trace = new RelocationBehaviorTrace();
+        trace.ReleaseJoinHandler.TrySetResult();
+        trace.ReleaseTargetLifecycle.TrySetResult();
+        trace.ReleaseSourceLeave.TrySetResult();
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        var clock = new ControllableTimeProvider(DateTimeOffset.UtcNow);
+        var poll = TimeSpan.FromMilliseconds(37);
+        var waiting = new TaskCompletionSource<Task>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var available = false;
+        IZLinkFrameworkRuntime? lifecycle = null;
+        bool HideTarget()
+        {
+            if (lifecycle?.Status.State != ZLinkFrameworkRuntimeState.Relocating)
+                return false;
+            if (Volatile.Read(ref available))
+                return false;
+            waiting.TrySetResult(clock.WaitForNextTimerAsync(poll));
+            return true;
+        }
+
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            pollingInterval: poll,
+            timeProvider: clock,
+            meshResolverWrapper: inner => new SignalingMeshNodeResolver(
+                inner,
+                hideTargets: HideTarget
+            ),
+            locationTimeProvider: TimeProvider.System
+        );
+        var actorId = $"route-gap-{Guid.NewGuid():N}";
+        await CreateActorAsync(source, actorId);
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false
+        );
+        trace.TargetNodeRid = target.LocalNodeRid;
+        var resolver = source.Runtime.Services.GetRequiredService<ZLinkStoreLocationResolvers>();
+        await WaitUntilAsync(async () =>
+        {
+            var nodes = await resolver.ListLiveMeshNodesAsync(RelocationBehaviorHost.MeshName);
+            return nodes.Any(node => node.Rid == target.LocalNodeRid)
+                && source
+                    .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                    .Node.ObservePeerRoute(target.LocalNodeRid)
+                    .ReadyGeneration != 0;
+        });
+        lifecycle = source.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        var relocation = lifecycle
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                    Deadline = DefaultTimeout,
+                }
+            )
+            .AsTask();
+        var pending = waiting.Task.Unwrap();
+        var first = await Task.WhenAny(pending, relocation).WaitAsync(DefaultTimeout);
+        Assert.Same(pending, first);
+        Assert.True(source.Runtime.DrainAdmission.IsDraining);
+        if (expected == ZLinkFrameworkRelocationReason.ShutdownRequested)
+        {
+            var shutdown = lifecycle.ShutdownAsync(DefaultTimeout).AsTask();
+            var interrupted = await relocation.WaitAsync(DefaultTimeout);
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, interrupted.Outcome);
+            Assert.Equal(expected, interrupted.Reason);
+            var stopped = await shutdown.WaitAsync(DefaultTimeout);
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, stopped.Outcome);
+            return;
+        }
+
+        var recovers = expected == ZLinkFrameworkRelocationReason.None;
+        Volatile.Write(ref available, recovers);
+        await clock
+            .AdvanceMonotonicAndFireTimerAsync(recovers ? poll : DefaultTimeout, poll)
+            .WaitAsync(DefaultTimeout);
+
+        var result = await relocation.WaitAsync(DefaultTimeout);
+        Assert.Equal(expected, result.Reason);
+        if (recovers)
+        {
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+            Assert.True(target.Runtime.TryGetActorState(actorId, out _));
+        }
+        else
+        {
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
+            Assert.Equal(ZLinkFrameworkRuntimeState.Serving, lifecycle.Status.State);
+            Assert.False(source.Runtime.DrainAdmission.IsDraining);
+        }
+    }
+
     [Fact]
     public async Task Standalone_actor_waits_for_admission_after_target_descriptor_is_serving()
     {
@@ -2248,7 +2359,8 @@ public sealed class RelocationLifecycleConformanceTests
 
     private sealed class SignalingMeshNodeResolver(
         IZLinkMeshNodeLocationResolver inner,
-        Action onList
+        Action? onList = null,
+        Func<bool>? hideTargets = null
     ) : IZLinkMeshNodeLocationResolver
     {
         public async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
@@ -2257,8 +2369,8 @@ public sealed class RelocationLifecycleConformanceTests
         )
         {
             var result = await inner.ListLiveMeshNodesAsync(meshName, cancellationToken);
-            onList();
-            return result;
+            onList?.Invoke();
+            return hideTargets?.Invoke() == true ? [] : result;
         }
     }
 
