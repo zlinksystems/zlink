@@ -1,6 +1,10 @@
 package systems.zlink.framework.runtime.binding;
 
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.RequestOperation;
+import systems.zlink.contracts.messaging.RequestSubmission;
+import systems.zlink.contracts.messaging.RequestSubmitOperation;
+import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
@@ -12,6 +16,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -21,6 +28,86 @@ import java.util.function.BooleanSupplier;
 /** Test-only access to MeshNode state. */
 public final class ZLinkJavaRawMeshNodeTestAccess {
     private ZLinkJavaRawMeshNodeTestAccess() {}
+
+    /** Observe the binding reply of a real request while the destination holds its answer. */
+    public static final class PendingRelay implements AutoCloseable {
+        private final ZLinkJavaRawMeshNode source;
+        private final RouterSocket original;
+        private final RouterSocket observed;
+        private final CompletableFuture<CompletableFuture<List<Message>>> pending =
+                new CompletableFuture<>();
+
+        public PendingRelay(ZLinkInternalMeshNode node, ZLinkInternalMeshNode target) {
+            source = (ZLinkJavaRawMeshNode) node;
+            original = source.router;
+            var destination = target.routingId();
+            observed =
+                    (RouterSocket)
+                            Proxy.newProxyInstance(
+                                    RouterSocket.class.getClassLoader(),
+                                    new Class<?>[] {RouterSocket.class},
+                                    (proxy, method, args) -> {
+                                        if (method.getName().equals("equals")) {
+                                            return proxy == args[0];
+                                        }
+                                        if (method.getName().equals("request")
+                                                && destination.equals(args[0])
+                                                && !pending.isDone()) {
+                                            var request = original.request(destination);
+                                            return (RequestOperation)
+                                                    first -> watch(request.message(first));
+                                        }
+                                        return invoke(original, method, args);
+                                    });
+            source.port.inStateLane(
+                    () -> {
+                        var pollers = source.port.receivePollers;
+                        pollers.put(observed, pollers.get(original));
+                        source.router = observed;
+                        return null;
+                    });
+        }
+
+        private RequestSubmitOperation watch(RequestSubmitOperation builder) {
+            return (RequestSubmitOperation)
+                    Proxy.newProxyInstance(
+                            RequestSubmitOperation.class.getClassLoader(),
+                            new Class<?>[] {RequestSubmitOperation.class},
+                            (proxy, method, args) -> {
+                                var value = invoke(builder, method, args);
+                                if (value instanceof RequestSubmission submission) {
+                                    pending.complete(submission.reply().toCompletableFuture());
+                                }
+                                if (value == builder) return proxy;
+                                if (value instanceof RequestSubmitOperation next) {
+                                    return watch(next);
+                                }
+                                return value;
+                            });
+        }
+
+        private static Object invoke(Object owner, Method method, Object[] args) throws Throwable {
+            try {
+                return method.invoke(owner, args);
+            } catch (InvocationTargetException failure) {
+                throw failure.getCause();
+            }
+        }
+
+        public CompletionStage<CompletableFuture<List<Message>>> reply() {
+            return pending;
+        }
+
+        @Override
+        public void close() {
+            source.port.inStateLane(
+                    () -> {
+                        source.router = original;
+                        source.port.receivePollers.remove(observed);
+                        return null;
+                    });
+        }
+    }
 
     public static ZLinkServiceOperationRegistry operationRegistry(ZLinkInternalMeshNode node) {
         return ((ZLinkJavaRawMeshNode) node).operationRegistry();

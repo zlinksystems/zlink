@@ -11,7 +11,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
@@ -29,6 +31,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess.PendingRelay;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawSpotNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
@@ -105,6 +108,7 @@ final class ZLinkLocalSpotMessageFollowTest {
         final ConcurrentHashMap<String, AtomicInteger> executions = new ConcurrentHashMap<>();
         final List<String> order = new CopyOnWriteArrayList<>();
         volatile ZLinkEntrySpotContext entry;
+        volatile CompletableFuture<String> heldReply;
         volatile CompletableFuture<Void> holdPreGate;
         final CompletableFuture<Void> preGateEntered = new CompletableFuture<>();
         volatile CompletableFuture<Void> holdCapture;
@@ -330,15 +334,26 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     @Test
     void localAndCrossNodeTerminalFailuresPreserveKindAndRunOnce() throws Exception {
-        verifyForwardedRequests(false);
+        verifyForwardedRequests(false, null);
     }
 
     @Test
     void localAndCrossNodeWireTerminalsPreserveSpotAndActorFailureCodes() throws Exception {
-        verifyForwardedRequests(true);
+        verifyForwardedRequests(true, null);
     }
 
-    private static void verifyForwardedRequests(boolean rejectBeforeDispatch) throws Exception {
+    @Test
+    void disconnectAfterForwardingPreservesUnavailableForSpotAndActor() throws Exception {
+        verifyForwardedRequests(false, RequestResult.NOT_CONNECTED);
+    }
+
+    @Test
+    void expiryAfterForwardingPreservesDeadlineForSpotAndActor() throws Exception {
+        verifyForwardedRequests(false, RequestResult.TIMED_OUT);
+    }
+
+    private static void verifyForwardedRequests(boolean rejectBeforeDispatch, RequestResult result)
+            throws Exception {
         var backing = new ZLinkInMemoryLocationStore();
         var sourceStore = new ObservedStore(backing, SPOT);
         var releaseSettlement = new CompletableFuture<Void>();
@@ -402,22 +417,27 @@ final class ZLinkLocalSpotMessageFollowTest {
                             new TerminalRejection((ZLinkInternalAsyncSpotDispatchHandler) original);
                     if (rejectBeforeDispatch) room.onDispatchEvent(rejection);
                     try {
-                        assertSameFailure(
-                                relayFailure(entry, "local-spot"),
-                                other.route()
-                                        .requestToSpot(SPOT, new FailRequest("remote-spot"))
-                                        .inMesh(MESH)
-                                        .timeout(WAIT)
-                                        .submit(String.class),
-                                rejectBeforeDispatch);
-                        assertSameFailure(
-                                source.actorClient()
-                                        .requestToActor(ACTOR, new FailRequest("local-actor"))
-                                        .submit(String.class),
-                                other.actorClient()
-                                        .requestToActor(ACTOR, new FailRequest("remote-actor"))
-                                        .submit(String.class),
-                                rejectBeforeDispatch);
+                        if (result != null) {
+                            verifyRelayFailures(
+                                    source, other, targetNode, targetRecorder, entry, result);
+                        } else {
+                            assertSameFailure(
+                                    relayFailure(entry, "local-spot"),
+                                    other.route()
+                                            .requestToSpot(SPOT, new FailRequest("remote-spot"))
+                                            .inMesh(MESH)
+                                            .timeout(WAIT)
+                                            .submit(String.class),
+                                    rejectBeforeDispatch);
+                            assertSameFailure(
+                                    source.actorClient()
+                                            .requestToActor(ACTOR, new FailRequest("local-actor"))
+                                            .submit(String.class),
+                                    other.actorClient()
+                                            .requestToActor(ACTOR, new FailRequest("remote-actor"))
+                                            .submit(String.class),
+                                    rejectBeforeDispatch);
+                        }
                     } finally {
                         if (rejectBeforeDispatch) room.onDispatchEvent(original);
                     }
@@ -490,7 +510,7 @@ final class ZLinkLocalSpotMessageFollowTest {
                                                     Duration.ofSeconds(30)))
                                     .toCompletableFuture();
                     await(targetCommit.reached);
-                    // §4.4: pre-commit staging relay does not depend on MessageFollowDuration.
+                    // 짠4.4: pre-commit staging relay does not depend on MessageFollowDuration.
                     // A request sent before target commits enters target staging and runs once on
                     // target even when both hosts configure MessageFollowDuration=0.
                     var preCommitReq =
@@ -623,7 +643,7 @@ final class ZLinkLocalSpotMessageFollowTest {
                                     targetRecorder.oneWay("during-2"),
                                     targetRecorder.oneWay("post-1"),
                                     targetRecorder.oneWay("post-2")));
-                    // Spec 04-relocation-flow §5.1 does not order relayed arrivals against direct
+                    // Spec 04-relocation-flow 짠5.1 does not order relayed arrivals against direct
                     // post-relocation arrivals sent over a different route; assert group order and
                     // single delivery for each message.
                     assertEquals(
@@ -698,7 +718,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
                 // 2) Gap: force the pre-relocation source route into LocalInstanceSubmission.
                 // One-way uses command 55 (operation ID 0) and runs once on target; request is
-                // not relayed and ends with Unavailable (relocation flow §4.4).
+                // not relayed and ends with Unavailable (relocation flow 짠4.4).
                 staleOverride.set(oldRoute);
                 try {
                     await(
@@ -713,7 +733,7 @@ final class ZLinkLocalSpotMessageFollowTest {
                     assertEquals(1, targetRecorder.count("inst-gap-one-way"));
                     assertEquals(0, sourceRecorder.count("inst-gap-one-way"));
 
-                    // Request is not relayed (relocation flow §4.4): the stale attempt gets
+                    // Request is not relayed (relocation flow 짠4.4): the stale attempt gets
                     // Unavailable and the caller retries with the same operation ID onto target.
                     staleOverride.set(oldRoute);
                     assertEquals(
@@ -770,7 +790,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
                 // In the gap with MessageFollowDuration=0: the stale request attempt gets
                 // Unavailable and retries onto target; one-way is dropped rather than executed on
-                // target (location runtime §7.3).
+                // target (location runtime 짠7.3).
                 staleOverride.set(oldRoute);
                 try {
                     assertEquals(
@@ -1132,6 +1152,71 @@ final class ZLinkLocalSpotMessageFollowTest {
                 .submit(String.class);
     }
 
+    private static void verifyRelayFailures(
+            ZLinkFrameworkRuntime source,
+            ZLinkFrameworkRuntime other,
+            ZLinkInternalMeshNode target,
+            Recorder recorder,
+            ZLinkEntrySpotContext entry,
+            RequestResult result)
+            throws Exception {
+        var node = ZLinkFrameworkRuntimeTestAccess.meshNode(source, MESH);
+        for (var id : List.of("local-spot", "remote-spot", "local-actor", "remote-actor")) {
+            try (var relay = new PendingRelay(node, target)) {
+                var held = new CompletableFuture<String>();
+                recorder.heldReply = held;
+                try {
+                    var payload = new FailRequest(id);
+                    CompletionStage<String> request =
+                            switch (id) {
+                                case "local-spot" -> relayFailure(entry, id);
+                                case "remote-spot" ->
+                                        other.route()
+                                                .requestToSpot(SPOT, payload)
+                                                .inMesh(MESH)
+                                                .timeout(WAIT)
+                                                .submit(String.class);
+                                case "local-actor" ->
+                                        source.actorClient()
+                                                .requestToActor(ACTOR, payload)
+                                                .submit(String.class);
+                                default ->
+                                        other.actorClient()
+                                                .requestToActor(ACTOR, payload)
+                                                .submit(String.class);
+                            };
+                    await(recorder.oneWay("failed-" + id));
+                    var reply = await(relay.reply());
+                    assertTrue(reply.completeExceptionally(new ZlinkRequestException(result)));
+                    assertRelayFailure(request, result, id);
+                } finally {
+                    held.complete("late reply");
+                    recorder.heldReply = null;
+                }
+            }
+        }
+    }
+
+    private static void assertRelayFailure(
+            CompletionStage<String> request, RequestResult result, String id) {
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () -> request.toCompletableFuture().orTimeout(10, TimeUnit.SECONDS).join());
+        var cause = unwrapFramework(failure);
+        boolean expired = result == RequestResult.TIMED_OUT;
+        var kind =
+                expired
+                        ? ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
+                        : ZLinkFrameworkErrorKind.UNAVAILABLE;
+        int code =
+                expired
+                        ? FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT_VALUE
+                        : FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+        assertEquals(kind, cause.kind(), id);
+        assertEquals(code, ZLinkRequestFailureMapping.outgoing(cause)[1], id);
+    }
+
     private static ZLinkFrameworkException assertFollowFailure(CompletionStage<String> request) {
         var failure =
                 assertThrows(
@@ -1445,6 +1530,8 @@ final class ZLinkLocalSpotMessageFollowTest {
         @Override
         public CompletionStage<String> handle(Room room, FailRequest request) {
             room.recorder.record(room.context().nodeRid().toString(), "failed-" + request.target());
+            var held = room.recorder.heldReply;
+            if (held != null) return held;
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -1464,6 +1551,8 @@ final class ZLinkLocalSpotMessageFollowTest {
         public CompletionStage<String> handle(
                 Room spot, Player actor, ZLinkMessageContext messageContext, FailRequest request) {
             spot.recorder.record(spot.context().nodeRid().toString(), "failed-" + request.target());
+            var held = spot.recorder.heldReply;
+            if (held != null) return held;
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,

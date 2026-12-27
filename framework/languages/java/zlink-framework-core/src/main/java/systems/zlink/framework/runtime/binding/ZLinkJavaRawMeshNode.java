@@ -3480,7 +3480,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 (replyFrames, requestFailure) ->
                                         forwardRelocationReply(
                                                 stale.correlation(),
-                                                requestTerminal(requestFailure),
+                                                requestFailure,
                                                 replyFrames == null ? List.of() : replyFrames,
                                                 reply,
                                                 onFailure));
@@ -3647,12 +3647,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
 
     private void forwardRelocationReply(
             Long correlation,
-            RequestResult result,
+            Throwable cause,
             List<byte[]> replyFrames,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
-        if (result != RequestResult.OK) {
-            failure.accept(new ZlinkRequestException(result));
+        if (cause != null) {
+            failure.accept(requestFailure(cause));
             return;
         }
         try {
