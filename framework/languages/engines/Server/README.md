@@ -43,8 +43,8 @@ in `Shared/EngineLobby.Shared.csproj`.
 
 ## Run
 
-The runner creates a Redis container dedicated to this run, allocates RouteMesh, WebSocket STREAM,
-and HTTP readiness ports, and starts the server.
+The runner creates an etcd-backed Location server container dedicated to this run, allocates
+RouteMesh, WebSocket STREAM, and HTTP readiness ports, and starts the server.
 
 **Linux · macOS · WSL — bash**
 
@@ -80,7 +80,7 @@ The final line is `engine-lobby-probe=ok` on success.
 
 ## Stop
 
-This stops only the exact server PID and Redis container ID recorded by the Run step.
+This stops only the exact server PID and Location server container ID recorded by the Run step.
 
 **Linux · macOS · WSL — bash**
 
