@@ -498,11 +498,18 @@ try {
 
     // Reserve the shared termination operation before releasing any resources.
     // A concurrent shutdown either joins this teardown or already owns its worker.
+    auto &termination = _state->termination_operation;
+    bool shutdown_owns_teardown;
     {
-        std::lock_guard lock (_state->termination_operation.mutex);
-        _state->termination_operation.started = true;
+        std::lock_guard lock (termination.mutex);
+        shutdown_owns_teardown = termination.started;
+        termination.started = true;
     }
-    if (_state->termination_operation.worker.joinable ()) {
+    // The shutdown owner can still be inside begin_drain, before worker creation.
+    if (shutdown_owns_teardown) {
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+        runtime::probe_http_startup (runtime::http_startup_event_t::waiting_for_shutdown);
+#endif
         std::unique_lock lock (_state->termination_teardown_mutex);
         _state->termination_teardown_changed.wait (
           lock, [&] { return _state->stop_requested.load (std::memory_order_acquire); });
@@ -528,8 +535,13 @@ try {
         _state->close_framework_resources (*provider, coroutine_executor_configured);
     _state->teardown.end ();
     std::exception_ptr store_release_failure;
-    if (_state->termination_operation.worker.joinable ()) {
-        _state->termination_operation.worker.join ();
+    if (shutdown_owns_teardown) {
+        std::thread worker;
+        {
+            std::lock_guard lock (termination.mutex);
+            worker = std::move (termination.worker);
+        }
+        worker.join ();
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
         runtime::probe_http_startup (runtime::http_startup_event_t::shutdown_worker_joined);
 #endif

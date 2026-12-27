@@ -2,7 +2,9 @@
 
 #include "../support/owner_lease_options.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
+#include "../support/route_mesh_runtime_service_test_access.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
+#include "metric_test_reader.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -32,6 +34,20 @@ namespace zlink::framework::detail
 {
 struct mesh_node_runtime_session_relocation_test_access_t
 {
+    static void before_session_seal (mesh_node_runtime_t &mesh, std::function<void ()> before)
+    {
+        auto resolve = std::move (mesh._bound_session_relocation_resolver);
+        mesh._bound_session_relocation_resolver =
+          [resolve = std::move (resolve),
+           before = std::move (before)] (const runtime::stateful::object_ref_t &source)
+          -> task_t<std::optional<bound_session_relocation_route_t>> {
+            auto route = co_await resolve (source);
+            if (route)
+                before ();
+            co_return route;
+        };
+    }
+
     static mesh_node_runtime_t::session_relocation_checkpoint_t
     make_checkpoint (const runtime::stateful::object_ref_t &source,
                      const bound_session_relocation_route_t &session,
@@ -707,10 +723,15 @@ TEST (LocationStoreOnlyRelocation, MovesInstanceSpotWithStateWithoutRelocationSt
     EXPECT_EQ (after.value ().state, state_text);
 }
 
-TEST (LocationStoreOnlyRelocation, MovesSessionBoundActorWithoutRelocationStore)
+void move_session_bound_actor (bool shutdown_before_seal)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    metric_test::provider_t metrics (false);
+    std::atomic_size_t restore_calls{0};
+    std::atomic_size_t sealed_journals{0};
     host_t source, target, gateway;
+    if (shutdown_before_seal)
+        source.app.use_metric_provider (metrics.api ());
     configure_location_only_server (source, source_rid, locations);
     ASSERT_TRUE (source.start ());
     configure_location_only_gateway (gateway, locations);
@@ -726,27 +747,80 @@ TEST (LocationStoreOnlyRelocation, MovesSessionBoundActorWithoutRelocationStore)
     EXPECT_EQ (before.value ().node, source_rid);
     EXPECT_EQ (before.value ().state, state_text);
 
-    configure_location_only_server (target, target_rid, locations);
+    auto target_restore = std::make_shared<restore_hook_t> ();
+    target_restore->on_restore = [&] (std::stop_token) {
+        ++restore_calls;
+        sealed_journals = session_journal_terminals (source);
+    };
+    configure_location_only_server (target, target_rid, locations, {}, target_restore);
     ASSERT_TRUE (target.start ());
     ASSERT_TRUE (wait_peers (source, 2));
     ASSERT_TRUE (wait_peers (gateway, 2));
     ASSERT_TRUE (wait_peers (target, 2));
 
+    std::optional<fw::task_t<fw::termination_result_t>> shutdown;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (shutdown_before_seal) {
+        auto source_services = source.app.advanced ().services ().build_provider ();
+        auto &route_mesh = dynamic_cast<fw::runtime::route_mesh_runtime_service_t &> (
+          source_services.get_required<fw::route_mesh_runtime_t> ());
+        auto mesh =
+          fw::runtime::route_mesh_runtime_service_test_access_t::node (route_mesh, mesh_name);
+        ASSERT_TRUE (mesh);
+        // The unit owns the bound route, but neither seal nor prepare has been submitted.
+        fw::detail::mesh_node_runtime_session_relocation_test_access_t::before_session_seal (
+          *mesh, [&] { shutdown.emplace (source.app.shutdown (wait_budget)); });
+    }
+#endif
     const auto moved =
       source.app
         .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
         .result ();
     ASSERT_TRUE (moved);
-    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
-      << "reason=" << static_cast<int> (moved.value ().reason);
+    ASSERT_EQ (restore_calls.load (), 1u);
+    ASSERT_EQ (sealed_journals.load (), 1u);
+    if (shutdown_before_seal) {
+        ASSERT_TRUE (shutdown);
+        EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::blocked);
+        EXPECT_EQ (moved.value ().reason, fw::relocation_reason_t::shutdown_requested);
+        const auto stopped = shutdown->result ();
+        ASSERT_TRUE (stopped);
+        ASSERT_EQ (stopped.value ().outcome, fw::termination_outcome_t::stopped);
+        const auto terminals = metrics.collect_fields ("zlink.relocation.completed");
+        ASSERT_EQ (terminals.size (), 1u);
+        ASSERT_EQ (std::stod (terminals.front ().at ("value")), 1.0);
+        const auto &outcome = terminals.front ().at ("outcome");
+        // Host relocation §14 permits source Preserve during drain. Only a target
+        // commit leaves the bound Actor reachable after the source stops.
+        if (outcome == "aborted") {
+            (void) client.close ();
+            return;
+        }
+        ASSERT_EQ (outcome, "completed");
+    } else {
+        ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+          << "reason=" << static_cast<int> (moved.value ().reason);
+        EXPECT_EQ (session_journal_terminals (source), 0u);
+    }
 
     const auto after = client.request (write_t{}).timeout (wait_budget).submit<held_t> ();
     ASSERT_TRUE (after);
     EXPECT_EQ (after.value ().node, target_rid);
     EXPECT_EQ (after.value ().state, state_text);
-    EXPECT_EQ (session_journal_terminals (source), 0u);
     (void) client.close ();
 }
+
+TEST (LocationStoreOnlyRelocation, MovesSessionBoundActorWithoutRelocationStore)
+{
+    move_session_bound_actor (false);
+}
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+TEST (LocationStoreOnlyRelocation, ShutdownBeforeSessionSealFinishesAcceptedUnit)
+{
+    move_session_bound_actor (true);
+}
+#endif
 
 TEST (LocationStoreOnlyRelocation, TargetRejectionAfterSessionSealRestoresSourceAndClearsTerminals)
 {

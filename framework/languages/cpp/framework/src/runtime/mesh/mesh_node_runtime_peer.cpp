@@ -293,6 +293,20 @@ void mesh_node_runtime_t::request_stop (const std::shared_ptr<mesh_node_runtime_
     }
 }
 
+void mesh_node_runtime_t::cancel_unsent_operations (
+  std::chrono::steady_clock::time_point deadline) noexcept
+{
+    if (!_node)
+        return;
+    try {
+        (void) _node->transport ().cancel_unsent_operations (deadline);
+    }
+    catch (...) {
+        if (_state && _state->spot_state && _state->spot_state->runtime_failures ())
+            _state->spot_state->runtime_failures ()->report (std::current_exception ());
+    }
+}
+
 void mesh_node_runtime_t::cancel_pending_dispatch_waits () noexcept
 {
     spot_node_runtime_t (_state->spot_state).cancel_dispatch_waits ();
@@ -601,14 +615,14 @@ task_t<zlink::submit_result_t> mesh_node_runtime_t::request_to_actor (
   std::optional<runtime::protocol::actor_message_header_t::bound_session_source_t>
     bound_session_source,
   std::uint64_t node_generation,
-  bool blocks_drain)
+  runtime::foundation::operation_scope_t scope)
 {
     if (!_node) {
         throw configuration_error ("MeshNode has not started");
     }
     co_return co_await _node->request_to_actor (
       target, parts, operation_id, timeout, metadata, authority_owner_generation,
-      owner_lease_generation, std::move (bound_session_source), node_generation, blocks_drain);
+      owner_lease_generation, std::move (bound_session_source), node_generation, scope);
 }
 
 zlink::context_t &mesh_node_runtime_t::native_context ()

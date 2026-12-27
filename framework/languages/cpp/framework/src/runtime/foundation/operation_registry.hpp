@@ -193,6 +193,8 @@ class operation_submission_t
   public:
     operation_submission_t () = default;
     operation_submission_t (operation_submission_t &&other) noexcept :
+        _registry (std::exchange (other._registry, nullptr)),
+        _id (std::exchange (other._id, {})),
         _item (std::exchange (other._item, nullptr))
     {
     }
@@ -200,14 +202,30 @@ class operation_submission_t
     ~operation_submission_t () { end (); }
 
     explicit operator bool () const noexcept { return _item != nullptr; }
+    // Atomically marks the operation submitted under C1's mutex. Returns false
+    // once draining, close, timeout, or cancellation has claimed it.
+    bool commit_submit () noexcept;
     // `waiting` is set only when the submission still waits for admission.
     void end (std::unique_ptr<waiting_submission_t> waiting = {}) noexcept;
 
   private:
     friend class operation_registry_state_t;
-    void begin (operation_completion_item_t &item) noexcept;
+    void begin (operation_registry_state_t &registry,
+                call_id_t id,
+                operation_completion_item_t &item) noexcept;
+    operation_registry_state_t *_registry = nullptr;
+    call_id_t _id{};
     // Whoever ends later, this submission or the terminal, owns the item.
     operation_completion_item_t *_item = nullptr;
+};
+
+// Session cleanup waits for Core admission. A relocation unit waits for its reply.
+enum class operation_scope_t
+{
+    request,
+    one_way,
+    session_cleanup,
+    relocation_unit
 };
 
 class operation_registry_t
@@ -247,13 +265,20 @@ class operation_registry_t
                              std::optional<request_identity_t> request = {},
                              std::stop_token cancellation = {},
                              operation_submission_t *submission = nullptr,
-                             bool blocks_drain = true);
+                             bool submitted = false,
+                             operation_scope_t scope = operation_scope_t::request);
     bool continue_operation (call_id_t id,
                              callback_t &&callback,
                              std::vector<std::uint8_t> target_routing_id = {},
-                             operation_submission_t *submission = nullptr);
+                             operation_submission_t *submission = nullptr,
+                             bool submitted = false);
     // Empty when the operation's terminal is already taken.
     operation_submission_t begin_submission (const call_id_t &id);
+    // Atomically marks an already-registered operation submitted under C1.
+    bool mark_submitted (const call_id_t &id) noexcept;
+    // A host drain keeps termination controls open until its original deadline.
+    std::size_t cancel_unsent (clock_t::time_point deadline = clock_t::time_point::min ());
+    bool is_draining () const noexcept;
     std::optional<clock_t::time_point> deadline (const call_id_t &id) const;
     bool contains (const call_id_t &id) const;
     std::size_t fail_target (const std::vector<std::uint8_t> &target_routing_id,
