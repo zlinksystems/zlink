@@ -60,30 +60,19 @@ TEST (ZLinkFrameworkLocationsRedis, AggregateReadKeepsSourceVersionUntilCommit)
 TEST (ZLinkFrameworkLocationsRedis, PublicTypesImplementOnlyTheOpaqueStoreContracts)
 {
     static_assert (std::is_base_of_v<location_store_t, redis_location_store_t>);
-    static_assert (std::is_base_of_v<relocation_store_t, redis_relocation_store_t>);
     static_assert (!std::is_default_constructible_v<redis_location_store_t>);
-    static_assert (!std::is_default_constructible_v<redis_relocation_store_t>);
 
     EXPECT_NO_THROW (redis_location_store_t (
       {.connection_string = "tcp://127.0.0.1:6379", .key_prefix = "zlink:test:location"}));
-    EXPECT_NO_THROW (redis_relocation_store_t (
-      {.connection_string = "tcp://127.0.0.1:6379", .key_prefix = "zlink:test:relocation"}));
 }
 
 TEST (ZLinkFrameworkLocationsRedis, InvalidConfigurationIsRejected)
 {
     EXPECT_THROW (redis_location_store_t ({.connection_string = "", .key_prefix = "zlink:test"}),
                   std::invalid_argument);
-    EXPECT_THROW (
-      redis_relocation_store_t ({.connection_string = "tcp://127.0.0.1:6379", .key_prefix = ""}),
-      std::invalid_argument);
     EXPECT_THROW (redis_location_store_t ({.connection_string = "tcp://127.0.0.1:6379",
                                            .key_prefix = "zlink:test",
                                            .operation_timeout = 0ms}),
-                  std::invalid_argument);
-    EXPECT_THROW (redis_relocation_store_t ({.connection_string = "tcp://127.0.0.1:6379",
-                                             .key_prefix = "zlink:test",
-                                             .operation_timeout = 0ms}),
                   std::invalid_argument);
 }
 
@@ -104,10 +93,7 @@ TEST (ZLinkFrameworkLocationsRedis, ScriptsReuseShaAndRecoverAfterFlush)
         });
     });
     redis_location_store_t location_provider (*options);
-    redis_relocation_store_t relocation_provider (
-      {.connection_string = options->connection_string, .key_prefix = options->key_prefix});
     location_store_t &location = location_provider;
-    relocation_store_t &relocation = relocation_provider;
     const store_key_t key{"authority:script-cache"};
     const auto payload = bytes ("payload");
 
@@ -132,9 +118,6 @@ TEST (ZLinkFrameworkLocationsRedis, ScriptsReuseShaAndRecoverAfterFlush)
         ASSERT_EQ (page->items.size (), 1u);
         EXPECT_EQ (page->items.front ().value.version.value, std::to_string (expected_version));
 
-        const auto put = relocation.put ({"script-cache"}, payload, 30s).result ().value ();
-        EXPECT_TRUE (expected_version == 1 ? std::holds_alternative<blob_stored_t> (put)
-                                           : std::holds_alternative<blob_already_stored_t> (put));
     };
     const auto check_command_calls = [&] (const char *phase, int first_version, int count,
                                           long long expected_eval_calls) {

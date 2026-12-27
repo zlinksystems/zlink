@@ -46,7 +46,6 @@ void configure (
   const std::shared_ptr<observations_t> &observations,
   const std::string &rid,
   std::shared_ptr<fw::location_store_t> store,
-  std::shared_ptr<fw::relocation_store_t> relocations,
   std::chrono::milliseconds follow_duration = default_follow_duration,
   int spot_limit = 0,
   bool application_signaled = false,

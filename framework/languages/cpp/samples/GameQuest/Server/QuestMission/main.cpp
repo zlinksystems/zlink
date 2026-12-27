@@ -450,9 +450,6 @@ int main (int argc, char **argv)
     options.add_location_store<redis::redis_location_store_t> ()
       .set_connection_string (topology.redis_endpoint)
       .set_key_prefix (topology.redis_key_prefix);
-    options.add_relocation_store<redis::redis_relocation_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix + "relocation:");
     /* QuestMission은 PlayerQuestSpot factory를 제공하는 Object Server다. API와
          * 같은 RouteMesh를 사용하므로 별도 spot router와 ChannelName을 만들지 않는다. */
     // --8<-- [start:doc-gq-mission-register]

@@ -20,7 +20,6 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
@@ -359,15 +358,10 @@ struct reply_locations_t
     std::shared_ptr<runtime::provider_location_repository_t> locations =
       std::make_shared<runtime::provider_location_repository_t> (provider);
     runtime::live_location_reader_t reader{*locations};
-    runtime::in_memory_relocation_store_t blobs;
-    std::shared_ptr<runtime::provider_relocation_repository_t> relocations =
-      std::make_shared<runtime::provider_relocation_repository_t> (blobs);
-
     void configure (host::public_host_runtime_t &host)
     {
         host.configure_relocation (
-          std::make_shared<stateful::public_authority_store_adapter_t> (*locations),
-          std::make_shared<stateful::public_relocation_store_adapter_t> (relocations));
+          std::make_shared<stateful::public_authority_store_adapter_t> (*locations));
     }
 
     void observe_peer (const mesh::service_node_descriptor_t &peer,

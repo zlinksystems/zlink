@@ -364,7 +364,6 @@ database_t::database_t (postgresql_location_options_t options) :
     timeout (options.operation_timeout),
     clock (quoted_schema (options.schema) + ".zlink_store_clock"),
     records (quoted_schema (options.schema) + ".zlink_location_record"),
-    blobs (quoted_schema (options.schema) + ".zlink_relocation_blob"),
     sequence (quoted_schema (options.schema) + ".zlink_location_version"),
     _conninfo (checked_conninfo (std::move (options.connection_string)))
 {

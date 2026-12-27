@@ -433,7 +433,6 @@ class two_hosts_t
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (_scenario.locations);
-        options.add_relocation_store (_relocations);
         auto mesh = options.add_route_mesh (mesh_name);
         mesh.set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))
@@ -458,8 +457,6 @@ class two_hosts_t
 
     scenario_t &_scenario;
     coordination_t _coordination;
-    std::shared_ptr<fw::runtime::in_memory_relocation_store_t> _relocations =
-      std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     std::weak_ptr<fw::runtime::host::public_host_runtime_t> _native;
     std::uint64_t _generation = 0;
 };

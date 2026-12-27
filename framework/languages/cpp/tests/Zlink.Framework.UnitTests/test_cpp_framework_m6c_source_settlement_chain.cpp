@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/m6c_public_authority_fixture.hpp"
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
@@ -318,8 +318,7 @@ void test_source_settlement_stop_deadline (test_context_t &test)
         fw::logging_builder_t logging;
         auto adapter = std::make_shared<public_authority_store_adapter_t> (
           repository, logging.create_logger ("source-settlement-deadline"));
-        maintenance_runtime_t relocation (objects, adapter,
-                                          std::make_shared<memory_relocation_repository_t> ());
+        maintenance_runtime_t relocation (objects, adapter);
         relocation.bind_delay_owner (delays);
         const fw::location_owner_token_t target{"target-owner", 2};
         std::optional<std::string> captured_version;
@@ -503,10 +502,9 @@ void test_source_settlement_after_subsequent_moves (test_context_t &test)
                                                       std::chrono::system_clock::now ());
         store.retarget_authority_generation_advance = 9;
         auto authority = std::make_shared<public_authority_store_adapter_t> (store);
-        auto roots = std::make_shared<memory_relocation_repository_t> ();
         std::mutex delay_mutex;
         framework::detail::delay_owner_t delays (delay_mutex);
-        maintenance_runtime_t relocation (objects, authority, roots);
+        maintenance_runtime_t relocation (objects, authority);
         relocation.bind_delay_owner (delays);
         relocation.configure_metrics (
           std::make_shared<framework::runtime::relocation_metrics_t> (metric_provider.api ()));

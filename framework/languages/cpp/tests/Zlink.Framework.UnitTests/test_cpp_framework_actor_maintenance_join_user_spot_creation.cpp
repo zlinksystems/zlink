@@ -35,9 +35,8 @@ TEST (ActorDirectRequest, CachedIdReachesRecreatedActorOnTheSameOwner)
 {
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t owner, caller;
-    configure (owner, evidence, "recreated-owner", store, relocations);
+    configure (owner, evidence, "recreated-owner", store);
     owner.start ();
     ASSERT_TRUE (ready (owner));
     auto owner_services = owner.app.advanced ().services ().build_provider ();
@@ -51,7 +50,6 @@ TEST (ActorDirectRequest, CachedIdReachesRecreatedActorOnTheSameOwner)
     options.configure_locations ().owner_lease_fencing_margin =
       zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (store);
-    options.add_relocation_store (relocations);
     caller.app.logging ().use_file ("recreated-client.flow");
     options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::detailed);
     options.add_route_mesh (mesh_name)
@@ -98,9 +96,8 @@ TEST (UserSpotCreation, ExistingReadyDoesNotRequireNewCapacity)
 {
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t host;
-    configure (host, evidence, first_rid, store, relocations, default_follow_duration, 1);
+    configure (host, evidence, first_rid, store, default_follow_duration, 1);
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -239,7 +236,7 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
     auto evidence = std::make_shared<observations_t> ();
     host_t host;
     // Only the state-preserving case has an eligible placement target.
-    configure (host, evidence, first_rid, view, std::make_shared<in_memory_relocation_store_t> (),
+    configure (host, evidence, first_rid, view,
                default_follow_duration, 1, retained, entry_kind_t::member, retained ? 1 : 0);
     {
         auto &locations = host.app.add_zlink_framework ().configure_locations ();
@@ -412,7 +409,7 @@ void ended_actor_creation (bool exclusive, bool has_target)
 
     auto evidence = std::make_shared<observations_t> ();
     host_t host;
-    configure (host, evidence, first_rid, store, std::make_shared<in_memory_relocation_store_t> (),
+    configure (host, evidence, first_rid, store,
                default_follow_duration, 0, false, entry_kind_t::member, has_target ? 1 : 0);
     {
         auto &locations = host.app.add_zlink_framework ().configure_locations ();
@@ -540,9 +537,7 @@ void same_id_capacity_race (bool pause_after_missing)
     auto store = std::make_shared<user_spot_capacity_race_store_t> ();
     auto evidence = std::make_shared<observations_t> ();
     host_t host;
-    configure (host, evidence, first_rid, store,
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> (),
-               default_follow_duration, 1);
+    configure (host, evidence, first_rid, store, default_follow_duration, 1);
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -599,8 +594,7 @@ class BlockingObjectSubmit : public testing::Test
     void SetUp () override
     {
         configure (host, evidence, first_rid,
-                   std::make_shared<fw::runtime::in_memory_location_store_t> (),
-                   std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+                   std::make_shared<fw::runtime::in_memory_location_store_t> ());
         host.start ();
         ASSERT_TRUE (ready (host));
         services.emplace (host.app.advanced ().services ().build_provider ());

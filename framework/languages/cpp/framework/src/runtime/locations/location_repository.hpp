@@ -52,7 +52,7 @@ namespace zlink::framework
 {
 
 // Framework-private domain repository contracts. Store providers implement
-// only the opaque location_store_t and relocation_store_t public SPI.
+// the opaque location_store_t public SPI.
 
 inline constexpr std::size_t location_page_item_limit = 1000;
 extern const std::chrono::milliseconds creation_terminal_retention;
@@ -711,36 +711,6 @@ enum class aggregate_abort_result_t : std::uint8_t
     stale = 3
 };
 
-struct relocation_stored_t
-{
-    std::string reference;
-    std::uint32_t checksum_crc32c = 0;
-    std::chrono::system_clock::time_point expires_at;
-    std::chrono::system_clock::time_point store_now;
-};
-struct relocation_found_t
-{
-    std::vector<std::byte> payload;
-};
-struct relocation_missing_t
-{
-};
-using relocation_read_result_t = std::variant<relocation_found_t, relocation_missing_t>;
-enum class relocation_delete_result_t
-{
-    deleted = 0,
-    missing = 1
-};
-struct relocation_renewed_t
-{
-    std::chrono::system_clock::time_point expires_at;
-    std::chrono::system_clock::time_point store_now;
-};
-struct relocation_renew_missing_t
-{
-};
-using relocation_renew_result_t = std::variant<relocation_renewed_t, relocation_renew_missing_t>;
-
 // Settlement refreshes the token at submission time if the deadline worker
 // has not yet run. Other operations can pass a plain stop token.
 struct location_store_cancellation_t
@@ -1305,25 +1275,6 @@ class location_repository_t
                                              + detail::default_owner_lease_ttl ()};
     std::function<std::chrono::steady_clock::time_point ()> _reclaim_now{
       std::chrono::steady_clock::now};
-};
-
-class relocation_repository_t
-{
-  public:
-    static constexpr auto default_retention = std::chrono::hours (24);
-
-    virtual ~relocation_repository_t () = default;
-    virtual task_t<relocation_stored_t>
-    put_relocation (std::vector<std::byte> payload,
-                    std::chrono::hours retention,
-                    std::chrono::steady_clock::time_point operation_deadline,
-                    std::stop_token cancellation = {}) = 0;
-    virtual task_t<relocation_read_result_t> get_relocation (std::string reference,
-                                                             std::stop_token cancellation = {}) = 0;
-    virtual task_t<relocation_renew_result_t> renew_relocation (
-      std::string reference, std::chrono::hours retention, std::stop_token cancellation = {}) = 0;
-    virtual task_t<relocation_delete_result_t>
-    delete_relocation (std::string reference, std::stop_token cancellation = {}) = 0;
 };
 
 } // namespace zlink::framework

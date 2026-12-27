@@ -31,24 +31,5 @@ class postgresql_location_store_t final : public location_store_t
     std::shared_ptr<impl_t> _impl;
 };
 
-class postgresql_relocation_store_t final : public relocation_store_t
-{
-  public:
-    explicit postgresql_relocation_store_t (postgresql_location_options_t options);
-    ~postgresql_relocation_store_t () override;
-
-    task_t<blob_put_result_t> put (blob_reference_t reference,
-                                   std::span<const std::byte> payload,
-                                   std::chrono::milliseconds retention) override;
-    task_t<blob_read_result_t> read (blob_reference_t reference) override;
-    task_t<blob_renew_result_t> renew (blob_reference_t reference,
-                                       std::chrono::milliseconds retention) override;
-    task_t<void> erase (blob_reference_t reference) override;
-
-  private:
-    postgresql_relocation_store_t (const postgresql_relocation_store_t &) = delete;
-    postgresql_relocation_store_t &operator= (const postgresql_relocation_store_t &) = delete;
-    struct impl_t;
-    std::shared_ptr<impl_t> _impl;
-};
+;
 } // namespace zlink::framework::postgresql

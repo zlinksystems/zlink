@@ -66,14 +66,11 @@ bool verify_deferred_framework_apply_preserves_hosted_service_order ()
     auto app = zlink::framework::app_t::create ();
     auto location_store =
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
-    auto relocation_store =
-      std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
     options.configure_locations ().owner_lease_fencing_margin =
       zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (location_store);
-    options.add_relocation_store (relocation_store);
     auto mesh = options.add_route_mesh (std::string (mesh_name));
     mesh.set_object_role (zlink::framework::object_role_t::none)
       .set_routing_id (zlink::routing_id_t::from ("deferred-framework-order-node"))

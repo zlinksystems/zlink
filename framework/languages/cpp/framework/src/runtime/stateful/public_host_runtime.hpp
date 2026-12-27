@@ -715,7 +715,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                            stateful::maintenance_runtime_t::observer_t relocation_observer = {});
     void configure_relocation (
       std::shared_ptr<stateful::authority_relocation_port_t> authority,
-      std::shared_ptr<stateful::relocation_store_port_t> relocations,
       std::shared_ptr<stateful::aggregate_authority_port_t> aggregate_authority = {},
       stateful::relocation_limits_t limits = {},
       stateful::maintenance_runtime_t::observer_t relocation_observer = {});

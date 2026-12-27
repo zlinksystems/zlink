@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -59,8 +59,7 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
     options.object_stable_types = {"production.actor"};
     auto target = std::make_shared<host::public_host_runtime_t> (options);
     target->configure_maintenance ({authority,
-                                    std::make_shared<memory_aggregate_authority_t> (authority),
-                                    std::make_shared<memory_relocation_repository_t> ()});
+                                    std::make_shared<memory_aggregate_authority_t> (authority)});
     target->configure_session_route_owner (
       [] { return std::optional<f::location_owner_token_t>{{"target-owner", 9}}; });
     target->configure_stateful_dispatch (

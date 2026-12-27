@@ -984,9 +984,6 @@ int main (int argc, char **argv)
         options.add_location_store<fw::redis::redis_location_store_t> ()
           .set_connection_string (configuration.redis_endpoint)
           .set_key_prefix (configuration.redis_key_prefix + "location:");
-        options.add_relocation_store<fw::redis::redis_relocation_store_t> ()
-          .set_connection_string (configuration.redis_endpoint)
-          .set_key_prefix (configuration.redis_key_prefix + "relocation:");
         // --8<-- [start:doc-zw-node-register]
         auto mesh = options.add_route_mesh (names_t::mesh);
         mesh.set_automatic_routing_id_prefix ("zn");

@@ -2069,7 +2069,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_target_cutover.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_target_shutdown.cpp
     tests/support/m6c_memory_authority_fixture.cpp
-    tests/support/m6c_relocation_store_fixture.cpp
+    tests/support/m6c_aggregate_authority_fixture.cpp
     tests/support/m6c_spot_turn.cpp
     tests/support/m6c_stateful_fixture.cpp
     tests/support/m6c_task.cpp)
@@ -3755,7 +3755,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
 
   zlink_framework_cpp_add_test_program(test_cpp_framework_opaque_store_providers
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_location_records.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_relocation_blobs.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_owner_lease_fences.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_ended_authority_reclaim.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_creation_terminal.cpp
@@ -5174,25 +5173,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       -P ${CMAKE_CURRENT_LIST_DIR}/tests/Zlink.Framework.ContractTests/verify_test_program_selection.cmake
     LABELS "framework-contract;framework-tooling;gtest"
     TIMEOUT 60)
-  add_executable(test_cpp_framework_redis_blob_bound
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_redis_blob_bound.cpp
-    extensions/framework-locations-redis/src/redis.cpp)
-  zlink_enable_coverage(test_cpp_framework_redis_blob_bound)
-  target_compile_features(test_cpp_framework_redis_blob_bound PRIVATE cxx_std_20)
-  target_compile_definitions(test_cpp_framework_redis_blob_bound PRIVATE
-    ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT=1)
-  target_include_directories(test_cpp_framework_redis_blob_bound BEFORE PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support/fake_redis
-    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_DIR}/extensions/framework-locations-redis/include)
-  target_use_zlink_gtest_main(test_cpp_framework_redis_blob_bound)
-  target_link_libraries(test_cpp_framework_redis_blob_bound PRIVATE
-    zlink::framework)
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_redis_blob_bound
-    COMMAND test_cpp_framework_redis_blob_bound
-    LABELS "framework-unit;framework-regression;framework-location;redis"
-    TIMEOUT 30)
   if(TARGET redis++::redis++ OR TARGET redis++::redis++_static)
     add_executable(test_cpp_framework_locations_redis
       tests/Zlink.Framework.UnitTests/test_cpp_framework_locations_redis.cpp

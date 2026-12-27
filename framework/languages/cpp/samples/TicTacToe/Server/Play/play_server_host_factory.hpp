@@ -46,9 +46,6 @@ class play_server_host_factory_t
         options.add_location_store<redis::redis_location_store_t> ()
           .set_connection_string (topology.redis_endpoint)
           .set_key_prefix (topology.redis_key_prefix + "location:");
-        options.add_relocation_store<redis::redis_relocation_store_t> ()
-          .set_connection_string (topology.redis_endpoint)
-          .set_key_prefix (topology.redis_key_prefix + "relocation:");
         // --8<-- [start:doc-ttt-play-register]
         /* 수동 endpoint scale-out(공통 sample spec §6/§18): API 두 노드를 직접 연결한다. */
         auto api_peers = options.add_client_server_channel (sample_names_t::api_channel);

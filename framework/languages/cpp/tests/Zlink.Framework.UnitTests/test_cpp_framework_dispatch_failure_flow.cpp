@@ -184,8 +184,6 @@ class DispatchFailureFlow : public testing::Test
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
-        options.add_relocation_store (
-          std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
         options.add_route_mesh ("dispatch-failure")
           .set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from ("dispatch-failure"))

@@ -433,7 +433,6 @@ struct framework_options_state_t
     std::set<std::string> stream_session_names;
     std::map<std::string, stream_session_factory_t> stream_session_factories;
     bool has_location_store_instance = false;
-    bool has_relocation_store_instance = false;
     std::string bind_host = "127.0.0.1";
     std::optional<std::string> advertise_host;
     location_options_t locations;

@@ -32,11 +32,10 @@ TEST (ActorMaintenanceJoin, ReadyAuthorityAcceptsLocalSendBeforeStoreWriteReturn
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<observed_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto observed = std::make_shared<std::atomic<bool>> (false);
     auto sent = std::make_shared<fw::task_completion_source_t<void>> ();
     host_t source, target;
-    configure (source, evidence_owner, first_rid, store, relocations, source_follow_duration);
+    configure (source, evidence_owner, first_rid, store, source_follow_duration);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -45,7 +44,7 @@ TEST (ActorMaintenanceJoin, ReadyAuthorityAcceptsLocalSendBeforeStoreWriteReturn
                    .timeout (wait_budget)
                    .async ()
                    .result ());
-    configure (target, evidence_owner, second_rid, store, relocations, source_follow_duration);
+    configure (target, evidence_owner, second_rid, store, source_follow_duration);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
@@ -107,9 +106,8 @@ TEST (ActorMaintenanceJoin, TargetRejectsChangedCoordinatorFence)
         SCOPED_TRACE (changed);
         auto evidence = std::make_shared<observations_t> ();
         auto store = std::make_shared<observed_location_store_t> ();
-        auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
         host_t source, target;
-        configure (source, evidence, first_rid, store, relocations, source_follow_duration);
+        configure (source, evidence, first_rid, store, source_follow_duration);
         source.start ();
         ASSERT_TRUE (ready (source));
         auto services = source.app.advanced ().services ().build_provider ();
@@ -118,7 +116,7 @@ TEST (ActorMaintenanceJoin, TargetRejectsChangedCoordinatorFence)
                        .timeout (wait_budget)
                        .async ()
                        .result ());
-        configure (target, evidence, second_rid, store, relocations, source_follow_duration);
+        configure (target, evidence, second_rid, store, source_follow_duration);
         target.start ();
         ASSERT_TRUE (ready (target));
         auto &repository = services.get_required<fw::location_repository_t> ();
@@ -194,9 +192,8 @@ TEST (ActorMaintenanceJoin, SourcePreserveDiscardsRawIdentityPreparedBeforeTarge
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<observed_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
-    configure (source, evidence_owner, first_rid, store, relocations, source_follow_duration);
+    configure (source, evidence_owner, first_rid, store, source_follow_duration);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -209,7 +206,7 @@ TEST (ActorMaintenanceJoin, SourcePreserveDiscardsRawIdentityPreparedBeforeTarge
     const auto key = fw::runtime::actor_authority_key (actor_id);
     const auto original =
       std::get<fw::authority_snapshot_t> (repository.read_authority (key).result ().value ());
-    configure (target, evidence_owner, second_rid, store, relocations, source_follow_duration);
+    configure (target, evidence_owner, second_rid, store, source_follow_duration);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
@@ -285,10 +282,9 @@ TEST (ActorMaintenanceJoin, ClosingCasPreventsInFlightReadyRouteRefill)
 {
     auto evidence_owner = std::make_shared<observations_t> ();
     auto store = std::make_shared<observed_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t host;
     release_callbacks_t release{*evidence_owner};
-    configure (host, evidence_owner, first_rid, store, relocations);
+    configure (host, evidence_owner, first_rid, store);
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -349,10 +345,9 @@ TEST (ActorMaintenanceJoin, RemoteClosedSpotJoinInvalidatesWarmRoute)
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<observed_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
     release_callbacks_t release{evidence};
-    configure (source, evidence_owner, first_rid, store, relocations);
+    configure (source, evidence_owner, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -361,7 +356,7 @@ TEST (ActorMaintenanceJoin, RemoteClosedSpotJoinInvalidatesWarmRoute)
                    .timeout (wait_budget)
                    .async ()
                    .result ());
-    configure (target, evidence_owner, second_rid, store, relocations);
+    configure (target, evidence_owner, second_rid, store);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), second_rid));

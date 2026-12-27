@@ -30,69 +30,7 @@ namespace zlink::framework::runtime::stateful
 
 class public_aggregate_authority_adapter_t;
 
-class public_relocation_store_adapter_t final : public relocation_store_port_t
-{
-  public:
-    explicit public_relocation_store_adapter_t (
-      std::shared_ptr<zlink::framework::relocation_repository_t> store) :
-        public_relocation_store_adapter_t (required (store))
-    {
-        _owner = std::move (store);
-    }
-
-    explicit public_relocation_store_adapter_t (zlink::framework::relocation_repository_t &store) :
-        _store (&store)
-    {
-    }
-
-    relocation_stored_t put (const std::vector<std::uint8_t> &payload,
-                             std::chrono::hours retention,
-                             std::chrono::steady_clock::time_point operation_deadline) override
-    {
-        std::vector<std::byte> public_payload;
-        public_payload.reserve (payload.size ());
-        for (const auto value : payload)
-            public_payload.push_back (static_cast<std::byte> (value));
-        const auto stored = infrastructure_result ([&] {
-                                return _store->put_relocation (std::move (public_payload),
-                                                               retention, operation_deadline);
-                            }).value ();
-        return {stored.reference, stored.checksum_crc32c};
-    }
-
-    std::optional<std::vector<std::uint8_t>> get (const std::string &reference) override
-    {
-        const auto read =
-          infrastructure_result ([&] { return _store->get_relocation (reference); }).value ();
-        const auto *found = std::get_if<zlink::framework::relocation_found_t> (&read);
-        if (!found)
-            return std::nullopt;
-        std::vector<std::uint8_t> payload;
-        payload.reserve (found->payload.size ());
-        for (const auto value : found->payload)
-            payload.push_back (std::to_integer<std::uint8_t> (value));
-        return payload;
-    }
-
-    void remove (const std::string &reference) override
-    {
-        (void) infrastructure_result ([&] {
-            return _store->delete_relocation (reference);
-        }).value ();
-    }
-
-  private:
-    static zlink::framework::relocation_repository_t &
-    required (const std::shared_ptr<zlink::framework::relocation_repository_t> &store)
-    {
-        if (!store)
-            throw std::invalid_argument ("relocation store must not be null");
-        return *store;
-    }
-
-    std::shared_ptr<zlink::framework::relocation_repository_t> _owner;
-    zlink::framework::relocation_repository_t *_store;
-};
+;
 
 class public_authority_store_adapter_t final : public authority_relocation_port_t
 {

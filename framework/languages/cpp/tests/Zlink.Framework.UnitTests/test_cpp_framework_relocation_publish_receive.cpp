@@ -6,7 +6,7 @@
 
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/frozen_record_fixture.hpp"
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -296,7 +296,7 @@ class RelocationPublishReceive : public testing::Test
                 record.complete_stateful_dispatch ();
         };
         target->configure_relocation (
-          authority, std::make_shared<m6c_test::memory_relocation_repository_t> ());
+          authority);
         target->configure_stateful_dispatch (
           [] (sf::accepted_record_authority_query_t)
             -> fw::task_t<std::optional<sf::accepted_record_authority_t>> {

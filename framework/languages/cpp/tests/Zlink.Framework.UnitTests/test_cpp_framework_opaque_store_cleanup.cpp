@@ -8,7 +8,6 @@
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/execution/infrastructure_wait_guard.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
@@ -272,35 +271,6 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, LookupDoesNotWaitForRegistryTurn)
     EXPECT_EQ (lookup.get (), 42);
 }
 #endif
-
-TEST (ZLinkFrameworkOpaqueStoreProviders, StoreReleasePreservesAnInProgressResolution)
-{
-    service_collection_t services;
-    std::promise<void> entered, release;
-    auto started = entered.get_future ();
-    auto resume = release.get_future ();
-    services.add_factory<relocation_store_t> (
-      [&] (service_provider_t &) -> std::shared_ptr<relocation_store_t> {
-          entered.set_value ();
-          resume.wait ();
-          return std::make_shared<in_memory_relocation_store_t> ();
-      },
-      service_lifetime_t::singleton);
-    auto consumer = services.build_provider ();
-    auto owner = services.build_provider ();
-    auto resolving = std::async (std::launch::async, [&] {
-        return detail::service_scope_access_t::get_required_shared<relocation_store_t> (consumer);
-    });
-    started.wait ();
-    detail::service_scope_access_t::release_store_instances (owner);
-    release.set_value ();
-    auto store = resolving.get ();
-    std::weak_ptr<relocation_store_t> observed = store;
-    EXPECT_TRUE (store);
-    EXPECT_FALSE (owner.get<relocation_store_t> ());
-    store.reset ();
-    EXPECT_TRUE (observed.expired ());
-}
 
 TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownHandsOffUnresponsiveOwnerCleanup)
 {

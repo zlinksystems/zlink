@@ -2,7 +2,7 @@
 
 #include "service-wire-v1.pb.h"
 
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
@@ -70,7 +70,6 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
           [] (const frozen_object_state_t &, const object_ref_t &,
               std::stop_token) -> zlink::framework::task_t<bool> { co_return true; });
         const auto actor = create_actor (objects, "settled-actor");
-        auto roots = std::make_shared<memory_relocation_repository_t> ();
         auto authority = std::make_shared<settlement_authority_t> ();
         settle (*authority);
         if (expire_source_lease) {
@@ -84,7 +83,7 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
         }
         std::mutex delay_mutex;
         zlink::framework::detail::delay_owner_t delays (delay_mutex);
-        maintenance_runtime_t relocation (objects, authority, roots);
+        maintenance_runtime_t relocation (objects, authority);
         relocation.bind_delay_owner (delays);
         outcome_t outcome;
         relocation.attach_unavailable_terminal (

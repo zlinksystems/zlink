@@ -34,8 +34,7 @@ TEST (ActorMaintenanceJoin, LateRequestRequiresSuccessfulJoinCompletion)
         evidence->joined_payloads = {late_payload};
         host_t host;
         configure (host, evidence, fail_completion ? second_rid : first_rid,
-                   std::make_shared<fw::runtime::in_memory_location_store_t> (),
-                   std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+                   std::make_shared<fw::runtime::in_memory_location_store_t> ());
         host.app.advanced ().services ().add_factory<relay_session_t> (
           [evidence] (fw::service_provider_t &provider) {
               return std::make_unique<relay_session_t> (
@@ -213,10 +212,9 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
     target_evidence->completion_to_hold = 1;
     target_evidence->joined_payloads = {late_payload};
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
     release_callbacks_t release{*target_evidence};
-    configure (source, source_evidence, first_rid, store, relocations);
+    configure (source, source_evidence, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -227,7 +225,7 @@ TEST (ActorMaintenanceJoin, RemoteAcceptedCompletionFailureRejectsLateRequest)
                    .async ()
                    .result ());
 
-    configure (target, target_evidence, second_rid, store, relocations);
+    configure (target, target_evidence, second_rid, store);
     auto completion_errors = std::make_shared<std::vector<fw::message_dispatch_error_event_t>> ();
     fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
       target.app.add_zlink_framework ().configure_dispatch (),
@@ -325,10 +323,9 @@ TEST (ActorMaintenanceJoin, TargetRelayRetainsPacketsAcrossRestore)
       std::make_shared<actor_relocation_gate_t> ();
     target_evidence->joined_payloads = {1, 2, 3};
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
-    configure (source, source_evidence, first_rid, store, relocations);
-    configure (target, target_evidence, second_rid, store, relocations, default_follow_duration, 0,
+    configure (source, source_evidence, first_rid, store);
+    configure (target, target_evidence, second_rid, store, default_follow_duration, 0,
                false, entry_kind_t::none);
     source.start ();
     target.start ();

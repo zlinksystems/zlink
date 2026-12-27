@@ -18,9 +18,8 @@ void joined_first_view_reaches_client (bool remote)
 {
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
-    configure (source, evidence, first_rid, store, relocations);
+    configure (source, evidence, first_rid, store);
     source.app.advanced ().services ().add_factory<relay_session_t> (
       [evidence] (fw::service_provider_t &provider) {
           return std::make_unique<relay_session_t> (provider.get_required<fw::actor_manager_t> (),
@@ -47,7 +46,7 @@ void joined_first_view_reaches_client (bool remote)
     std::optional<fw::service_provider_t> target_services;
     auto *destination = &services;
     if (remote) {
-        configure (target, evidence, second_rid, store, relocations);
+        configure (target, evidence, second_rid, store);
         target.start ();
         ASSERT_TRUE (ready (target));
         target_services.emplace (target.app.advanced ().services ().build_provider ());
@@ -114,11 +113,10 @@ TEST (ActorMaintenanceJoin, RelocatedActorPushesToLocalSessionOwnerAfterJoin)
 {
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t actor_host, session_host;
 
     // Start the initial Actor owner first so the Actor is created away from the Session owner.
-    configure (actor_host, evidence, second_rid, store, relocations);
+    configure (actor_host, evidence, second_rid, store);
     actor_host.start ();
     ASSERT_TRUE (ready (actor_host));
     auto actor_services = actor_host.app.advanced ().services ().build_provider ();
@@ -132,7 +130,7 @@ TEST (ActorMaintenanceJoin, RelocatedActorPushesToLocalSessionOwnerAfterJoin)
                second_rid);
 
     // Start the Session owner and host the destination Spot on that same node.
-    configure (session_host, evidence, first_rid, store, relocations);
+    configure (session_host, evidence, first_rid, store);
     session_host.app.advanced ().services ().add_factory<relay_session_t> (
       [evidence] (fw::service_provider_t &provider) {
           return std::make_unique<relay_session_t> (provider.get_required<fw::actor_manager_t> (),

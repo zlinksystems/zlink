@@ -45,10 +45,9 @@ TEST_P (ActorDeferredJoinFailure, FailureAndRejectionPreserveSourceActor)
     evidence.fail_remote_factory =
       std::string_view (std::get<1> (GetParam ())) == factory_failed_spot;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t first, second;
     release_callbacks_t release{evidence};
-    configure (first, evidence_owner, first_rid, store, relocations);
+    configure (first, evidence_owner, first_rid, store);
     fw::detail::dispatch_options_access_t::set_observer_for_tests (
       first.app.add_zlink_framework ().configure_dispatch (),
       [owner = evidence_owner] (const fw::message_flow_event_t &event) {
@@ -71,7 +70,7 @@ TEST_P (ActorDeferredJoinFailure, FailureAndRejectionPreserveSourceActor)
                    .timeout (wait_budget)
                    .async ()
                    .result ());
-    configure (second, evidence_owner, second_rid, store, relocations);
+    configure (second, evidence_owner, second_rid, store);
     second.start ();
     ASSERT_TRUE (ready (second));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));

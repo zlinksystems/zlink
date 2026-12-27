@@ -1872,10 +1872,6 @@ TEST (CppFrameworkSampleParity, TicTacToeHostsUseManualEndpointScaleOutWithActor
     EXPECT_NE (play_factory.find ("options.add_route_mesh"), std::string::npos);
     EXPECT_NE (api_factory.find ("options.add_location_store<"), std::string::npos);
     EXPECT_NE (play_factory.find ("options.add_location_store<"), std::string::npos);
-    EXPECT_NE (play_factory.find ("options.add_relocation_store<"), std::string::npos)
-      << "relocatable Player Actors require the Play host Relocation Store";
-    EXPECT_EQ (api_factory.find ("options.add_relocation_store<"), std::string::npos)
-      << "the Object Client API host only requires the Location Store";
     EXPECT_NE (play_factory.find (".add_entry_spot<tictactoe_entry_spot_t> ("), std::string::npos);
     EXPECT_EQ (play_factory.find ("[] (entry_spot_context_t context)"), std::string::npos);
     EXPECT_NE (play_factory.find (".add_spot_factory<tictactoe_game_spot_t> ("), std::string::npos);

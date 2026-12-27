@@ -329,16 +329,9 @@ main ()
     zlink::framework::redis::redis_location_options_t{
       .connection_string = "tcp://127.0.0.1:6379",
       .key_prefix = "zlink:package-test:location"};
-  auto relocation_options =
-    zlink::framework::redis::redis_relocation_options_t{
-      .connection_string = "tcp://127.0.0.1:6379",
-      .key_prefix = "zlink:package-test:relocation"};
   auto location_store =
     zlink::framework::redis::redis_location_store_t(redis_options);
-  auto relocation_store =
-    zlink::framework::redis::redis_relocation_store_t(relocation_options);
   (void) location_store;
-  (void) relocation_store;
 #ifdef ZLINK_CONSUMER_WITH_ETCD
   auto etcd_store = zlink::framework::etcd::etcd_location_store_t (
     {.endpoints = {"http://127.0.0.1:2379"}, .key_namespace = "package-test"});

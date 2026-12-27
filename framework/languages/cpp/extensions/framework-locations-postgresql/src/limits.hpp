@@ -19,9 +19,6 @@ inline constexpr auto value_bytes = runtime::location_store_limits::value_bytes;
 inline constexpr auto scan_page_bytes = runtime::location_store_limits::scan_page_bytes;
 inline constexpr auto scan_page_items = runtime::location_store_limits::scan_page_items;
 inline constexpr std::size_t scan_item_overhead = 128;
-inline constexpr std::size_t relocation_reference_bytes =
-  runtime::protocol::relocationReferenceBytes;
-inline constexpr auto relocation_blob_bytes = runtime::location_store_limits::relocation_blob_bytes;
 
 inline std::int64_t retention_expiry (std::int64_t now, std::chrono::milliseconds retention)
 {

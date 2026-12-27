@@ -39,8 +39,7 @@ void joined_actor_chain (bool send_after_close)
     host_t host;
     release_callbacks_t release{evidence};
     configure (host, evidence_owner, first_rid,
-               std::make_shared<fw::runtime::in_memory_location_store_t> (),
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+               std::make_shared<fw::runtime::in_memory_location_store_t> ());
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -188,10 +187,9 @@ void physical_disconnect_progresses_while_session_handler_waits (bool websocket)
     auto entered = probe->entered.get_future ();
     auto packet_returned = probe->packet_returned.get_future ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t owner;
     owner.app.use_metric_provider (metrics.api ());
-    configure (owner, evidence, first_rid, store, relocations);
+    configure (owner, evidence, first_rid, store);
     owner.app.advanced ().services ().add_factory<held_bound_session_t> (
       [evidence, probe] (fw::service_provider_t &provider) {
           return std::make_unique<held_bound_session_t> (
@@ -298,8 +296,7 @@ TEST (BoundSessionDisconnect, HostShutdownDeliversEntryActorNotification)
       std::make_shared<fw::test::telemetry_observations_t<fw::message_dispatch_error_event_t>> ();
     host_t host;
     configure (host, evidence, first_rid,
-               std::make_shared<fw::runtime::in_memory_location_store_t> (),
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+               std::make_shared<fw::runtime::in_memory_location_store_t> ());
     auto &options = host.app.add_zlink_framework ();
     fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
       options.configure_dispatch (), [errors] (const auto &event) {
@@ -355,9 +352,8 @@ void actor_handler_closes_physical_session (bool remote, bool join)
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t owner, session;
-    configure (owner, evidence_owner, first_rid, store, relocations);
+    configure (owner, evidence_owner, first_rid, store);
     if (!remote) {
         owner.app.advanced ().services ().add_factory<relay_session_t> (
           [evidence_owner] (fw::service_provider_t &provider) {
@@ -377,7 +373,7 @@ void actor_handler_closes_physical_session (bool remote, bool join)
     ASSERT_TRUE (actors.get_or_create (fw::actor_id_t (actor_id), actor_type).async ().result ());
     host_t *session_owner = &owner;
     if (remote) {
-        configure_session (session, evidence_owner, store, relocations);
+        configure_session (session, evidence_owner, store);
         session.start ();
         ASSERT_TRUE (ready (session));
         session_owner = &session;

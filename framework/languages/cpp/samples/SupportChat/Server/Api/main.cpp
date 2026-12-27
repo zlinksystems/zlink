@@ -146,9 +146,6 @@ int main (int argc, char **argv)
     options.add_location_store<redis::redis_location_store_t> ()
       .set_connection_string (topology.redis_endpoint)
       .set_key_prefix (topology.redis_key_prefix + "location:");
-    options.add_relocation_store<redis::redis_relocation_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix + "relocation:");
     options.services ().add_singleton<user_directory_t> ();
 
     options.add_client_server_channel ("supportchat.api")

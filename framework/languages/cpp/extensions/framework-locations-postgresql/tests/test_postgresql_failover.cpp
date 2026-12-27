@@ -61,14 +61,9 @@ TEST (PostgreSqlFailover, SynchronousCommitAndPromotion)
     auto replica_options = db.options;
     replica_options.connection_string = standby;
     postgresql_location_store_t replica (replica_options);
-    postgresql_relocation_store_t replica_blobs (replica_options);
     expect_store_failure (replica.read ({"key"}).result ());
     expect_store_failure (replica.write (put ("key")).result ());
     expect_store_failure (replica.scan ({}).result ());
-    expect_store_failure (replica_blobs.read ({"blob"}).result ());
-    expect_store_failure (replica_blobs.put ({"blob"}, {&payload, 1}, 1s).result ());
-    expect_store_failure (replica_blobs.renew ({"blob"}, 1s).result ());
-    expect_store_failure (replica_blobs.erase ({"blob"}).result ());
 
     postgresql_location_store_t leader (db.options);
     const auto write =

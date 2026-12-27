@@ -59,8 +59,7 @@ TEST (ActorMaintenanceJoin, HandlerInvocationCallbackStopsBothPhasesWithTracingO
     evidence->joined_payloads = {17};
     host_t host;
     configure (host, evidence, first_rid,
-               std::make_shared<fw::runtime::in_memory_location_store_t> (),
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+               std::make_shared<fw::runtime::in_memory_location_store_t> ());
     struct boundary_t
     {
         std::mutex mutex;
@@ -153,7 +152,6 @@ TEST (ActorMaintenanceJoin, ConsecutiveDeferredJoinsDoNotHoldTargetSpotDuringCap
     auto &evidence = *evidence_owner;
     evidence.consecutive_join_probe = true;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, other_source, target;
     release_callbacks_t release{evidence};
     // Target admission accepts P1 before its source Capture waits. The
@@ -164,7 +162,6 @@ TEST (ActorMaintenanceJoin, ConsecutiveDeferredJoinsDoNotHoldTargetSpotDuringCap
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
-        options.add_relocation_store (relocations);
         host.app.logging ().use_file (std::string (rid) + ".flow");
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::detailed);
         auto mesh = options.add_route_mesh (mesh_name);

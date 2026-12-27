@@ -16,10 +16,9 @@ TEST (ActorMaintenanceJoin, RemoteDeferredJoinAcceptedPreservesOperationId)
 {
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, store, relocations);
+    configure (source, evidence, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -29,7 +28,7 @@ TEST (ActorMaintenanceJoin, RemoteDeferredJoinAcceptedPreservesOperationId)
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (source_services, 0));
 
-    configure (target, evidence, second_rid, store, relocations);
+    configure (target, evidence, second_rid, store);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();

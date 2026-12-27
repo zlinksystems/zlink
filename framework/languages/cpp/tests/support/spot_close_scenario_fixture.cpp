@@ -1615,7 +1615,6 @@ nlohmann::json run_scenario (const nlohmann::json &scenario, std::string &failur
 
     auto inner = std::make_shared<zf::runtime::in_memory_location_store_t> ();
     auto store = std::make_shared<close_fault_store_t> (inner);
-    auto relocations = std::make_shared<zf::runtime::in_memory_relocation_store_t> ();
     auto app = zf::app_t::create ();
     app.logging ().use_file ("spot-close.flow").set_min_level (zf::log_level_t::debug);
     app.add_zlink_framework ([&] (zf::zlink_framework_options_t &options) {
@@ -1629,7 +1628,6 @@ nlohmann::json run_scenario (const nlohmann::json &scenario, std::string &failur
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
-        options.add_relocation_store (relocations);
         options.add_route_mesh (mesh_name)
           .set_object_role (zf::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (std::string (node_name)))

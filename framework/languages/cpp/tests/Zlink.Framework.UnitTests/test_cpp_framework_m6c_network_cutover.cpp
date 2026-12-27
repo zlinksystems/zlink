@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/frozen_record_fixture.hpp"
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
@@ -80,12 +80,11 @@ void test_cutover_replays_over_selected_network_route (test_context_t &test)
       [] (const frozen_object_state_t &, const object_ref_t &,
           std::stop_token) -> zlink::framework::task_t<bool> { co_return true; });
     const auto actor = create_actor (objects, "network-actor", "Z-network-source");
-    auto roots = std::make_shared<memory_relocation_repository_t> ();
     auto authority = std::make_shared<settlement_authority_t> ();
     authority->preserved_authority = relocation_authority_t::source_preserved;
     std::mutex delay_mutex;
     zlink::framework::detail::delay_owner_t delays (delay_mutex);
-    maintenance_runtime_t relocation (objects, authority, roots);
+    maintenance_runtime_t relocation (objects, authority);
     relocation.bind_delay_owner (delays);
     int data_sends = 0;
     int cutover_sends = 0;

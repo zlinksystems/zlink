@@ -2342,11 +2342,6 @@ void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool ta
     } else {
         options.add_location_store (location);
     }
-    if (!use_etcd) {
-        options.add_relocation_store (std::make_shared<fw::redis::redis_relocation_store_t> (
-          fw::redis::redis_relocation_options_t{.connection_string = redis_endpoint,
-                                                .key_prefix = redis_prefix + ":relocation"}));
-    }
 }
 
 int run_login_queue_server (int argc, char **argv)

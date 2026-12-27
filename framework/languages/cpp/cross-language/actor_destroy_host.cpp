@@ -1248,11 +1248,6 @@ int run_host (int argc, char **argv, bool owner, const std::map<std::string, std
     app.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         options.add_location_store (store);
-        if (!use_etcd) {
-            options.add_relocation_store (std::make_shared<fw::redis::redis_relocation_store_t> (
-              fw::redis::redis_relocation_options_t{.connection_string = redis_endpoint,
-                                                    .key_prefix = redis_prefix + ":relocation"}));
-        }
         auto mesh = options.add_route_mesh (args.at ("mesh-name"));
         mesh.listen (args.at ("bind-endpoint"))
           .set_advertise_host (args.at ("advertise-host"))

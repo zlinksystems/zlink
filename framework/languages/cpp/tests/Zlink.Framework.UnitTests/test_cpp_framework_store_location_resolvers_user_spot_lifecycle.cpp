@@ -322,15 +322,12 @@ descriptor_owner_lease_result_t run_descriptor_owner_lease_selection (
     const auto user_spot_id = target_id_selected_from_range ("lease-user-", 10001, 1, 10000);
     const auto instance_spot_id = target_id_selected_from_range ("lease-instance-", 2, 0, 1);
     auto app = zlink::framework::app_t::create ();
-    auto relocation_store =
-      std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
     descriptor_owner_lease_client_t *client = nullptr;
     app.add_zlink_framework ([&] (zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (public_store);
-        options.add_relocation_store (relocation_store);
         options.add_route_mesh ("lease-target-mesh")
           .set_object_role (zlink::framework::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from ("zzz-live-target"))

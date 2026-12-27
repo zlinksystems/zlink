@@ -486,8 +486,6 @@ bool verify_gated_owner_control ()
             zlink::framework::test::short_owner_lease_fencing_margin;
           options.configure_locations ().polling_interval = 10ms;
           options.add_location_store (location_store);
-          options.add_relocation_store (
-            std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ());
           auto mesh = options.add_route_mesh ("same-owner-gated-probe-mesh");
           mesh.set_object_role (zlink::framework::object_role_t::server)
             .set_routing_id (zlink::routing_id_t::from ("same-owner-gated-probe-node"))

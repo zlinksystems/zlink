@@ -431,7 +431,7 @@ task_t<void> mesh_node_runtime_t::start (
     node->configure_message_follow_handler (
       [this] (const auto &notice) { dispatch_message_follow (notice); });
     if (_relocation_authority)
-        node->configure_relocation (_relocation_authority, _relocation_store,
+        node->configure_relocation (_relocation_authority,
                                     _aggregate_relocation_authority, _relocation_limits);
     _state->spot_state->activation_admission->configure_metrics (_state->mesh_name,
                                                                  metric_provider);

@@ -523,7 +523,7 @@ zlink::stream_connector::connector_t open_client (host_t &gateway)
     return zlink::stream_connector::connector_factory_t::create (options);
 }
 
-TEST (LocationStoreOnlyRelocation, MovesActorWithStateWithoutRelocationStore)
+TEST (LocationStoreOnlyRelocation, MovesActorWithStateUsingLocationStore)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t source, target;
@@ -581,7 +581,7 @@ TEST (LocationStoreOnlyRelocation, MovesActorWithStateWithoutRelocationStore)
     EXPECT_EQ (via_source.value ().state, state_text);
 }
 
-TEST (LocationStoreOnlyRelocation, MovesSpotWideUserSpotWithStateWithoutRelocationStore)
+TEST (LocationStoreOnlyRelocation, MovesSpotWideUserSpotWithStateUsingLocationStore)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto joins = std::make_shared<join_signal_t> ();
@@ -662,7 +662,7 @@ TEST (LocationStoreOnlyRelocation, MovesSpotWideUserSpotWithStateWithoutRelocati
     EXPECT_EQ (actor_after.value ().state, "actor-state");
 }
 
-TEST (LocationStoreOnlyRelocation, MovesInstanceSpotWithStateWithoutRelocationStore)
+TEST (LocationStoreOnlyRelocation, MovesInstanceSpotWithStateUsingLocationStore)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t source, target;
@@ -707,7 +707,7 @@ TEST (LocationStoreOnlyRelocation, MovesInstanceSpotWithStateWithoutRelocationSt
     EXPECT_EQ (after.value ().state, state_text);
 }
 
-TEST (LocationStoreOnlyRelocation, MovesSessionBoundActorWithoutRelocationStore)
+TEST (LocationStoreOnlyRelocation, MovesSessionBoundActorUsingLocationStore)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t source, target, gateway;

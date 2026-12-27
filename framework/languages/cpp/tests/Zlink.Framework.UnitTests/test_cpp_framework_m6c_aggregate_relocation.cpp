@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -281,7 +281,6 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
     aggregate_materialized_spot_t::restore_order.store (0);
     aggregate_materialized_spot_t::membership_callbacks.store (0);
     aggregate_materialized_spot_t::ready_order.store (0);
-    auto roots = std::make_shared<memory_relocation_repository_t> ();
     auto authority = std::make_shared<memory_authority_store_t> ();
     auto aggregates = std::make_shared<memory_aggregate_authority_t> (authority);
     const auto source_state = make_state ("production-aggregate-source");
@@ -292,8 +291,8 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
     detail::mesh_node_runtime_t target (target_state);
     source.bind_delay_owner (delays);
     target.bind_delay_owner (delays);
-    source.configure_relocation_runtime (authority, roots, aggregates);
-    target.configure_relocation_runtime (authority, roots, aggregates);
+    source.configure_relocation_runtime (authority, aggregates);
+    target.configure_relocation_runtime (authority, aggregates);
     source.configure_session_route_owner (
       [] { return std::optional<framework::location_owner_token_t>{{"source-owner", 1}}; });
     target.configure_session_route_owner (

@@ -36,8 +36,7 @@ void lock_key (database_t &db)
     db.query ("SELECT pg_advisory_lock(" + std::to_string (number) + ")");
 }
 
-template <typename Store>
-held_response_store_t<Store> hold_commit (database_t &db, response_loss_t loss)
+held_response_store_t<location_store_t> hold_commit (database_t &db, response_loss_t loss)
 {
     auto *connection = db.connection.get ();
     using namespace std::string_view_literals;
@@ -49,10 +48,7 @@ held_response_store_t<Store> hold_commit (database_t &db, response_loss_t loss)
     auto options = db.options;
     options.connection_string = proxy_conninfo (connection, proxy->port ());
     options.operation_timeout = response_deadline;
-    if constexpr (std::is_same_v<Store, location_store_t>)
-        return {std::move (proxy), std::make_unique<postgresql_location_store_t> (options)};
-    else
-        return {std::move (proxy), std::make_unique<postgresql_relocation_store_t> (options)};
+    return {std::move (proxy), std::make_unique<postgresql_location_store_t> (options)};
 }
 
 std::shared_ptr<database_t> database ()
@@ -68,18 +64,8 @@ location_spi_fixture_t pg_location ()
         return {};
     return {[db] (auto time) { db->advance (time); },
             [db] { return std::make_unique<postgresql_location_store_t> (db->options); },
-            [db] (auto loss) { return hold_commit<location_store_t> (*db, loss); }};
+            [db] (auto loss) { return hold_commit (*db, loss); }};
 }
-relocation_spi_fixture_t pg_relocation ()
-{
-    const auto db = database ();
-    if (!db)
-        return {};
-    return {[db] (auto time) { db->advance (time); },
-            [db] { return std::make_unique<postgresql_relocation_store_t> (db->options); },
-            [db] (auto loss) { return hold_commit<relocation_store_t> (*db, loss); }};
-}
-
 class PostgreSqlProvider : public testing::Test
 {
   protected:
@@ -104,27 +90,22 @@ TEST (PostgreSqlOptions, RejectInvalidOptionsBeforeConnecting)
 {
     postgresql_location_options_t options;
     EXPECT_THROW (postgresql_location_store_t{options}, std::invalid_argument);
-    EXPECT_THROW (postgresql_relocation_store_t{options}, std::invalid_argument);
     options.connection_string = "host=127.0.0.1 port=1";
     options.key_namespace = "suite";
     EXPECT_NO_THROW (postgresql_location_store_t{options});
     options.connection_string = "postgresql://postgres@127.0.0.1:1/postgres?sslmode=disable";
-    EXPECT_NO_THROW (postgresql_relocation_store_t{options});
     auto invalid = options;
     invalid.schema.clear ();
     EXPECT_THROW (postgresql_location_store_t{invalid}, std::invalid_argument);
     invalid = options;
     invalid.schema = std::string ("bad\0schema", 10);
-    EXPECT_THROW (postgresql_relocation_store_t{invalid}, std::invalid_argument);
     invalid = options;
     invalid.operation_timeout = 0ms;
-    EXPECT_THROW (postgresql_relocation_store_t{invalid}, std::invalid_argument);
     invalid = options;
     invalid.key_namespace.assign (65, 'n');
     EXPECT_THROW (postgresql_location_store_t{invalid}, std::invalid_argument);
     invalid = options;
     invalid.connection_string = "arbitrary_invalid_keyword=1";
-    EXPECT_THROW (postgresql_relocation_store_t{invalid}, std::invalid_argument);
 }
 
 // 08 §3.2: a batch containing an out-of-range Put writes no key.
@@ -148,41 +129,7 @@ TEST_F (PostgreSqlProvider, PutExpiryUpperBoundRejectsWholeBatch)
 }
 
 // 08 §3.2: Relocation Put and Renew reject expiry beyond the stored-time bound.
-TEST_F (PostgreSqlProvider, RelocationExpiryUpperBoundRejectsPutAndRenew)
-{
-    constexpr std::int64_t max_time = 9223372036854LL;
-    db->advance (
-      std::chrono::system_clock::time_point (std::chrono::milliseconds (max_time - 30'000)));
-    postgresql_relocation_store_t store (db->options);
-    const auto value = spi_bytes ("value");
-    EXPECT_THROW ((void) store.put ({"too-late"}, value, 30'001ms).result ().value (),
-                  std::invalid_argument);
-    EXPECT_TRUE (
-      std::holds_alternative<blob_missing_t> (store.read ({"too-late"}).result ().value ()));
-    const auto stored =
-      std::get<blob_stored_t> (store.put ({"existing"}, value, 1s).result ().value ());
-    EXPECT_THROW ((void) store.renew ({"existing"}, 30'001ms).result ().value (),
-                  std::invalid_argument);
-    const auto unchanged = std::get<blob_found_t> (store.read ({"existing"}).result ().value ());
-    EXPECT_EQ (unchanged.expires_at, stored.expires_at);
-    EXPECT_EQ (unchanged.bytes, value);
-}
-
 // 08 §9: AlreadyStored changes the expiry using this Put's retention.
-TEST_F (PostgreSqlProvider, AlreadyStoredUpdatesExpiry)
-{
-    postgresql_relocation_store_t store (db->options);
-    const auto value = spi_bytes ("value");
-    ASSERT_TRUE (std::holds_alternative<blob_stored_t> (
-      store.put ({"reference"}, value, 1s).result ().value ()));
-    const auto duplicate = store.put ({"reference"}, value, 5s).result ().value ();
-    ASSERT_TRUE (std::holds_alternative<blob_already_stored_t> (duplicate));
-    const auto renewed = std::get<blob_already_stored_t> (duplicate);
-    EXPECT_EQ (renewed.expires_at, renewed.store_now + 5s);
-    EXPECT_EQ (std::get<blob_found_t> (store.read ({"reference"}).result ().value ()).expires_at,
-               renewed.expires_at);
-}
-
 TEST_F (PostgreSqlProvider, ExpiryBetweenConditionAndCommitRechecksVersion)
 {
     postgresql_location_store_t store (db->options);
@@ -220,14 +167,9 @@ TEST_F (PostgreSqlProvider, ReadOnlySessionRejectsEveryOperation)
         options.connection_string += " options='-c default_transaction_read_only=on'";
     }
     postgresql_location_store_t store (options);
-    postgresql_relocation_store_t blobs (options);
     expect_store_failure (store.read ({"key"}).result ());
     expect_store_failure (store.write (put ("key", "data")).result ());
     expect_store_failure (store.scan ({}).result ());
-    expect_store_failure (blobs.read ({"blob"}).result ());
-    expect_store_failure (blobs.put ({"blob"}, spi_bytes ("data"), 1s).result ());
-    expect_store_failure (blobs.renew ({"blob"}, 1s).result ());
-    expect_store_failure (blobs.erase ({"blob"}).result ());
 }
 
 TEST_F (PostgreSqlProvider, FifthSnapshotFails)
@@ -322,24 +264,6 @@ TEST_F (PostgreSqlProvider, ReusesConnectionAndClosesConflictTransaction)
       std::holds_alternative<store_write_corrupt_t> (store.write (add).result ().value ()));
     ASSERT_TRUE (store.read ({"key"}).result ());
     EXPECT_EQ (backend (), first_pid);
-}
-
-TEST_F (PostgreSqlProvider, RelocationNonAppliedResultsCloseTransactions)
-{
-    postgresql_relocation_store_t blobs (db->options);
-    ASSERT_TRUE (std::holds_alternative<blob_stored_t> (
-      blobs.put ({"blob"}, spi_bytes ("first"), 1min).result ().value ()));
-    ASSERT_TRUE (std::holds_alternative<blob_conflict_t> (
-      blobs.put ({"blob"}, spi_bytes ("second"), 1min).result ().value ()));
-    ASSERT_TRUE (
-      std::holds_alternative<blob_missing_t> (blobs.renew ({"missing"}, 1min).result ().value ()));
-    const auto open =
-      db->query ("SELECT pid FROM pg_stat_activity WHERE state='idle in transaction' "
-                 "AND pid<>pg_backend_pid() AND query LIKE '%"
-                 + db->blobs + "%'");
-    EXPECT_EQ (PQntuples (open.get ()), 0);
-    EXPECT_EQ (std::get<blob_found_t> (blobs.read ({"blob"}).result ().value ()).bytes,
-               spi_bytes ("first"));
 }
 
 TEST_F (PostgreSqlProvider, ReconnectsAfterBrokenConnection)
@@ -437,21 +361,16 @@ TEST_F (PostgreSqlProvider, ScanPassesMoreThanOneThousandExpiredRecords)
     EXPECT_EQ (actual, expected);
 }
 
-TEST_F (PostgreSqlProvider, RecordAndBlobUseCrossLanguageStorageFormat)
+TEST_F (PostgreSqlProvider, RecordUsesCrossLanguageStorageFormat)
 {
     postgresql_location_store_t store (db->options);
-    postgresql_relocation_store_t relocation (db->options);
     db->query ("INSERT INTO " + db->records
                + " VALUES ('suite','key',decode('00ff','hex'),7,2000)");
-    db->query ("INSERT INTO " + db->blobs + " VALUES ('suite','blob',decode('00ff','hex'),2000)");
     const auto record = std::get<store_found_t> (store.read ({"key"}).result ().value ()).value;
-    const auto blob = std::get<blob_found_t> (relocation.read ({"blob"}).result ().value ());
     const auto expected_version = postgresql::detail::version_text (7);
     EXPECT_EQ (record.version.value, expected_version);
     EXPECT_EQ (record.bytes, (std::vector<std::byte>{std::byte{0}, std::byte{255}}));
-    EXPECT_EQ (blob.bytes, record.bytes);
     EXPECT_EQ (record.expires_at, std::chrono::system_clock::time_point (2000ms));
-    EXPECT_EQ (blob.expires_at, record.expires_at);
     auto change = put ("key", "new");
     change.conditions.emplace_back (store_version_condition_t{{"key"}, {expected_version}});
     EXPECT_TRUE (

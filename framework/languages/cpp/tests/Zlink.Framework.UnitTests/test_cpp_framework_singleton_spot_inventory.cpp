@@ -3,7 +3,6 @@
 #include "../support/m6c_public_authority_fixture.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 
 #include <gtest/gtest.h>
@@ -191,10 +190,8 @@ TEST_F (SingletonSpotInventory, CancelResumesSourceBeforeStoreCleanupAndKeepsShu
                                 .handler_type = "test.pulse",
                                 .next_scheduled_at_unix_milliseconds = 2000000000000ULL};
     ASSERT_EQ (objects.register_timer (source, timer), stateful_error_t::none);
-    in_memory_relocation_store_t state_store;
-    auto state_repository = std::make_shared<provider_relocation_repository_t> (state_store);
     maintenance_runtime_t maintenance (
-      objects, adapter, std::make_shared<public_relocation_store_adapter_t> (state_repository));
+      objects, adapter);
     bool session_abort_submitted = false;
     std::string digest;
     const eligible_relocation_unit_t::canonical_wire_context_t wire{

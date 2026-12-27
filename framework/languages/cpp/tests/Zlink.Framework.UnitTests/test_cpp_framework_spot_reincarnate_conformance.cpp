@@ -1127,7 +1127,6 @@ const nlohmann::json &branch_fixture (const char *name)
 void configure_app (zf::app_t &app,
                     const std::shared_ptr<evidence_t> &evidence,
                     const std::shared_ptr<observed_store_t> &store,
-                    const std::shared_ptr<zf::runtime::in_memory_relocation_store_t> &relocations,
                     std::string routing_id = node)
 {
     app.logging ().use_file ("spot-reincarnate.flow").set_min_level (zf::log_level_t::debug);
@@ -1209,7 +1208,6 @@ void configure_app (zf::app_t &app,
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
-        options.add_relocation_store (relocations);
         options.add_route_mesh (mesh)
           .set_object_role (zf::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (routing_id))
@@ -1261,14 +1259,13 @@ void check_branch (branch_t kind,
     evidence->complete_relocation = complete_relocation;
     evidence->phase_published_before_drain_flag = phase_published_before_drain_flag;
     auto store = std::make_shared<observed_store_t> (evidence);
-    auto relocations = std::make_shared<zf::runtime::in_memory_relocation_store_t> ();
     auto app = zf::app_t::create ();
-    configure_app (app, evidence, store, relocations);
+    configure_app (app, evidence, store);
     std::unique_ptr<zf::app_t> target;
     std::thread target_thread;
     if (kind == branch_t::relocating) {
         target = std::make_unique<zf::app_t> (zf::app_t::create ());
-        configure_app (*target, evidence, store, relocations, "reincarnate-relocation-target");
+        configure_app (*target, evidence, store, "reincarnate-relocation-target");
         auto held = evidence->relocation_readiness_held.get_future ();
         target_thread = std::thread ([&, held = std::move (held)] () mutable {
             if (held.wait_for (request_timeout) == std::future_status::ready)
@@ -1450,9 +1447,8 @@ void check_pending_initializer_two_requests (branch_t kind)
     ASSERT_TRUE (initializer_is_held (kind));
     auto evidence = std::make_shared<evidence_t> (kind);
     auto store = std::make_shared<observed_store_t> (evidence);
-    auto relocations = std::make_shared<zf::runtime::in_memory_relocation_store_t> ();
     auto app = zf::app_t::create ();
-    configure_app (app, evidence, store, relocations);
+    configure_app (app, evidence, store);
     auto runner = std::make_unique<exercise_t> (app, evidence, store);
     auto *exercise = runner.get ();
     app.add_hosted_service (std::move (runner));
@@ -1541,9 +1537,8 @@ TEST (ZLinkFrameworkSpotReincarnateConformance, SuccessorContextCloseRetainsNext
         ASSERT_EQ ("successor-context-close-retains-next-intent", scenario.at ("name"));
         auto evidence = std::make_shared<evidence_t> (branch_t::successor_close);
         auto store = std::make_shared<observed_store_t> (evidence);
-        auto relocations = std::make_shared<zf::runtime::in_memory_relocation_store_t> ();
         auto app = zf::app_t::create ();
-        configure_app (app, evidence, store, relocations);
+        configure_app (app, evidence, store);
         auto runner = std::make_unique<exercise_t> (app, evidence, store);
         auto *exercise = runner.get ();
         app.add_hosted_service (std::move (runner));
@@ -1613,9 +1608,8 @@ TEST (ZLinkFrameworkSpotReincarnateConformance, IntentAfterReleaseDecisionIsRefu
     ASSERT_EQ ("afterReleaseDecision", given.at ("lateIntent"));
     auto evidence = std::make_shared<evidence_t> (branch_t::late_intent);
     auto store = std::make_shared<observed_store_t> (evidence);
-    auto relocations = std::make_shared<zf::runtime::in_memory_relocation_store_t> ();
     auto app = zf::app_t::create ();
-    configure_app (app, evidence, store, relocations);
+    configure_app (app, evidence, store);
     auto runner = std::make_unique<exercise_t> (app, evidence, store);
     auto *exercise = runner.get ();
     app.add_hosted_service (std::move (runner));
@@ -1654,9 +1648,8 @@ TEST (ZLinkFrameworkSpotReincarnateConformance, IntentAfterReleaseDecisionFollow
       branch_fixture ("intent-after-release-decision-refused-before-admission").at ("expect");
     auto evidence = std::make_shared<evidence_t> (branch_t::late_intent_follow);
     auto store = std::make_shared<observed_store_t> (evidence);
-    auto relocations = std::make_shared<zf::runtime::in_memory_relocation_store_t> ();
     auto app = zf::app_t::create ();
-    configure_app (app, evidence, store, relocations);
+    configure_app (app, evidence, store);
     auto runner = std::make_unique<exercise_t> (app, evidence, store);
     auto *exercise = runner.get ();
     app.add_hosted_service (std::move (runner));
@@ -1690,9 +1683,8 @@ TEST (ZLinkFrameworkSpotReincarnateConformance, CloseWaitsUntilTheFirstHandlerEn
 {
     auto evidence = std::make_shared<evidence_t> (branch_t::cold_activation_close);
     auto store = std::make_shared<observed_store_t> (evidence);
-    auto relocations = std::make_shared<zf::runtime::in_memory_relocation_store_t> ();
     auto app = zf::app_t::create ();
-    configure_app (app, evidence, store, relocations);
+    configure_app (app, evidence, store);
     auto runner = std::make_unique<exercise_t> (app, evidence, store);
     auto *exercise = runner.get ();
     app.add_hosted_service (std::move (runner));

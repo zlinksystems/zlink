@@ -72,7 +72,6 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto hold = std::make_shared<handler_hold_t> ();
     evidence->after_move_deferred = [hold] { hold->enter_and_wait (); };
 
@@ -83,11 +82,11 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         ~hold_release_t () { h->release (); }
     } hold_release{hold};
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
-    configure (target, evidence, second_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (target, evidence, second_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 0);
     target.start ();
     ASSERT_TRUE (ready (target));
@@ -156,7 +155,6 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto hold = std::make_shared<handler_hold_t> ();
     evidence->after_move_deferred = [hold] { hold->enter_and_wait (); };
 
@@ -167,7 +165,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         ~hold_release_t () { h->release (); }
     } hold_release{hold};
     release_callbacks_t release{*evidence};
-    configure (target, evidence, second_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (target, evidence, second_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::none, 10);
     target.start ();
     ASSERT_TRUE (ready (target));
@@ -179,7 +177,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
                           .result ();
     ASSERT_TRUE (spot_created) << (spot_created.error () ? spot_created.error ()->what () : "");
 
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -234,7 +232,6 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto hold = std::make_shared<handler_hold_t> ();
     evidence->after_move_deferred = [hold] { hold->enter_and_wait (); };
 
@@ -245,7 +242,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         ~hold_release_t () { h->release (); }
     } hold_release{hold};
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -306,7 +303,6 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto hold = std::make_shared<handler_hold_t> ();
     evidence->after_move_deferred = [hold] { hold->enter_and_wait (); };
 
@@ -317,7 +313,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         ~hold_release_t () { h->release (); }
     } hold_release{hold};
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -380,7 +376,6 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto hold = std::make_shared<handler_hold_t> ();
 
     host_t source, target;
@@ -390,11 +385,11 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         ~hold_release_t () { h->release (); }
     } hold_release{hold};
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
-    configure (target, evidence, second_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (target, evidence, second_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 0);
     target.start ();
     ASSERT_TRUE (ready (target));
@@ -491,20 +486,6 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 TEST (ActorMaintenanceJoinSettlementContracts, SourcePreservedResumeRunsWhenHookThrows)
 {
     namespace st = fw::runtime::stateful;
-    struct noop_store_t final : public st::relocation_store_port_t
-    {
-        st::relocation_stored_t put (const std::vector<std::uint8_t> &,
-                                     std::chrono::hours,
-                                     std::chrono::steady_clock::time_point) override
-        {
-            return {"ref-1", 0};
-        }
-        std::optional<std::vector<std::uint8_t>> get (const std::string &) override
-        {
-            return std::nullopt;
-        }
-        void remove (const std::string &) override {}
-    };
     struct preserve_authority_t final : public st::authority_relocation_port_t
     {
         st::source_relocation_settlement_t
@@ -561,8 +542,7 @@ TEST (ActorMaintenanceJoinSettlementContracts, SourcePreservedResumeRunsWhenHook
     const auto actor = created.object;
 
     auto authority = std::make_shared<preserve_authority_t> ();
-    auto store = std::make_shared<noop_store_t> ();
-    st::maintenance_runtime_t maintenance (objects, authority, store);
+    st::maintenance_runtime_t maintenance (objects, authority);
 
     std::atomic<bool> hook_called{false};
     st::eligible_relocation_unit_t::canonical_wire_context_t wire{
@@ -616,11 +596,10 @@ TEST (ActorMaintenanceJoinSettlementContracts, ReservedActorJoinBarrierBlocksShu
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -695,11 +674,10 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));

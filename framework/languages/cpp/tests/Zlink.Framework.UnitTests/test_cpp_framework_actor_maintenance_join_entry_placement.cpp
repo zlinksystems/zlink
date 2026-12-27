@@ -172,13 +172,12 @@ TEST_P (ActorEntryPlacement, CreatesOnlyWhereEntryAcceptsActorType)
     auto &evidence = *evidence_owner;
     release_callbacks_t release{evidence};
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t accepting, entryless;
-    configure (accepting, evidence_owner, first_rid, store, relocations, default_follow_duration, 0,
+    configure (accepting, evidence_owner, first_rid, store, default_follow_duration, 0,
                false, entry_kind_t::member, entry_weight);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
-    configure (entryless, evidence_owner, second_rid, store, relocations, default_follow_duration,
+    configure (entryless, evidence_owner, second_rid, store, default_follow_duration,
                0, false, GetParam (), entryless_weight);
     entryless.start ();
     ASSERT_TRUE (ready (entryless));
@@ -212,7 +211,6 @@ TEST (ActorEntryPlacementUnavailable, NoAcceptingEntryReturnsUnavailableBeforeFa
     host_t entryless;
     configure (entryless, evidence_owner, first_rid,
                std::make_shared<fw::runtime::in_memory_location_store_t> (),
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> (),
                default_follow_duration, 0, false, entry_kind_t::none);
     entryless.start ();
     ASSERT_TRUE (ready (entryless));
@@ -234,16 +232,15 @@ TEST (ActorEntryPlacementDescriptor, PublishesEntryAccepted)
     auto &evidence = *evidence_owner;
     release_callbacks_t release{evidence};
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t accepting, entryless, other;
-    configure (accepting, evidence_owner, first_rid, store, relocations);
+    configure (accepting, evidence_owner, first_rid, store);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
-    configure (entryless, evidence_owner, second_rid, store, relocations, default_follow_duration,
+    configure (entryless, evidence_owner, second_rid, store, default_follow_duration,
                0, false, entry_kind_t::none);
     entryless.start ();
     ASSERT_TRUE (ready (entryless));
-    configure (other, evidence_owner, third_rid, store, relocations, default_follow_duration, 0,
+    configure (other, evidence_owner, third_rid, store, default_follow_duration, 0,
                false, entry_kind_t::other);
     other.start ();
     ASSERT_TRUE (ready (other));
@@ -281,20 +278,17 @@ TEST_P (ActorEntryPlacementStaleDescriptor, TargetRejectsBeforeFactoryAndRequest
     std::shared_ptr<fw::location_store_t> actual_store = store;
     std::shared_ptr<fw::location_store_t> stale =
       std::make_shared<stale_entry_descriptor_store_t> (store);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     const bool local_target = GetParam () == placement_requester_t::entryless;
     host_t accepting, entryless, third;
-    configure (accepting, evidence_owner, first_rid, local_target ? actual_store : stale,
-               relocations, default_follow_duration, 0, false, entry_kind_t::member, entry_weight);
+    configure (accepting, evidence_owner, first_rid, local_target ? actual_store : stale, default_follow_duration, 0, false, entry_kind_t::member, entry_weight);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
-    configure (entryless, evidence_owner, second_rid, local_target ? stale : actual_store,
-               relocations, default_follow_duration, 0, false, entry_kind_t::none,
+    configure (entryless, evidence_owner, second_rid, local_target ? stale : actual_store, default_follow_duration, 0, false, entry_kind_t::none,
                entryless_weight);
     entryless.start ();
     ASSERT_TRUE (ready (entryless));
     if (GetParam () == placement_requester_t::third_node) {
-        configure (third, evidence_owner, third_rid, stale, relocations, default_follow_duration, 0,
+        configure (third, evidence_owner, third_rid, stale, default_follow_duration, 0,
                    false, entry_kind_t::none, 0);
         third.start ();
         ASSERT_TRUE (ready (third));
@@ -333,7 +327,6 @@ TEST (ActorEntryPlacementAbortFailure, EntrylessTargetRejectsBeforeReservingAndR
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto requester_store = std::make_shared<stale_entry_descriptor_store_t> (store);
     auto target_store = std::make_shared<stale_entry_descriptor_store_t> (store);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     const auto id = entryless_target_id (actor_id);
     const auto authority_key = std::string ("authority\0actor\0", 16) + id;
     std::atomic_int failed_aborts{0};
@@ -349,11 +342,11 @@ TEST (ActorEntryPlacementAbortFailure, EntrylessTargetRejectsBeforeReservingAndR
     };
 
     host_t accepting, entryless;
-    configure (accepting, evidence, first_rid, requester_store, relocations,
+    configure (accepting, evidence, first_rid, requester_store,
                default_follow_duration, 0, false, entry_kind_t::member, entry_weight);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
-    configure (entryless, evidence, second_rid, target_store, relocations, default_follow_duration,
+    configure (entryless, evidence, second_rid, target_store, default_follow_duration,
                0, false, entry_kind_t::none, entryless_weight);
     entryless.start ();
     ASSERT_TRUE (ready (entryless));
@@ -386,9 +379,8 @@ TEST (ActorEntryPlacementExisting, RequiresLiveOwnerWithoutNewCreationCandidates
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t accepting, live_view, missing_owner_view;
-    configure (accepting, evidence_owner, first_rid, store, relocations);
+    configure (accepting, evidence_owner, first_rid, store);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
     auto accepting_services = accepting.app.advanced ().services ().build_provider ();
@@ -405,11 +397,11 @@ TEST (ActorEntryPlacementExisting, RequiresLiveOwnerWithoutNewCreationCandidates
     ASSERT_NE (snapshot, nullptr);
     auto missing =
       std::make_shared<stale_entry_descriptor_store_t> (store, snapshot->owner.owner_id);
-    configure (live_view, evidence_owner, second_rid, store, relocations, default_follow_duration,
+    configure (live_view, evidence_owner, second_rid, store, default_follow_duration,
                0, false, entry_kind_t::none, 0);
     live_view.start ();
     ASSERT_TRUE (ready (live_view));
-    configure (missing_owner_view, evidence_owner, third_rid, missing, relocations,
+    configure (missing_owner_view, evidence_owner, third_rid, missing,
                default_follow_duration, 0, false, entry_kind_t::none, 0);
     missing_owner_view.start ();
     ASSERT_TRUE (ready (missing_owner_view));
@@ -438,9 +430,8 @@ TEST (ActorEntryPlacementRegression, EntrylessNodeTakesJoinAndRelocation)
     auto &evidence = *evidence_owner;
     release_callbacks_t release{evidence};
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t accepting, source, target;
-    configure (accepting, evidence_owner, first_rid, store, relocations, source_follow_duration, 0,
+    configure (accepting, evidence_owner, first_rid, store, source_follow_duration, 0,
                true);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
@@ -450,7 +441,7 @@ TEST (ActorEntryPlacementRegression, EntrylessNodeTakesJoinAndRelocation)
                    .async ()
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (accepting_services, 0));
-    configure (source, evidence_owner, second_rid, store, relocations, source_follow_duration, 0,
+    configure (source, evidence_owner, second_rid, store, source_follow_duration, 0,
                true, entry_kind_t::none);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -478,7 +469,7 @@ TEST (ActorEntryPlacementRegression, EntrylessNodeTakesJoinAndRelocation)
                      .value (),
                    second_rid);
     }
-    configure (target, evidence_owner, third_rid, store, relocations, source_follow_duration, 0,
+    configure (target, evidence_owner, third_rid, store, source_follow_duration, 0,
                true, entry_kind_t::none);
     target.start ();
     ASSERT_TRUE (ready (target));
@@ -518,10 +509,9 @@ TEST (ActorMaintenanceJoin, HostRelocationAcquiresUnitsAfterEarlierDeferredJoin)
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<observed_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, joined, target;
     release_callbacks_t release{evidence};
-    configure (source, evidence_owner, first_rid, store, relocations);
+    configure (source, evidence_owner, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -537,7 +527,7 @@ TEST (ActorMaintenanceJoin, HostRelocationAcquiresUnitsAfterEarlierDeferredJoin)
         generations.emplace (id, new_actor->actor.object_generation ());
     }
     ASSERT_TRUE (set_published_placement_weight (services, 0));
-    configure (joined, evidence_owner, second_rid, store, relocations, default_follow_duration, 0,
+    configure (joined, evidence_owner, second_rid, store, default_follow_duration, 0,
                true);
     joined.start ();
     ASSERT_TRUE (ready (joined));
@@ -548,7 +538,7 @@ TEST (ActorMaintenanceJoin, HostRelocationAcquiresUnitsAfterEarlierDeferredJoin)
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (joined_services, 0));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), second_rid));
-    configure (target, evidence_owner, third_rid, store, relocations);
+    configure (target, evidence_owner, third_rid, store);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), third_rid, 2));
@@ -616,10 +606,9 @@ TEST (ActorMaintenanceJoin, RemoteJoinDoesNotLeaveLocalRelocationWork)
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
     release_callbacks_t release{evidence};
-    configure (source, evidence_owner, first_rid, store, relocations, default_follow_duration, 0,
+    configure (source, evidence_owner, first_rid, store, default_follow_duration, 0,
                true);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -629,7 +618,7 @@ TEST (ActorMaintenanceJoin, RemoteJoinDoesNotLeaveLocalRelocationWork)
                    .async ()
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (services, 0));
-    configure (target, evidence_owner, second_rid, store, relocations, default_follow_duration, 0,
+    configure (target, evidence_owner, second_rid, store, default_follow_duration, 0,
                true);
     target.start ();
     ASSERT_TRUE (ready (target));

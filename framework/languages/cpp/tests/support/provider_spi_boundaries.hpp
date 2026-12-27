@@ -11,7 +11,6 @@ namespace zlink::framework::test
 {
 using namespace std::chrono_literals;
 using runtime::location_store_limits::key_bytes;
-using runtime::location_store_limits::relocation_blob_bytes;
 using runtime::location_store_limits::scan_cursor_bytes;
 using runtime::location_store_limits::scan_page_bytes;
 using runtime::location_store_limits::scan_page_items;

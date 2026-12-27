@@ -53,23 +53,6 @@ authority_key_t relocation_authority_key (const object_ref_t &object);
 using relocation_session_binding_t =
   std::pair<protocol::actor_identity_t, protocol::relocation_envelope_session_binding_t>;
 
-struct relocation_stored_t
-{
-    std::string reference;
-    std::uint32_t checksum_crc32c = 0;
-};
-
-class relocation_store_port_t
-{
-  public:
-    virtual ~relocation_store_port_t () = default;
-    virtual relocation_stored_t put (const std::vector<std::uint8_t> &payload,
-                                     std::chrono::hours retention,
-                                     std::chrono::steady_clock::time_point operation_deadline) = 0;
-    virtual std::optional<std::vector<std::uint8_t>> get (const std::string &reference) = 0;
-    virtual void remove (const std::string &reference) = 0;
-};
-
 enum class authority_publish_status_t
 {
     published,
@@ -433,7 +416,6 @@ struct maintenance_provider_set_t
 {
     std::shared_ptr<authority_relocation_port_t> authority;
     std::shared_ptr<aggregate_authority_port_t> aggregate_authority;
-    std::shared_ptr<relocation_store_port_t> relocations;
 };
 
 struct relocation_limits_t
@@ -561,7 +543,6 @@ class maintenance_runtime_t
 
     maintenance_runtime_t (stateful_object_runtime_t &objects,
                            std::shared_ptr<authority_relocation_port_t> authority,
-                           std::shared_ptr<relocation_store_port_t> relocations,
                            relocation_limits_t limits = {},
                            observer_t observer = {},
                            std::shared_ptr<aggregate_authority_port_t> aggregate_authority = {});

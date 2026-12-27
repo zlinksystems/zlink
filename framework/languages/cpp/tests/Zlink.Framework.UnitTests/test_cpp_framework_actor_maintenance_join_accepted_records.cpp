@@ -32,10 +32,9 @@ TEST (NativeIntake, OrdinarySpotDoesNotMaterializeRelocationRecord)
         ~release_t () { observation->release.complete (fw::result_t<void>::success ()); }
     };
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t host;
     release_t release{observation};
-    configure (host, evidence_owner, first_rid, store, relocations);
+    configure (host, evidence_owner, first_rid, store);
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();

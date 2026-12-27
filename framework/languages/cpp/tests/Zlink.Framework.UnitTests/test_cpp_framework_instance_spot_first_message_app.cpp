@@ -264,8 +264,7 @@ class room_t final : public fw::instance_spot_t
 
 void configure (host_t &host,
                 scenario_t &scenario,
-                const char *rid,
-                std::shared_ptr<fw::relocation_store_t> relocations = {})
+                const char *rid)
 {
     auto &options = host.app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = 10ms;
@@ -274,7 +273,6 @@ void configure (host_t &host,
     options.add_location_store (scenario.store);
     const bool relocates = static_cast<bool> (relocations);
     if (relocates)
-        options.add_relocation_store (std::move (relocations));
     auto mesh = options.add_route_mesh (mesh_name);
     mesh.set_object_role (fw::object_role_t::server)
       .set_routing_id (zlink::routing_id_t::from (rid))
@@ -381,16 +379,15 @@ TEST (InstanceSpotFirstMessageApp, TheFirstMessageIsHandledInOrderAndNeverStored
 TEST (InstanceSpotFirstMessageApp, ASpotRelocatesAfterItsFirstHandlerEnds)
 {
     scenario_t scenario;
-    const auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
     fw::test::scope_exit_t release ([&] { complete (scenario.first_release); });
-    configure (source, scenario, source_rid, relocations);
+    configure (source, scenario, source_rid);
     ASSERT_TRUE (source.start (mesh_name));
     client_t client (source);
     ASSERT_TRUE (client.send (1));
     ASSERT_TRUE (observe ([&] { return scenario.first_entered.task ().await_ready (); }));
 
-    configure (target, scenario, target_rid, relocations);
+    configure (target, scenario, target_rid);
     ASSERT_TRUE (target.start (mesh_name));
     client_t other (target);
     for (auto *services : {&client.services, &other.services})

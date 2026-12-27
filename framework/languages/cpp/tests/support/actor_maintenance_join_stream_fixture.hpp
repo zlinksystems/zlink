@@ -37,7 +37,6 @@ template <typename Session = relay_session_t>
 void configure_session (host_t &host,
                         const std::shared_ptr<observations_t> &evidence,
                         std::shared_ptr<fw::location_store_t> store,
-                        std::shared_ptr<fw::relocation_store_t> relocations,
                         std::optional<std::chrono::milliseconds> heartbeat_timeout = std::nullopt)
 {
     if constexpr (std::is_same_v<Session, relay_session_t>)
@@ -58,7 +57,6 @@ void configure_session (host_t &host,
     options.configure_locations ().owner_lease_fencing_margin =
       zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (store);
-    options.add_relocation_store (relocations);
     options.add_route_mesh (mesh_name)
       .set_object_role (fw::object_role_t::client)
       .set_routing_id (zlink::routing_id_t::from (session_rid))
@@ -72,7 +70,6 @@ void configure_session (host_t &host,
 extern template void configure_session<relay_session_t> (host_t &,
                                                          const std::shared_ptr<observations_t> &,
                                                          std::shared_ptr<fw::location_store_t>,
-                                                         std::shared_ptr<fw::relocation_store_t>,
                                                          std::optional<std::chrono::milliseconds>);
 
 // One client connection that keeps every received View in arrival order.

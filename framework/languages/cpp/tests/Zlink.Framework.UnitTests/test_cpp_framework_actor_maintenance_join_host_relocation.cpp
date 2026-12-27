@@ -35,8 +35,7 @@ TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t host;
-    configure (host, evidence_owner, first_rid, store,
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    configure (host, evidence_owner, first_rid, store);
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -104,9 +103,8 @@ TEST (ActorMaintenanceJoin, RelocationPublishesSafeToShutdown)
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
-    configure (source, evidence_owner, first_rid, store, relocations, follow_duration);
+    configure (source, evidence_owner, first_rid, store, follow_duration);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -115,7 +113,7 @@ TEST (ActorMaintenanceJoin, RelocationPublishesSafeToShutdown)
                    .timeout (wait_budget)
                    .async ()
                    .result ());
-    configure (target, evidence_owner, second_rid, store, relocations, follow_duration);
+    configure (target, evidence_owner, second_rid, store, follow_duration);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
@@ -199,7 +197,6 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
     using state_t = fw::framework_runtime_state_t;
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     const bool preserve =
       action == source_exit_t::preserve_actor || action == source_exit_t::preserve_spot;
     const bool rejected = action == source_exit_t::rejected_spot;
@@ -222,7 +219,7 @@ void verify_source_after_relocation (source_exit_t action, bool second_mesh)
     host_t source, target;
     constexpr auto other_mesh = "other-actors";
     const auto setup = [&] (host_t &host, const std::string &rid) {
-        configure (host, evidence, rid, store, relocations, default_follow_duration, 0, true);
+        configure (host, evidence, rid, store, default_follow_duration, 0, true);
         if (second_mesh) {
             host.app.add_zlink_framework ()
               .add_route_mesh (other_mesh)
@@ -405,9 +402,8 @@ TEST (ActorMaintenanceJoin, ApplicationSignaledSpotCaptureCompletes)
 {
     auto evidence_owner = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
-    configure (source, evidence_owner, first_rid, store, relocations, source_follow_duration, 0,
+    configure (source, evidence_owner, first_rid, store, source_follow_duration, 0,
                true);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -417,7 +413,7 @@ TEST (ActorMaintenanceJoin, ApplicationSignaledSpotCaptureCompletes)
                    .timeout (wait_budget)
                    .async ()
                    .result ());
-    configure (target, evidence_owner, second_rid, store, relocations, source_follow_duration, 0,
+    configure (target, evidence_owner, second_rid, store, source_follow_duration, 0,
                true);
     target.start ();
     ASSERT_TRUE (ready (target));
@@ -448,9 +444,8 @@ TEST_P (ActorHostRelocation, AfterRemoteActorJoin)
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t entry, source, target;
-    configure (entry, evidence_owner, first_rid, store, relocations, source_follow_duration, 0,
+    configure (entry, evidence_owner, first_rid, store, source_follow_duration, 0,
                true);
     entry.start ();
     ASSERT_TRUE (ready (entry));
@@ -462,7 +457,7 @@ TEST_P (ActorHostRelocation, AfterRemoteActorJoin)
     auto &entry_options = entry_services.get_required<fw::route_mesh_runtime_options_t> ();
     const auto entry_weight = entry_options.mesh (mesh_name).placement_weight ();
     ASSERT_TRUE (set_published_placement_weight (entry_services, 0));
-    configure (source, evidence_owner, second_rid, store, relocations, source_follow_duration, 0,
+    configure (source, evidence_owner, second_rid, store, source_follow_duration, 0,
                true);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -486,7 +481,7 @@ TEST_P (ActorHostRelocation, AfterRemoteActorJoin)
     if (GetParam ()) {
         ASSERT_TRUE (set_published_placement_weight (entry_services, entry_weight, &services));
     } else {
-        configure (target, evidence_owner, "join-third", store, relocations, source_follow_duration,
+        configure (target, evidence_owner, "join-third", store, source_follow_duration,
                    0, true);
         target.start ();
         ASSERT_TRUE (ready (target));
@@ -540,9 +535,8 @@ TEST_P (ActorHostRelocation, ExistingSessionRelaysAfterRelocation)
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t entry, source, target, session;
-    configure (entry, evidence_owner, first_rid, store, relocations, source_follow_duration, 0,
+    configure (entry, evidence_owner, first_rid, store, source_follow_duration, 0,
                true);
     entry.start ();
     ASSERT_TRUE (ready (entry));
@@ -554,7 +548,7 @@ TEST_P (ActorHostRelocation, ExistingSessionRelaysAfterRelocation)
     auto &entry_options = entry_services.get_required<fw::route_mesh_runtime_options_t> ();
     const auto entry_weight = entry_options.mesh (mesh_name).placement_weight ();
     ASSERT_TRUE (set_published_placement_weight (entry_services, 0));
-    configure (source, evidence_owner, second_rid, store, relocations, source_follow_duration, 0,
+    configure (source, evidence_owner, second_rid, store, source_follow_duration, 0,
                true);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -563,7 +557,7 @@ TEST_P (ActorHostRelocation, ExistingSessionRelaysAfterRelocation)
                    .get_or_create (fw::spot_id_t (local_spot), room_type)
                    .async ()
                    .result ());
-    configure_session (session, evidence_owner, store, relocations);
+    configure_session (session, evidence_owner, store);
     session.start ();
     ASSERT_TRUE (ready (session));
     auto session_services = session.app.advanced ().services ().build_provider ();
@@ -589,7 +583,7 @@ TEST_P (ActorHostRelocation, ExistingSessionRelaysAfterRelocation)
     if (GetParam ()) {
         ASSERT_TRUE (set_published_placement_weight (entry_services, entry_weight, &services));
     } else {
-        configure (target, evidence_owner, "join-third", store, relocations, source_follow_duration,
+        configure (target, evidence_owner, "join-third", store, source_follow_duration,
                    0, true);
         target.start ();
         ASSERT_TRUE (ready (target));

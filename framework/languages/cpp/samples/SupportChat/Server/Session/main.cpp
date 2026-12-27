@@ -160,9 +160,6 @@ int main (int argc, char **argv)
     options.add_location_store<redis::redis_location_store_t> ()
       .set_connection_string (topology.redis_endpoint)
       .set_key_prefix (topology.redis_key_prefix + "location:");
-    options.add_relocation_store<redis::redis_relocation_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix + "relocation:");
     // --8<-- [start:doc-sc-session-register]
     options.add_client_server_channel ("supportchat.support").client ();
     options.add_client_server_channel ("supportchat.api").client ();

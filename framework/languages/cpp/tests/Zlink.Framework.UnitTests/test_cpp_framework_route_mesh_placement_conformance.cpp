@@ -427,7 +427,6 @@ void configure_host (host_t &host,
 {
     auto &options = host.app.add_zlink_framework ();
     options.add_location_store (host.store);
-    options.add_relocation_store (std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
     auto &locations = options.configure_locations ();
     locations.owner_lease_renew_interval =
       std::chrono::milliseconds (lease.at ("renewIntervalMs").get<int> ());

@@ -103,10 +103,9 @@ void remote_join_backlog (bool successor)
     evidence.completion_to_hold = 1;
     evidence.hold_replay_prefix = true;
     auto store = std::make_shared<suffix_location_store_t> (false);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
     release_callbacks_t release{evidence};
-    configure (source, owner, first_rid, store, relocations);
+    configure (source, owner, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -118,7 +117,7 @@ void remote_join_backlog (bool successor)
                    .get_or_create (fw::spot_id_t (suffix_spot), room_type)
                    .async ()
                    .result ());
-    configure (target, owner, second_rid, store, relocations);
+    configure (target, owner, second_rid, store);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), second_rid));
@@ -234,10 +233,9 @@ void next_join_suffix (bool remote,
     if (join_from_captured_request)
         evidence.suffix_request_join_target = following_spot;
     auto store = std::make_shared<suffix_location_store_t> (join_from_captured_request);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target, initiator;
     release_callbacks_t release{evidence};
-    configure (source, evidence_owner, first_rid, store, relocations);
+    configure (source, evidence_owner, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -251,7 +249,7 @@ void next_join_suffix (bool remote,
         ASSERT_TRUE (
           spots.get_or_create (fw::spot_id_t (following_spot), room_type).async ().result ());
     if (remote) {
-        configure (target, evidence_owner, second_rid, store, relocations);
+        configure (target, evidence_owner, second_rid, store);
         target.start ();
         ASSERT_TRUE (ready (target));
         ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), second_rid));
@@ -270,7 +268,7 @@ void next_join_suffix (bool remote,
     fw::actor_client_t *initial_sender = &sender;
     std::optional<fw::service_provider_t> initiator_services;
     if (native_initiator) {
-        configure (initiator, evidence_owner, third_rid, store, relocations);
+        configure (initiator, evidence_owner, third_rid, store);
         initiator.start ();
         ASSERT_TRUE (ready (initiator));
         ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), third_rid));

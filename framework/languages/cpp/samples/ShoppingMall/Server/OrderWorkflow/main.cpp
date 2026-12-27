@@ -557,9 +557,6 @@ int main (int argc, char **argv)
     options.add_location_store<redis::redis_location_store_t> ()
       .set_connection_string (topology.redis_endpoint)
       .set_key_prefix (topology.redis_key_prefix + "location:");
-    options.add_relocation_store<redis::redis_relocation_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix + "relocation:");
     options.configure_dispatch ().message_flow (message_flow_log_mode_t::normal);
     const auto workflow_channel = sample_names_t::order_workflow_channel;
     // --8<-- [start:doc-sm-workflow-register]

@@ -29,11 +29,10 @@ void join_during_previous_publication (previous_target_case_t scenario)
         || scenario == previous_target_case_t::captured_request)
         evidence->join_timeout = 1s;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     evidence->hold_join_admission = scenario == previous_target_case_t::captured_request;
     host_t source, destination;
     const release_callbacks_t release_callbacks{*evidence};
-    configure (source, evidence, first_rid, store, relocations);
+    configure (source, evidence, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -41,7 +40,7 @@ void join_during_previous_publication (previous_target_case_t scenario)
                    .get_or_create (fw::actor_id_t (actor_id), actor_type)
                    .async ()
                    .result ());
-    configure (destination, evidence, second_rid, store, relocations);
+    configure (destination, evidence, second_rid, store);
     destination.start ();
     ASSERT_TRUE (ready (destination));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), second_rid));
@@ -210,11 +209,10 @@ TEST (ActorMaintenanceJoin, ReplayedSendStartsDeferredJoinAfterPreviousTargetTer
     evidence->joined_payloads = {1};
     evidence->transfer_suffix = true;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target, final_target;
     release_callbacks_t release{*evidence};
 
-    configure (source, evidence, first_rid, store, relocations);
+    configure (source, evidence, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -224,7 +222,7 @@ TEST (ActorMaintenanceJoin, ReplayedSendStartsDeferredJoinAfterPreviousTargetTer
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (source_services, 0));
 
-    configure (target, evidence, second_rid, store, relocations);
+    configure (target, evidence, second_rid, store);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -234,7 +232,7 @@ TEST (ActorMaintenanceJoin, ReplayedSendStartsDeferredJoinAfterPreviousTargetTer
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (target_services, 0));
 
-    configure (final_target, evidence, third_rid, store, relocations);
+    configure (final_target, evidence, third_rid, store);
     final_target.start ();
     ASSERT_TRUE (ready (final_target));
     auto final_services = final_target.app.advanced ().services ().build_provider ();

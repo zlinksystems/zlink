@@ -19,27 +19,6 @@
 namespace m6c_test
 {
 
-class memory_relocation_repository_t final : public relocation_store_port_t
-{
-  public:
-    relocation_stored_t put (const std::vector<std::uint8_t> &payload,
-                             std::chrono::hours retention,
-                             std::chrono::steady_clock::time_point) override;
-
-    std::optional<std::vector<std::uint8_t>> get (const std::string &reference) override;
-
-    void remove (const std::string &reference) override;
-
-    void erase_without_authority_change (const std::string &reference);
-
-    std::mutex mutex;
-    std::map<std::string, std::vector<std::uint8_t>> roots;
-    std::vector<std::string> removed;
-    std::vector<std::string> log;
-    std::function<void ()> on_put;
-    std::uint64_t next_reference = 0;
-};
-
 class memory_aggregate_authority_t final : public aggregate_authority_port_t
 {
   public:

@@ -518,8 +518,6 @@ int main (int argc, char **argv)
     if (owner == "delay-preflight-host-teardown") {
         auto location_store =
           std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
-        auto relocation_store =
-          std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
         zlink::framework::app_t keeper;
         keeper.add_zlink_framework ([] (zlink::framework::zlink_framework_options_t &options) {
             options.handler_coroutine_workers (1);
@@ -540,7 +538,7 @@ int main (int argc, char **argv)
         }
 
         zlink::framework::app_t source;
-        source.add_zlink_framework ([location_store, relocation_store] (
+        source.add_zlink_framework ([location_store] (
                                       zlink::framework::zlink_framework_options_t &options) {
             options.handler_coroutine_workers (1);
             options.configure_locations ().owner_lease_renew_interval =
@@ -548,7 +546,6 @@ int main (int argc, char **argv)
             options.configure_locations ().owner_lease_fencing_margin =
               zlink::framework::test::short_owner_lease_fencing_margin;
             options.add_location_store (location_store);
-            options.add_relocation_store (relocation_store);
             options.configure_locations ().polling_interval = std::chrono::hours (24);
             auto mesh = options.add_route_mesh ("delay-preflight-mesh");
             mesh.channel_name ("delay-preflight-channel").server ();

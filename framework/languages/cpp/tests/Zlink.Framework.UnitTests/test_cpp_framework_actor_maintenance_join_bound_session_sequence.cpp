@@ -99,9 +99,8 @@ TEST (BoundSessionPush, DistinguishesUnboundActorFromCompletedDestroy)
         ~binding_reset_t () { sealed_gap_session_t::binding.reset (); }
     } binding_reset;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t owner;
-    configure (owner, evidence, first_rid, store, relocations);
+    configure (owner, evidence, first_rid, store);
     owner.app.add_zlink_framework ()
       .add_stream_node (stream_name)
       .bind ("tcp://127.0.0.1:0")
@@ -168,8 +167,7 @@ struct cleanup_push_host_t
     void start ()
     {
         configure (owner, std::make_shared<observations_t> (), first_rid,
-                   std::make_shared<fw::runtime::in_memory_location_store_t> (),
-                   std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+                   std::make_shared<fw::runtime::in_memory_location_store_t> ());
         owner.start ();
     }
 
@@ -320,9 +318,8 @@ void expired_sealed_request_preserves_next_live_actor_relay (bool remote)
         }
     } binding_reset;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t owner, session;
-    configure (owner, evidence_owner, first_rid, store, relocations);
+    configure (owner, evidence_owner, first_rid, store);
     const auto observe = [binding] (const fw::message_flow_event_t &event) {
         std::lock_guard lock (binding->mutex);
         binding->flows.push_back (event);
@@ -351,7 +348,7 @@ void expired_sealed_request_preserves_next_live_actor_relay (bool remote)
     }
     host_t *source = &owner;
     if (remote) {
-        configure_session<sealed_gap_session_t> (session, evidence_owner, store, relocations);
+        configure_session<sealed_gap_session_t> (session, evidence_owner, store);
         fw::detail::dispatch_options_access_t::set_observer_for_tests (
           session.app.add_zlink_framework ().configure_dispatch (), observe);
         session.start ();

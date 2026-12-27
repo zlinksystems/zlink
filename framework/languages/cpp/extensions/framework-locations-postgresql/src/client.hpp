@@ -161,7 +161,6 @@ class database_t
     const std::chrono::milliseconds timeout;
     const std::string clock;
     const std::string records;
-    const std::string blobs;
     const std::string sequence;
 
   private:
