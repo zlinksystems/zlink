@@ -151,7 +151,9 @@ internal sealed class ZLinkSpotRuntimeManager(
             ?? _frameworkRegistration.Locations.Options.OwnerLeaseRenewTimeout;
         var timeProvider = locationRuntime?.TimeProvider ?? _frameworkRegistration.TimeProvider;
         var deadlineWallAt = timeProvider.GetUtcNow().Add(timeout);
-        var deadlineUnixMs = checked((ulong)deadlineWallAt.ToUnixTimeMilliseconds());
+        var deadlineUnixMs = checked(
+            (ulong)DateTimeOffset.UtcNow.Add(timeout).ToUnixTimeMilliseconds()
+        );
         var deadlineAt = Stopwatch.GetElapsedTime(0) + timeout;
         using var deadlineToken = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken

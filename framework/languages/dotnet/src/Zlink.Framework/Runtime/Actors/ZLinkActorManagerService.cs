@@ -329,6 +329,9 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             runtime.Services.GetService<ZLinkLocationRuntime>()?.TimeProvider
             ?? runtime.Registration.TimeProvider;
         var deadlineAt = timeProvider.GetUtcNow().Add(timeout);
+        var deadlineUnixMs = checked(
+            (ulong)DateTimeOffset.UtcNow.Add(timeout).ToUnixTimeMilliseconds()
+        );
         var started = Stopwatch.GetTimestamp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
@@ -340,6 +343,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 createRequest,
                 timeout,
                 deadlineAt,
+                deadlineUnixMs,
                 started,
                 deadline.Token,
                 cancellationToken
@@ -373,6 +377,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         ZLinkMessage createRequest,
         TimeSpan timeout,
         DateTimeOffset deadlineAt,
+        ulong deadlineUnixMs,
         long started,
         CancellationToken deadlineToken,
         CancellationToken cancellationToken
@@ -444,7 +449,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
 
-            var deadlineUnixMs = checked((ulong)deadlineAt.ToUnixTimeMilliseconds());
             var operationId = CreateOperationId();
             var creationOperation = new ZLinkCreationOperationId(
                 source.Node.RoutingId,
