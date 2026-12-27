@@ -197,9 +197,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 new(create.Key, 2)
             )
         );
-        var current = Assert
-            .IsType<ZLinkAuthorityReadResult.Found>(await repository.ReadAuthorityAsync(create.Key))
-            .Snapshot;
+        var (ready, row) = await repository.NormalizeParticipantAsync(
+            create.Key,
+            firstPrepared.Fence,
+            committed,
+            static () => true,
+            default
+        );
+        Assert.True(ready);
+        var current = Assert.IsType<ZLinkAuthoritySnapshot>(row);
+        Assert.Equal(committed.Relocation, current.Relocation);
         var steady = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
             await repository.CompareExchangeAuthorityAsync(
                 create.Key,

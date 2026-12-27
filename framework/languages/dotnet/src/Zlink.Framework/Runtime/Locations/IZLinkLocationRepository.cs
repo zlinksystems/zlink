@@ -10,6 +10,26 @@ namespace Zlink.Framework.Contracts.Locations;
 /// </summary>
 internal interface IZLinkLocationRepository
 {
+    async ValueTask<(bool Ready, ZLinkAuthoritySnapshot? Row)> NormalizeParticipantAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAggregateFence fence,
+        ZLinkAuthoritySnapshot published,
+        Func<bool> active,
+        CancellationToken cancellationToken,
+        bool markersOnly = false
+    )
+    {
+        if (markersOnly)
+            return (true, null);
+        var read = await ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
+        return (true, (read as ZLinkAuthorityReadResult.Found)?.Snapshot);
+    }
+
+    ValueTask CleanupCommittedInventoryAsync(
+        ZLinkAggregateFence fence,
+        CancellationToken cancellationToken
+    ) => ValueTask.CompletedTask;
+
     // Await successful observations before exposing the operation result.
     Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
 

@@ -148,6 +148,8 @@ public sealed partial class RelocationBehaviorConformanceTests
     }
 
     [Theory]
+    [InlineData("cleanup timeout")]
+    [InlineData("cleanup failure")]
     [InlineData("terminal")]
     [InlineData("deadline")]
     [InlineData("replayed send")]
@@ -239,6 +241,35 @@ public sealed partial class RelocationBehaviorConformanceTests
         {
             var replayedJoin = scenario is "replayed send" or "replayed request";
             store.HoldFirstTargetCleaning = !replayedJoin;
+            var cleanupAttempts = 0;
+            var cleanupScenario = scenario is "cleanup failure" or "cleanup timeout";
+            var callbackEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var releaseCallback = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var workEntered = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            if (cleanupScenario)
+            {
+                trace.OnPublicJoinCompleted = async _ =>
+                {
+                    callbackEntered.TrySetResult();
+                    await releaseCallback.Task.WaitAsync(nextJoinTimeout);
+                };
+                trace.OnTargetWork = (_, _) =>
+                    workEntered.TrySetResult(releaseCallback.Task.IsCompleted);
+            }
+            store.BeforeTargetCompletedWriteAsync = async () =>
+            {
+                if (Interlocked.Increment(ref cleanupAttempts) != 1)
+                    return;
+                if (scenario == "cleanup timeout")
+                    await callbackEntered.Task.WaitAsync(nextJoinTimeout);
+                throw new IOException("First target cleanup failed.");
+            };
             var firstJoin = client
                 .RequestToActor(actorId, new BeginBehaviorJoin(first.Spot.SpotId))
                 .Timeout(TimeSpan.FromSeconds(15))
@@ -256,18 +287,40 @@ public sealed partial class RelocationBehaviorConformanceTests
                     .Timeout(TimeSpan.FromSeconds(15))
                     .Async<BehaviorAck>()
                     .AsTask();
-            else
+            else if (!cleanupScenario)
                 capturedRequest = client
                     .RequestToActor(actorId, new BehaviorWork("saved"))
                     .Timeout(TimeSpan.FromSeconds(15))
                     .Async<BehaviorAck>()
                     .AsTask();
 
-            Assert.True(source.Runtime.TryGetActorState(actorId, out var state));
-            await WaitUntilAsync(() =>
-                state.Handoff._lane.RunAsync(() => state.Handoff._frames.Count != 0)
-            );
+            if (!cleanupScenario)
+            {
+                Assert.True(source.Runtime.TryGetActorState(actorId, out var state));
+                await WaitUntilAsync(() =>
+                    state.Handoff._lane.RunAsync(() => state.Handoff._frames.Count != 0)
+                );
+            }
             trace.ReleaseJoinHandler.TrySetResult();
+            if (cleanupScenario)
+            {
+                try
+                {
+                    await callbackEntered.Task.WaitAsync(nextJoinTimeout);
+                    Assert.Equal(1, Volatile.Read(ref cleanupAttempts));
+                    capturedRequest = target
+                        .Services.GetRequiredService<IZLinkActorClient>()
+                        .RequestToActor(actorId, new BehaviorWork("saved"))
+                        .Timeout(nextJoinTimeout)
+                        .Async<BehaviorAck>()
+                        .AsTask();
+                    Assert.False(workEntered.Task.IsCompleted);
+                }
+                finally
+                {
+                    releaseCallback.TrySetResult();
+                }
+            }
             await firstJoin;
 
             if (replayedJoin)
@@ -284,6 +337,19 @@ public sealed partial class RelocationBehaviorConformanceTests
 
             Assert.Equal("saved", (await capturedRequest!).Marker);
             await store.TargetCleaningStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            if (cleanupScenario)
+            {
+                Assert.True(await workEntered.Task.WaitAsync(nextJoinTimeout));
+                Assert.Equal(2, Volatile.Read(ref cleanupAttempts));
+                Assert.False(store.ReleaseTargetCleaning.Task.IsCompleted);
+                Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+                    Assert.Single(trace.JoinCompletions).Completion
+                );
+                store.ReleaseTargetCleaning.TrySetResult();
+                await WaitForSteadyActorAuthorityAsync(store, actorId).WaitAsync(nextJoinTimeout);
+                return;
+            }
 
             var repository = new ZLinkProviderLocationRepository(store);
             var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
@@ -363,6 +429,7 @@ public sealed partial class RelocationBehaviorConformanceTests
     }
 
     [Theory]
+    [InlineData((byte)ServiceWireCodec.RelocationPhase.Committed)]
     [InlineData((byte)ServiceWireCodec.RelocationPhase.Activated)]
     [InlineData((byte)ServiceWireCodec.RelocationPhase.Cleaning)]
     [InlineData((byte)ServiceWireCodec.RelocationPhase.Completed)]
@@ -4208,6 +4275,7 @@ internal sealed class RelocationBehaviorTrace
     internal Func<BehaviorActor, ValueTask>? OnTargetJoined { get; set; }
     internal Func<CancellationToken, ValueTask>? BeforeTargetWorkReply { get; set; }
     internal Func<ValueTask>? OnTargetClosing { get; set; }
+    internal Action<Task<bool>>? OnCloseStarted { get; set; }
     internal Func<
         ZLinkSpotClosingContext,
         CancellationToken,
@@ -4417,11 +4485,15 @@ internal sealed class RecordingLocationStore(
         return await inner.ReadAsync(key, cancellationToken);
     }
 
+    internal Func<ZLinkStoreWriteRequest, ValueTask>? BeforeAuthorityWrite { get; set; }
+
     public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
         ZLinkStoreWriteRequest request,
         CancellationToken cancellationToken = default
     )
     {
+        if (BeforeAuthorityWrite is { } beforeAuthorityWrite)
+            await beforeAuthorityWrite(request).ConfigureAwait(false);
         ZLinkAuthoritySnapshot? captured = null;
         if (
             (HoldFirstTargetCleaning || BeforeTargetCompletedWriteAsync is not null)
