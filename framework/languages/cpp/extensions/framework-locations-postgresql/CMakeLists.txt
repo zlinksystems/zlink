@@ -1,6 +1,6 @@
 find_package(OpenSSL REQUIRED)
 add_library(zlink_framework_locations_postgresql ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
-  src/client.cpp src/location.cpp src/relocation.cpp)
+  src/client.cpp src/location.cpp)
 add_library(zlink::framework_locations_postgresql ALIAS zlink_framework_locations_postgresql)
 set_target_properties(zlink_framework_locations_postgresql PROPERTIES
   EXPORT_NAME framework_locations_postgresql)
