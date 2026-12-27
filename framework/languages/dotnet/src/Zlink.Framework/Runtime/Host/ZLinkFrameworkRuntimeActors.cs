@@ -3577,7 +3577,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         Message payload,
         bool relocationReplay,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        Action<ZLinkActorReply>? registerReply = null
     )
     {
         return _actorSessionManager.SubmitActorForReplyAsync(
@@ -3587,7 +3588,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             payload,
             relocationReplay,
             cancellationToken,
-            sourceSessionRid
+            sourceSessionRid,
+            registerReply
         );
     }
 
