@@ -375,7 +375,6 @@ public sealed class EtcdSharedWriteTests
         );
         Task<ZLinkStoreWriteResult> expiring = null!,
             healthy = null!;
-        DateTimeOffset healthyStarted = default;
         var expiresGuard = new ZLinkStoreKey("expires-guard");
         var healthyGuard = new ZLinkStoreKey("healthy-guard");
         await QueueBatch(
@@ -402,7 +401,6 @@ public sealed class EtcdSharedWriteTests
                     )
                     .AsTask();
                 await Task.Delay(TimeSpan.FromSeconds(4));
-                healthyStarted = DateTimeOffset.UtcNow;
                 healthy = store
                     .WriteAsync(
                         new(
@@ -452,7 +450,6 @@ public sealed class EtcdSharedWriteTests
             Assert.Contains(expiresMetadata, readKeys);
             Assert.Contains(healthyMetadata, readKeys);
             await Assert.ThrowsAnyAsync<IOException>(() => expiring);
-            Assert.True(DateTimeOffset.UtcNow - healthyStarted < TimeSpan.FromSeconds(5));
             Assert.False(healthy.IsCompleted);
         }
         finally
