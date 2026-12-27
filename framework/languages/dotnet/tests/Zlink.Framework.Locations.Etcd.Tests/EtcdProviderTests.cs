@@ -405,6 +405,23 @@ public sealed class EtcdProviderTests
     }
 
     [Fact]
+    public async Task Positive_sub_millisecond_location_retention_rounds_up()
+    {
+        await using var server = await FakeEtcdServer.StartAsync();
+        server.Clock(1000);
+        await using var store = server.CreateStore();
+        var key = new ZLinkStoreKey("short-retention");
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new([], [new ZLinkStoreMutation.Put(key, new byte[] { 1 }, TimeSpan.FromTicks(1))])
+            )
+        );
+
+        var record = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key)).Value;
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1001), record.ExpiresAt);
+    }
+
+    [Fact]
     public async Task Dispose_rejects_new_work_and_waits_for_existing_work()
     {
         await using var server = await FakeEtcdServer.StartAsync();
@@ -421,6 +438,7 @@ public sealed class EtcdProviderTests
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var dispose = store.DisposeAsync().AsTask();
         var duplicate = store.DisposeAsync().AsTask();
+        Assert.Same(dispose, duplicate);
         Assert.False(dispose.IsCompleted);
         Assert.False(duplicate.IsCompleted);
         await Assert.ThrowsAsync<ObjectDisposedException>(() =>

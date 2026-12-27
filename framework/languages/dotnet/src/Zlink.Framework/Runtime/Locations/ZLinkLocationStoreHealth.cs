@@ -122,7 +122,7 @@ internal static class ZLinkLocationStoreRead
         try
         {
             // WaitAsync bounds stores whose in-flight commands cannot observe
-            // the token (a paused Redis holds replies indefinitely): the read
+            // the token. The read
             // boundary must degrade within its timeout either way.
             var result = await read(timeout.Token)
                 .AsTask()

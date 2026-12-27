@@ -19,9 +19,9 @@ const dotnetTestHostProject = path.join(
   repoRoot,
   'framework/languages/dotnet/cross-language/Zlink.Framework.TestHost/Zlink.Framework.TestHost.csproj'
 );
-const dotnetRedisTestsProject = path.join(
+const dotnetEtcdTestsProject = path.join(
   repoRoot,
-  'framework/languages/dotnet/tests/Zlink.Framework.Locations.Redis.Tests/Zlink.Framework.Locations.Redis.Tests.csproj'
+  'framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/Zlink.Framework.Locations.Etcd.Tests.csproj'
 );
 
 async function main() {
@@ -105,24 +105,17 @@ async function nodeDotnetLocationRows(tempDir) {
       tickClock: true
     });
     try {
-      const redisEndpoint = process.env.ZLINK_REDIS_TEST_ENDPOINT;
-      const redis = redisEndpoint ? { endpoint: redisEndpoint } : await startRedisContainer();
-      try {
-        const prefix = `zlink:cross:node:${process.pid}:${Date.now()}`;
-        await nodeOpaqueStoreRoundTrip(etcd.endpoint, namespace);
-        await runDotnetRedisProviderTest(
-          'FullyQualifiedName~RedisProviderSmokeTests.Dotnet_Opaque_Store_Round_Trip',
-          redis.endpoint,
-          prefix,
-          tempDir
-        );
-        return [
-          'Node etcd opaque Location Store round trip',
-          'dotnet Redis opaque Location Store round trip'
-        ];
-      } finally {
-        await redis.stop?.();
-      }
+      await nodeOpaqueStoreRoundTrip(etcd.endpoint, namespace);
+      await runDotnetEtcdProviderTest(
+        'FullyQualifiedName~EtcdProviderSmokeTests.Dotnet_Opaque_Store_Round_Trip',
+        etcd.endpoint,
+        namespace,
+        tempDir
+      );
+      return [
+        'Node etcd opaque Location Store round trip',
+        'dotnet etcd opaque Location Store round trip'
+      ];
     } finally {
       await namespaceHandle.dispose();
     }
@@ -1202,46 +1195,6 @@ async function runInTempDir(callback) {
   }
 }
 
-async function startRedisContainer() {
-  const name = `zlink-node-dotnet-location-${process.pid}-${Date.now()}`;
-  // Address the container by the name we chose. `docker run` writes the pull
-  // progress to stderr when the image is not cached, so its combined output is
-  // not a container id.
-  try {
-    await runProcess(
-      'docker',
-      [
-        'run',
-        '-d',
-        '--rm',
-        '--tmpfs',
-        '/data',
-        '--name',
-        name,
-        '-p',
-        '127.0.0.1::6379',
-        'redis:7.2-alpine'
-      ],
-      { cwd: repoRoot }
-    );
-    const portLine = (
-      await runProcess('docker', ['port', name, '6379/tcp'], { cwd: repoRoot, stdoutOnly: true })
-    ).trim();
-    const port = portLine.split(':').at(-1);
-    const endpoint = `127.0.0.1:${port}`;
-    await waitTcp(endpoint, 10000);
-    return {
-      endpoint,
-      async stop() {
-        await runProcess('docker', ['rm', '-f', '-v', name], { cwd: repoRoot, allowFailure: true });
-      }
-    };
-  } catch (error) {
-    await runProcess('docker', ['rm', '-f', '-v', name], { cwd: repoRoot, allowFailure: true });
-    throw error;
-  }
-}
-
 async function startEtcdContainer() {
   const { image } = JSON.parse(
     await fs.readFile(path.join(repoRoot, 'scripts/etcd/etcd-version.json'), 'utf8')
@@ -1286,12 +1239,12 @@ async function startEtcdContainer() {
   }
 }
 
-async function runDotnetRedisProviderTest(filter, redisEndpoint, prefix, tempDir) {
+async function runDotnetEtcdProviderTest(filter, etcdEndpoint, namespace, tempDir) {
   await runProcess(
     'dotnet',
     [
       'test',
-      dotnetRedisTestsProject,
+      dotnetEtcdTestsProject,
       '--framework',
       'net8.0',
       '--filter',
@@ -1308,8 +1261,8 @@ async function runDotnetRedisProviderTest(filter, redisEndpoint, prefix, tempDir
       cwd: repoRoot,
       env: {
         ...process.env,
-        ZLINK_REDIS_TEST_ENDPOINT: redisEndpoint,
-        ZLINK_REDIS_CROSS_LANGUAGE_PREFIX: prefix
+        ZLINK_ETCD_TEST_ENDPOINT: etcdEndpoint,
+        ZLINK_ETCD_TEST_NAMESPACE: namespace
       }
     }
   );
@@ -1351,7 +1304,7 @@ async function waitTcp(endpoint, timeoutMs) {
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  throw new Error(`Redis did not accept TCP connections at ${endpoint}`);
+  throw new Error(`etcd did not accept TCP connections at ${endpoint}`);
 }
 
 function canConnectTcp(host, port) {

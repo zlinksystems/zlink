@@ -61,7 +61,7 @@ try {
         if ($CheckStructure) { $result = 0 }
         else {
             & docker @compose up -d --wait --wait-timeout 30 locationA locationB dbA dbB *> (Join-Path $logs 'locations-start.log')
-            if ($LASTEXITCODE -ne 0) { throw 'Redis startup failed.' }
+            if ($LASTEXITCODE -ne 0) { throw 'Location server or Redis startup failed. See locations-start.log.' }
             & docker @compose run --rm --no-deps -T --name "$project-control" runner @RunnerArguments
             $result = $LASTEXITCODE
         }

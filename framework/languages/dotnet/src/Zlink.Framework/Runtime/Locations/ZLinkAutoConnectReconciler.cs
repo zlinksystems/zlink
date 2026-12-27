@@ -364,7 +364,7 @@ internal sealed class ZLinkAutoConnectReconciler
             || Volatile.Read(ref _ownerCleanupStarted) != 0
         )
             return;
-        // A read that began before a store outage can complete after Redis
+        // A read that began before a store outage can complete after the store
         // resumes without ever throwing. The owner heartbeat is the shared
         // recovery authority: while it is unhealthy, even a successful list
         // result must not drive a disconnect diff from an incomplete lease

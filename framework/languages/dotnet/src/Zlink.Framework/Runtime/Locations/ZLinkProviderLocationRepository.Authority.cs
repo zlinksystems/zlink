@@ -4256,11 +4256,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     // this key is already byte-atomic and needs no split-read integrity
     // check.
     //
-    // Checklist C-4e: the Redis key for the authority record is the same
-    // public, cross-language contract as Mesh/Owner/ClientServer/FanoutKey
-    // above (21-location-runtime.md#2.4) -- the provider hashes the key
-    // value with SHA-256, so the value must equal the exact NUL-delimited
-    // logical key preimage the spec pins: "authority\0{actor|spot}\0{Id}".
+    // The shared authority key uses NUL-delimited UTF-8: "authority\0{actor|spot}\0{Id}".
     // ZLinkAuthorityKey.Value itself stays the "zla1:..." percent-encoded
     // contract value used everywhere else in this codebase as the
     // in-process identity handle (equality, dictionary keys, wire framing);

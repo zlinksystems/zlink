@@ -12,7 +12,6 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Workers;
 using Zlink.Framework.ContractTests.Support;
 using Zlink.Framework.Locations.Etcd;
-using Zlink.Framework.Locations.Redis;
 using Zlink.HttpClient;
 using ZlinkConnectorProtobufCodec = Zlink.Framework.Codecs.Protobuf.ZLinkProtobufCodec;
 
@@ -197,27 +196,6 @@ public sealed class ContractSurfaceCoverage
     }
 
     [Fact]
-    public void Redis_Extension_Remains_A_Separate_Package_Without_A_Backend_Specific_Registration_API()
-    {
-        var framework = typeof(IZLinkFrameworkOptions).Assembly;
-        var redis = typeof(ZLinkRedisLocationStore).Assembly;
-
-        Assert.NotSame(framework, redis);
-        Assert.DoesNotContain(
-            framework.GetReferencedAssemblies(),
-            reference => reference.Name == "StackExchange.Redis"
-        );
-        Assert.DoesNotContain(
-            framework.GetExportedTypes(),
-            type => type.Namespace?.Contains("Redis", StringComparison.Ordinal) == true
-        );
-        Assert.DoesNotContain(
-            framework.GetExportedTypes().SelectMany(static type => type.GetMethods()),
-            method => method.Name.Contains("Redis", StringComparison.Ordinal)
-        );
-    }
-
-    [Fact]
     public void Etcd_Extension_Remains_A_Separate_Package_Without_A_Backend_Specific_Registration_API()
     {
         var framework = typeof(IZLinkFrameworkOptions).Assembly;
@@ -390,9 +368,7 @@ public sealed class ContractSurfaceCoverage
             typeof(ZLinkMessagePackCodec).Assembly,
             typeof(ZLinkProtobufCodec).Assembly,
             typeof(ZlinkConnectorProtobufCodec).Assembly,
-            typeof(ZLinkRedisLocationStore).Assembly,
             typeof(ZLinkEtcdLocationStore).Assembly,
-            typeof(Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore).Assembly,
             typeof(Zlink.Framework.LocationProvider.IZLinkLocationStore).Assembly,
             typeof(ZLinkHttpClient).Assembly,
             typeof(IZlinkStreamConnector).Assembly,
@@ -434,143 +410,6 @@ public sealed class ContractSurfaceCoverage
         Assert.Equal(Constructor(literal), Constructor(matching));
         Assert.NotEqual(Constructor(literal), Constructor(changed));
     }
-
-    // Temporary #624 allowlist: spec (#931) landed before .NET code removes
-    // Relocation Store / PostgreSQL / Redis providers.
-    // Remove each entry as its #624 implementation lands.
-    private static readonly HashSet<(
-        string QualifiedOwner,
-        DeclarationKind Kind,
-        string Signature
-    )> PendingIssue624DocumentedMembers = [];
-
-    private static readonly HashSet<string> PendingIssue624RemovedTypes = new(
-        StringComparer.Ordinal
-    )
-    {
-        "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
-        "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
-        "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
-        "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
-    };
-
-    private static readonly HashSet<(
-        string QualifiedOwner,
-        DeclarationKind Kind,
-        string Signature
-    )> PendingIssue624RemovedDeclarations =
-    [
-        (
-            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.String ConnectionString{get;set;}"
-        ),
-        (
-            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.String Namespace{get;set;}"
-        ),
-        (
-            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.String Schema{get;set;}"
-        ),
-        (
-            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.TimeSpan OperationTimeout{get;set;}"
-        ),
-        (
-            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
-            DeclarationKind.Type,
-            "sealed class ZLinkPostgresqlLocationOptions"
-        ),
-        (
-            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
-            DeclarationKind.Constructor,
-            "ZLinkPostgresqlLocationStore(System.Private.CoreLib::System.Action<Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions>configure)"
-        ),
-        (
-            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
-            DeclarationKind.Constructor,
-            "ZLinkPostgresqlLocationStore(Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions options)"
-        ),
-        (
-            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.Threading.Tasks.ValueTask DisposeAsync()"
-        ),
-        (
-            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
-            DeclarationKind.Type,
-            "sealed class ZLinkPostgresqlLocationStore"
-        ),
-        (
-            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
-            DeclarationKind.Type,
-            "sealed class ZLinkPostgresqlLocationStore:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkLocationStore,System.Private.CoreLib::System.IAsyncDisposable"
-        ),
-        (
-            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
-            DeclarationKind.Member,
-            "StackExchange.Redis::StackExchange.Redis.ConfigurationOptions ConfigurationOptions{get;set;}"
-        ),
-        (
-            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.String ConnectionString{get;set;}"
-        ),
-        (
-            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.String KeyPrefix{get;set;}"
-        ),
-        (
-            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.TimeSpan OperationTimeout{get;set;}"
-        ),
-        (
-            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
-            DeclarationKind.Type,
-            "sealed class ZLinkRedisLocationOptions"
-        ),
-        (
-            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
-            DeclarationKind.Constructor,
-            "ZLinkRedisLocationStore(System.Private.CoreLib::System.Action<Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions>configure)"
-        ),
-        (
-            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
-            DeclarationKind.Constructor,
-            "ZLinkRedisLocationStore(Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions options)"
-        ),
-        (
-            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.Threading.Tasks.ValueTask DisposeAsync()"
-        ),
-        (
-            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
-            DeclarationKind.Type,
-            "sealed class ZLinkRedisLocationStore"
-        ),
-        (
-            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
-            DeclarationKind.Type,
-            "sealed class ZLinkRedisLocationStore:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkLocationStore,System.Private.CoreLib::System.IAsyncDisposable"
-        ),
-    ];
-
-    private static bool IsPendingIssue624DocumentedMember(ContractDeclaration declaration) =>
-        PendingIssue624DocumentedMembers.Contains(
-            (declaration.QualifiedOwner, declaration.Kind, declaration.Signature)
-        );
-
-    private static bool IsPendingIssue624RemovedDeclaration(ContractDeclaration declaration) =>
-        PendingIssue624RemovedDeclarations.Contains(
-            (declaration.QualifiedOwner, declaration.Kind, declaration.Signature)
-        );
 
     [Fact]
     public void DotNetExactInterfaceDeclarations_Match_Source_And_Package_Exports()
@@ -633,11 +472,8 @@ public sealed class ContractSurfaceCoverage
                 StringComparer.Ordinal
             );
 
-        var rawMissingFromSource = declarations
+        var missingFromSource = declarations
             .Where(declaration => !ContainsDeclaration(sourceByKey, declaration))
-            .ToArray();
-        var missingFromSource = rawMissingFromSource
-            .Where(declaration => !IsPendingIssue624DocumentedMember(declaration))
             .Select(declaration =>
             {
                 var candidates = sourceByKey.TryGetValue(
@@ -656,7 +492,7 @@ public sealed class ContractSurfaceCoverage
             })
             .Order(StringComparer.Ordinal)
             .ToArray();
-        var rawExtraFromSource = sourceDeclarations
+        var extraFromSource = sourceDeclarations
             .Where(declaration => !ContainsDeclaration(documentedByKey, declaration))
             .Where(declaration =>
                 declaration.Kind != DeclarationKind.Type
@@ -665,42 +501,14 @@ public sealed class ContractSurfaceCoverage
             .Where(declaration =>
                 !IsCoveredByDocumentedInterface(declaration, documentedByKey, sourceAssemblies)
             )
-            .ToArray();
-        var extraFromSource = rawExtraFromSource
-            .Where(declaration => !IsPendingIssue624RemovedDeclaration(declaration))
             .Select(static declaration => declaration.ToString())
             .Order(StringComparer.Ordinal)
             .ToArray();
-        var matchedPendingDocumented = rawMissingFromSource
-            .Select(static declaration =>
-                (declaration.QualifiedOwner, declaration.Kind, declaration.Signature)
-            )
-            .ToHashSet();
-        var stalePendingDocumented = PendingIssue624DocumentedMembers
-            .Where(entry => !matchedPendingDocumented.Contains(entry))
-            .Select(static entry => $"{entry.QualifiedOwner}:{entry.Kind}:{entry.Signature}")
-            .Order(StringComparer.Ordinal)
-            .ToArray();
-        var matchedPendingRemovedDeclarations = rawExtraFromSource
-            .Select(static declaration =>
-                (declaration.QualifiedOwner, declaration.Kind, declaration.Signature)
-            )
-            .ToHashSet();
-        var stalePendingRemovedDeclarations = PendingIssue624RemovedDeclarations
-            .Where(entry => !matchedPendingRemovedDeclarations.Contains(entry))
-            .Select(static entry => $"{entry.QualifiedOwner}:{entry.Kind}:{entry.Signature}")
-            .Order(StringComparer.Ordinal)
-            .ToArray();
-
         Assert.True(
-            missingFromSource.Length == 0
-                && extraFromSource.Length == 0
-                && stalePendingDocumented.Length == 0
-                && stalePendingRemovedDeclarations.Length == 0,
+            missingFromSource.Length == 0 && extraFromSource.Length == 0,
             "Exact interface declarations differ from source/package contract. "
                 + $"Missing: {string.Join(", ", missingFromSource)}; "
-                + $"Undocumented source declarations: {string.Join(", ", extraFromSource)}; "
-                + $"Stale #624 allowlist entries: {string.Join(", ", stalePendingDocumented.Concat(stalePendingRemovedDeclarations))}"
+                + $"Undocumented source declarations: {string.Join(", ", extraFromSource)}"
         );
 
         AssertRecordProjectionExports(
@@ -1002,28 +810,17 @@ public sealed class ContractSurfaceCoverage
             .Where(static declaration => declaration.Kind == DeclarationKind.Type)
             .Select(static declaration => declaration.QualifiedOwner)
             .ToHashSet(StringComparer.Ordinal);
-        var rawMissingOwners = packageTypes
+        var missingOwners = packageTypes
             .Where(type => serverAssemblyNames.Contains(type.AssemblyName))
             .Where(type => !documentedTypeOwners.Contains(type.Identity))
             .Select(static type => type.Identity)
-            .ToHashSet(StringComparer.Ordinal);
-        var missingOwners = rawMissingOwners
-            .Where(identity => !PendingIssue624RemovedTypes.Contains(identity))
             .Order(StringComparer.Ordinal)
             .ToArray();
-        var stalePendingOwnerTypes = PendingIssue624RemovedTypes
-            .Where(identity => !rawMissingOwners.Contains(identity))
-            .Order(StringComparer.Ordinal)
-            .ToArray();
-
         Assert.True(
-            duplicateOwners.Length == 0
-                && missingOwners.Length == 0
-                && stalePendingOwnerTypes.Length == 0,
+            duplicateOwners.Length == 0 && missingOwners.Length == 0,
             "Exact interface exported types must have one document owner. "
                 + $"Duplicate owners: {string.Join("; ", duplicateOwners)}; "
-                + $"Missing owners: {string.Join(", ", missingOwners)}; "
-                + $"Stale #624 allowlist types: {string.Join(", ", stalePendingOwnerTypes)}"
+                + $"Missing owners: {string.Join(", ", missingOwners)}"
         );
     }
 
@@ -1039,9 +836,7 @@ public sealed class ContractSurfaceCoverage
             typeof(ZLinkMessagePackCodec).Assembly,
             typeof(ZLinkProtobufCodec).Assembly,
             typeof(ZlinkConnectorProtobufCodec).Assembly,
-            typeof(ZLinkRedisLocationStore).Assembly,
             typeof(ZLinkEtcdLocationStore).Assembly,
-            typeof(Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore).Assembly,
             typeof(Zlink.Framework.LocationProvider.IZLinkLocationStore).Assembly,
             typeof(ZLinkHttpClient).Assembly,
             typeof(IZlinkStreamConnector).Assembly,
@@ -1307,9 +1102,7 @@ public sealed class ContractSurfaceCoverage
             ["07-stream-session.ko.md"] = "Zlink.Framework",
             ["08-authority-relocation.ko.md"] = "Zlink.Framework.Provider.Abstractions",
             ["08-location-maintenance.ko.md"] = "Zlink.Framework",
-            ["08-location-provider-redis.ko.md"] = "Zlink.Framework.Locations.Redis",
             ["08-location-provider-etcd.ko.md"] = "Zlink.Framework.Locations.Etcd",
-            ["08-location-provider-postgresql.ko.md"] = "Zlink.Framework.Locations.Postgresql",
             ["10-monitoring-errors.ko.md"] = "Zlink.Framework.Contracts",
             ["10-topology-monitoring.ko.md"] = "Zlink.Framework",
             ["11-serialization.ko.md"] = "Zlink.Framework.Contracts",
@@ -1326,7 +1119,6 @@ public sealed class ContractSurfaceCoverage
             ["07-bound-stream-session.ko.md"] = "Zlink.Framework.Contracts.Streams",
             ["07-stream-session.ko.md"] = "Zlink.Framework.Contracts.Streams",
             ["08-location-maintenance.ko.md"] = "Zlink.Framework.Contracts.Locations",
-            ["08-location-provider-postgresql.ko.md"] = "Zlink.Framework.Locations.Postgresql",
             ["10-monitoring-errors.ko.md"] = "Zlink.Framework.Contracts.Errors",
             ["10-topology-monitoring.ko.md"] = "Zlink.Framework.Contracts.Configuration",
             ["11-serialization.ko.md"] = "Zlink.Framework.Contracts.Codecs",
@@ -2361,7 +2153,6 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Google.Protobuf;
-using StackExchange.Redis;
 using Systems.Zlink;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework;
@@ -2385,7 +2176,6 @@ using Zlink.Framework.Contracts.Timers;
 using Zlink.Framework.Contracts.Workers;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Locations.Etcd;
-using Zlink.Framework.Locations.Redis;
 using Zlink.HttpClient;
 """;
 

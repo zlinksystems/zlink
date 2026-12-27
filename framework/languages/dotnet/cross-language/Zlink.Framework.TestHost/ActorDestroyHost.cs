@@ -33,12 +33,7 @@ internal static class ActorDestroyHost
 
         var owner = options.Mode == "actor-destroy-owner";
         var events = new ActorDestroyEvents(sink, runId, options.ActorDestroyScenario, owner);
-        var store = new ActorDestroyStore(
-            options.CreateLocationStore(missingError: "Actor destroy requires --redis-endpoint."),
-            events,
-            actorId,
-            meshName
-        );
+        var store = new ActorDestroyStore(options.CreateLocationStore(), events, actorId, meshName);
         services.AddSingleton(options);
         services.AddSingleton(events);
         services.AddSingleton(_ => store);

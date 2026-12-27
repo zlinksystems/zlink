@@ -3,13 +3,7 @@ using System.Text;
 using Systems.Zlink;
 using Zlink.Framework.Contracts.Locations;
 
-#if ZLINK_REDIS_LOCATION_KEY_FORMATTER
-namespace Zlink.Framework.Locations.Redis.Internal;
-
-#else
 namespace Zlink.Framework.Internal.Locations;
-
-#endif
 
 /// <summary>
 /// Owns the backend-neutral canonical representation of location identities.

@@ -426,6 +426,7 @@
         <Compile Include="Runtime/SessionBindDurableTests.cs"/>
         <Compile Include="Runtime/NativeSessionBindDurableTests.cs"/>
         <Compile Include="Runtime/StoreRecordGoldenTests.cs"/>
+        <Compile Include="Runtime/LocationStoreCanonicalFieldTests.cs"/>
         <Compile Include="Runtime/SessionActorCoordinatorTests.cs"/>
         <Compile Include="Runtime/SessionActorCoordinatorTests.CloseOrder.cs"/>
         <Compile Include="Runtime/StreamWireInteropTests.cs"/>
