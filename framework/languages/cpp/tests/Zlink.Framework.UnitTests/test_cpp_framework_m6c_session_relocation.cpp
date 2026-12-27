@@ -69,7 +69,7 @@ void test_aggregate_lost_session_seal_aborts_confirmed_participant (test_context
     detail::mesh_node_runtime_t session_owner (make_state ("aggregate-seal-owner"));
     source.bind_delay_owner (delays);
     session_owner.bind_delay_owner (delays);
-    source.configure_relocation_runtime (authority, {}, aggregates);
+    source.configure_relocation_runtime (authority, aggregates);
     // Keep the confirmed seal alive past the coordinator's wait for the second reply.
     const auto seal_wait = 500ms;
     source.configure_spot_route_fence_resolver ({}, detail::default_owner_lease_fencing_margin (),
