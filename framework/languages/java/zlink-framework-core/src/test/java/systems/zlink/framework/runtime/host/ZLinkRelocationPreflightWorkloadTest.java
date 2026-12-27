@@ -19,10 +19,15 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
+import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
+import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
@@ -46,9 +51,12 @@ import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+import systems.zlink.framework.spots.ZLinkSpotRelocationAdapter;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -57,8 +65,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * Objects that appear, disappear or change membership while the host preflight runs (spec
@@ -604,6 +614,130 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
     }
 
+    @Test
+    void hostRelocationSection12OrderA() throws Exception {
+        try (var hosts = new Hosts()) {
+            String room = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            String first = hosts.createOnSource(Kind.ACTOR, "first", "");
+            String second = hosts.createOnSource(Kind.ACTOR, "second", "");
+            hosts.join(first, room);
+            hosts.join(second, room);
+            var key = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(first));
+            var inventory = new Gate();
+            hosts.sourceStore.held.set(new HeldCall(key, inventory));
+            var relocation = hosts.relocate(WAIT);
+            await(inventory.entered);
+
+            // Leaving selects a new Entry Spot. Keep the delete on the observed store.
+            hosts.selectSourceEntrySpot(hosts.source);
+            hosts.leave(first);
+            // The leave callback signals acceptance before the Join turn releases its claim.
+            await(ZLinkFrameworkRuntimeTestAccess.actors(hosts.source).awaitMembershipSettled());
+            assertEquals(SOURCE, hosts.owner(Kind.ACTOR, first));
+            var cleanup = gate("cleanup:" + first);
+            hosts.sourceStore.heldDelete.set(new HeldCall(key, cleanup));
+            assertTrue(await(hosts.beginRemove(Kind.ACTOR, first)));
+            var closing =
+                    await(hosts.repository.read(ZLinkAuthorityKeyCodec.actor(first), () -> false));
+            assertTrue(assertInstanceOf(ZLinkAuthoritySnapshot.class, closing).actorClosing());
+            inventory.release.complete(null);
+            await(cleanup.entered);
+
+            assertRelocated(relocation);
+            assertEquals(ZLinkFrameworkRelocationReason.NONE, await(relocation).reason());
+            assertEquals(TARGET, hosts.owner(Kind.SPOT_WIDE_SPOT, room));
+            assertEquals(TARGET, hosts.owner(Kind.ACTOR, second));
+            var membership = await(hosts.target.actorManager().findSpot(second));
+            assertEquals(room, membership.orElseThrow().spotId());
+            assertEquals(SOURCE, hosts.owner(Kind.ACTOR, first));
+            cleanup.release.complete(null);
+            awaitCondition(() -> hosts.owner(Kind.ACTOR, first) == null);
+        }
+    }
+
+    @Test
+    void hostRelocationSection12OrderB() throws Exception {
+        var submissions = new AtomicInteger();
+        var deliveries = new AtomicInteger();
+        var writes = new AtomicInteger();
+        try (var hosts = new Hosts()) {
+            String room = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            String first = hosts.createOnSource(Kind.ACTOR, "first", "");
+            String second = hosts.createOnSource(Kind.ACTOR, "second", "");
+            hosts.join(first, room);
+            hosts.join(second, room);
+            var ref = await(hosts.source.actorManager().find(first)).orElseThrow();
+            var before =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> await(hosts.source.actorManager().destroy(ref)));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                    assertInstanceOf(ZLinkFrameworkException.class, before.getCause()).kind());
+            var capture = gate("capture:" + room);
+            var relocation = hosts.relocate(WAIT);
+            await(capture.entered);
+
+            var key = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(first));
+            hosts.sourceStore.observeDestroy(key, submissions, deliveries);
+            hosts.targetStore.observeDestroy(key, submissions, deliveries);
+            hosts.sourceStore.onWrite =
+                    request -> {
+                        if (request.mutations().stream().anyMatch(m -> m.key().equals(key))) {
+                            writes.incrementAndGet();
+                        }
+                    };
+            // Relocation can put the authority on the target. It never deletes it there.
+            hosts.targetStore.onWrite =
+                    request -> {
+                        if (request.mutations().stream()
+                                .anyMatch(
+                                        m ->
+                                                m instanceof ZLinkStoreDelete
+                                                        && m.key().equals(key))) {
+                            writes.incrementAndGet();
+                        }
+                    };
+            var failure =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> await(hosts.source.actorManager().destroy(ref)));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+
+            capture.release.complete(null);
+            assertRelocated(relocation);
+            assertEquals(ZLinkFrameworkRelocationReason.NONE, await(relocation).reason());
+            assertEquals(TARGET, hosts.owner(Kind.SPOT_WIDE_SPOT, room));
+            for (String id : List.of(first, second)) {
+                assertEquals(TARGET, hosts.owner(Kind.ACTOR, id));
+                var membership = await(hosts.target.actorManager().findSpot(id));
+                assertEquals(room, membership.orElseThrow().spotId());
+            }
+            assertEquals(0, writes.get());
+        }
+        // Keep both observers installed until both runtimes have stopped.
+        assertEquals(1, submissions.get());
+        assertEquals(0, deliveries.get());
+    }
+
+    @Test
+    void hostRelocationSection12ActiveAuthorityCheck() throws Exception {
+        try (var hosts = new Hosts()) {
+            String room = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            String actor = hosts.createOnSource(Kind.ACTOR, "member", "");
+            hosts.join(actor, room);
+            hosts.sourceStore.missing =
+                    ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(actor));
+
+            var result = await(hosts.relocate(WAIT));
+            assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+            assertEquals(SOURCE, hosts.owner(Kind.SPOT_WIDE_SPOT, room));
+            assertEquals(SOURCE, hosts.owner(Kind.ACTOR, actor));
+        }
+    }
+
     static void assertRelocated(CompletionStage<ZLinkFrameworkRelocationResult> relocation)
             throws Exception {
         var result = await(relocation);
@@ -764,6 +898,16 @@ final class ZLinkRelocationPreflightWorkloadTest {
                 throws Exception {
             var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
             JOINS.put(actorId, joined);
+            selectSourceEntrySpot(target);
+            await(
+                    target.actorClient()
+                            .requestToActor(actorId, new JoinEntry())
+                            .timeout(WAIT)
+                            .submit(String.class));
+            return joined;
+        }
+
+        void selectSourceEntrySpot(ZLinkFrameworkRuntime host) throws Exception {
             var sourceDescriptor =
                     await(
                                     repository.listMeshNodes(
@@ -782,7 +926,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
                             .iterator()
                             .next()
                             .entrySpot();
-            ZLinkFrameworkRuntimeTestAccess.actors(target)
+            ZLinkFrameworkRuntimeTestAccess.actors(host)
                     .setEntrySpotTargetSelector(
                             (ignoredType, ignoredTimeout) ->
                                     CompletableFuture.completedFuture(
@@ -799,12 +943,6 @@ final class ZLinkRelocationPreflightWorkloadTest {
                                                             sourceDescriptor.leaseGeneration(),
                                                             systems.zlink.framework.spots
                                                                     .ZLinkSpotKind.ENTRY))));
-            await(
-                    target.actorClient()
-                            .requestToActor(actorId, new JoinEntry())
-                            .timeout(WAIT)
-                            .submit(String.class));
-            return joined;
         }
 
         /** Placement chooses the node, so identities are tried until the target owns one. */
@@ -1105,9 +1243,15 @@ final class ZLinkRelocationPreflightWorkloadTest {
     }
 
     static final class HeldStore implements ZLinkLocationStore {
+        private static final String COORDINATOR =
+                "systems.zlink.framework.runtime.actors.ZLinkActorLocationCoordinator";
         private final ZLinkInMemoryLocationStore delegate;
         final AtomicReference<HeldCall> held = new AtomicReference<>();
         final AtomicReference<HeldCall> heldWrite = new AtomicReference<>();
+        volatile Consumer<ZLinkStoreWriteRequest> onWrite;
+        private volatile Consumer<ZLinkStoreKey> onRead;
+        final AtomicReference<HeldCall> heldDelete = new AtomicReference<>();
+        volatile ZLinkStoreKey missing;
         final AtomicReference<Gate> heldRelocatingPublish = new AtomicReference<>();
         final AtomicReference<Runnable> onRelocatingPublish = new AtomicReference<>();
         private volatile HeldCall taken;
@@ -1119,6 +1263,25 @@ final class ZLinkRelocationPreflightWorkloadTest {
 
         HeldStore(ZLinkInMemoryLocationStore delegate) {
             this.delegate = delegate;
+        }
+
+        // Both destroy submission and command receipt synchronously read the authority before
+        // admission. Distinguish them from ordinary inventory reads of the same key.
+        void observeDestroy(
+                ZLinkStoreKey key, AtomicInteger submissions, AtomicInteger deliveries) {
+            var walker = StackWalker.getInstance();
+            onRead =
+                    row -> {
+                        if (!row.equals(key)) return;
+                        walker.forEach(
+                                frame -> {
+                                    if (!frame.getClassName().equals(COORDINATOR)) return;
+                                    switch (frame.getMethodName()) {
+                                        case "destroy" -> submissions.incrementAndGet();
+                                        case "receiveDestroy" -> deliveries.incrementAndGet();
+                                    }
+                                });
+                    };
         }
 
         void releaseHeld() {
@@ -1133,6 +1296,11 @@ final class ZLinkRelocationPreflightWorkloadTest {
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            var observer = onRead;
+            if (observer != null) observer.accept(key);
+            if (key.equals(missing)) {
+                return CompletableFuture.completedFuture(new ZLinkStoreReadMissing(Instant.now()));
+            }
             var read = held.get();
             if (read == null || !read.key().equals(key) || !read.condition().getAsBoolean()) {
                 return delegate.read(key, cancellation);
@@ -1148,6 +1316,21 @@ final class ZLinkRelocationPreflightWorkloadTest {
         @Override
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            var observer = onWrite;
+            if (observer != null) observer.accept(request);
+            var deletion = heldDelete.get();
+            if (deletion != null
+                    && request.mutations().stream()
+                            .anyMatch(
+                                    mutation ->
+                                            mutation instanceof ZLinkStoreDelete
+                                                    && mutation.key().equals(deletion.key()))
+                    && heldDelete.compareAndSet(deletion, null)) {
+                deletion.gate().entered.complete(null);
+                return deletion.gate()
+                        .release
+                        .thenCompose(ignored -> delegate.write(request, cancellation));
+            }
             var write = heldWrite.get();
             CompletionStage<Void> start = CompletableFuture.completedFuture(null);
             if (write != null
@@ -1159,8 +1342,8 @@ final class ZLinkRelocationPreflightWorkloadTest {
                 start = write.gate().release;
             }
             if (isSourceRelocatingDescriptorWrite(request)) {
-                Runnable observer = onRelocatingPublish.getAndSet(null);
-                if (observer != null) observer.run();
+                Runnable publishObserver = onRelocatingPublish.getAndSet(null);
+                if (publishObserver != null) publishObserver.run();
                 var relocatingGate = heldRelocatingPublish.get();
                 if (relocatingGate != null
                         && heldRelocatingPublish.compareAndSet(relocatingGate, null)) {
@@ -1251,7 +1434,8 @@ final class ZLinkRelocationPreflightWorkloadTest {
                     f.executionMode(ZLinkUserSpotExecutionMode.PER_ACTOR);
                     f.recreateOnRelocation();
                 });
-        objects.addSpotFactory("spot-wide", WideRoom.class, f -> f.recreateOnRelocation());
+        objects.addSpotFactory(
+                "spot-wide", WideRoom.class, f -> f.preserveStateWith(WideRoomAdapter.class));
         objects.addSpotFactory(
                 "disabled-spot-wide", FixedWideRoom.class, f -> f.disableRelocation());
         objects.addInstanceSpotFactory(
@@ -1398,6 +1582,20 @@ final class ZLinkRelocationPreflightWorkloadTest {
             context.handlers().addHandler(LeaveWideViaSpotHandler.class);
             context.handlers().addHandler(JoinWideHandler.class);
             context.handlers().addHandler(WidePingHandler.class);
+        }
+    }
+
+    public static final class WideRoomAdapter implements ZLinkSpotRelocationAdapter<WideRoom> {
+        @Override
+        public CompletionStage<byte[]> capture(
+                WideRoom spot, ZLinkRelocationCancellation cancellation) {
+            return pass("capture:" + spot.context().spotId()).thenApply(ignored -> new byte[0]);
+        }
+
+        @Override
+        public CompletionStage<Void> restore(
+                WideRoom spot, byte[] state, ZLinkRelocationCancellation cancellation) {
+            return CompletableFuture.completedFuture(null);
         }
     }
 
