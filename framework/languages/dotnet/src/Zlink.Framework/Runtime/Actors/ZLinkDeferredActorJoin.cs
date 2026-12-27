@@ -197,7 +197,7 @@ internal sealed class ZLinkDeferredActorJoin(
                         $"deferred_join_target_wait_failed kind={failure} {exception}"
                     );
                 }
-                barrier ??= actorState.ReserveDeferredJoinBarrierAfterTarget(receiverMeshName);
+                barrier ??= actorState.ReserveDeferredJoinBarrierAfterTarget();
             }
 
             if (barrier is not { } reservedBarrier)

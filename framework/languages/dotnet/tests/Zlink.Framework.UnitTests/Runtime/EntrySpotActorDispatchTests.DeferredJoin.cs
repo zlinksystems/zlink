@@ -20,10 +20,12 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("leave")]
     [InlineData("join")]
     [InlineData("drain")]
+    [InlineData("retry")]
     public async Task DeferredJoin_MembershipTransition(string first)
     {
+        var node = new CapturingSpotNode();
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
-            new CapturingSpotNode(),
+            node,
             entrySpotType: typeof(LocalJoinProbeEntrySpot),
             userSpotType: typeof(EntryReturnSourceSpot)
         );
@@ -38,6 +40,7 @@ public sealed partial class EntrySpotActorDispatchTests
             await source.JoinActorAsync(actor, ZLinkMessage.Empty, CancellationToken.None);
             void Join() => actor.Context.JoinSpot("target", ZLinkMessage.Empty).Defer();
 
+            var attempts = 0;
             await using (var session = ZLinkBoundSessionDispatchScope.Enter(actor.ActorId))
             {
                 using var handler = ZLinkDeferredActorJoinHandlerScope.Open();
@@ -58,11 +61,30 @@ public sealed partial class EntrySpotActorDispatchTests
                             session.DrainAsync(new CancellationToken(true)).AsTask()
                         );
                     }
+                    if (first == "retry")
+                    {
+                        var pending = new InvalidOperationException();
+                        node.BeforeActorLookup = () =>
+                        {
+                            if (++attempts == 1)
+                                throw pending;
+                        };
+                        Assert.Same(
+                            pending,
+                            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                                session.DrainAsync(CancellationToken.None).AsTask()
+                            )
+                        );
+                        Assert.Equal(1, attempts);
+                        Assert.Equal(1, source.JoinedActorCount);
+                    }
                     error = Assert.Throws<ZLinkFrameworkException>(Join);
                 }
                 Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
             }
 
+            if (first == "retry")
+                Assert.Equal(2, attempts);
             Assert.Equal(first == "join" ? 1 : 0, source.JoinedActorCount);
             using var next = ZLinkDeferredActorJoinHandlerScope.Open();
             Join();

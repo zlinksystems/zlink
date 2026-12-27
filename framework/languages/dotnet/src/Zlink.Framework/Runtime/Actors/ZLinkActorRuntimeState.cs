@@ -478,20 +478,8 @@ internal sealed class ZLinkActorRuntimeState(
         }
     }
 
-    public ZLinkActorSerialExecutor.BarrierReservation ReserveDeferredJoinBarrierAfterTarget(
-        string receiverMeshName
-    )
-    {
-        try
-        {
-            return _dispatchMailbox.ReserveBarrier();
-        }
-        catch
-        {
-            ReleaseDeferredJoinBarrier(receiverMeshName);
-            throw;
-        }
-    }
+    public ZLinkActorSerialExecutor.BarrierReservation ReserveDeferredJoinBarrierAfterTarget() =>
+        _dispatchMailbox.ReserveBarrier();
 
     internal ZLinkActorSerialExecutor.BarrierReservation ReserveHandoffRestoreBarrier() =>
         _dispatchMailbox.ReserveBarrier();
