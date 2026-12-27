@@ -1095,6 +1095,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const auto finish_in_flight =
                   [self = shared_from_this (), operation_key, attempt_id, request,
                    answered = std::make_shared<std::atomic_bool> (false),
+                   target_id = local_status.routing_id ().to_bytes (),
                    reply_source = mailbox_record.reply_source ()] (
                     bool suppress_reply, std::uint32_t terminal_result, std::uint32_t failure_code,
                     protocol::pb::UserSpotCreateResult result, const std::string &spot,
@@ -1107,8 +1108,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       self->erase_user_spot_create_attempt (operation_key, attempt_id, &waiting);
                       if (suppress_reply) {
                           // A local source has already lost the reply. Do not send a wire response.
-                          if (reply_source->source_routing_id
-                              == self->status ().routing_id ().to_bytes ()) {
+                          if (reply_source->source_routing_id == target_id) {
                               const auto lost =
                                 std::make_exception_ptr (target_outcome_unconfirmed_exception_t ());
                               const auto notify = [&] (const auto &destination) {
@@ -1351,10 +1351,15 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                 != local_status.routing_id ().to_bytes ()) {
                                 const auto observed = co_await confirm_remote_abort (
                                   ops, tracked, key, fence, operation, deadline_steady);
+                                if (!observed) {
+                                    finish_in_flight (
+                                      true, 0, 0, protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED,
+                                      {}, 0);
+                                    co_return;
+                                }
                                 const auto current = self->status ();
-                                if (observed
-                                    && current.lifecycle_generation ()
-                                         == request.target_node_generation
+                                if (current.lifecycle_generation ()
+                                      == request.target_node_generation
                                     && current.state == decltype (current.state)::serving) {
                                     if (!observed.value ()) {
                                         const auto unavailable =

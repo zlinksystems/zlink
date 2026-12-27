@@ -290,8 +290,12 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         if (!confirmed && ops.owns_live && !ops.owns_live ()) {
             const auto observed =
               co_await confirm_remote_abort (ops, tracked, key, fence, operation, deadline_steady);
+            if (!observed) {
+                finish (actor_create_suppressed ());
+                co_return;
+            }
             const auto current = node->status ();
-            if (observed && current.lifecycle_generation () == request.target_node_generation
+            if (current.lifecycle_generation () == request.target_node_generation
                 && current.state == decltype (current.state)::serving) {
                 if (!observed.value ()) {
                     finish (actor_create_failure (

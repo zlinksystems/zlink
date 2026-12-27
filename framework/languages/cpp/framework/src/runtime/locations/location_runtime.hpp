@@ -207,6 +207,7 @@ class location_runtime_t
         discarded_authority_t (discarded_cleanup_t cleanup, task_t<void> settled);
 
         discarded_cleanup_t cleanup;
+        std::function<void ()> stop_waiting;
         task_t<void> settled;
         std::optional<task_t<bool>> pending;
 
@@ -263,6 +264,7 @@ class location_runtime_t
     {
         // Returns true when the object had none, so its cleanup has to be submitted.
         bool add (discarded_reservation_t reservation);
+        void stop_waiting (const std::string &key);
         // Returns true when no reservation of the object is left.
         static task_t<bool> cleanup (std::shared_ptr<discarded_reservations_t> watched,
                                      location_repository_t &store,
@@ -279,12 +281,12 @@ class location_runtime_t
         // The cleanup continuation may outlive this Runtime. Its existing owner
         // stop and lane serialize registration before the repository drain.
         return [lane = _lane, operations = _repository_operations, lease = _owner_lease,
-                owner = std::atomic_load (&_heartbeat_state)] (discarded_cleanup_t cleanup,
-                                                               task_t<void> settled,
-                                                               std::function<bool ()> watch = {}) {
+                owner = std::atomic_load (&_heartbeat_state)] (
+                 discarded_cleanup_t cleanup, task_t<void> settled,
+                 std::function<bool ()> watch = {}, std::function<void ()> stop_waiting = {}) {
             auto register_cleanup =
               [lane, operations, lease, owner, cleanup = std::move (cleanup),
-               watch = std::move (watch),
+               watch = std::move (watch), stop_waiting = std::move (stop_waiting),
                settled = std::make_shared<task_t<void>> (std::move (settled))] () mutable {
                   if (owner->stop.load (std::memory_order_acquire)) {
                       if (!watch)
@@ -294,6 +296,7 @@ class location_runtime_t
                   }
                   auto operation = std::make_shared<discarded_authority_t> (std::move (cleanup),
                                                                             std::move (*settled));
+                  operation->stop_waiting = std::move (stop_waiting);
                   // Store cleanup still waits for local discard and accepted
                   // membership additions to settle.
                   register_repository_operation (operations, operation);
@@ -453,7 +456,8 @@ class location_runtime_t
               task_t<void> (result_t<void>::success ()),
               [watched, reservation = std::move (reservation)] () mutable {
                   return watched->add (std::move (reservation));
-              });
+              },
+              [watched, key] { watched->stop_waiting (key); });
         };
     }
 

@@ -586,6 +586,23 @@ bool location_runtime_t::discarded_reservations_t::add (discarded_reservation_t 
     return reservations.size () == 1;
 }
 
+void location_runtime_t::discarded_reservations_t::stop_waiting (const std::string &key)
+{
+    std::vector<discarded_reservation_t> pending;
+    {
+        const std::lock_guard lock (mutex);
+        const auto found = by_authority.find (key);
+        if (found == by_authority.end ())
+            return;
+        pending = found->second;
+    }
+    // A host stop ends the reply wait without confirming a Store change (Cancellation §5).
+    for (const auto &item : pending)
+        if (item.removed)
+            item.removed->complete (result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                                             "Location runtime stopped"));
+}
+
 task_t<bool> location_runtime_t::discarded_reservations_t::cleanup (
   std::shared_ptr<discarded_reservations_t> watched,
   location_repository_t &store,
@@ -613,6 +630,8 @@ task_t<bool> location_runtime_t::discarded_reservations_t::cleanup (
 
 void location_runtime_t::discarded_authority_t::stop_observation ()
 {
+    if (stop_waiting)
+        stop_waiting ();
     // Logical cleanup may still need another heartbeat. Stop drains only
     // the physical operation that has already borrowed the repository.
     if (pending && !pending->await_ready ())

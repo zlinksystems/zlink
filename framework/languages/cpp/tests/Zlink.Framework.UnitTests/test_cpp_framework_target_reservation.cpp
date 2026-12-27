@@ -961,6 +961,75 @@ class TargetReservationCleanup : public ::testing::Test
     }
 };
 
+// Cancellation §5: stop after registration, before any renewal can confirm removal.
+class TargetShutdown : public ::testing::Test
+{
+  protected:
+    struct repository_t : in_memory_location_repository_t
+    {
+        task_completion_source_t<void> registered;
+        task_t<authority_read_result_t> read_authority_core (authority_key_t,
+                                                             location_store_cancellation_t) override
+        {
+            registered.complete (result_t<void>::success ());
+            throw framework_exception_t (framework_error_kind_t::unavailable, "Store is offline");
+        }
+    };
+
+    void check (placement_object_kind_t kind)
+    {
+        const bool actor = kind == placement_object_kind_t::actor;
+        auto store = std::make_shared<repository_t> ();
+        std::weak_ptr<repository_t> lifetime = store;
+        auto host = std::make_unique<location_runtime_t> (*store);
+        host->start (zlink::routing_id_t::from ("node-1"));
+        const object_creation_key_t key{kind, actor ? "actor-1" : "room-1"};
+        const auto authority =
+          actor ? actor_authority_key (key.global_id) : spot_authority_key (key.global_id);
+        const auto prior = make_owner ();
+        const auto tracker = unconfirmed_reservation_tracker_t::create ();
+        auto tracked = tracker->track (key, authority, "res-1", prior);
+        auto submitted = tracked.write_submitted ();
+        ASSERT_TRUE (submitted);
+        submitted->answered ();
+        ASSERT_TRUE (tracked.try_continue ());
+        tracked.finish_unconfirmed_cleanup ();
+        const object_reservation_fence_t fence{
+          "res-1", "v1", 1, 1, {"mesh", node_rid_t::from_string ("node-1"), 1, prior}, {}};
+        target_reservation_ops_t ops;
+        ops.cleanup_discarded_reservation = host->discarded_reservation_cleanup ();
+        ops.read_creation_terminal = [store] (const creation_operation_identity_t &operation) {
+            ADD_FAILURE () << "Unconfirmed removal cannot read a terminal";
+            return store->read_creation_terminal (operation);
+        };
+        const auto deadline = std::chrono::steady_clock::now () + 10s;
+        auto pending =
+          confirm_remote_abort (std::move (ops), tracked, key, fence, make_operation (), deadline);
+        const auto accepted = store->registered.task ().result_for (2s);
+        ASSERT_TRUE (accepted && *accepted);
+        ASSERT_FALSE (pending.await_ready ());
+        host->stop ();
+        host.reset ();
+        store.reset ();
+        const auto ended = pending.result_for (1s);
+        EXPECT_TRUE (ended && *ended && !ended->value ());
+        // The terminal wakes the caller before the completion worker destroys its frame.
+        EXPECT_TRUE (test::host_lifecycle::wait_until ([&] { return lifetime.expired (); }, 1s))
+          << "Store references still held: " << lifetime.use_count ();
+        EXPECT_LT (std::chrono::steady_clock::now (), deadline);
+    }
+};
+
+TEST_F (TargetShutdown, ActorFollowsCancellationSectionFive)
+{
+    check (placement_object_kind_t::actor);
+}
+
+TEST_F (TargetShutdown, UserSpotFollowsCancellationSectionFive)
+{
+    check (placement_object_kind_t::user_spot);
+}
+
 TEST_F (TargetReservationCleanup, TargetFollowsLocationSectionSeven)
 {
     check_cleanup (true, true);
