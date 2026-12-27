@@ -737,6 +737,8 @@ stream_host_service_t::listeners_t stream_host_service_t::request_listener_stop 
         _admission_report_stop->store (true, std::memory_order_release);
         return owned;
     });
+    if (const auto queue = _ingress->queue ())
+        queue->stop_enqueues ();
     _liveness_io.stop ();
     if (_application_jobs)
         _application_jobs->stop ();

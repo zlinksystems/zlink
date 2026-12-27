@@ -37,6 +37,11 @@ struct node_t
     auto operator<=> (const node_t &) const = default;
 };
 
+struct connection_hash_t
+{
+    std::size_t operator() (const connection_t &connection) const noexcept;
+};
+
 struct session_t
 {
     std::string stream;

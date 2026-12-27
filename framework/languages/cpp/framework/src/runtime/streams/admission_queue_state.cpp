@@ -154,8 +154,7 @@ void queue_state_t::owner_lease_ended (const owner_t &owner)
     std::erase_if (_permits, [&] (const auto &entry) { return entry.second.owner == owner; });
 }
 
-std::size_t
-queue_state_t::connection_hash_t::operator() (const connection_t &connection) const noexcept
+std::size_t connection_hash_t::operator() (const connection_t &connection) const noexcept
 {
     const auto text = [] (const bytes_t &bytes) {
         return std::string_view (reinterpret_cast<const char *> (bytes.data ()), bytes.size ());
