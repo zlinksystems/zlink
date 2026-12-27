@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 . "$PSScriptRoot/../redis-common.ps1"
+. "$PSScriptRoot/../location-common.ps1"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CppRoot = Get-ZlinkCppSampleTreeRoot
@@ -115,6 +116,8 @@ function Start-Role([string]$Name, [string]$Binary, [string[]]$Arguments) {
 
 function Write-RoleConfig([string]$RoleName) {
     $configuration = @{ sample = @{ role = @{ name = $RoleName; logDir = $FlowLogDir }; topology = @{
+                locationEndpoint = $Location.Endpoint
+                locationNamespace = $Location.Namespace
         redisEndpoint = $RedisEndpoint; redisKeyPrefix = $RedisKeyPrefix
         apiAHttpUrl = $ApiAHttpUrl; apiBHttpUrl = $ApiBHttpUrl
         apiARouteEndpoint = $ApiARoute; apiBRouteEndpoint = $ApiBRoute
@@ -183,6 +186,7 @@ function Cleanup([int]$Status) {
 }
 
 $Succeeded = $false
+$Location = $null
 try {
     & cmake --build $BuildDir --config $BuildConfiguration --parallel 2 --target `
         sample_cpp_framework_shoppingmall_commerce_api `
@@ -200,6 +204,7 @@ try {
     $WorkflowBSpot = "tcp://127.0.0.1:$($ports[13])"; $WorkflowBSpotRouter = "tcp://127.0.0.1:$($ports[14])"
     $ApiASpotRouter = "tcp://127.0.0.1:$($ports[15])"; $ApiBSpotRouter = "tcp://127.0.0.1:$($ports[16])"
 
+    $Location = Start-ZlinkSampleLocation -Scope "zlink-location-cpp-shoppingmall"
     $redis = Start-ZlinkSampleRedis "zlink-redis-cpp-sample-shoppingmall" "redis:7-alpine"
     $RedisContainer = $redis.ContainerId
     $RedisEndpoint = "tcp://$($redis.Endpoint)"
@@ -292,6 +297,7 @@ try {
     Wait-PrefixExact "repeated external effect" @((Role-Logs "workflow-a") + (Role-Logs "workflow-b")) "shoppingmall-order external-effect-repeated order=" 0
     $Succeeded = $true
 } finally {
+    if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }
     Cleanup $(if ($Succeeded) { 0 } else { 1 })
 }
 

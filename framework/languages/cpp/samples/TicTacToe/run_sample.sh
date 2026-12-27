@@ -23,6 +23,7 @@ if [[ "${1:-}" != "--zlink-tictactoe-retry-child" ]]; then
 fi
 
 source "$SCRIPT_DIR/../redis-common.sh"
+source "$SCRIPT_DIR/../location-common.sh"
 source "$SCRIPT_DIR/../sample-build-common.sh"
 zlink_cpp_sample_prepare_build
 zlink_cpp_sample_log_step "build"
@@ -170,12 +171,16 @@ LOG_DIR="$RUN_DIR/logs"
 FLOW_LOG_DIR="$RUN_DIR/flow-logs"
 mkdir -p "$LOG_DIR" "$FLOW_LOG_DIR"
 PIDS=()
+LOCATION_CONTAINER_ID=""
+LOCATION_ENDPOINT=""
+LOCATION_NAMESPACE=""
 REDIS_CONTAINER=""
 cleanup_done=false
 TICTACTOE_CPP_REDIS_KEY_PREFIX="zlink:tictactoe-cpp:${RANDOM}:$$:room:"
 REDIS_KEY_PREFIX="$TICTACTOE_CPP_REDIS_KEY_PREFIX"
 
 cleanup() {
+  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   local code=${1:-$?}
   if [[ "$cleanup_done" == true ]]; then
     return
@@ -203,6 +208,10 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 zlink_cpp_sample_log_step "Redis start"
+zlink_sample_start_location "zlink-location-cpp-tictactoe"
+LOCATION_CONTAINER_ID="$location_container_id"
+LOCATION_ENDPOINT="$location_endpoint"
+LOCATION_NAMESPACE="$location_namespace"
 zlink_redis_start_scoped_assign REDIS_CONTAINER redis_port \
   "zlink-redis-cpp-sample-tictactoe" "redis:7-alpine"
 TICTACTOE_CPP_REDIS_ENDPOINT="127.0.0.1:${redis_port}"
@@ -219,6 +228,8 @@ write_role_config() {
   "sample": {
     "host": {"keepRunning": true},
     "topology": {
+      "locationEndpoint": "${LOCATION_ENDPOINT}",
+      "locationNamespace": "${LOCATION_NAMESPACE}",
       "logDir": "$FLOW_LOG_DIR",
       "apiNode": "$api_node",
       "playNode": "$play_node",

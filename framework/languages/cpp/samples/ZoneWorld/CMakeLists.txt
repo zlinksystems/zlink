@@ -38,15 +38,15 @@ endif()
 
 add_executable(sample_cpp_framework_zoneworld_zone_node Server/ZoneNode/main.cpp)
 target_link_libraries(sample_cpp_framework_zoneworld_zone_node PRIVATE
-  zlink::framework zlink::framework_locations_redis)
+  zlink::framework zlink::framework_locations_etcd)
 
 add_executable(sample_cpp_framework_zoneworld_gateway Server/Gateway/main.cpp)
 target_link_libraries(sample_cpp_framework_zoneworld_gateway PRIVATE
-  zlink::framework zlink::framework_locations_redis zlink::stream_connector)
+  zlink::framework zlink::framework_locations_etcd zlink::stream_connector)
 
 add_executable(sample_cpp_framework_zoneworld_ops Server/Ops/main.cpp)
 target_link_libraries(sample_cpp_framework_zoneworld_ops PRIVATE
-  zlink::framework zlink::framework_locations_redis zlink::stream_connector)
+  zlink::framework zlink::framework_locations_etcd zlink::stream_connector)
 
 add_executable(sample_cpp_framework_zoneworld_client Client/main.cpp)
 target_link_libraries(sample_cpp_framework_zoneworld_client PRIVATE

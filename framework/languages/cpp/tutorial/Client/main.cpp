@@ -2,8 +2,10 @@
 #include "../Shared/host_readiness_handler.hpp"
 #include "http_operations.hpp"
 
+#include <memory>
+
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -367,9 +369,9 @@ int main (int argc, char **argv)
         // --8<-- [start:location-store-client]
         // Rooms are looked up by whoever calls them, so a node that hosts none
         // still needs the store, pointed at the same prefix.
-        options.add_location_store<fw::redis::redis_location_store_t> ()
-          .set_connection_string ("127.0.0.1:6379")
-          .set_key_prefix ("zlink-tutorial-cpp:location:");
+        options.add_location_store (
+          std::make_shared<fw::etcd::etcd_location_store_t> (fw::etcd::etcd_location_options_t{
+            .endpoints = {"http://127.0.0.1:2379"}, .key_namespace = "zlink-tutorial-cpp"}));
         // --8<-- [end:location-store-client]
 
         // --8<-- [start:channel-client-register]

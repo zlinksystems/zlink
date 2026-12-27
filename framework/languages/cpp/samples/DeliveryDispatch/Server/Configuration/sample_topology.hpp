@@ -13,8 +13,8 @@ namespace zlink::samples::deliverydispatch
  * 시작하기 전에 실패한다(공통 정책 sample-e2e-configuration-policy.ko.md §2). */
 struct sample_topology_t
 {
-    std::string redis_endpoint;
-    std::string redis_key_prefix;
+    std::string location_endpoint;
+    std::string location_namespace;
     std::string dispatch_api_http_url;
     std::string dispatch_route_endpoint;
     std::string dispatch_spot_router_endpoint;
@@ -38,8 +38,8 @@ struct sample_topology_t
     static sample_topology_t bind (const zlink::framework::configuration_section_t &section)
     {
         sample_topology_t topology;
-        topology.redis_endpoint = section.require ("redisEndpoint");
-        topology.redis_key_prefix = section.require ("redisKeyPrefix");
+        topology.location_endpoint = section.require ("locationEndpoint");
+        topology.location_namespace = section.require ("locationNamespace");
         topology.dispatch_api_http_url = section.require ("dispatchApiHttpUrl");
         topology.dispatch_route_endpoint = section.require ("dispatchRouteEndpoint");
         topology.dispatch_spot_router_endpoint = section.require ("dispatchSpotRouterEndpoint");

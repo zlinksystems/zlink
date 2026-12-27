@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 . "$PSScriptRoot/../redis-common.ps1"
+. "$PSScriptRoot/../location-common.ps1"
 if ($IsWindows) {
     $windowsProcessHelper = Join-Path $PSScriptRoot "../windows-process-common.ps1"
     if (-not (Test-Path -LiteralPath $windowsProcessHelper)) {
@@ -189,6 +190,8 @@ function Write-RoleConfig(
     [bool]$AllowEmptyZoneSet = $false
 ) {
     $zoneworld = @{
+            locationEndpoint = $Location.Endpoint
+            locationNamespace = $Location.Namespace
         redisEndpoint = $RedisEndpoint
         redisKeyPrefix = $RedisKeyPrefix
         nodeId = $NodeId
@@ -279,6 +282,7 @@ function Show-FailureLogs {
 
 $RedisContainer = $null
 $Status = 1
+$Location = $null
 try {
     & cmake --build $BuildDir --config $BuildConfiguration --parallel 2 --target `
         sample_cpp_framework_zoneworld_zone_node `
@@ -317,6 +321,7 @@ try {
     $Node3Stream = "tcp://127.0.0.1:$($ports[14])"
     $Node3Http = "http://127.0.0.1:$($ports[15])"
 
+    $Location = Start-ZlinkSampleLocation -Scope "zlink-location-cpp-zoneworld"
     $redis = Start-ZlinkSampleRedis "zlink-redis-cpp-sample-zoneworld" "redis:7-alpine"
     $RedisContainer = $redis.ContainerId
     $RedisEndpoint = "tcp://$($redis.Endpoint)"
@@ -569,6 +574,7 @@ try {
     Show-FailureLogs
     throw
 } finally {
+    if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }
     for ($index = $Processes.Count - 1; $index -ge 0; $index--) {
         $process = $Processes[$index]
         try {

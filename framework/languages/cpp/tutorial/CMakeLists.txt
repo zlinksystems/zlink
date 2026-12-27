@@ -10,11 +10,11 @@ find_package(zlink_http_client_cpp CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 
 add_executable(tutorial_server Server/main.cpp)
-target_link_libraries(tutorial_server PRIVATE zlink::framework zlink::framework_locations_redis)
+target_link_libraries(tutorial_server PRIVATE zlink::framework zlink::framework_locations_etcd)
 target_compile_features(tutorial_server PRIVATE cxx_std_20)
 
 add_executable(tutorial_client Client/main.cpp)
-target_link_libraries(tutorial_client PRIVATE zlink::framework zlink::framework_locations_redis)
+target_link_libraries(tutorial_client PRIVATE zlink::framework zlink::framework_locations_etcd)
 target_compile_features(tutorial_client PRIVATE cxx_std_20)
 
 # This process is outside the mesh. It links the connector only, never the

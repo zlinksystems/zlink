@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for dual-backend perf Store lifecycle (Location Server etcd and Redis)."""
+"""Unit tests for the perf Location server Store lifecycle."""
 from __future__ import annotations
 
 import contextlib
@@ -27,15 +27,14 @@ from store import (
 FAKE_ID_1 = "a" * 64
 FAKE_ID_2 = "b" * 64
 IMAGE_JSON = json.dumps({"Id": "sha256:img", "RepoDigests": ["ghcr.io/zlinksystems/zlink-location@sha256:digest"]})
-REDIS_IMAGE_JSON = json.dumps({"Id": "sha256:redis", "RepoDigests": ["redis@sha256:rdigest"]})
 READY_LINE = '{"version":"0.37.0","listen":"0.0.0.0:2379"}'
 
 
 class StoreBackendSelectionTests(unittest.TestCase):
     def test_provider_mapping_matches_each_language(self):
-        for language in ("java", "kotlin", "node", "dotnet"):
+        for language in ("java", "kotlin", "node", "dotnet", "cpp"):
             self.assertEqual(store_provider(language), "etcd")
-        self.assertEqual(store_provider("cpp"), "redis")
+        self.assertEqual(store_provider("cpp"), "etcd")
         with self.assertRaises(ValueError):
             store_provider("unknown")
 
@@ -46,8 +45,7 @@ class StoreBackendSelectionTests(unittest.TestCase):
         self.assertTrue(java_image.startswith("ghcr.io/zlinksystems/zlink-location:"))
         self.assertEqual(kotlin_image, java_image)
         self.assertEqual(node_image, java_image)
-        with self.assertRaises(ValueError):
-            location_image("cpp")
+        self.assertTrue(location_image("cpp").startswith("ghcr.io/zlinksystems/zlink-location:"))
 
     def test_location_namespace_is_bounded_and_unique(self):
         ns1 = location_namespace("run-1", "111111111111aaaa")
@@ -65,7 +63,7 @@ class StoreBackendSelectionTests(unittest.TestCase):
 
 class LocationServerStoreTests(unittest.TestCase):
     def test_etcd_languages_start_location_server_with_http_endpoint_and_namespace(self):
-        for language in ("java", "kotlin", "node", "dotnet"):
+        for language in ("java", "kotlin", "node", "dotnet", "cpp"):
             with self.subTest(language=language), tempfile.TemporaryDirectory() as folder:
                 output = Path(folder)
                 cell = output / "cell"
@@ -428,9 +426,9 @@ class LocationServerStoreTests(unittest.TestCase):
         cases = (
             ("node", "port-error", "false", "exited before publishing a port", "location crash log"),
             ("node", "empty", "false", "exited before publishing a port", "location empty port log"),
-            ("cpp", "port-error", "false", "exited before publishing a port", "redis crash log"),
-            ("cpp", "empty", "false", "exited before publishing a port", "redis empty port log"),
-            ("cpp", "invalid", "true", "running without a valid published port", "redis bad port log"),
+            ("cpp", "port-error", "false", "exited before publishing a port", "location crash log"),
+            ("cpp", "empty", "false", "exited before publishing a port", "location empty port log"),
+            ("cpp", "invalid", "true", "running without a valid published port", "location bad port log"),
         )
         for language, mode, running, expected_state, log_text in cases:
             with self.subTest(language=language, mode=mode), tempfile.TemporaryDirectory() as folder:
@@ -602,131 +600,3 @@ class LocationServerStoreTests(unittest.TestCase):
             issues = agg.call_args.args[4]
             self.assertIn("StoreCleanupFailure", [issue["code"] for issue in issues])
             self.assertFalse(store.removal["removed"])
-
-
-class RedisStoreTests(unittest.TestCase):
-    def test_cpp_keeps_redis_endpoint_and_reuses_container(self):
-        with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder)
-            runs = []
-
-            def fake_docker(*command, **_kwargs):
-                if command[0] == "run":
-                    runs.append(command)
-                    return FAKE_ID_1
-                if command[0] == "port":
-                    return "127.0.0.1:56379"
-                if command[0] == "inspect":
-                    return "true"
-                if command[0] == "image":
-                    return REDIS_IMAGE_JSON
-                if command[0] == "exec":
-                    return "PONG" if command[-1] == "ping" else "Redis server v=7"
-                if command[0] == "rm":
-                    return FAKE_ID_1
-                raise AssertionError(f"unexpected docker command: {command}")
-
-            store = RunStore("run-redis", output, "cpp")
-            with patch("store.docker", side_effect=fake_docker), \
-                    patch("store._tcp_reachable", return_value=True):
-                c1 = store.config("111111111111aaaa")
-                c2 = store.config("222222222222bbbb")
-                self.assertEqual(store.release_cell("111111111111aaaa"), [])
-                self.assertEqual(len(runs), 1)
-                store.release()
-
-            self.assertEqual(c1["provider"], "redis")
-            self.assertEqual(c1["endpoint"], "127.0.0.1:56379")
-            self.assertEqual(c1["namespace"], "zlink-perf:run-redis:111111111111")
-            self.assertEqual(c2["namespace"], "zlink-perf:run-redis:222222222222")
-            self.assertEqual(c1["containerId"], c2["containerId"])
-            self.assertIn("--label", runs[0])
-            self.assertTrue(store.removal["removed"])
-            saved = json.loads((output / "store.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["provider"], "redis")
-            self.assertEqual(saved["endpoint"], "127.0.0.1:56379")
-
-    def test_redis_exiting_during_readiness_fails_immediately_with_logs(self):
-        with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder)
-
-            def fake_docker(*command, **_kwargs):
-                if command[0] == "run":
-                    return FAKE_ID_1
-                if command[0] == "port":
-                    return "127.0.0.1:56379"
-                if command[0] == "inspect":
-                    return "false"
-                if command[0] == "logs":
-                    return "redis fatal error"
-                if command[0] == "rm":
-                    return FAKE_ID_1
-                raise AssertionError(f"unexpected docker command: {command}")
-
-            store = RunStore("run-redis-crash", output, "cpp")
-            with patch("store.docker", side_effect=fake_docker), \
-                    patch("store.time.sleep") as sleep:
-                with self.assertRaisesRegex(RuntimeError, r"exited before becoming ready[\s\S]*redis fatal error"):
-                    store.acquire()
-                sleep.assert_not_called()
-            self.assertTrue(store.removal["removed"])
-
-    def test_redis_unreachable_timeout_includes_logs_and_cleans_up(self):
-        with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder)
-
-            def fake_docker(*command, **_kwargs):
-                if command[0] == "run":
-                    return FAKE_ID_1
-                if command[0] == "port":
-                    return "127.0.0.1:56379"
-                if command[0] == "inspect":
-                    return "true"
-                if command[0] == "logs":
-                    return "redis waiting"
-                if command[0] == "rm":
-                    return FAKE_ID_1
-                raise AssertionError(f"unexpected docker command: {command}")
-
-            store = RunStore("run-redis-timeout", output, "cpp")
-            with patch("store.docker", side_effect=fake_docker), \
-                    patch("store.time.monotonic", side_effect=[0, 60]), \
-                    patch("store._tcp_reachable", return_value=False):
-                with self.assertRaisesRegex(RuntimeError, r"did not become ready within 60s[\s\S]*redis waiting"):
-                    store.acquire()
-            self.assertTrue(store.removal["removed"])
-
-    def test_redis_connect_refused_retries_until_ready(self):
-        with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder)
-
-            def fake_docker(*command, **_kwargs):
-                if command[0] == "run":
-                    return FAKE_ID_1
-                if command[0] == "port":
-                    return "127.0.0.1:56379"
-                if command[0] == "inspect":
-                    return "true"
-                if command[0] == "image":
-                    return REDIS_IMAGE_JSON
-                if command[0] == "exec":
-                    return "PONG" if command[-1] == "ping" else "Redis server v=7"
-                if command[0] == "rm":
-                    return FAKE_ID_1
-                raise AssertionError(f"unexpected docker command: {command}")
-
-            store = RunStore("run-redis-retry", output, "cpp")
-            with patch("store.docker", side_effect=fake_docker), \
-                    patch("store.time.sleep") as wait, \
-                    patch("socket.socket") as socket_factory:
-                conn = socket_factory.return_value.__enter__.return_value
-                conn.connect_ex.side_effect = [errno.ECONNREFUSED, 0]
-                info = store.acquire()
-                self.assertEqual(info["endpoint"], "127.0.0.1:56379")
-                wait.assert_called_once_with(0.5)
-                store.release()
-            self.assertTrue(store.removal["removed"])
-
-
-if __name__ == "__main__":
-    unittest.main()

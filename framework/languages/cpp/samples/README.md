@@ -9,11 +9,11 @@ compile-time types instead of runtime reflection.
 
 Each server executable configures its own role only. A runner starts the per-role processes,
 waits for readiness, executes the public client scenario, and on exit cleans up the processes
-and the Redis container it started. Sample code never starts another server role in the same
+and the etcd Location server container and any sample-specific Redis container it started. Sample code never starts another server role in the same
 process.
 
 This directory is `samples/` in the `zlink-cpp-examples` repository. The procedure below uses
-the platform-specific framework prebuilt published on GitHub Releases and Docker for Redis.
+the platform-specific framework prebuilt published on GitHub Releases and Docker for the etcd Location server and sample-specific Redis application data.
 
 ## Contents
 
@@ -40,7 +40,7 @@ The sample scripts have not been verified on macOS.
 | C++20 compiler | Visual Studio 2022 17.4 or later or Visual Studio 2026 with the **Desktop development with C++** workload | GCC 13 or later (verified with 13.3) |
 | CMake | 3.24 or later (the 3.31 Visual Studio installs was used) | 3.24 or later (3.28 was used) |
 | Ninja | not needed | recommended; Makefiles are used when it is absent |
-| Docker Desktop | each runner starts one Redis container. Must be installed and running | same (WSL integration, or Docker Engine on Linux) |
+| Docker Desktop | each runner starts an etcd Location server container and the sample-specific Redis containers it needs. Must be installed and running | same (WSL integration, or Docker Engine on Linux) |
 | `curl` | included since Windows 10 | distribution package |
 
 Nothing else is needed: no zlink repository, package manager, or Node.js.
@@ -83,8 +83,8 @@ the executables. The Linux runners rebuild their own sample's targets before run
 ## Run
 
 Every sample has a `run_sample.ps1` and a `run_sample.sh`; one invocation runs one sample.
-**The runner starts Redis itself as a Docker container** (`redis:7-alpine`, a free port in
-20000-20099 on `127.0.0.1`) and removes it at the end. Nothing has to be started beforehand.
+**The runner starts an etcd Location server as a Docker container** (the image pinned in `location-server-image.txt`, a free port in
+22000-22099 on `127.0.0.1`) and removes it at the end. Nothing has to be started beforehand.
 The block below runs the seven in turn.
 
 **Linux · WSL — bash**
@@ -167,7 +167,7 @@ in `CMakeUserPresets.json`. Visual Studio, Rider and CLion read that preset when
 folder, so after one bootstrap the IDE continues in the same `build/`. The bootstrap rewrites the
 file every time; it is not edited by hand.
 
-A sample is several processes plus Redis, orchestrated by `run_sample.sh` (port choice, generated
+A sample is several processes plus an etcd Location server and, where needed, Redis application data, orchestrated by `run_sample.sh` (port choice, generated
 configuration files, shutdown order). In the IDE you therefore **build, browse and debug**; running
 and verifying stay with the runner in the [Run](#run) section.
 
@@ -198,15 +198,15 @@ and verifying stay with the runner in the [Run](#run) section.
 
 | Sample | What it shows | Connection layout | Payload codec |
 |---|---|---|---|
-| `Bingo` | Session gateway, Entry Spot, room Spot, Actor binding, timers and bound-session push | Redis location store | Protobuf |
-| `TicTacToe` | Scale-out of two API and two Play nodes, room route lookup and a live game | Manual peer endpoints and a Redis room route store | JSON |
-| `SupportChat` | Conversation Spot, agent assignment, reconnect, idle timer and close notice | Redis location store | JSON |
-| `DeliveryDispatch` | Courier selection, timeout reassignment, tracking and customer push | Redis location store | JSON |
-| `GameQuest` | Per-player quest owner Spot, event stream and read model | Redis location store | JSON |
-| `ShoppingMall` | ChannelName service, order workflow, event stream and fanout notices | Redis location store | JSON |
-| `ZoneWorld` | Gateway, two ZoneNodes and Ops as separate roles: zone moves, actor relocation, border sync and operations fanout | Redis location store | JSON |
+| `Bingo` | Session gateway, Entry Spot, room Spot, Actor binding, timers and bound-session push | etcd Location server; Redis match reservations | Protobuf |
+| `TicTacToe` | Scale-out of two API and two Play nodes, room route lookup and a live game | etcd Location server; Redis room route store | JSON |
+| `SupportChat` | Conversation Spot, agent assignment, reconnect, idle timer and close notice | etcd Location server | JSON |
+| `DeliveryDispatch` | Courier selection, timeout reassignment, tracking and customer push | etcd Location server | JSON |
+| `GameQuest` | Per-player quest owner Spot, event stream and read model | etcd Location server | JSON |
+| `ShoppingMall` | ChannelName service, order workflow, event stream and fanout notices | etcd Location server; Redis order state | JSON |
+| `ZoneWorld` | Gateway, two ZoneNodes and Ops as separate roles: zone moves, actor relocation, border sync and operations fanout | etcd Location server; Redis zone state | JSON |
 
-Only TicTacToe configures peer endpoints by hand. The other samples use the Redis location store
+Only TicTacToe configures peer endpoints by hand. The other samples use the etcd Location server
 to find Spots and Actors and to compose MeshNode peers; application code manages neither peer
 lists nor connection order.
 
@@ -222,7 +222,7 @@ PUB/SUB channel.
 ## Configuration and contract layout
 
 A server role takes a configuration file path, binds what `app.config()` read into typed
-configuration and hands it to the framework builder. Endpoints, Redis, routing ids, timeouts
+configuration and hands it to the framework builder. Endpoints, the Location server, application Redis, routing ids, timeouts
 and log paths are never read from application environment variables. A standalone client takes
 only the external endpoints it must connect to and its timeouts, through validated CLI options
 or a client configuration file.

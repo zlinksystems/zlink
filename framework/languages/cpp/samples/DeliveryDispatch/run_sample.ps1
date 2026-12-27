@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 . "$PSScriptRoot/../redis-common.ps1"
+. "$PSScriptRoot/../location-common.ps1"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CppRoot = Get-ZlinkCppSampleTreeRoot
@@ -10,7 +11,6 @@ $BuildConfiguration = if ($env:ZLINK_CPP_BUILD_CONFIGURATION) { $env:ZLINK_CPP_B
 $WaitAttempts = 300
 $WaitMilliseconds = 100
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
-$RedisContainer = $null
 $RunDir = Join-Path ([System.IO.Path]::GetTempPath()) "deliverydispatch-cpp-$PID-$([Guid]::NewGuid().ToString('N'))"
 $LogDir = Join-Path $RunDir "logs"
 $ConfigDir = Join-Path $RunDir "config"
@@ -114,8 +114,8 @@ function Write-RoleConfig([string]$RoleName, [string]$InstanceName) {
         sample = @{
             role = $role
             topology = @{
-                redisEndpoint = $RedisEndpoint
-                redisKeyPrefix = $RedisKeyPrefix
+                locationEndpoint = $Location.Endpoint
+                locationNamespace = $Location.Namespace
                 dispatchApiHttpUrl = $ApiHttpUrl
                 dispatchRouteEndpoint = $DispatchRoute
                 dispatchSpotRouterEndpoint = $DispatchSpotRouter
@@ -148,12 +148,12 @@ function Cleanup([int]$Status) {
             if (-not $process.WaitForExit(1000)) { $Status = 1 }
         } catch { $Status = 1 }
     }
-    if ($RedisContainer) { Remove-ZlinkSampleRedis $RedisContainer }
     Close-ZlinkSampleRunDir -RunDir $RunDir -Status $Status -Label "DeliveryDispatch"
     return $Status
 }
 
 $Status = 1
+$Location = $null
 try {
     & cmake --build $BuildDir --config $BuildConfiguration --parallel 2 --target `
         zdd_dispatch `
@@ -185,11 +185,7 @@ try {
     $CourierNode2Router = "tcp://127.0.0.1:$($ports[18])"
     $CourierNode2 = "tcp://127.0.0.1:$($ports[19])"
 
-    $redis = Start-ZlinkSampleRedis "zlink-redis-cpp-sample-deliverydispatch"
-    $RedisContainer = $redis.ContainerId
-    $RedisEndpoint = "tcp://$($redis.Endpoint)"
-    $RedisKeyPrefix = "deliverydispatch:${PID}:$([Guid]::NewGuid().ToString('N')):"
-    Wait-Endpoint "redis" $RedisEndpoint
+    $Location = Start-ZlinkSampleLocation -Scope "zlink-location-cpp-deliverydispatch"
 
     Write-RoleConfig "tracking" ""
     Write-RoleConfig "customer-gateway" ""
@@ -257,6 +253,7 @@ try {
     Wait-LogCount "candidates exhausted" $dispatchLogs "deliverydispatch-dispatch failed delivery=delivery-exhausted reason=candidates-exhausted" 1
     $Status = 0
 } finally {
+    if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }
     $Status = Cleanup $Status
 }
 

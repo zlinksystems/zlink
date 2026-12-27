@@ -12,8 +12,8 @@ namespace zlink::samples::supportchat
 
 struct sample_topology_t
 {
-    std::string redis_endpoint;
-    std::string redis_key_prefix;
+    std::string location_endpoint;
+    std::string location_namespace;
     std::string api_route_endpoint;
     std::string api_spot_route_endpoint;
     std::string support_route_endpoint;
@@ -29,8 +29,8 @@ struct sample_topology_t
     static sample_topology_t bind (const zlink::framework::configuration_section_t &section)
     {
         sample_topology_t topology;
-        topology.redis_endpoint = section.require ("redisEndpoint");
-        topology.redis_key_prefix = section.require ("redisKeyPrefix");
+        topology.location_endpoint = section.require ("locationEndpoint");
+        topology.location_namespace = section.require ("locationNamespace");
         topology.api_route_endpoint = section.require ("apiRouteEndpoint");
         topology.api_spot_route_endpoint = section.require ("apiSpotRouteEndpoint");
         topology.support_route_endpoint = section.require ("supportRouteEndpoint");

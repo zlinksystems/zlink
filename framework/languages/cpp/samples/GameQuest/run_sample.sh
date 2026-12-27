@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../redis-common.sh"
+source "$SCRIPT_DIR/../location-common.sh"
 source "$SCRIPT_DIR/../sample-build-common.sh"
 zlink_cpp_sample_prepare_build
 if [[ ! -x "$BIN_DIR/sample_cpp_framework_gamequest_client" && -x "$BIN_DIR/linux-ninja-debug/sample_cpp_framework_gamequest_client" ]]; then
@@ -10,21 +11,20 @@ if [[ ! -x "$BIN_DIR/sample_cpp_framework_gamequest_client" && -x "$BIN_DIR/linu
 fi
 
 PIDS=()
+LOCATION_CONTAINER_ID=""
+LOCATION_ENDPOINT=""
+LOCATION_NAMESPACE=""
 WAIT_ATTEMPTS=300
 WAIT_MILLISECONDS=100
 WAIT_SECONDS="$(printf '0.%03d' "$WAIT_MILLISECONDS")"
 RUN_DIR="$(mktemp -d)"
-RUN_ID="$(basename "$RUN_DIR")-$$-${RANDOM}"
 LOG_DIR="$RUN_DIR/logs"
-REDIS_CONTAINER_NAME=""
 mkdir -p "$LOG_DIR"
 
 cleanup() {
+  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   local code=${1:-$?}
   zlink_cpp_sample_stop_processes "${PIDS[@]}"
-  if [[ -n "$REDIS_CONTAINER_NAME" ]]; then
-    zlink_redis_remove_by_id "$REDIS_CONTAINER_NAME" || true
-  fi
   zlink_sample_close_run_dir "$RUN_DIR" "$code" "GameQuest"
   return "$code"
 }
@@ -44,12 +44,11 @@ cmake --build "$BUILD_DIR" --parallel 2 --target \
   sample_cpp_framework_gamequest_quest_mission \
   sample_cpp_framework_gamequest_client
 
-zlink_cpp_sample_log_step "Redis start"
-zlink_redis_start_scoped_assign REDIS_CONTAINER_NAME redis_port \
-  "zlink-redis-cpp-sample-gamequest" "redis:7-alpine"
-GAMEQUEST_REDIS_ENDPOINT="tcp://127.0.0.1:${redis_port}"
-GAMEQUEST_REDIS_KEY_PREFIX_BASE="gamequest:cpp:"
-GAMEQUEST_REDIS_KEY_PREFIX="${GAMEQUEST_REDIS_KEY_PREFIX_BASE%:}:${RUN_ID}:"
+zlink_cpp_sample_log_step "Location server start"
+zlink_sample_start_location "zlink-location-cpp-gamequest"
+LOCATION_CONTAINER_ID="$location_container_id"
+LOCATION_ENDPOINT="$location_endpoint"
+LOCATION_NAMESPACE="$location_namespace"
 GAMEQUEST_API_A_STREAM_ENDPOINT="tcp://127.0.0.1:${GAMEQUEST_API_A_STREAM_PORT}"
 GAMEQUEST_API_B_STREAM_ENDPOINT="tcp://127.0.0.1:${GAMEQUEST_API_B_STREAM_PORT}"
 GAMEQUEST_API_A_HTTP_URL="http://127.0.0.1:${GAMEQUEST_API_A_HTTP_PORT}"
@@ -109,7 +108,6 @@ start_role() {
   zlink_cpp_sample_log_step "process start: $name pid=$pid"
 }
 
-wait_port redis "$GAMEQUEST_REDIS_ENDPOINT"
 
 CONFIG_DIR="$RUN_DIR/config"
 mkdir -p "$CONFIG_DIR"
@@ -122,8 +120,8 @@ write_role_config() {
   "sample": {
     "role": {"name": "$role_name", "logDir": "$LOG_DIR"},
     "topology": {
-      "redisEndpoint": "$GAMEQUEST_REDIS_ENDPOINT",
-      "redisKeyPrefix": "$GAMEQUEST_REDIS_KEY_PREFIX",
+      "locationEndpoint": "${LOCATION_ENDPOINT}",
+      "locationNamespace": "${LOCATION_NAMESPACE}",
       "apiAStreamEndpoint": "$GAMEQUEST_API_A_STREAM_ENDPOINT",
       "apiBStreamEndpoint": "$GAMEQUEST_API_B_STREAM_ENDPOINT",
       "apiAHttpUrl": "$GAMEQUEST_API_A_HTTP_URL",

@@ -1870,12 +1870,18 @@ TEST (CppFrameworkSampleParity, TicTacToeHostsUseManualEndpointScaleOutWithActor
     EXPECT_NE (api_factory.find ("mesh.peer_connections ().connect ("), std::string::npos);
     EXPECT_NE (play_factory.find ("api_client.connect (endpoint)"), std::string::npos);
     EXPECT_NE (play_factory.find ("options.add_route_mesh"), std::string::npos);
-    EXPECT_NE (api_factory.find ("options.add_location_store<"), std::string::npos);
-    EXPECT_NE (play_factory.find ("options.add_location_store<"), std::string::npos);
-    EXPECT_NE (play_factory.find ("options.add_relocation_store<"), std::string::npos)
-      << "relocatable Player Actors require the Play host Relocation Store";
-    EXPECT_EQ (api_factory.find ("options.add_relocation_store<"), std::string::npos)
-      << "the Object Client API host only requires the Location Store";
+    EXPECT_NE (
+      api_factory.find ("options.add_location_store "
+                        "(std::make_shared<zlink::framework::etcd::etcd_location_store_t>"),
+      std::string::npos);
+    EXPECT_NE (
+      play_factory.find ("options.add_location_store "
+                         "(std::make_shared<zlink::framework::etcd::etcd_location_store_t>"),
+      std::string::npos);
+    EXPECT_EQ (play_factory.find ("options.add_relocation_store"), std::string::npos);
+    EXPECT_EQ (api_factory.find ("options.add_relocation_store"), std::string::npos);
+    EXPECT_NE (play_factory.find ("topology.location_namespace"), std::string::npos);
+    EXPECT_NE (api_factory.find ("topology.location_namespace"), std::string::npos);
     EXPECT_NE (play_factory.find (".add_entry_spot<tictactoe_entry_spot_t> ("), std::string::npos);
     EXPECT_EQ (play_factory.find ("[] (entry_spot_context_t context)"), std::string::npos);
     EXPECT_NE (play_factory.find (".add_spot_factory<tictactoe_game_spot_t> ("), std::string::npos);
@@ -2050,6 +2056,23 @@ TEST (CppFrameworkSampleParity, SampleRunnersBuildBeforeStartingRedis)
         ASSERT_NE (build, std::string::npos) << name << " runner must build its sample targets";
         ASSERT_NE (redis, std::string::npos) << name << " runner must start scoped Redis";
         EXPECT_LT (build, redis) << name << " runner must not hold Redis during compilation";
+    }
+}
+
+TEST (CppFrameworkSampleParity, SampleRunnersStartTheEtcdLocationServerAfterBuild)
+{
+    const auto samples = cpp_language_root () / "samples";
+    for (const auto *name : {"Bingo", "DeliveryDispatch", "GameQuest", "ShoppingMall",
+                             "SupportChat", "TicTacToe", "ZoneWorld"}) {
+        const auto runner = read_text_file (samples / name / "run_sample.sh");
+        const auto build = runner.find ("cmake --build");
+        const auto location = runner.find ("zlink_sample_start_location");
+        ASSERT_NE (build, std::string::npos) << name << " runner must build its sample targets";
+        ASSERT_NE (location, std::string::npos) << name << " runner must start the Location server";
+        EXPECT_NE (runner.find ("location-common.sh"), std::string::npos) << name;
+        EXPECT_LT (build, location) << name << " runner must build before starting etcd";
+        EXPECT_NE (runner.find ("locationEndpoint"), std::string::npos) << name;
+        EXPECT_NE (runner.find ("locationNamespace"), std::string::npos) << name;
     }
 }
 

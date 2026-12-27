@@ -1,5 +1,6 @@
 $ErrorActionPreference = "Stop"
 . "$PSScriptRoot/../redis-common.ps1"
+. "$PSScriptRoot/../location-common.ps1"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CppRoot = Get-ZlinkCppSampleTreeRoot
@@ -112,6 +113,8 @@ function Write-RoleConfig([string]$Name, [string]$ApiNode, [string]$PlayNode) {
         sample = @{
             host = @{ keepRunning = $true }
             topology = @{
+                locationEndpoint = $Location.Endpoint
+                locationNamespace = $Location.Namespace
                 logDir = $env:TICTACTOE_LOG_DIR
                 apiNode = $ApiNode
                 playNode = $PlayNode
@@ -212,7 +215,9 @@ $RedisContainer = $null
 $RedisKeyPrefix = if ($env:TICTACTOE_CPP_REDIS_KEY_PREFIX) { $env:TICTACTOE_CPP_REDIS_KEY_PREFIX } else { "zlink:tictactoe-cpp:${PID}:$([Guid]::NewGuid().ToString('N')):room:" }
 
 $Status = 1
+$Location = $null
 try {
+    $Location = Start-ZlinkSampleLocation -Scope "zlink-location-cpp-tictactoe"
     $redis = Start-ZlinkSampleRedis "zlink-redis-cpp-sample-tictactoe" "redis:7-alpine"
     $RedisContainer = $redis.ContainerId
     $RedisEndpoint = $redis.Endpoint
@@ -283,6 +288,7 @@ try {
     }
     $Status = 0
 } finally {
+    if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }
     $Status = Cleanup $Status
 }
 

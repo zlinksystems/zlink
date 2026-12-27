@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../redis-common.sh"
+source "$SCRIPT_DIR/../location-common.sh"
 source "$SCRIPT_DIR/sample-manifest.env"
 source "$SCRIPT_DIR/../sample-build-common.sh"
 G4_CHILD=0
@@ -34,9 +35,13 @@ RUN_ID="$(basename "$RUN_DIR")-$$-${RANDOM}"
 LOG_DIR="$RUN_DIR/logs"
 mkdir -p "$LOG_DIR"
 PIDS=()
+LOCATION_CONTAINER_ID=""
+LOCATION_ENDPOINT=""
+LOCATION_NAMESPACE=""
 declare -A ROLE_PID
 REDIS_CONTAINER_NAME=""
 cleanup() {
+  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   local code=${1:-$?}
   if [[ "$code" -ne 0 ]]; then
     for log in "$LOG_DIR"/*.log; do
@@ -77,6 +82,10 @@ NODE2_REPLACEMENT_STREAM="tcp://127.0.0.1:${ZONEWORLD_PORTS[19]}"
 NODE1_REPLACEMENT_HTTP="tcp://127.0.0.1:${ZONEWORLD_PORTS[20]}"
 NODE2_REPLACEMENT_HTTP="tcp://127.0.0.1:${ZONEWORLD_PORTS[21]}"
 zlink_cpp_sample_log_step "Redis start"
+zlink_sample_start_location "zlink-location-cpp-zoneworld"
+LOCATION_CONTAINER_ID="$location_container_id"
+LOCATION_ENDPOINT="$location_endpoint"
+LOCATION_NAMESPACE="$location_namespace"
 zlink_redis_start_scoped_assign REDIS_CONTAINER_NAME redis_port "zlink-redis-cpp-sample-zoneworld" "redis:7-alpine"
 
 CONFIG_DIR="$RUN_DIR/config"
@@ -92,6 +101,8 @@ write_role_config() {
 {
   "sample": {
     "zoneworld": {
+      "locationEndpoint": "${LOCATION_ENDPOINT}",
+      "locationNamespace": "${LOCATION_NAMESPACE}",
       "redisEndpoint": "tcp://127.0.0.1:${redis_port}",
       "redisKeyPrefix": "zoneworld:cpp:${RUN_ID}:",
       "nodeId": "$node_id",

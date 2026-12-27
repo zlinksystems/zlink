@@ -4,8 +4,9 @@
 #include "../Configuration/maintenance_store.hpp"
 #include "../../Shared/world_rules.hpp"
 
+#include <memory>
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -501,12 +502,9 @@ int main (int argc, char **argv)
       .add_singleton<ops_console_registry_t> ()
       .add_singleton<ops_notification_queue_t> ()
       .add_singleton<maintenance_store_t> (std::make_unique<maintenance_store_t> (configuration));
-    options.add_location_store<fw::redis::redis_location_store_t> ()
-      .set_connection_string (configuration.redis_endpoint)
-      .set_key_prefix (configuration.redis_key_prefix + "location:");
-    options.add_relocation_store<fw::redis::redis_relocation_store_t> ()
-      .set_connection_string (configuration.redis_endpoint)
-      .set_key_prefix (configuration.redis_key_prefix + "relocation:");
+    options.add_location_store (std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+      zlink::framework::etcd::etcd_location_options_t{
+        .endpoints = {topology.location_endpoint}, .key_namespace = topology.location_namespace}));
     // --8<-- [start:doc-zw-fanout-publisher]
     options.add_fanout_channel (names_t::broadcast_channel)
       .set_routing_id (zlink::routing_id_t::from ("zoneworld-ops-publisher"))

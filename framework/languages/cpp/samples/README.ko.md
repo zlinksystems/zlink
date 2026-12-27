@@ -7,11 +7,11 @@ C++ 샘플은 framework의 공개 API로 여러 server 역할을 구성하는 �
 따르며, C++ 코드는 runtime reflection 대신 compile-time 타입으로 handler를 등록한다.
 
 각 서버 실행 파일은 자기 역할만 구성한다. Runner는 역할별 프로세스를 시작하고 연결 준비를
-확인한 뒤 공개 client 시나리오를 실행하며, 종료할 때 자신이 시작한 프로세스와 Redis
+확인한 뒤 공개 client 시나리오를 실행하며, 종료할 때 자신이 시작한 프로세스와 etcd Location server 및 필요한 Redis
 container를 정리한다. 샘플 코드가 다른 서버 역할을 같은 프로세스에서 시작하지 않는다.
 
 이 디렉터리는 `zlink-cpp-examples` 저장소의 `samples/`이다. 아래 절차는 GitHub Release에
-공개된 플랫폼별 framework prebuilt와 Redis를 띄울 Docker를 사용한다.
+공개된 플랫폼별 framework prebuilt와 etcd Location server와 필요한 application Redis를 띄울 Docker를 사용한다.
 
 ## 차례
 
@@ -38,7 +38,7 @@ bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서
 | C++20 컴파일러 | Visual Studio 2022 17.4 이상 또는 Visual Studio 2026, **Desktop development with C++** 워크로드 | GCC 13 이상 (13.3으로 확인) |
 | CMake | 3.24 이상 (Visual Studio가 설치하는 3.31로 확인) | 3.24 이상 (3.28로 확인) |
 | Ninja | 필요 없음 | 권장. 없으면 Makefile로 빌드한다 |
-| Docker Desktop | runner가 샘플마다 Redis container를 하나 띄운다. 설치되어 실행 중이어야 한다 | 같다 (WSL integration 또는 Linux의 Docker Engine) |
+| Docker Desktop | runner가 샘플마다 etcd Location server와 필요한 Redis container를 띄운다. 설치되어 실행 중이어야 한다 | 같다 (WSL integration 또는 Linux의 Docker Engine) |
 | `curl` | Windows 10 이상에 들어 있다 | 배포판 패키지 |
 
 이 밖에는 zlink 저장소, package manager, Node.js가 필요 없다.
@@ -80,8 +80,8 @@ cmake --build build --config Release --parallel
 ## 실행
 
 샘플마다 `run_sample.ps1`과 `run_sample.sh`가 있고, 한 번의 호출은 샘플 하나를 실행한다.
-**Runner가 Redis를 Docker container로 직접 띄우고**(`redis:7-alpine`, `127.0.0.1`의
-20000–20099 중 빈 port)를 실행이 끝날 때 제거한다. Redis를 미리 시작할 필요는 없다. 아래 블록은
+**Runner가 etcd Location server와 필요한 Redis를 Docker container로 직접 띄우고**(`location-server-image.txt`에 고정한 image, `127.0.0.1`의
+22000–22099 중 빈 port)를 실행이 끝날 때 제거한다. 필요한 application Redis도 runner가 실행별로 시작한다. 아래 블록은
 각 sample을 차례로 실행한다.
 
 **Linux · WSL — bash**
@@ -162,7 +162,7 @@ Write-Output 'tictactoe=ok'
 Visual Studio·Rider·CLion은 폴더를 열 때 이 preset을 읽으므로, bootstrap을 한 번 실행한 뒤에는
 IDE가 같은 `build/`를 이어서 쓴다. 이 파일은 bootstrap이 매번 다시 쓰며 손으로 고치지 않는다.
 
-샘플은 process 여럿과 Redis를 `run_sample.sh`가 조율한다(port 선택, 설정 파일 생성, 종료 순서).
+샘플은 process 여럿과 etcd Location server 및 필요한 Redis application data를 `run_sample.sh`가 조율한다(port 선택, 설정 파일 생성, 종료 순서).
 그래서 IDE에서는 **빌드와 코드 탐색·디버깅**까지 하고, 실행과 검증은 [실행](#실행) 절의 runner로
 한다.
 
@@ -193,16 +193,16 @@ IDE가 같은 `build/`를 이어서 쓴다. 이 파일은 bootstrap이 매번 �
 
 | 샘플 | 보여 주는 기능 | 연결 구성 | payload codec |
 |---|---|---|---|
-| `Bingo` | Session gateway, Entry Spot, room Spot, Actor binding, timer와 bound-session push | Redis location store | Protobuf |
-| `TicTacToe` | API 2개와 Play 2개의 scale-out, room route 조회와 실시간 게임 | 수동 peer endpoint와 Redis room route store | JSON |
-| `SupportChat` | conversation Spot, 상담 배정, reconnect, idle timer와 종료 알림 | Redis location store | JSON |
-| `DeliveryDispatch` | courier 선택, timeout 재배정, tracking과 customer push | Redis location store | JSON |
-| `GameQuest` | player별 quest owner Spot, event stream과 조회 모델 | Redis location store | JSON |
-| `ShoppingMall` | ChannelName service, 주문 workflow, event stream과 fanout 알림 | Redis location store | JSON |
-| `ZoneWorld` | Gateway와 ZoneNode 2개, Ops를 분리해 zone 이동, actor relocation, border sync와 운영 fanout을 확인한다 | Redis location store | JSON |
+| `Bingo` | Session gateway, Entry Spot, room Spot, Actor binding, timer와 bound-session push | etcd Location server; match queue용 Redis | Protobuf |
+| `TicTacToe` | API 2개와 Play 2개의 scale-out, room route 조회와 실시간 게임 | etcd Location server; Redis room route store | JSON |
+| `SupportChat` | conversation Spot, 상담 배정, reconnect, idle timer와 종료 알림 | etcd Location server | JSON |
+| `DeliveryDispatch` | courier 선택, timeout 재배정, tracking과 customer push | etcd Location server | JSON |
+| `GameQuest` | player별 quest owner Spot, event stream과 조회 모델 | etcd Location server | JSON |
+| `ShoppingMall` | ChannelName service, 주문 workflow, event stream과 fanout 알림 | etcd Location server; 주문 상태용 Redis | JSON |
+| `ZoneWorld` | Gateway와 ZoneNode 2개, Ops를 분리해 zone 이동, actor relocation, border sync와 운영 fanout을 확인한다 | etcd Location server; zone 상태용 Redis | JSON |
 
 TicTacToe만 peer endpoint를 수동으로 설정한다. 다른 샘플은 Spot과 Actor의 위치를 찾고 MeshNode
-peer를 구성할 때 Redis location store를 사용한다. Application code가 peer 목록이나 연결 순서를
+peer를 구성할 때 etcd Location server를 사용한다. Application code가 peer 목록이나 연결 순서를
 관리하지 않는다.
 
 `samples/TicTacToe/run_sample.sh`와 `samples/Bingo/run_sample.sh`는 모든 server 역할과 공개
@@ -217,7 +217,7 @@ select-one, Spot, Actor와 Logical Multicast는 같은 MeshNode를 사용한다.
 ## 설정과 계약 배치
 
 서버 역할은 설정 파일 경로를 받고, `app.config()`가 읽은 값을 typed configuration에 bind한 뒤
-framework builder에 전달한다. Endpoint, Redis, routing ID, timeout과 로그 경로를 application
+framework builder에 전달한다. Endpoint, Location server, application Redis, routing ID, timeout과 로그 경로를 application
 환경 변수로 직접 읽지 않는다. Standalone client는 직접 연결해야 하는 외부 endpoint와
 timeout만 검증된 CLI option 또는 client 설정 파일로 받는다.
 

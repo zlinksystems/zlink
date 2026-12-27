@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../redis-common.sh"
+source "$SCRIPT_DIR/../location-common.sh"
 source "$SCRIPT_DIR/../sample-build-common.sh"
 zlink_cpp_sample_prepare_build
 if [[ ! -x "$BIN_DIR/sample_cpp_framework_deliverydispatch_client" && -x "$BIN_DIR/linux-ninja-debug/sample_cpp_framework_deliverydispatch_client" ]]; then
@@ -10,20 +11,20 @@ if [[ ! -x "$BIN_DIR/sample_cpp_framework_deliverydispatch_client" && -x "$BIN_D
 fi
 
 PIDS=()
+LOCATION_CONTAINER_ID=""
+LOCATION_ENDPOINT=""
+LOCATION_NAMESPACE=""
 WAIT_ATTEMPTS=300
 WAIT_INTERVAL_SECONDS=0.1
 RUN_DIR="$(mktemp -d)"
 LOG_DIR="$RUN_DIR/logs"
 CONFIG_DIR="$RUN_DIR/config"
 FLOW_LOG_DIR="$RUN_DIR/flow-logs"
-REDIS_CONTAINER_NAME=""
 mkdir -p "$LOG_DIR" "$CONFIG_DIR" "$FLOW_LOG_DIR"
 cleanup() {
+  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   local code=${1:-$?}
   zlink_cpp_sample_stop_processes "${PIDS[@]}"
-  if [[ -n "$REDIS_CONTAINER_NAME" ]]; then
-    zlink_redis_remove_by_id "$REDIS_CONTAINER_NAME" || true
-  fi
   zlink_sample_close_run_dir "$RUN_DIR" "$code" "DeliveryDispatch"
   return "$code"
 }
@@ -64,16 +65,15 @@ cmake --build "$BUILD_DIR" --parallel 2 --target \
   zdd_tracking \
   zdd_client
 
-zlink_cpp_sample_log_step "Redis start"
-zlink_redis_start_scoped_assign REDIS_CONTAINER_NAME redis_port \
-  "zlink-redis-cpp-sample-deliverydispatch" "redis:7-alpine"
-REDIS_ENDPOINT="tcp://127.0.0.1:${redis_port}"
-REDIS_KEY_PREFIX="deliverydispatch:$$:"
+zlink_cpp_sample_log_step "Location server start"
+zlink_sample_start_location "zlink-location-cpp-deliverydispatch"
+LOCATION_CONTAINER_ID="$location_container_id"
+LOCATION_ENDPOINT="$location_endpoint"
+LOCATION_NAMESPACE="$location_namespace"
 API_HTTP_URL="http://127.0.0.1:${API_HTTP_PORT}"
 
 # 각 role은 자기 설정 파일 하나만 받는다(공통 정책 sample-e2e-configuration-policy.ko.md §2.1).
-# 실행별 port와 Redis endpoint는 runner가 정하지만, 애플리케이션에는 환경 변수가 아니라 이
-# 파일로만 전달한다.
+# 실행별 endpoint는 runner가 정하지만, 애플리케이션에는 환경 변수가 아니라 이 파일로만 전달한다.
 write_role_config() {
   local role="$1"
   local instance_name="${2:-}"
@@ -86,8 +86,8 @@ write_role_config() {
   "sample": {
     "role": {"name": "$role", "logDir": "$FLOW_LOG_DIR"$instance_field},
     "topology": {
-      "redisEndpoint": "$REDIS_ENDPOINT",
-      "redisKeyPrefix": "$REDIS_KEY_PREFIX",
+      "locationEndpoint": "${LOCATION_ENDPOINT}",
+      "locationNamespace": "${LOCATION_NAMESPACE}",
       "dispatchApiHttpUrl": "$API_HTTP_URL",
       "dispatchRouteEndpoint": "$DISPATCH_ROUTE",
       "dispatchSpotRouterEndpoint": "$DISPATCH_SPOT_ROUTER",
@@ -143,8 +143,6 @@ wait_port() {
   done
   return 1
 }
-
-wait_port redis "$(port_of "$REDIS_ENDPOINT")"
 
 start_role() {
   local name="$1"

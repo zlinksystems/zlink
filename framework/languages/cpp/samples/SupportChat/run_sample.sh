@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../redis-common.sh"
+source "$SCRIPT_DIR/../location-common.sh"
 source "$SCRIPT_DIR/../sample-build-common.sh"
 zlink_cpp_sample_prepare_build
 if [[ ! -x "$BIN_DIR/sample_cpp_framework_supportchat_client" && -x "$BIN_DIR/linux-ninja-debug/sample_cpp_framework_supportchat_client" ]]; then BIN_DIR="$BIN_DIR/linux-ninja-debug"; fi
@@ -10,16 +11,18 @@ if [[ ! -x "$BIN_DIR/sample_cpp_framework_supportchat_client" && -x "$BIN_DIR/li
 WAIT_ATTEMPTS=300
 WAIT_SECONDS=0.1
 PIDS=()
+LOCATION_CONTAINER_ID=""
+LOCATION_ENDPOINT=""
+LOCATION_NAMESPACE=""
 RUN_DIR="$(mktemp -d)"
 LOG_DIR="$RUN_DIR/logs"
 FLOW_LOG_DIR="$RUN_DIR/flow-logs"
-REDIS_CONTAINER_NAME=""
 mkdir -p "$LOG_DIR" "$FLOW_LOG_DIR"
 
 cleanup() {
+  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   local code=${1:-$?}
   zlink_cpp_sample_stop_processes "${PIDS[@]}"
-  if [[ -n "$REDIS_CONTAINER_NAME" ]]; then zlink_redis_remove_by_id "$REDIS_CONTAINER_NAME" || true; fi
   zlink_sample_close_run_dir "$RUN_DIR" "$code" "SupportChat"
   return "$code"
 }
@@ -40,17 +43,20 @@ API_SPOT_ROUTE="tcp://127.0.0.1:${PORTS[11]}"
 
 zlink_cpp_sample_log_step "build"
 cmake --build "$BUILD_DIR" --parallel 4 --target sample_cpp_framework_supportchat_api sample_cpp_framework_supportchat_session sample_cpp_framework_supportchat_support sample_cpp_framework_supportchat_client
-zlink_cpp_sample_log_step "Redis start"
-zlink_redis_start_scoped_assign REDIS_CONTAINER_NAME redis_port "zlink-redis-cpp-sample-supportchat" "redis:7-alpine"
-REDIS_ENDPOINT="tcp://127.0.0.1:${redis_port}"
-REDIS_KEY_PREFIX="supportchat:$$:"
+zlink_cpp_sample_log_step "Location server start"
+zlink_sample_start_location "zlink-location-cpp-supportchat"
+LOCATION_CONTAINER_ID="$location_container_id"
+LOCATION_ENDPOINT="$location_endpoint"
+LOCATION_NAMESPACE="$location_namespace"
 CONFIG_DIR="$RUN_DIR/config"
 mkdir -p "$CONFIG_DIR"
 
 write_role_config() {
   zlink_sample_write_private_file "$CONFIG_DIR/$1.json" <<CONFIG_JSON
 {"sample": {"role": {"name": "$1", "logDir": "$FLOW_LOG_DIR"}, "topology": {
-  "redisEndpoint": "$REDIS_ENDPOINT", "redisKeyPrefix": "$REDIS_KEY_PREFIX", "apiRouteEndpoint": "$API_ROUTE", "apiSpotRouteEndpoint": "$API_SPOT_ROUTE",
+      "locationEndpoint": "${LOCATION_ENDPOINT}",
+      "locationNamespace": "${LOCATION_NAMESPACE}",
+  "apiRouteEndpoint": "$API_ROUTE", "apiSpotRouteEndpoint": "$API_SPOT_ROUTE",
   "supportRouteEndpoint": "$SUPPORT_ROUTE", "supportSpotRouterEndpoint": "$SUPPORT_SPOT_ROUTER", "supportSpotEndpoint": "$SUPPORT_SPOT",
   "supportHttpUrl": "$SUPPORT_HTTP_URL", "supportActorRouteEndpoint": "$SUPPORT_ACTOR_ROUTE", "sessionStreamEndpoint": "$SESSION_STREAM",
   "sessionSpotRouterEndpoint": "$SESSION_SPOT_ROUTER", "sessionSpotEndpoint": "$SESSION_SPOT", "sessionActorRouteEndpoint": "$SESSION_ACTOR_ROUTE"}}}
@@ -87,7 +93,6 @@ start_role() {
 write_role_config api
 write_role_config session
 write_role_config support
-wait_port redis "$(port_of "$REDIS_ENDPOINT")"
 start_role api "$BIN_DIR/sample_cpp_framework_supportchat_api" --config="$CONFIG_DIR/api.json"
 start_role session "$BIN_DIR/sample_cpp_framework_supportchat_session" --config="$CONFIG_DIR/session.json"
 start_role support "$BIN_DIR/sample_cpp_framework_supportchat_support" --config="$CONFIG_DIR/support.json"

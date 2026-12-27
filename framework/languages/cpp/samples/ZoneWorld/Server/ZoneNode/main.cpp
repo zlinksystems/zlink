@@ -6,7 +6,7 @@
 #include "../../Shared/world_rules.hpp"
 
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -981,12 +981,11 @@ int main (int argc, char **argv)
           .enable_subscriber ()
           .use_handler_group ("zoneworld-extra-broadcast");
     } else {
-        options.add_location_store<fw::redis::redis_location_store_t> ()
-          .set_connection_string (configuration.redis_endpoint)
-          .set_key_prefix (configuration.redis_key_prefix + "location:");
-        options.add_relocation_store<fw::redis::redis_relocation_store_t> ()
-          .set_connection_string (configuration.redis_endpoint)
-          .set_key_prefix (configuration.redis_key_prefix + "relocation:");
+        options.add_location_store (
+          std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+            zlink::framework::etcd::etcd_location_options_t{
+              .endpoints = {topology.location_endpoint},
+              .key_namespace = topology.location_namespace}));
         // --8<-- [start:doc-zw-node-register]
         auto mesh = options.add_route_mesh (names_t::mesh);
         mesh.set_automatic_routing_id_prefix ("zn");

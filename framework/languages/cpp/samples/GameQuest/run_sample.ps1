@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 . "$PSScriptRoot/../redis-common.ps1"
+. "$PSScriptRoot/../location-common.ps1"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CppRoot = Get-ZlinkCppSampleTreeRoot
@@ -10,7 +11,6 @@ $BuildConfiguration = if ($env:ZLINK_CPP_BUILD_CONFIGURATION) { $env:ZLINK_CPP_B
 $WaitAttempts = 300
 $WaitMilliseconds = 100
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
-$RedisContainer = $null
 $RunDir = Join-Path ([System.IO.Path]::GetTempPath()) "gamequest-cpp-$PID-$([Guid]::NewGuid().ToString('N'))"
 $LogDir = Join-Path $RunDir "logs"
 $ConfigDir = Join-Path $RunDir "config"
@@ -124,7 +124,8 @@ function Write-RoleConfig([string]$RoleName, [string]$ApiName, [string]$MissionN
         sample = @{
             role = @{ name = $RoleName; logDir = $LogDir }
             topology = @{
-                redisEndpoint = $RedisEndpoint; redisKeyPrefix = $RedisKeyPrefix
+                locationEndpoint = $Location.Endpoint
+                locationNamespace = $Location.Namespace
                 apiAStreamEndpoint = $ApiAStreamEndpoint; apiBStreamEndpoint = $ApiBStreamEndpoint
                 apiAHttpUrl = $ApiAHttpUrl; apiBHttpUrl = $ApiBHttpUrl
                 missionARouteEndpoint = $MissionARouteEndpoint; missionBRouteEndpoint = $MissionBRouteEndpoint
@@ -152,11 +153,11 @@ function Cleanup([int]$Status) {
         } catch {
         }
     }
-    if ($RedisContainer) { Remove-ZlinkSampleRedis $RedisContainer }
     Close-ZlinkSampleRunDir -RunDir $RunDir -Status $Status -Label "GameQuest"
 }
 
 $Succeeded = $false
+$Location = $null
 try {
     & cmake --build $BuildDir --config $BuildConfiguration --parallel 2 --target `
         sample_cpp_framework_gamequest_game_api `
@@ -182,11 +183,7 @@ try {
     $ApiASpotRouteEndpoint = "tcp://127.0.0.1:$($ports[14])"
     $ApiBSpotRouteEndpoint = "tcp://127.0.0.1:$($ports[15])"
 
-    $redis = Start-ZlinkSampleRedis "zlink-redis-cpp-sample-gamequest" "redis:7-alpine"
-    $RedisContainer = $redis.ContainerId
-    $RedisEndpoint = "tcp://$($redis.Endpoint)"
-    $RedisKeyPrefix = "gamequest:cpp:$($PID):$([Guid]::NewGuid().ToString('N')):"
-    Wait-Endpoint "redis" $RedisEndpoint
+    $Location = Start-ZlinkSampleLocation -Scope "zlink-location-cpp-gamequest"
 
     Write-RoleConfig "mission-a" "api-a" "mission-a"
     Write-RoleConfig "mission-b" "api-a" "mission-b"
@@ -260,6 +257,7 @@ try {
     Wait-ExactLineCount "replacement handler absence" @((Role-Logs "mission-a") + (Role-Logs "mission-b")) "gamequest-owner replacement-handler-invoked player=player-owner-failure" 0
     $Succeeded = $true
 } finally {
+    if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }
     Cleanup $(if ($Succeeded) { 0 } else { 1 })
 }
 
