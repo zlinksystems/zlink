@@ -1,4 +1,5 @@
 #include <zlink/locations/etcd.hpp>
+#include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/locations/stores.hpp>
 
 #include <chrono>
@@ -19,6 +20,7 @@ int main ()
         options.endpoints.emplace_back ("http://127.0.0.1:2379");
     const char *ns = std::getenv ("ZLINK_ETCD_NAMESPACE");
     options.key_namespace = ns && *ns ? ns : "zlink-package-consumer";
+    zlink::framework::completion_owner_t completion_owner;
     zlink::framework::etcd::etcd_location_store_t store (std::move (options));
 
     if (!endpoints || !*endpoints)

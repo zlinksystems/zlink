@@ -17,6 +17,10 @@ def main() -> int:
         (argument[5:] for argument in command if argument.upper().startswith("/DEF:")),
         None,
     )
+    output = next(
+        (argument[5:] for argument in command if argument.upper().startswith("/OUT:")),
+        None,
+    )
     if definition:
         path = Path(definition)
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -36,6 +40,10 @@ def main() -> int:
                 continue
             if re.search(r"@zlink@@(?:[A-Z0-9]|@8)", symbol):
                 exports.append(line)
+        if output and output.lower().endswith("zlink_framework_locations_etcd.dll"):
+            exports.append(
+                "upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only DATA PRIVATE"
+            )
         path.write_text("\n".join(exports) + "\n", encoding="utf-8")
         print(f"Windows auto-export filter kept {len(exports) - 1} ZLink symbols")
         if len(exports) - 1 > EXPORT_LIMIT:

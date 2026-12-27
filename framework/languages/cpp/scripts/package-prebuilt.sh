@@ -475,16 +475,17 @@ if ((test_etcd)); then
     configure_args+=("-DGTest_DIR=$(brew --prefix googletest)/lib/cmake/GTest")
   fi
 fi
+shared_mode=ON
+if ((test_etcd)); then
+  shared_mode=OFF
+fi
 cmake -S "$source_dir" -B "$build_dir" "${configure_args[@]}" \
   -DCMAKE_INSTALL_PREFIX="$prefix" \
-  -DZLINK_FRAMEWORK_CPP_SHARED=ON \
+  -DZLINK_FRAMEWORK_CPP_SHARED="$shared_mode" \
   ${issuer_args[@]+"${issuer_args[@]}"}
 "$python_command" "$script_dir/verify-conan-protoc.py" \
   "$build_dir" "$conan_generators/zlink-conan-protobuf.json"
 if ((test_etcd)); then
-  cmake --build "$build_dir" --parallel "$build_jobs" --target \
-    zlink_framework zlink_framework_locations_redis zlink_framework_locations_etcd \
-    zlink_http_client zlink_stream_connector
   cmake --build "$build_dir" --parallel "$build_jobs" --target test_cpp_framework_locations_etcd
   ctest --test-dir "$build_dir" --output-on-failure -R '^test_cpp_framework_locations_etcd$'
   exit 0
@@ -626,7 +627,18 @@ case "$platform" in
       [[ -f "$binary" ]] || { echo "missing shared library: $binary" >&2; exit 1; }
       exports="$(MSYS2_ARG_CONV_EXCL=/EXPORTS dumpbin /EXPORTS "$(cygpath -w "$binary")" |
         awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9A-Fa-f]+$/ && $3 ~ /^[0-9A-Fa-f]+$/ {print $4}')"
-      verify_framework_exports "$library" "$exports" '^\?[^ ]*@zlink@@'
+      if [[ "$library" == zlink_framework_locations_etcd ]]; then
+        # gRPC's upb generator exposes one internal linkage sentinel from the DLL.
+        verify_framework_exports "$library" "$exports" '^(\?[^ ]*@zlink@@|upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only)$'
+        import_library="$prefix/lib/${library}.lib"
+        import_exports="$(MSYS2_ARG_CONV_EXCL=/EXPORTS dumpbin /EXPORTS "$(cygpath -w "$import_library")")"
+        if grep -Fq 'upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only' <<<"$import_exports"; then
+          echo "upb internal linkage sentinel found in import library: $import_library" >&2
+          exit 1
+        fi
+      else
+        verify_framework_exports "$library" "$exports" '^\?[^ ]*@zlink@@'
+      fi
     done
     while IFS= read -r binary; do
       while IFS= read -r dependency; do
