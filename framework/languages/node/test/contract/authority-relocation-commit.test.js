@@ -1,6 +1,11 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
+  decodeAuthorityKey
+} = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+const {
+  ZLinkHostServiceRelocationRuntime,
   ZLinkInMemoryAuthorityStore,
   ZLinkInMemoryProviderLocationStore,
   ZLinkFrameworkRuntimeState,
@@ -427,6 +432,123 @@ test('provider relocation commit allows the target descriptor generation to chan
     'committed'
   );
   await assertCommittedParticipants(store, prepared);
+});
+
+for (const state of ['missing', 'replaced']) {
+  test(`repository cleanup retires a ${state} participant before renewal`, async () => {
+    const provider = new ZLinkInMemoryProviderLocationStore();
+    const store = new ZLinkLocationStoreRepository(provider);
+    const source = await store.claimOwnerLease('source-owner', 60_000);
+    const target = await store.claimOwnerLease('target-owner', 60_000);
+    const prepared = await prepareRelocation(store, source.token, target.token);
+    const key = prepared.representativeAuthorityKey;
+    const committed = await store.commitAggregate(prepared.fence, undefined, 3n, key, true);
+    assert.equal(committed.kind, 'committed');
+    const row = await store.readAuthority(key);
+    if (state === 'missing') {
+      const rowKey = storeKey(`authority\0spot\0${decodeAuthorityKey(key).globalId}`);
+      const result = await provider.write({
+        conditions: [],
+        mutations: [{ kind: 'delete', key: rowKey }]
+      });
+      assert.equal(result.kind, 'applied');
+    }
+    const expected = state === 'missing' ? row : { ...row, ownerId: 'previous-owner' };
+    assert.equal(await store.normalizeCommittedParticipant(prepared.fence, key, expected), false);
+    const runtime = new ZLinkHostServiceRelocationRuntime({
+      locationStore: () => store,
+      currentOwner: () => target.token
+    });
+    const stage = {
+      offer: { prepare: { target: prepared.participants[0].relocation.target } },
+      committedRows: new Map([[key.value, expected]]),
+      staging: {
+        primaryAuthorityKey: key,
+        envelope: {
+          aggregateId: prepared.fence.aggregateId.value,
+          aggregateGeneration: prepared.fence.aggregateGeneration,
+          participants: [{ key: key.value, objectKind: 'user_spot' }]
+        }
+      }
+    };
+    await runtime.clearTargetRelocationPublication(stage, row);
+    assert.equal(stage.pendingCleanup.size, 0);
+    assert.equal(stage.committedRows.size, 0);
+  });
+}
+
+test('committed markers retry independently and do not replace a later payload', async () => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const store = new ZLinkLocationStoreRepository(provider);
+  const source = await store.claimOwnerLease('source-owner', 60_000);
+  const target = await store.claimOwnerLease('target-owner', 60_000);
+  const prepared = await prepareRelocation(store, source.token, target.token);
+  const [first, second] = prepared.participants;
+  const write = provider.write.bind(provider);
+  const committed = await store.commitAggregate(
+    prepared.fence,
+    undefined,
+    3n,
+    prepared.representativeAuthorityKey,
+    true
+  );
+  assert.equal(committed.kind, 'committed');
+  assertCommitted(await store.readAuthority(second.authorityKey), second, prepared);
+  const expected = await store.readAuthority(first.authorityKey);
+  assertCommitted(expected, first, prepared);
+  const rowKey = `authority\0spot\0${decodeAuthorityKey(first.authorityKey).globalId}`;
+  let attempts = 0;
+  const countRemoval = async (batch, signal) => {
+    const markerRemoval = batch.mutations.some(
+      (mutation) =>
+        mutation.kind === 'put' &&
+        mutation.key.value === rowKey &&
+        JSON.parse(Buffer.from(mutation.bytes).toString('utf8')).aggregate?.aggregateId === undefined
+    );
+    if (markerRemoval) {
+      attempts++;
+      if (attempts <= 10) return { kind: 'conflict', storeNow: new Date() };
+    }
+    return write(batch, signal);
+  };
+  provider.write = countRemoval;
+  const retry = () =>
+    store.normalizeCommittedParticipant(prepared.fence, first.authorityKey, expected);
+  assert.equal(
+    await store.normalizeCommittedParticipant(
+      { ...prepared.fence, aggregateGeneration: prepared.fence.aggregateGeneration + 1n },
+      first.authorityKey,
+      expected
+    ),
+    false
+  );
+  assert.equal(attempts, 0);
+  for (let tick = 0; tick < 10; tick++) {
+    await assert.rejects(retry(), /CAS failed/);
+    assert.equal(attempts, tick + 1);
+  }
+  assert.equal(await retry(), true);
+  assert.equal(attempts, 11);
+  // The application payload update is a separate authority write.
+  provider.write = write;
+  const current = await store.readAuthority(first.authorityKey);
+  const payload = encodeServiceUserSpotAuthorityPayload({
+    ...decodeServiceReadySpotAuthority(current.payload),
+    stableType: 'updated-lobby'
+  });
+  const changed = await store.compareExchangeAuthority(first.authorityKey, current.storeVersion, {
+    kind: 'put',
+    generationTransition: 'preserve',
+    relocation: current.relocation,
+    payload
+  });
+  assert.equal(changed.kind, 'stored');
+  provider.write = countRemoval;
+  assert.equal(await retry(), true);
+  assert.equal(attempts, 11);
+  const latest = await store.readAuthority(first.authorityKey);
+  assert.deepEqual(Buffer.from(latest.payload), payload);
+  assert.equal(latest.storeVersion.value, changed.storeVersion.value);
 });
 
 test('provider relocation publishes the committed record before materialization', async () => {

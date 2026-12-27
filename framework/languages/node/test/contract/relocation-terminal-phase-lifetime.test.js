@@ -226,9 +226,9 @@ test('Actor destruction joins only the same incarnation target terminal', async 
   assert.equal(released, true);
 });
 
-for (const outcome of ['accepted', 'publication', 'deadline', 'unavailable']) {
+for (const outcome of ['accepted', 'publication', 'deadline', 'unavailable', 'orphaned']) {
   test(
-    `cross-node Actor Join after activated relocation: ${outcome}`,
+    `Actor Join after relocation commit: ${outcome}`,
     { timeout: 10_000 },
     async () => {
       const {
@@ -396,7 +396,7 @@ for (const outcome of ['accepted', 'publication', 'deadline', 'unavailable']) {
         releaseActivation() {},
         releaseJoinAdmission() {}
       };
-      if (outcome !== 'unavailable') {
+      if (outcome !== 'unavailable' && outcome !== 'orphaned') {
         const wireHalf = BigInt('0x1111111111111111');
         const stagingId = `${wireHalf}:${wireHalf}:1`;
         runtime.targetStages.set(stagingId, stage);
@@ -404,12 +404,18 @@ for (const outcome of ['accepted', 'publication', 'deadline', 'unavailable']) {
       }
       try {
         if (terminal !== undefined) await Promise.race([opened, terminal]);
-        assert.equal(current.relocation.phase, 'activated');
+        const expectedPhase = outcome === 'orphaned' ? 'committed' : 'activated';
+        assert.equal(current.relocation.phase, expectedPhase);
         if (outcome === 'publication') {
           // The Join starts while the completed relocation is still published.
           releaseOpening();
           await Promise.race([clearing, terminal]);
           assert.equal(current.relocation.phase, 'completed');
+        }
+        if (outcome === 'orphaned') {
+          await assert.rejects(runtime.awaitPreviousActorRelocation(actorId), {
+            kind: ZLinkFrameworkErrorKind.Unavailable
+          });
         }
         const state = new ZLinkActorRuntimeState(actorId);
         state.setNativeActorRef({ actorId, nodeRid: 'current', generation: 2n });
@@ -511,7 +517,7 @@ for (const outcome of ['accepted', 'publication', 'deadline', 'unavailable']) {
             errors.join('\n')
           );
           assert.equal(captureCount, 0);
-          assert.equal(current.relocation.phase, 'activated');
+          assert.equal(current.relocation.phase, expectedPhase);
           if (outcome === 'unavailable') {
             await runActorHandlerWithDeferredJoins(() => context.joinSpot('room').defer());
             assert.equal(completions.length, 2);

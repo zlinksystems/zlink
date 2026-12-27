@@ -901,6 +901,7 @@ export class ZLinkFrameworkRuntimeHost
       dispatchErrors: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
       registration: options.registration,
       shutdownRequested: () => this.shutdownRequested.signal,
+      cleanupLeaseUsable: () => this.locationOwner.currentRuntime?.ownerLeaseUsable === true,
       shutdownDeadline: () => this.shutdownDeadline?.controller.signal,
       ensureEntryActivation: (meshName) => {
         const runtime = this.spotNodeRuntime;
@@ -1745,6 +1746,7 @@ export class ZLinkFrameworkRuntimeHost
 
   private setRuntimeState(state: ZLinkFrameworkRuntimeState): void {
     if (this.runtimeState === state) return;
+    if (state === ZLinkFrameworkRuntimeState.Draining) this.serviceRelocation.stopCommittedCleanup();
     this.runtimeState = state;
     this.notifyTopologyHostStateChanged();
     this.publishCurrentRuntimeStatus();
@@ -2038,6 +2040,12 @@ export class ZLinkFrameworkRuntimeHost
         );
       }
       if (locationRuntime !== undefined) {
+        locationRuntime.addOwnerLeaseRenewedHandler(() => {
+          this.serviceRelocation.retryCommittedCleanup();
+        });
+        locationRuntime.addOwnerLeaseRenewalFailedHandler(() => {
+          if (!locationRuntime.ownerLeaseUsable) this.serviceRelocation.retryCommittedCleanup();
+        });
         this.installOwnerLeaseRecoveryPublication(locationRuntime, spotNodeRuntime, channelRuntime);
       }
       this.lifecycleSink?.push('framework:started');

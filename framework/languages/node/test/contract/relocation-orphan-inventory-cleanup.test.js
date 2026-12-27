@@ -748,7 +748,7 @@ async function twoHosts(t, beforeWrite) {
         read: provider.read.bind(provider),
         scan: provider.scan.bind(provider),
         write: async (request, signal) => {
-          await beforeWrite(rid, request);
+          await beforeWrite(rid, request, signal);
           return provider.write(request, signal);
         }
       });
@@ -809,6 +809,7 @@ async function twoHosts(t, beforeWrite) {
     clock,
     provider,
     members,
+    start,
     source,
     target,
     join,
@@ -819,6 +820,141 @@ async function twoHosts(t, beforeWrite) {
       app.get(nest.ZLINK_ACTOR_CLIENT).requestToActor(id, new Leave()).submit()
   };
 }
+
+test('publication cleanup settles missing participants without a renewal', { timeout: 30_000 }, async (t) => {
+  const { target } = await twoHosts(t, async () => {});
+  const runtime = target.host.serviceRelocation;
+  const store = runtime.requireLocationStore();
+  t.mock.method(runtime, 'cleanupStopped', () => false);
+  t.mock.method(runtime, 'clearAggregateInventory', async () => {});
+  t.mock.method(runtime, 'advanceParticipant', async () => undefined);
+  t.mock.method(store, 'normalizeCommittedParticipant', async () => true);
+  const reads = [];
+  t.mock.method(store, 'readAuthority', async (key) => {
+    reads.push(key.value);
+    return { kind: 'missing' };
+  });
+  const stage = {
+    staging: {
+      primaryAuthorityKey: { value: 'room' },
+      envelope: {
+        aggregateId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        aggregateGeneration: 1n,
+        participants: [{ key: 'member' }, { key: 'room' }]
+      }
+    },
+    committedRows: new Map([['member', {}]])
+  };
+  await runtime.clearTargetRelocationPublication(stage, {}, t.signal);
+  assert.deepEqual([...reads].sort(), ['member', 'room']);
+  assert.equal(stage.pendingCleanup.size, 0);
+});
+
+test('a committed Spot opens dispatch before marker recovery and accepts later membership changes', {
+  timeout: 30_000
+}, async (t) => {
+  let blocked = true;
+  let interruptions = 0;
+  const entered = deferred();
+  const resume = deferred();
+  const failed = deferred();
+  const slowWrite = deferred();
+  const finishWrite = deferred();
+  t.after(() => {
+    resume.resolve();
+    finishWrite.resolve();
+  });
+  const hosts = await twoHosts(t, async (rid, request, signal) => {
+    if (!blocked || rid !== 'target') return;
+    for (const mutation of puts(request, authorityPrefix)) {
+      if (!mutation.key.value.endsWith('\0member-0')) continue;
+      // The commit batch retains the marker. Only normalization removes its fence.
+      const { aggregate } = json(mutation.bytes);
+      if (aggregate?.relocation?.phase === 'committed' && aggregate.aggregateId === undefined) {
+        interruptions++;
+        if (interruptions === 2) {
+          slowWrite.resolve(signal);
+          await finishWrite.promise;
+          return;
+        }
+        entered.resolve();
+        await resume.promise;
+        failed.resolve();
+        throw new Error('Participant marker write unavailable');
+      }
+    }
+  });
+  const { source, target, provider, members } = hosts;
+  const moving = source.host.relocate({
+    mode: framework.ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 60_000
+  });
+  const relocation = target.host.serviceRelocation;
+  const owner = target.host.locationOwner.currentRuntime;
+  await entered.promise;
+  assert.deepEqual(await hosts.count(target, members[1]), { value: 1 });
+  assert.equal((await moving).outcome, framework.ZLinkFrameworkRelocationOutcome.Relocated);
+  assert.equal(interruptions, 1);
+  assert.ok(relocation.pendingCleanup.size > 0);
+  const [stage] = relocation.targetStages.values();
+  let completed = false;
+  const terminal = stage.terminal.then(() => {
+    completed = true;
+  });
+  while (stage.pendingCleanup.size > 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(await markedAuthorities(provider), { recorded: [members[0]], dangling: [] });
+  assert.equal(completed, false);
+  const denied = await target.host.relocate({
+    mode: framework.ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 60_000
+  });
+  assert.equal(denied.outcome, framework.ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(denied.reason, framework.ZLinkFrameworkRelocationReason.OperationInProgress);
+  resume.resolve();
+  await failed.promise;
+  const marked = await markedAuthorities(provider);
+  assert.ok(marked.recorded.includes(members[0]));
+  assert.equal(marked.recorded.includes('room'), false);
+  await owner.renewOwnerLeaseOnce();
+  const writeSignal = await slowWrite.promise;
+  await owner.renewOwnerLeaseOnce();
+  assert.equal(writeSignal.aborted, false);
+  assert.equal(interruptions, 2);
+  assert.equal(completed, false);
+  blocked = false;
+  finishWrite.resolve();
+  await terminal;
+  assert.equal(stage.pendingCleanup.size, 0);
+  assert.equal(relocation.pendingCleanup.size, 0);
+  assert.deepEqual(await markedAuthorities(provider), { recorded: [], dangling: [] });
+  const successor = await hosts.start('successor');
+  for await (const { status } of successor.app
+    .get(nest.ZLINK_ROUTE_MESH_RUNTIME)
+    .observe('mesh', 64, t.signal))
+    if (status.isReady && status.readyPeerCount >= 1) break;
+  const second = await target.host.relocate({
+    mode: framework.ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 60_000
+  });
+  assert.equal(second.outcome, framework.ZLinkFrameworkRelocationOutcome.Relocated);
+  assert.deepEqual(await markedAuthorities(provider), { recorded: [], dangling: [] });
+  assert.deepEqual(await hosts.count(successor, members[0]), { value: 1 });
+  const actors = successor.app.get(nest.ZLINK_ACTOR_MANAGER);
+  for (const id of members) {
+    const row = await new ZLinkLocationStoreRepository(provider).readAuthority(
+      encodeAuthorityKey('actor', id)
+    );
+    assert.equal(row.relocation, undefined);
+    await hosts.leave(successor, id);
+    await hosts.join(successor, id);
+    await hosts.leave(successor, id);
+    const ref = await actors.find(id);
+    assert.ok(ref);
+    assert.equal(await actors.destroy(ref), true);
+  }
+});
 
 for (const first of ['source', 'target']) {
   test(
