@@ -17,7 +17,7 @@ const now = () => performance.now();
 async function fixture(t, mode = 'forward', operationTimeoutMs = 2000) {
   const server = new grpc.Server();
   const definitions = grpc.loadPackageDefinition(protoDefinition()).etcdserverpb;
-  const state = { mode, connections: [], writes: 0, dropWrite: false };
+  const state = { mode, connections: [], writes: 0, dropWrite: false, holdRead: false };
   server.addService(definitions.KV.service, {
     txn(call, callback) {
       const header = { cluster_id: '1', revision: '7' };
@@ -27,14 +27,18 @@ async function fixture(t, mode = 'forward', operationTimeoutMs = 2000) {
         callback(null, { header, succeeded: true });
         return;
       }
-      callback(null, {
+      const response = {
         header,
         responses: call.request.success.map((_, index) => ({
           response_range: {
             kvs: index === 0 ? [{ value: encodeClock(1n), mod_revision: '7' }] : []
           }
         }))
-      });
+      };
+      if (state.holdRead) {
+        state.holdRead = false;
+        state.heldRead = () => callback(null, response);
+      } else callback(null, response);
     }
   });
   const port = await new Promise((resolve, reject) =>
@@ -43,7 +47,14 @@ async function fixture(t, mode = 'forward', operationTimeoutMs = 2000) {
     )
   );
   const proxy = net.createServer((socket) => {
-    const peer = { socket, start: now(), last: 0, pings: [], drop: state.mode !== 'forward' };
+    const peer = {
+      socket,
+      start: now(),
+      last: 0,
+      pings: [],
+      headers: 0,
+      drop: state.mode !== 'forward'
+    };
     state.connections.push(peer);
     socket.on('error', () => socket.destroy());
     socket.once('close', () => {
@@ -67,6 +78,7 @@ async function fixture(t, mode = 'forward', operationTimeoutMs = 2000) {
             );
           }
         }
+        if (frames[3] === 1) peer.headers++;
         frames = frames.subarray(size);
       }
       if (!peer.drop) peer.upstream.write(bytes);
@@ -107,6 +119,59 @@ async function fixture(t, mode = 'forward', operationTimeoutMs = 2000) {
     }
   });
   return { store, state, endpoint: `http://127.0.0.1:${proxy.address().port}` };
+}
+
+test('etcd drains in-flight calls after a NO_ERROR GOAWAY', async (t) => {
+  const { store, state } = await fixture(t);
+  state.holdRead = true;
+  const heldRead = store.read(key);
+  const deadline = now() + 2000;
+  while (state.heldRead === undefined && now() < deadline) await delay(10);
+  assert.equal(typeof state.heldRead, 'function', 'the first read is in flight');
+  const [drainingPeer] = state.connections;
+  drainingPeer.socket.write(
+    Buffer.from([0, 0, 8, 7, 0, 0, 0, 0, 0, 127, 255, 255, 255, 0, 0, 0, 0])
+  );
+  await delay(100);
+  assert.equal(drainingPeer.closed, undefined, 'the draining connection stays open for its call');
+
+  const replacementRead = store.read(key);
+  await waitFor(
+    () => state.connections.length === 2 && state.connections[1].headers > 0,
+    5000,
+    'the replacement connection receives request HEADERS'
+  );
+  assert.equal((await replacementRead).kind, 'missing');
+  assert.equal(state.connections.length, 2, 'a new connection serves calls after GOAWAY');
+
+  state.heldRead();
+  assert.equal((await heldRead).kind, 'missing');
+  if (drainingPeer.closed === undefined) await closeWithin(drainingPeer, 5000);
+  assert.ok(drainingPeer.closed !== undefined, 'the drained connection closes after its call');
+});
+
+test('etcd closes immediately after an error GOAWAY', async (t) => {
+  const { store, state } = await fixture(t, 'forward', 5000);
+  state.holdRead = true;
+  const heldRead = store.read(key);
+  await waitFor(() => state.heldRead !== undefined, 2000, 'the read is in flight');
+  const [peer] = state.connections;
+  const started = now();
+  const failed = assert.rejects(heldRead, /Location Store operation failed/);
+  peer.socket.write(Buffer.from([0, 0, 8, 7, 0, 0, 0, 0, 0, 127, 255, 255, 255, 0, 0, 0, 2]));
+  await Promise.all([closeWithin(peer, 2000), failed]);
+  assert.ok(peer.closed !== undefined, 'the connection closes after error GOAWAY');
+  assert.ok(peer.closed - started < 2000, 'the connection closes before the call deadline');
+});
+
+async function waitFor(predicate, timeout, message) {
+  const deadline = now() + timeout;
+  while (!predicate() && now() < deadline) await delay(10);
+  assert.ok(predicate(), message);
+}
+
+async function closeWithin(peer, timeout) {
+  await once(peer.socket, 'close', { signal: AbortSignal.timeout(timeout) });
 }
 
 async function probe(store) {

@@ -21,6 +21,7 @@ export class EtcdChannel implements grpc.ChannelInterface {
   private closed = false;
   private sequence = 0;
   private readonly pending = new Set<() => void>();
+  private readonly draining = new Set<Connection>();
 
   constructor(
     private readonly endpoint: URL,
@@ -28,16 +29,27 @@ export class EtcdChannel implements grpc.ChannelInterface {
   ) {}
 
   private connect(): void {
-    const connection = new Connection(this.endpoint, this.tls, () => {
-      if (this.connection !== connection) return;
-      this.connection = undefined;
-      this.retry = setTimeout(() => {
-        this.retry = undefined;
-        this.connect();
-      }, CHANNEL_OPTIONS['grpc.max_reconnect_backoff_ms']);
-      this.retry.unref();
-      this.flush();
-    });
+    const connection = new Connection(
+      this.endpoint,
+      this.tls,
+      () => {
+        this.draining.delete(connection);
+        if (this.connection !== connection) return;
+        this.connection = undefined;
+        this.retry = setTimeout(() => {
+          this.retry = undefined;
+          this.connect();
+        }, CHANNEL_OPTIONS['grpc.max_reconnect_backoff_ms']);
+        this.retry.unref();
+        this.flush();
+      },
+      () => {
+        if (this.connection !== connection) return;
+        this.connection = undefined;
+        this.draining.add(connection);
+        if (!this.closed) this.flush();
+      }
+    );
     this.connection = connection;
     connection.onReady = () => this.flush();
   }
@@ -52,6 +64,8 @@ export class EtcdChannel implements grpc.ChannelInterface {
     const connection = this.connection;
     this.connection = undefined;
     connection?.close();
+    for (const draining of this.draining) draining.close();
+    this.draining.clear();
     this.flush();
   }
 

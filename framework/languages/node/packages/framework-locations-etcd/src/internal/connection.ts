@@ -15,7 +15,8 @@ export class Connection {
   constructor(
     endpoint: URL,
     tls: ConnectionOptions,
-    private readonly disconnected: () => void
+    private readonly disconnected: () => void,
+    private readonly onDraining: () => void
   ) {
     const host = endpoint.hostname.replace(/^\[|\]$/gu, '');
     const encrypted = endpoint.protocol === 'https:';
@@ -77,7 +78,15 @@ export class Connection {
     this.session = session;
     session.on('error', () => this.close());
     session.once('close', () => this.close());
-    session.once('goaway', () => this.close());
+    session.on('goaway', (errorCode) => {
+      if (errorCode !== 0) {
+        this.close();
+        return;
+      }
+      this.ready = false;
+      this.onDraining();
+      this.closeIfDrained();
+    });
     if (this.active === 0) this.unrefHandles();
     session.once('remoteSettings', () => {
       clearTimeout(this.timer);
@@ -95,7 +104,14 @@ export class Connection {
 
   release(): void {
     this.active--;
-    if (this.active === 0) this.unrefHandles();
+    if (this.active === 0) {
+      this.closeIfDrained();
+      if (this.ready) this.unrefHandles();
+    }
+  }
+
+  private closeIfDrained(): void {
+    if (!this.ready && this.active === 0) this.close();
   }
 
   schedule(): void {
@@ -110,7 +126,7 @@ export class Connection {
     this.timer = setTimeout(() => this.close(), 3000);
     const payload = Buffer.from('zlink-01');
     this.session.ping(payload, (error, _duration, ackPayload) => {
-      if (!this.ready) return;
+      if (this.session === undefined) return;
       if (error !== null) {
         this.close();
         return;
