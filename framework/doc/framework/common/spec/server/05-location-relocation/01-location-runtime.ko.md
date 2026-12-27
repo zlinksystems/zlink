@@ -1844,6 +1844,26 @@ key 상한 때문에 여러 batch로 나눌 수 있다. 읽는 쪽은 aggregate 
 없으면 정리가 끝난 것으로 보고, aggregate 기록이 `preparing`·`prepared`인데 root나 page가 없으면 손상된
 record로 처리한다.
 
+**Commit된 aggregate의 participant record는 target이 정리가 확인될 때까지 맡는다.** Owner 변경 commit을 확인한 target은
+participant마다 marker를 먼저 지우고, dispatch를 연 뒤 `aggregate.relocation`을 지운다(§8.1의 진행 정보 제거). Store 오류, 받지 못한
+응답이나 조건 불일치로 끝내지 못하면 이미 있는 주기(owner lease renew interval 또는 relocation polling)마다 그 authority record를
+다시 읽고 남은 것만 지운다. 횟수 제한, 별도 deadline과 새 timer를 두지 않는다. Runtime은 정리가 남은 record만 기억한다.
+
+- 다시 읽은 record의 `ObjectGeneration`, `AuthorityOwnerGeneration`과 owner가 이 이동의 commit 결과와 같을 때만 지운다. 여기에 더해
+  marker는 `aggregateId`와 `aggregateGeneration`이, `aggregate.relocation`은 `RelocationId`가 이 이동의 것일 때만 지운다. 지우는 변경은
+  그때 읽은 `StoreVersion`을 조건으로 하고, commit 뒤에 바뀐 `payload`를 그대로 둔다.
+- Record가 `Missing`이거나, 세대나 owner가 다르거나, 이 이동의 marker와 `aggregate.relocation`이 모두 없으면 그 record의 정리는
+  끝난 것이다. 한 participant의 실패가 다른 participant의 정리를 막지 않는다.
+- 이 target의 owner lease가 끝나거나 host가 `Draining`에 들어가면 새로 다시 시도하지 않는다. 이미 보낸 Store 요청은
+  [Host relocation §14](05-host-relocation-flow.ko.md#14-shutdown과-relocate의-경쟁)의 deadline을 따른다. Target process가 끝난 뒤의 object는
+  [실패 정책 §5](06-failure-failover-policy.ko.md#5-host-relocation-장애)를 따른다.
+- 정리가 늦어져도 확인된 commit의 결과를 바꾸지 않는다. Dispatch와 owner lease 갱신은 이 정리를 기다리지 않는다.
+- Target 흐름은 모든 participant의 정리가 끝난 뒤에 terminal이 되고, 그때 완료 신호를 낸다. 정리가 끝나기 전에 시작한 다음 Actor Join과
+  User Spot authority 이전은 [공통 relocation §9](04-relocation-flow.ko.md#9-timeout-failure와-cancellation)대로 자기 deadline 안에서 이
+  신호를 기다린다. Host `Relocate`는 같은 절의 `Blocked/OperationInProgress` 규칙을 따른다.
+- 정리가 남은 채 다시 시도하지 않게 되면 target 흐름은 그때 terminal이 되고 완료 신호를 낸다. 깨어난 호출은 host가 종료 중이면
+  `ShuttingDown`, 아니면 `Unavailable`로 끝난다. 정리가 끝난 것을 확인하지 못했기 때문이다.
+
 **Aggregate 기록 없이 남은 목록도 진행 정보를 지우는 쪽이 지운다.** §8.1의 진행 정보 제거 변경이 성공한 뒤 그
 relocation의 aggregate 기록이 없으면(seal 때 목록을 쓰고 aggregate 기록을 쓰기 전에 취소한 경우), 제거한 쪽이 같은
 `(aggregateId, aggregateGeneration)`의 page와 participant 변경 record를 먼저, 목록 root를 그다음에 지운다. 그
@@ -2366,6 +2386,12 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   §4.4를 따른다.
 - Entry Spot member Actor와 User Spot 전체 이동은 각각 필요한 owner와 membership을 한 번에
   바꾼다.
+- Commit된 `SpotWide` User Spot 이동에서 participant의 marker 제거와 `aggregate.relocation` 제거가 각각 Store 오류나 반복된 조건 불일치로
+  실패해도, Store가 돌아온 뒤 target이 둘을 모두 지우고 그 participant의 다음 이동, `Join`, `Leave`와 `Destroy`가 성공한다.
+  Owner가 바뀌지 않은 participant와 commit 뒤 `payload`가 바뀐 participant에서도 같고, 바뀐 `payload`는 남는다. 정리하는 동안 시작한
+  Join은 정리가 끝나면 이어진다. Dispatch와 owner lease 갱신은 멈추지 않는다. 다른 owner나 다른 이동의 것으로 바뀐 record는 바꾸지
+  않는다. 정리가 남은 record가 없으면 이 정리를 위한 Store 요청도 없다. 정리가 남은 채 owner lease가 끝나거나 host가
+  `Draining`에 들어가면 기다리던 Join은 deadline까지 남지 않고 `Unavailable` 또는 `ShuttingDown`으로 끝난다(§8.3).
 
 **위치 cache와 완료 결과**
 
