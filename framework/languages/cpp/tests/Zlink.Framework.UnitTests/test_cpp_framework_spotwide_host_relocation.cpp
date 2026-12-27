@@ -9,6 +9,7 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/relocation_authority_payload.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -662,6 +663,10 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
     EXPECT_TRUE (actor_committed_before_spot_capture.load ());
     auto target_services = target.app.advanced ().services ().build_provider ();
     auto &target_client = target_services.get_required<fw::actor_client_t> ();
+    const auto target_spot_authority = std::get<fw::authority_snapshot_t> (
+      repository->read_authority (fw::runtime::spot_authority_key (room_id)).result ().value ());
+    ASSERT_EQ (target_spot_authority.allocation.target.node_rid.value (), target_rid);
+    ASSERT_NE (target_spot_authority.object_generation, 0u);
     for (const auto *id : {"wide-member-1", "wide-member-2", "entry-member"}) {
         const auto after = target_client.request (fw::actor_id_t (id), where_t{})
                              .timeout (wait_budget)
@@ -669,12 +674,25 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
                              .result ();
         ASSERT_TRUE (after) << id;
         EXPECT_EQ (after.value ().node, target_rid) << id;
+        const auto actor_authority = std::get<fw::authority_snapshot_t> (
+          repository->read_authority (fw::runtime::actor_authority_key (id)).result ().value ());
+        const auto actor_payload = fw::runtime::decode_actor_authority_payload (
+          actor_authority.payload, actor_authority.object_generation, id);
+        ASSERT_TRUE (actor_payload) << id;
         if (std::string_view (id) == "entry-member") {
             EXPECT_EQ (after.value ().handler, "Entry");
             EXPECT_NE (after.value ().spot, room_id);
+            EXPECT_EQ (actor_payload->spot_id, after.value ().spot);
+            EXPECT_NE (actor_payload->spot_generation, 0u);
+            EXPECT_EQ (actor_payload->spot_kind, fw::runtime::actor_authority_spot_kind_t::entry);
         } else {
             EXPECT_EQ (after.value ().handler, room_type) << id;
             EXPECT_EQ (after.value ().spot, room_id) << id;
+            EXPECT_EQ (actor_payload->spot_id, room_id) << id;
+            EXPECT_EQ (actor_payload->spot_generation, target_spot_authority.object_generation)
+              << id;
+            EXPECT_EQ (actor_payload->spot_kind, fw::runtime::actor_authority_spot_kind_t::user)
+              << id;
         }
     }
     std::lock_guard lock (joins.mutex);
@@ -1504,6 +1522,13 @@ TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
                                         .value ())
                                       .allocation.target.node_rid.value ());
     ASSERT_TRUE (shell_target == target_rid || shell_target == second_target_rid);
+    const auto target_spot_authority = std::get<fw::authority_snapshot_t> (
+      services.get_required<fw::location_repository_t> ()
+        .read_authority (fw::runtime::spot_authority_key (room_id))
+        .result ()
+        .value ());
+    ASSERT_EQ (target_spot_authority.allocation.target.node_rid.value (), shell_target);
+    ASSERT_NE (target_spot_authority.object_generation, 0u);
     auto target_services = target.app.advanced ().services ().build_provider ();
     auto &target_client = target_services.get_required<fw::actor_client_t> ();
     for (const auto *id : {"per-actor-a", "per-actor-b"}) {
@@ -1515,6 +1540,17 @@ TEST (PerActorHostRelocation, HostRelocationKeepsMembersAndApplicationState)
         EXPECT_EQ (after.value ().node, shell_target);
         EXPECT_EQ (after.value ().spot, room_id);
         EXPECT_EQ (after.value ().handler, room_type);
+        const auto actor_authority = std::get<fw::authority_snapshot_t> (
+          services.get_required<fw::location_repository_t> ()
+            .read_authority (fw::runtime::actor_authority_key (id))
+            .result ()
+            .value ());
+        const auto actor_payload = fw::runtime::decode_actor_authority_payload (
+          actor_authority.payload, actor_authority.object_generation, id);
+        ASSERT_TRUE (actor_payload);
+        EXPECT_EQ (actor_payload->spot_id, room_id);
+        EXPECT_EQ (actor_payload->spot_generation, target_spot_authority.object_generation);
+        EXPECT_EQ (actor_payload->spot_kind, fw::runtime::actor_authority_spot_kind_t::user);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
         EXPECT_EQ (after.value ().turns, 3u);
 #else

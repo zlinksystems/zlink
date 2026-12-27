@@ -1326,6 +1326,7 @@ task_t<bool> public_host_runtime_t::activate_relocation_assembly (
         attempt.targets = std::move (staging->targets);
         attempt.replies = std::move (staging->replies);
         attempt.wire_objects = std::move (staging->wire_objects);
+        attempt.target_actor_spot = std::move (staging->target_actor_spot);
         attempt.spot_restore = std::move (staging->spot_restore);
         for (auto &route : staging->session_routes) {
             attempt.session_routes.emplace_back ();

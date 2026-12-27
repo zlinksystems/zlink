@@ -104,9 +104,7 @@ public_host_runtime_t::submit_relocation_target_authority (
               attempt.prepare.relocation,
               {attempt.prepare.coordinator.owner_id,
                static_cast<std::int64_t> (attempt.prepare.coordinator.lease_generation)},
-              &attempt.prepare,
-              actor_relocation_target_spot (attempt.targets.front (), attempt.prepare), {},
-              *attempt.replies);
+              &attempt.prepare, attempt.target_actor_spot, {}, *attempt.replies);
             if (published.status == stateful::authority_publish_status_t::reply_batch_rejected)
                 return relocation_target_settlement_t::reply_batch_rejected;
             if (published.status != stateful::authority_publish_status_t::published

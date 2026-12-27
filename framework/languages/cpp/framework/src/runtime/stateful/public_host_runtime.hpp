@@ -1383,6 +1383,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::vector<stateful::object_ref_t> targets;
         std::vector<std::optional<authority_snapshot_t>> ready;
         std::vector<protocol::relocation_object_t> wire_objects;
+        std::optional<stateful::actor_relocation_spot_t> target_actor_spot;
         std::shared_ptr<stateful::relocation_seal_binding_t> spot_restore;
         std::optional<stateful::aggregate_relocation_fence_t> authority_fence;
         std::vector<session_route_state_t> session_routes;
@@ -1439,6 +1440,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::vector<protocol::relocation_object_t> wire_objects;
         std::vector<protocol::session_relocation_route_t> session_routes;
         stateful::relocation_restore_identity_t restore_identity;
+        std::optional<stateful::actor_relocation_spot_t> target_actor_spot;
         std::shared_ptr<stateful::relocation_seal_binding_t> spot_restore;
     };
     std::map<relocation_attempt_key_t, pending_relocation_assembly_t> _relocation_assemblies;

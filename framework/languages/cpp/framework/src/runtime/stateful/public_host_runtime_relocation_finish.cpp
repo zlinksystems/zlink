@@ -119,6 +119,7 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
                 spot = stateful::actor_relocation_spot_t{
                   spot_id, spot_generation, runtime::actor_authority_spot_kind_t::user};
             }
+            staging->target_actor_spot = spot;
         }
         if (_actor_join_recovery_consumer) {
             const auto deadline =
