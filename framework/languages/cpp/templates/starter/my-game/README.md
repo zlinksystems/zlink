@@ -5,7 +5,7 @@ This setup runs one Session node that accepts STREAM connections over WebSocket,
 ```mermaid
 flowchart LR
     Client["STREAM client"] -->|WebSocket| Session["Session node"]
-    Session -->|Location / lease| Location server
+    Session -->|Location / lease| Location[(Location server)]
 ```
 
 ## Server and e2e
@@ -31,7 +31,7 @@ Docker with Compose v2 and a running Linux-container daemon is required. Use Bas
 
 ### Endpoint and first packet
 
-Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and EtcdEndpoint and LocationNamespace values are internal endpoints.
+Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and Location server (`EtcdEndpoint`) addresses are internal endpoints; nodes share the same `LocationNamespace` (`zlink` by default).
 
 The listener is reachable from its host/network namespace. Keep a deployment running separately from e2e, which owns and removes its nodes; configure a reachable `StreamEndpoint` interface and port and expose it from containers for external clients. The WebSocket listener supports native and browser clients.
 
@@ -129,7 +129,7 @@ A successful run prints `✓ connect` and `Scenarios: 1/1 passed`. Cleanup failu
 
 The runner and the node run in containers that share one network namespace, so loopback listeners and OS-assigned ports keep working. The runner assigns Compose names and uses the Location server namespace (zlink by default). Logs and generated run settings are in `.logs/run-<id>/`; Docker build and cleanup logs are in `.logs/docker-<project>/`.
 
-Validate the structure without starting Location server or the node.
+Validate the structure without starting the Location server or the node.
 
 ```sh
 ./run-e2e.sh --check-structure
@@ -171,7 +171,7 @@ Validated against the published Framework 0.35.0 packages.
 
 ## Deployment sequence
 
-Start Location server, set `EtcdEndpoint` and a `LocationNamespace` matching the Location server (zlink by default) in `server/config/session.json`, then start the Session executable with the configuration path: `my-game-session <config.json>`. The Docker `node` target runs `/app/bin/my-game-session /app/node.json`; copy your settings to that path and keep stdin open. Publish STREAM on a reachable interface when clients run outside the node's network namespace.
+Start the Location server, set `EtcdEndpoint` and a `LocationNamespace` matching the Location server (zlink by default) in `server/config/session.json`, then start the Session executable with the configuration path: `my-game-session <config.json>`. The Docker `node` target runs `/app/bin/my-game-session /app/node.json`; copy your settings to that path and keep stdin open. Publish STREAM on a reachable interface when clients run outside the node's network namespace.
 
 Wait for `READY <json>` before admitting clients. It contains the node ID and the actual mesh and STREAM endpoints. This starter registers a RouteMesh listener for future node composition but registers no object server or game Entry. Add gameplay from a separately downloaded sample before deploying a play node.
 

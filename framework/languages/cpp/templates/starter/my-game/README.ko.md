@@ -15,7 +15,7 @@ Session 노드 하나가 WebSocket으로 STREAM 연결을 받고, etcd Location 
 ```mermaid
 flowchart LR
     Client["STREAM client"] -->|WebSocket| Session["Session node"]
-    Session -->|Location / lease| Location server
+    Session -->|Location / lease| Location[(Location server)]
 ```
 
 ## 서버와 e2e 실행

@@ -11,7 +11,7 @@ flowchart LR
   Pool -->|PrepareRoom| Tables
   Tables -->|RoomPrepared| Pool
   Tables -->|LoadPlayer / CommitRound| API["API node (Actor DB)"]
-  API -->|Player records| Location
+  API -->|Player records| Redis[(Redis)]
 ```
 
 ## Prerequisites
@@ -24,7 +24,7 @@ Public Framework 0.35.0 is pinned in `bootstrap.cmake`, the only file that names
 
 ### Endpoint and first packet
 
-Framework placement uses etcd; Redis stores player records. Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`, loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and Redis addresses are internal endpoints.
+Framework placement uses etcd; Redis stores player records. Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`, loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh, Location server, and Redis addresses are internal endpoints.
 
 The listener is reachable from its host/network namespace. Use the loopback WebSocket URL printed at startup. For external clients, configure a reachable `StreamEndpoint` interface and port and expose it from the deployment.
 
@@ -146,7 +146,7 @@ pwsh -NoProfile -File ./run-e2e.ps1 -Scenario table,reconnect,match,match-cancel
 pwsh -NoProfile -File ./run-e2e.ps1 -CheckStructure
 ```
 
-When the foreground server is stopped, the default runner and nodes execute in containers. The script checks structure before starting the etcd Location server and player-record Redis, then uses a unique Compose network, project, container names, and LocationNamespace. Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
+When the foreground server is stopped, the default runner and nodes execute in containers. The script checks structure before starting the etcd Location server and player-record Redis, then uses a unique Compose network, project, and container names (each run starts an isolated Location server with the default `LocationNamespace` `zlink` and uses a unique Redis player-record key prefix). Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
 
 The runner removes its node containers. The script removes remaining containers carrying this run's label, its Compose resources and its image tags. Cleanup failures return exit code 1. Build and orchestration logs remain in `.logs/docker-<project>/`; node logs and generated configurations remain in `.logs/run-<id>/`. Unix runners use the caller UID and Docker socket group so those files remain caller-owned.
 

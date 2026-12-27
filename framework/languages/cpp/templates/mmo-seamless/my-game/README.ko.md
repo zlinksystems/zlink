@@ -24,10 +24,10 @@ flowchart LR
   ZoneA -->|Actor relocation| ZoneB
   ZoneB -->|border pub/sub| ZoneA
   ZoneB -->|Dungeon GetOrCreate| Instance
-  ZoneA -->|Location / lease| Location server
-  ZoneB --> Location server
-  Session --> Location server
-  Instance --> Location server
+  ZoneA -->|Location / lease| Location[(Location server)]
+  ZoneB --> Location
+  Session --> Location
+  Instance --> Location
 ```
 
 ## 서버와 e2e 실행

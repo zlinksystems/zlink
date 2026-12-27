@@ -25,7 +25,7 @@ flowchart LR
   TownA -->|relocation| TownB
   TownB -->|GetOrCreate| InstanceA
   InstanceA <-->|host relocation| InstanceB
-  TownB -->|Location / lease| Location server
+  TownB -->|Location / lease| Location[(Location server)]
 ```
 
 ## 서버와 e2e 실행

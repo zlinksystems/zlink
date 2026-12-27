@@ -31,6 +31,11 @@ flowchart LR
     channelA1 -->|relocation| channelA2
     channelA2 -->|game data| dbA[(World A Redis)]
     channelB -->|game data| dbB[(World B Redis)]
+    sessionA -->|Location / lease| locationA[(World A etcd)]
+    channelA1 --> locationA
+    channelA2 --> locationA
+    sessionB -->|Location / lease| locationB[(World B etcd)]
+    channelB --> locationB
 ```
 
 ## 서버와 e2e 실행

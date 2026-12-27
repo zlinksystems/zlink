@@ -19,11 +19,11 @@ flowchart LR
   PartySpot -->|party views| FieldA
   PartySpot -->|party views| FieldB
   InstanceA -->|host relocation| InstanceB
-  FieldA -->|Location / lease| Location server
-  FieldB --> Location server
-  Session --> Location server
-  InstanceA --> Location server
-  InstanceB --> Location server
+  FieldA -->|Location / lease| Location[(Location server)]
+  FieldB --> Location
+  Session --> Location
+  InstanceA --> Location
+  InstanceB --> Location
 ```
 
 ## Server and e2e
@@ -49,7 +49,7 @@ Public Framework 0.35.0 is pinned in `bootstrap.cmake`, the only file that names
 
 ### Endpoint and first packet
 
-Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and EtcdEndpoint and LocationNamespace values are internal endpoints.
+Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and Location server (`EtcdEndpoint`) addresses are internal endpoints; nodes share the same `LocationNamespace` (`zlink` by default).
 
 The listener is reachable from its host/network namespace. Keep a deployment running separately from e2e, which owns and removes its nodes; configure a reachable `StreamEndpoint` interface and port and expose it from containers for external clients. The server and e2e use this WebSocket configuration. The WebSocket URL has no application path (use `/`). Browsers can use it; an HTTPS page requires a secure `wss://` deployment, which this default does not provide.
 
@@ -158,11 +158,11 @@ Windows:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner and nodes execute in containers. The script checks structure before Location server startup, then uses a unique Compose network, project, container names and LocationNamespace values set to the server namespace (zlink by default). Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
+The runner and nodes execute in containers. The script checks structure before starting the Location server, then uses a unique Compose network, project, container names and LocationNamespace values set to the server namespace (zlink by default). Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
 
 The runner removes its node containers. The script removes remaining containers carrying this run's label, its Compose resources and its image tags. Cleanup failures return exit code 1. Build and orchestration logs remain in `.logs/docker-<project>/`; node logs and generated configurations remain in `.logs/run-<id>/`. Unix runners use the caller UID and Docker socket group so those files remain caller-owned.
 
-The scripts and C++ runner check `zlink.structure.json`, start Location server and the five node containers, run scenarios, and shut down their own resources. Logs and generated configurations remain in `.logs/run-<id>/`. A scenario or cleanup failure returns exit code 1. The default scenario order is:
+The scripts and C++ runner check `zlink.structure.json`, start the Location server and the five node containers, run scenarios, and shut down their own resources. Logs and generated configurations remain in `.logs/run-<id>/`. A scenario or cleanup failure returns exit code 1. The default scenario order is:
 
 | Scenario | Assertion |
 | --- | --- |
@@ -171,7 +171,7 @@ The scripts and C++ runner check `zlink.structure.json`, start Location server a
 | `reconnect` | Reconnect a Dungeon member, retaining Actor generation, Dungeon and stage. |
 | `update` | Drain the Dungeon host, preserve both Sessions and Dungeon run state, replace the host and verify that it accepts a new Dungeon. |
 
-`./run-e2e.sh --check-structure` checks the actual project files without starting Location server or play nodes. The structure checker accepts valid added nodes and reordered edges; it rejects inconsistent IDs, owner references, channels, Spot types, scenario order, and escaping configuration paths. `./run-e2e.sh --check-domain` runs the same domain checks as the `game-domain` CTest target without starting Location server or play nodes.
+`./run-e2e.sh --check-structure` checks the actual project files without starting the Location server or play nodes. The structure checker accepts valid added nodes and reordered edges; it rejects inconsistent IDs, owner references, channels, Spot types, scenario order, and escaping configuration paths. `./run-e2e.sh --check-domain` runs the same domain checks as the `game-domain` CTest target without starting the Location server or play nodes.
 
 ## Local debugging
 
@@ -217,7 +217,7 @@ Each selected scenario uses a fresh world. Instance capacity is one Dungeon per 
 
 ## Deployment sequence
 
-Start Location server, fieldA, fieldB, instanceA, instanceB, and then session. fieldA bootstraps field-1 and field-2; fieldB bootstraps field-3 and field-4. Each play node (field) registers an Entry Spot and a Player factory. Play nodes (dungeon) register Player factories and Dungeon User Spots without Entry Spots. Initial actor placement and Dungeon placement remain Framework decisions.
+Start the Location server, fieldA, fieldB, instanceA, instanceB, and then session. fieldA bootstraps field-1 and field-2; fieldB bootstraps field-3 and field-4. Each play node (field) registers an Entry Spot and a Player factory. Play nodes (dungeon) register Player factories and Dungeon User Spots without Entry Spots. Initial actor placement and Dungeon placement remain Framework decisions.
 
 For a planned update, write `drain` to the affected process's standard input. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Write `shutdown` and require `STOPPED` plus exit code zero before replacing the process. Start the replacement with the same node configuration; a play node (field) creates its configured Fields only when they do not exist, and existing logical Fields remain under Location Store authority. Every listener binds an OS-assigned port. Configure Location server endpoints and the LocationNamespace configured on the Location server (zlink by default) for your environment.
 

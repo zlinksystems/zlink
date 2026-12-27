@@ -41,7 +41,7 @@ Public Framework 0.35.0 is pinned in `bootstrap.cmake`, the only file that names
 
 ### Endpoint and first packet
 
-Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and EtcdEndpoint and LocationNamespace values are internal endpoints.
+Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and Location server (`EtcdEndpoint`) addresses are internal endpoints; nodes share the same `LocationNamespace` (`zlink` by default).
 
 The listener is reachable from its host/network namespace. Keep a deployment running separately from e2e, which owns and removes its nodes; configure a reachable `StreamEndpoint` interface and port and expose it from containers for external clients. The WebSocket listener supports native and browser clients.
 
@@ -146,11 +146,11 @@ On Windows, use PowerShell 7:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner and nodes execute in containers. The script checks structure before Location server startup, then uses a unique Compose network, project, container names and LocationNamespace values set to the server namespace (zlink by default). Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
+The runner and nodes execute in containers. The script checks structure before starting the Location server, then uses a unique Compose network, project, container names and LocationNamespace values set to the server namespace (zlink by default). Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
 
 The runner removes its node containers. The script removes remaining containers carrying this run's label, its Compose resources and its image tags. Cleanup failures return exit code 1. Build and orchestration logs remain in `.logs/docker-<project>/`; node logs and generated configurations remain in `.logs/run-<id>/`. Unix runners use the caller UID and Docker socket group so those files remain caller-owned.
 
-The runner checks the structure. The script starts Location server under a unique Compose project. Each selected scenario starts lobby, instanceA, instanceB and session with a distinct Location server key prefix. Each instance admits one Dungeon, so replacement verification requires new work to use the replacement instance while the surviving instance retains the relocated Dungeon. Listener and Location server ports are assigned by the OS. Run configurations and message-flow diagnostics remain in `.logs/run-<id>/`. Cleanup errors fail the run.
+The runner checks the structure. The script starts an isolated Location server in a unique Compose project (`LocationNamespace` is `zlink`). Each selected scenario starts lobby, instanceA, instanceB, and session against that Location server. Each instance admits one Dungeon, so replacement verification requires new work to use the replacement instance while the surviving instance retains the relocated Dungeon. Listener and Location server ports are assigned by the OS. Run configurations and message-flow diagnostics remain in `.logs/run-<id>/`. Cleanup errors fail the run.
 
 | Scenario | Assertions |
 | --- | --- |

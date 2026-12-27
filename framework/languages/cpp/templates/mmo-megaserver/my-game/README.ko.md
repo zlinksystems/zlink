@@ -23,10 +23,10 @@ flowchart LR
   Session -->|Actor relay| RegionA
   RegionA <-->|Region placement and relocation| RegionB
   RegionA -->|Dungeon GetOrCreate| Instance
-  RegionA -->|Location / lease| Location server
-  RegionB --> Location server
-  Session --> Location server
-  Instance --> Location server
+  RegionA -->|Location / lease| Location[(Location server)]
+  RegionB --> Location
+  Session --> Location
+  Instance --> Location
 ```
 
 ## 서버와 e2e 실행

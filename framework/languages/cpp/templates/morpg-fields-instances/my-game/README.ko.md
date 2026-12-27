@@ -29,11 +29,11 @@ flowchart LR
   PartySpot -->|party views| FieldA
   PartySpot -->|party views| FieldB
   InstanceA -->|host relocation| InstanceB
-  FieldA -->|Location / lease| Location server
-  FieldB --> Location server
-  Session --> Location server
-  InstanceA --> Location server
-  InstanceB --> Location server
+  FieldA -->|Location / lease| Location[(Location server)]
+  FieldB --> Location
+  Session --> Location
+  InstanceA --> Location
+  InstanceB --> Location
 ```
 
 ## 서버와 e2e 실행

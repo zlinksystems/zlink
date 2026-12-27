@@ -33,7 +33,7 @@ This template is a reference. To build a new game, create a new project and desi
 
 Run one scenario with `./run-e2e.sh --scenario cross`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-Use `./run-server.sh` in Bash or `.\run-server.cmd` on Windows to build and start Location server and the nodes. The foreground process prints the client address and stops its children on Ctrl+C. In another terminal, use `./run-e2e.sh` or `.\run-e2e.cmd` to attach through `.logs/server.json` or start an isolated Docker run. The runner reports which scenarios require isolation. Each run writes node stdout, stderr, Framework message-flow and failure details under `.logs/run-<id>/`. See [README](README.md) for prerequisites and options.
+Use `./run-server.sh` in Bash or `.\run-server.cmd` on Windows to build and start the Location server and the nodes. The foreground process prints the client address and stops its children on Ctrl+C. In another terminal, use `./run-e2e.sh` or `.\run-e2e.cmd` to attach through `.logs/server.json` or start an isolated Docker run. The runner reports which scenarios require isolation. Each run writes node stdout, stderr, Framework message-flow and failure details under `.logs/run-<id>/`. See [README](README.md) for prerequisites and options.
 
 ## Project overview
 
@@ -183,7 +183,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains the effective settings that `e2e/world.hpp` writes at node startup and the logs for each node. One `.logs/run-<id>/` directory holds the nodes of all scenarios selected in a run.
 
-Settings files are `zone-a.json`, `zone-b.json`, `instance.json`, and `session.json`; a replaced Zone A uses the file name `zone-a-replacement`. `e2e/process.hpp` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`, where `<node>` is the settings file name without `.json`. Helper commands (Compose and Docker CLI calls) write `command-<n>.out.log` and `command-<n>.err.log`. Local build output is in `.logs/build.log`. Docker build and outer cleanup logs are in `.logs/docker-<project>/`: `build.log`, `location server-start.log`, `location server.log`, `cleanup.log`, and `containers-stop.log` from the PowerShell runner.
+Settings files are `zone-a.json`, `zone-b.json`, `instance.json`, and `session.json`; a replaced Zone A uses the file name `zone-a-replacement`. `e2e/process.hpp` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`, where `<node>` is the settings file name without `.json`. Helper commands (Compose and Docker CLI calls) write `command-<n>.out.log` and `command-<n>.err.log`. Local build output is in `.logs/build.log`. Docker build and outer cleanup logs are in `.logs/docker-<project>/`: `build.log`, `locations-start.log`, `locations.log`, `cleanup.log`, and `containers-stop.log` from the PowerShell runner.
 
 ### Diagnostic levels
 
