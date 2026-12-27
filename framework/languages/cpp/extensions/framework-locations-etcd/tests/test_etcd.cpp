@@ -408,6 +408,14 @@ bool recover (etcd_location_store_t &store, steady::time_point limit)
     return false;
 }
 
+bool recover_serial (etcd_location_store_t &store, steady::time_point limit)
+{
+    while (steady::now () < limit)
+        if (read_ok (store))
+            return steady::now () <= limit;
+    return false;
+}
+
 TEST (EtcdProvider, SilentEstablishedConnection)
 {
     fake_etcd_t backend;
@@ -422,6 +430,33 @@ TEST (EtcdProvider, SilentEstablishedConnection)
     EXPECT_EQ (proxy.pings.load (), 1);
 }
 
+TEST (EtcdProvider, SerialReadsRecoverAfterSilentConnection)
+{
+    fake_etcd_t backend;
+    etcd_proxy_t proxy;
+    etcd_location_store_t store (proxy.options (backend));
+    ASSERT_TRUE (read_ok (store));
+    proxy.drop = true;
+    const auto last = proxy.received.load ();
+    EXPECT_TRUE (recover_serial (store, last + 16s));
+    EXPECT_GT (proxy.closed.load (), last);
+    EXPECT_LE (proxy.closed.load (), last + 14s);
+    EXPECT_GE (proxy.accepted.load (), 2);
+}
+
+TEST (EtcdProvider, HealthyIdleConnectionIsReused)
+{
+    fake_etcd_t backend;
+    etcd_proxy_t proxy;
+    etcd_location_store_t store (proxy.options (backend));
+    ASSERT_TRUE (read_ok (store));
+    for (int i = 0; i != 2; ++i) {
+        std::this_thread::sleep_for (11s);
+        EXPECT_TRUE (read_ok (store));
+        EXPECT_EQ (proxy.accepted.load (), 1);
+    }
+}
+
 TEST (EtcdProvider, IdleConnectionProbesOnlyWhenCallStarts)
 {
     fake_etcd_t backend;
@@ -432,7 +467,9 @@ TEST (EtcdProvider, IdleConnectionProbesOnlyWhenCallStarts)
     std::this_thread::sleep_for (11s);
     EXPECT_EQ (proxy.pings.load (), 0);
     auto read = std::async (std::launch::async, read_ok, std::ref (store));
-    std::this_thread::sleep_for (500ms);
+    const auto ping_deadline = steady::now () + 3s;
+    while (proxy.pings.load () == 0 && steady::now () < ping_deadline)
+        std::this_thread::sleep_for (10ms);
     EXPECT_EQ (proxy.pings.load (), 1);
     EXPECT_FALSE (read.get ());
     EXPECT_TRUE (recover (store, proxy.received.load () + 17s));
