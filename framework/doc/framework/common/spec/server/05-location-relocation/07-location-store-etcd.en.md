@@ -535,16 +535,16 @@ the four languages. The four languages use the same proto copy kept once in the 
   client doesn't make another connection until the operating system gives up on the TCP connection.
   - The 10 seconds are measured from the last data received on that connection, and the measurement
     doesn't restart when one call ends and the next begins. If a call starts on a connection whose 10
-    seconds have already passed, the PING is sent right away. The 3-second limit of a PING already sent
-    doesn't go away because the call ended. If the measurement restarted with each call, a connection
+    seconds have already passed, the PING is sent right away. Each connection has at most one PING
+    waiting for an answer. While it waits, calls that start or end don't cause another PING and don't
+    change the 3-second limit of the PING already sent. If the measurement restarted with each call, a connection
     that doesn't respond wouldn't be found while short calls follow one another. If the keepalive
     setting of a gRPC library doesn't work this way, the provider enforces it itself.
   - No PING is sent while no call is in progress. etcd closes the connection when PINGs keep arriving on
     a connection without calls, or more often than `--grpc-keepalive-min-time` (5 seconds by default).
-  - For a connection whose TCP connection is made but on which nothing has been received yet, the time is
-    measured from when it was made. If the TLS handshake or the HTTP/2 connection setup hasn't finished
-    and a PING can't be sent, the provider closes the connection and connects again after at most 13
-    seconds.
+  - If the TLS handshake and the HTTP/2 connection setup haven't finished within 13 seconds of the TCP
+    connection being made, the provider closes the connection and connects again, even if data arrived
+    in the meantime. A PING can't be sent yet at this stage.
   - Calls that end because the connection was closed also follow the rules above. A write whose result
     wasn't received isn't sent again on the new connection.
 - **One TCP connection attempt has a limit of 3 seconds.** When the limit passes, the provider ends the
@@ -593,7 +593,9 @@ Confirm the following using only the public surface — the return values of the
 operations of the four language etcd providers, the key and value bytes stored in etcd in the §3
 format, and running and stopping the Location server.
 Each item leads to one test. Items that check connections and resending also observe the number of
-connections and requests received by a test proxy placed between the provider and the endpoint. Every
+connections and requests received by a test proxy placed between the provider and the endpoint, and
+when the provider closed a connection. On a connection that is served normally, the proxy and the
+endpoint must finish the connection setup and one read within 0.5 seconds in total. Every
 provider-common item in
 [SPI §9](02-location-store.en.md#9-verification-requirements) must also pass with this
 provider.
