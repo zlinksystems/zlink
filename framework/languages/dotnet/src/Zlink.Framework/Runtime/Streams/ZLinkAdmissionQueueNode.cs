@@ -20,6 +20,24 @@ internal sealed class ZLinkAdmissionQueueNode(
     private readonly Dictionary<ulong, ulong> _held = [];
     private readonly HashSet<AdmissionSession> _used = [];
     private readonly HashSet<AdmissionSession> _ended = [];
+    private const int MaxConcurrentEnqueues = 16;
+    private readonly LinkedList<PendingEnqueue> _pending = new();
+    private readonly Dictionary<
+        AdmissionSession,
+        HashSet<LinkedListNode<PendingEnqueue>>
+    > _pendingBySession = [];
+    private int _inFlight;
+
+    private sealed record PendingEnqueue(
+        AdmissionSession Session,
+        AdmissionConnection Connection,
+        CancellationToken Token
+    )
+    {
+        internal TaskCompletionSource<ValueTask<AdmissionEnqueued>> Submission { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     private ulong _epoch;
     private ulong _lastKnownEpoch;
     private ulong _nextRequestSeq;
@@ -53,23 +71,104 @@ internal sealed class ZLinkAdmissionQueueNode(
     internal async ValueTask<AdmissionDelivery> EnqueueAsync(
         string streamName,
         RoutingId sessionRid,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken sessionStop = default
     )
     {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            sessionStop,
+            state.StopTokenSource.Token
+        );
+        var session = Session(streamName, sessionRid);
+        var pending = new PendingEnqueue(
+            session,
+            Connection(streamName, sessionRid),
+            lifetime.Token
+        );
+        var entry = new LinkedListNode<PendingEnqueue>(pending);
+        await _lane
+            .RunAsync(() =>
+            {
+                _pending.AddLast(entry);
+                if (!_pendingBySession.TryGetValue(session, out var entries))
+                {
+                    entries = [];
+                    _pendingBySession.Add(session, entries);
+                }
+                entries.Add(entry);
+                SubmitEnqueues();
+            })
+            .ConfigureAwait(false);
+        using var registration = lifetime.Token.Register(() =>
+            _lane.TryPost(() =>
+            {
+                if (entry.List is null)
+                    return;
+                RemovePending(entry, pending.Session);
+                pending.Submission.TrySetCanceled(pending.Token);
+            })
+        );
+        var reply = await pending.Submission.Task.ConfigureAwait(false);
         try
         {
-            var response = await RequestAsync<AdmissionEnqueue, AdmissionEnqueued>(
-                    new AdmissionEnqueue(Connection(streamName, sessionRid)),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            var response = await reply.ConfigureAwait(false);
             return response.Delivery;
         }
-        catch (Exception error) when (IsSpotRequestFailure(error, cancellationToken))
+        catch (Exception error) when (IsSpotRequestFailure(error, lifetime.Token))
         {
             Volatile.Write(ref _epoch, 0);
             throw;
         }
+        finally
+        {
+            await _lane
+                .RunAsync(() =>
+                {
+                    _inFlight--;
+                    SubmitEnqueues();
+                })
+                .ConfigureAwait(false);
+        }
+    }
+
+    // Start requests in lane order. Only the caller waits for the Spot reply.
+    private void SubmitEnqueues()
+    {
+        while (_inFlight < MaxConcurrentEnqueues && _pending.First is { } first)
+        {
+            _pending.RemoveFirst();
+            var pending = first.Value;
+            RemovePendingIndex(first, pending.Session);
+            if (pending.Token.IsCancellationRequested)
+            {
+                pending.Submission.TrySetCanceled(pending.Token);
+                continue;
+            }
+
+            _inFlight++;
+            pending.Submission.SetResult(
+                RequestAsync<AdmissionEnqueue, AdmissionEnqueued>(
+                    new AdmissionEnqueue(pending.Connection),
+                    pending.Token
+                )
+            );
+        }
+    }
+
+    private void RemovePending(LinkedListNode<PendingEnqueue> entry, AdmissionSession session)
+    {
+        _pending.Remove(entry);
+        RemovePendingIndex(entry, session);
+    }
+
+    private void RemovePendingIndex(LinkedListNode<PendingEnqueue> entry, AdmissionSession session)
+    {
+        if (!_pendingBySession.TryGetValue(session, out var entries))
+            return;
+        entries.Remove(entry);
+        if (entries.Count == 0)
+            _pendingBySession.Remove(session);
     }
 
     internal async ValueTask<PermitDecision> AdmitAsync(
@@ -139,7 +238,15 @@ internal sealed class ZLinkAdmissionQueueNode(
     internal ValueTask EndedAsync(string streamName, RoutingId sessionRid) =>
         _lane.RunAsync(() =>
         {
-            _ended.Add(Session(streamName, sessionRid));
+            var session = Session(streamName, sessionRid);
+            _ended.Add(session);
+            if (!_pendingBySession.Remove(session, out var entries))
+                return;
+            foreach (var entry in entries)
+            {
+                _pending.Remove(entry);
+                entry.Value.Submission.TrySetCanceled(entry.Value.Token);
+            }
         });
 
     internal async ValueTask ReleaseAsync(ulong id)

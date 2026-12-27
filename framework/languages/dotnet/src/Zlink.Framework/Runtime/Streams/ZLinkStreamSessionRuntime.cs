@@ -14,6 +14,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     private readonly ZLinkAdmissionQueueNode? _admissionQueue;
     private readonly string? _streamName;
     private bool _enqueuedForAdmission;
+    private CancellationTokenSource? _admissionStop;
+    private readonly CancellationToken _admissionClosed;
     private readonly ZLinkMessageFlowTracer _flow;
     private readonly ZLinkStreamSessionLiveness _liveness;
     private readonly Action<LivenessTimer>? _markLivenessDue;
@@ -133,6 +135,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     {
         _scope = scope;
         _admissionQueue = admissionQueue;
+        _admissionStop = admissionQueue is null ? null : new CancellationTokenSource();
+        _admissionClosed = _admissionStop?.Token ?? default;
         _streamName = livenessOptions?.StreamNodeName;
         _socket = socket;
         _transport = transport;
@@ -169,7 +173,17 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private ZLinkSessionHandlerRegistry Handlers { get; }
 
-    internal void RequestStop() => _serial.RequestStop();
+    internal void RequestStop()
+    {
+        StopAdmission();
+        _serial.RequestStop();
+    }
+
+    private void StopAdmission()
+    {
+        using var stop = Interlocked.Exchange(ref _admissionStop, null);
+        stop?.Cancel();
+    }
 
     private void Initialize(Type? headerSessionType)
     {
@@ -937,12 +951,18 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
             _enqueuedForAdmission = true;
             var delivery = await queue
-                .EnqueueAsync(_streamName!, Stream.RoutingId!.Value, cancellationToken)
+                .EnqueueAsync(
+                    _streamName!,
+                    Stream.RoutingId!.Value,
+                    cancellationToken,
+                    _admissionClosed
+                )
                 .ConfigureAwait(false);
             await ZLinkAdmissionStreamPackets
                 .DeliverAsync(Stream, delivery, header, cancellationToken)
                 .ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (_admissionClosed.IsCancellationRequested) { }
         catch (ZLinkStreamPayloadDecodeException error)
         {
             await ReplyAdmissionErrorAsync(
@@ -1279,6 +1299,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     private void SetTerminalClose(TerminalClose terminal)
     {
         Volatile.Write(ref _terminalClose, terminal);
+        StopAdmission();
         _runtime.StopSessionEgress(_context);
         _livenessTimer?.Dispose();
         _livenessTimer = null;
