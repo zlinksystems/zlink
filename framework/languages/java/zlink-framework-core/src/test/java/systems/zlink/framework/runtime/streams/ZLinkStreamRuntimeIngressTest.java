@@ -844,10 +844,7 @@ final class ZLinkStreamRuntimeIngressTest {
         CountDownLatch releaseFirstReceive = new CountDownLatch(1);
         CountDownLatch sixtySixthReceive = new CountDownLatch(1);
         CountDownLatch releaseSixtySixthReceive = new CountDownLatch(1);
-        CountDownLatch sixtySeventhReceive = new CountDownLatch(1);
-        CountDownLatch releaseSixtySeventhReceive = new CountDownLatch(1);
-        var emptyReceives = new AtomicInteger();
-        stream.emptyReceiveObserver = ignored -> emptyReceives.incrementAndGet();
+        CountDownLatch emptyAfterHeartbeat = new CountDownLatch(1);
         stream.receiveAttemptObserver =
                 attempt -> {
                     if (attempt == 1) {
@@ -856,9 +853,6 @@ final class ZLinkStreamRuntimeIngressTest {
                     } else if (attempt == 66) {
                         sixtySixthReceive.countDown();
                         awaitReceiveGate(releaseSixtySixthReceive);
-                    } else if (attempt == 67) {
-                        sixtySeventhReceive.countDown();
-                        awaitReceiveGate(releaseSixtySeventhReceive);
                     }
                 };
         List<String> closeReasons = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -875,20 +869,17 @@ final class ZLinkStreamRuntimeIngressTest {
             assertTrue(sixtySixthReceive.await(4, TimeUnit.SECONDS));
             assertEquals(List.of(), stream.sessionClosingPeers);
             assertFalse(stream.received.isEmpty(), "the receive socket must remain nonempty");
+            assertEquals(65, stream.successfulReceives.get());
+            stream.emptyReceiveObserver = started -> emptyAfterHeartbeat.countDown();
             releaseSixtySixthReceive.countDown();
-            awaitCondition(
-                    () -> emptyReceives.get() >= 1,
-                    "reader did not finish the heartbeat receive batch");
-            stream.enqueue(PEER_B, controlFrame(HEARTBEAT_PONG));
-            assertTrue(sixtySeventhReceive.await(4, TimeUnit.SECONDS));
-            releaseSixtySeventhReceive.countDown();
-            awaitCondition(() -> emptyReceives.get() >= 2);
+            assertTrue(emptyAfterHeartbeat.await(4, TimeUnit.SECONDS));
+            // Both recv and waitForReadable report an empty result before expiry confirmation.
+            stream.awaitReaderProgress();
             assertEquals(List.of(), stream.sessionClosingPeers);
             assertEquals(List.of(), closeReasons);
         } finally {
             releaseFirstReceive.countDown();
             releaseSixtySixthReceive.countDown();
-            releaseSixtySeventhReceive.countDown();
             stream.receiveAttemptObserver = ignoredAttempt -> {};
         }
     }
