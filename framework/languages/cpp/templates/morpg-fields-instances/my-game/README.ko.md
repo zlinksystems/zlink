@@ -29,23 +29,23 @@ flowchart LR
   PartySpot -->|party views| FieldA
   PartySpot -->|party views| FieldB
   InstanceA -->|host relocation| InstanceB
-  FieldA -->|Location and relocation| Redis
-  FieldB --> Redis
-  Session --> Redis
-  InstanceA --> Redis
-  InstanceB --> Redis
+  FieldA -->|Location / lease| Location[(Location server)]
+  FieldB --> Location
+  Session --> Location
+  InstanceA --> Location
+  InstanceB --> Location
 ```
 
 ## 서버와 e2e 실행
 
-프로젝트 디렉터리에서 명령을 실행합니다. 서버를 로컬로 빌드하려면 CMake, Ninja, C++20 컴파일러가 필요합니다. Redis를 띄우는 데 Docker Compose v2를 사용합니다. Windows에서는 Linux 컨테이너 모드와 PowerShell 7을 사용합니다.
+프로젝트 디렉터리에서 명령을 실행합니다. 서버를 로컬로 빌드하려면 CMake, Ninja, C++20 컴파일러가 필요합니다. Location server를 띄우는 데 Docker Compose v2를 사용합니다. Windows에서는 Linux 컨테이너 모드와 PowerShell 7을 사용합니다.
 
 | 셸 | 서버 실행 | 별도 터미널에서 e2e 실행 |
 | --- | --- | --- |
 | Bash | `./run-server.sh` | `./run-e2e.sh` |
 | Windows | `.\run-server.cmd` | `.\run-e2e.cmd` |
 
-서버가 빌드를 완료하면 Redis와 노드를 시작합니다. 게임 클라이언트는 `Server ready` 뒤에 출력된 WebSocket 주소로 접속합니다. 서버 터미널에서 Ctrl+C를 누르면 노드와 Redis가 종료됩니다. e2e는 `.logs/server.json`을 게시한 서버가 있으면 자동으로 연결합니다. 서버가 없으면 Docker에서 격리 환경을 실행합니다. 연결 실행에서는 격리된 던전 슬롯 두 개가 필요한 `dungeon`과 Play 노드를 교체하는 `update`를 제외합니다.
+서버가 빌드를 완료하면 Location server와 노드를 시작합니다. 게임 클라이언트는 `Server ready` 뒤에 출력된 WebSocket 주소로 접속합니다. 서버 터미널에서 Ctrl+C를 누르면 노드와 Location server가 종료됩니다. e2e는 `.logs/server.json`을 게시한 서버가 있으면 자동으로 연결합니다. 서버가 없으면 Docker에서 격리 환경을 실행합니다. 연결 실행에서는 격리된 던전 슬롯 두 개가 필요한 `dungeon`과 Play 노드를 교체하는 `update`를 제외합니다.
 
 각 실행의 `.logs/run-<id>/`에 노드 stdout(`*.out.log`), stderr(`*.err.log`), Framework message-flow(`*.flow.log`), 실패 상세(`failure.log`)를 저장합니다. 빌드와 Compose 로그도 `.logs/`에 저장합니다.
 
@@ -64,11 +64,11 @@ Docker는 Ubuntu 24.04에서 빌드합니다. `bootstrap.cmake`가 `framework-cp
 
 ### 로컬 디버깅
 
-GCC 13 이상 또는 Visual Studio 2022 17.4 이상과 CMake 3.24 이상, Ninja를 설치합니다. Windows에서는 Visual Studio 개발자 셸을 사용합니다. `--local` 또는 `-Local`은 `cmake -P bootstrap.cmake`, `cmake --preset default`, `cmake --build --preset default`를 실행한 뒤 `build/bin/my-game-e2e`를 띄웁니다. Redis는 격리 Compose 프로젝트에서 실행합니다. 빌드만 실행하려면 `--local --build-only` 또는 `-Local -BuildOnly`를 사용합니다.
+GCC 13 이상 또는 Visual Studio 2022 17.4 이상과 CMake 3.24 이상, Ninja를 설치합니다. Windows에서는 Visual Studio 개발자 셸을 사용합니다. `--local` 또는 `-Local`은 `cmake -P bootstrap.cmake`, `cmake --preset default`, `cmake --build --preset default`를 실행한 뒤 `build/bin/my-game-e2e`를 띄웁니다. Location server는 격리 Compose 프로젝트에서 실행합니다. 빌드만 실행하려면 `--local --build-only` 또는 `-Local -BuildOnly`를 사용합니다.
 
 ## 클라이언트 연결
 
-Session 설정의 `StreamEndpoint`는 `ws://127.0.0.1:0`입니다. 운영체제가 포트를 정하면 Session은 `READY`에 실제 `streamEndpoint`를 게시합니다. 로컬에서는 `run-server`가 표시하는 주소를 사용합니다. 컨테이너 외부에서 접근해야 할 때는 인터페이스와 포트를 배포 구성에서 지정합니다. mesh와 Redis 주소는 내부 연결에 사용합니다.
+Session 설정의 `StreamEndpoint`는 `ws://127.0.0.1:0`입니다. 운영체제가 포트를 정하면 Session은 `READY`에 실제 `streamEndpoint`를 게시합니다. 로컬에서는 `run-server`가 표시하는 주소를 사용합니다. 컨테이너 외부에서 접근해야 할 때는 인터페이스와 포트를 배포 구성에서 지정합니다. mesh와 Location server 주소는 내부 연결에 사용합니다.
 
 ### 첫 패킷
 
@@ -152,7 +152,7 @@ int main (int argc, char **argv)
 
 ## 배포
 
-배포마다 Redis 주소와 고유한 `KeyPrefix`를 설정합니다. Field Play 노드를 순서대로 시작합니다. 각 던전 Play 노드 및 Session을 시작하고 READY를 기다립니다. 각 노드의 실제 주소와 구성은 `server/config/` 및 `zlink.structure.json`에서 확인합니다. 실행 파일에는 구성 JSON 경로를 전달합니다.
+배포마다 Location server 주소를 설정하고, `LocationNamespace`를 서버 namespace와 맞춥니다. 기본 namespace는 `zlink`입니다. Field Play 노드를 순서대로 시작합니다. 각 던전 Play 노드 및 Session을 시작하고 READY를 기다립니다. 각 노드의 실제 주소와 구성은 `server/config/` 및 `zlink.structure.json`에서 확인합니다. 실행 파일에는 구성 JSON 경로를 전달합니다.
 
 ### 구성과 상태 소유
 

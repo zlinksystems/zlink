@@ -70,15 +70,27 @@
     },
     {
       "id": "dbA",
-      "role": "world-db",
+      "role": "external",
       "title": "dbA",
-      "config": "docker-compose.yml"
+      "config": null
     },
     {
       "id": "dbB",
-      "role": "world-db",
+      "role": "external",
       "title": "dbB",
-      "config": "docker-compose.yml"
+      "config": null
+    },
+    {
+      "id": "locationA",
+      "role": "external",
+      "title": "Location server A",
+      "config": null
+    },
+    {
+      "id": "locationB",
+      "role": "external",
+      "title": "Location server B",
+      "config": null
     }
   ],
   "channels": [],
@@ -166,6 +178,31 @@
       "from": "channelB",
       "to": "dbB",
       "label": "game data"
+    },
+    {
+      "from": "sessionA",
+      "to": "locationA",
+      "label": "Location / lease"
+    },
+    {
+      "from": "channelA1",
+      "to": "locationA",
+      "label": "Location / lease"
+    },
+    {
+      "from": "channelA2",
+      "to": "locationA",
+      "label": "Location / lease"
+    },
+    {
+      "from": "sessionB",
+      "to": "locationB",
+      "label": "Location / lease"
+    },
+    {
+      "from": "channelB",
+      "to": "locationB",
+      "label": "Location / lease"
     }
   ]
 }

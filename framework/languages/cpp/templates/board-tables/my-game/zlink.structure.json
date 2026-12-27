@@ -74,8 +74,14 @@
     {
       "id": "location",
       "role": "location-store",
-      "title": "Location Store",
+      "title": "Location server",
       "config": "docker-compose.yml"
+    },
+    {
+      "id": "player-records",
+      "role": "external",
+      "title": "Player records Redis",
+      "config": null
     }
   ],
   "channels": [
@@ -149,6 +155,11 @@
       "to": "location",
       "label": "Location / lease",
       "semantic": "location-authority"
+    },
+    {
+      "from": "api",
+      "to": "player-records",
+      "label": "player records"
     },
     {
       "from": "tableA",

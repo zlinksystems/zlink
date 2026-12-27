@@ -33,13 +33,13 @@ This template is a reference. To build a new game, create a new project and desi
 
 Run one scenario with `./run-e2e.sh --scenario worlds`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-Use `./run-server.sh` in Bash or `.\run-server.cmd` on Windows to build and start Redis and the nodes. The foreground process prints the client address and stops its children on Ctrl+C. In another terminal, use `./run-e2e.sh` or `.\run-e2e.cmd` to attach through `.logs/server.json` or start an isolated Docker run. The runner reports which scenarios require isolation. Each run writes node stdout, stderr, Framework message-flow and failure details under `.logs/run-<id>/`. See [README](README.md) for prerequisites and options.
+Use `./run-server.sh` in Bash or `.\run-server.cmd` on Windows to build and start the etcd Location servers, Redis game-data stores, and nodes. The foreground process prints the client address and stops its children on Ctrl+C. In another terminal, use `./run-e2e.sh` or `.\run-e2e.cmd` to attach through `.logs/server.json` or start an isolated Docker run. The runner reports which scenarios require isolation. Each run writes node stdout, stderr, Framework message-flow and failure details under `.logs/run-<id>/`. See [README](README.md) for prerequisites and options.
 
 ## Project overview
 
-This C++20 project is an MMORPG example with independent worlds and switchable field channels. It runs an Accounts HTTP service that lists the worlds, a Session node per world (`sessionA`, `sessionB`), play nodes (channel) that host the fields (`channelA1`, `channelA2`, `channelB`), and a separate Redis per world (`dbA`, `dbB`) for player gold and for Framework location and relocation state. `bootstrap.cmake` installs the ZLink Framework prebuilt of the version named by its `ZLINK_FRAMEWORK_CPP_VERSION`, the only place that names the Framework version; no package manager runs.
+This C++20 project is an MMORPG example with independent worlds and switchable field channels. It runs an Accounts HTTP service that lists the worlds, a Session node per world (`sessionA`, `sessionB`), play nodes (channel) that host the fields (`channelA1`, `channelA2`, `channelB`), a Redis game-data store per world (`dbA`, `dbB`) for player gold, and an etcd Location server per world for Framework object locations. `bootstrap.cmake` installs the ZLink Framework prebuilt of the version named by its `ZLINK_FRAMEWORK_CPP_VERSION`, the only place that names the Framework version; no package manager runs.
 
-The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
+The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and the etcd Location server manage object placement at runtime.
 
 > **Documentation and package versions.** The [ZLink documentation](https://docs.zlink.systems/), [C++ guide](https://docs.zlink.systems/cpp/guide/server/), [API reference](https://docs.zlink.systems/cpp/reference/), and [agent index](https://docs.zlink.systems/llms.txt) are the public documentation entry points. When a current guide describes a newer release, check its API against the Framework version pinned in `bootstrap.cmake`.
 
@@ -93,7 +93,7 @@ An Actor is a game state object addressed by ID; `Player` in `server/channel/pla
 
 ### RouteMesh
 
-A RouteMesh connects nodes that exchange messages between processes; this project uses `Names::mesh` with the world ID (`my-game-world-a` and `my-game-world-b`) through `add_route_mesh`. Each world has its own RouteMesh, Redis, and key prefix, so objects of different worlds never meet. [Channel messaging](https://docs.zlink.systems/cpp/guide/server/20-channel-messaging/) describes registration and calls.
+A RouteMesh connects nodes that exchange messages between processes; this project uses `Names::mesh` with the world ID (`my-game-world-a` and `my-game-world-b`) through `add_route_mesh`. Each world has its own RouteMesh, Location server namespace (default `zlink`), and Redis game-data store. Its Location server separates object locations; Redis holds each world's player gold. [Channel messaging](https://docs.zlink.systems/cpp/guide/server/20-channel-messaging/) describes registration and calls.
 
 ### Spots and Actors
 
@@ -105,7 +105,7 @@ With [STREAM](https://docs.zlink.systems/cpp/guide/server/23-stream/), which pro
 
 ### Location Store
 
-The Location Store records an object's current runtime location by ID; this project uses its Redis implementation, configured in `configure_host`. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/cpp/guide/server/25-location/) explains location resolution.
+The Location Store records an object's current runtime location by ID; this project uses its etcd implementation, configured in `configure_host`. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/cpp/guide/server/25-location/) explains location resolution.
 
 ### Actor membership
 
@@ -166,7 +166,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains the effective settings that `e2e/world.hpp` writes at node startup and the logs for each node. All scenarios selected in one run share one `.logs/run-<id>/` directory.
 
-Settings files are `accounts.json`, `channelA1.json`, `channelA2.json`, `channelB.json`, `sessionA.json`, and `sessionB.json`; a replaced node uses its file name with the suffix `-replacement`. `e2e/process.hpp` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`, where `<node>` is the settings file name without `.json`. Play nodes (channel) also print `PLAYER_CREATED` and `UPDATE_ZONE_CREATED` lines to `<node>.out.log`. The `redis.log` file collects the logs of both world databases. Helper commands (Compose and Docker CLI calls) write `command-<n>.out.log` and `command-<n>.err.log`. Local build output is in `.logs/build.log`. Docker build and outer cleanup logs are in `.logs/docker-<project>/`: `build.log`, `redis-start.log`, `redis.log`, `cleanup.log`, and `containers-stop.log` from the PowerShell runner.
+Settings files are `accounts.json`, `channelA1.json`, `channelA2.json`, `channelB.json`, `sessionA.json`, and `sessionB.json`; a replaced node uses its file name with the suffix `-replacement`. `e2e/process.hpp` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`, where `<node>` is the settings file name without `.json`. Play nodes (channel) also print `PLAYER_CREATED` and `UPDATE_ZONE_CREATED` lines to `<node>.out.log`. The `locations.log` file collects the logs of both world Location servers and world databases. Helper commands (Compose and Docker CLI calls) write `command-<n>.out.log` and `command-<n>.err.log`. Local build output is in `.logs/build.log`. Docker build and outer cleanup logs are in `.logs/docker-<project>/`: `build.log`, `locations-start.log`, `locations.log`, `cleanup.log`, and `containers-stop.log` from the PowerShell runner.
 
 ### Diagnostic levels
 

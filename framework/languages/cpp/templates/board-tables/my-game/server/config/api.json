@@ -1,6 +1,8 @@
 {
   "Id": "api",
   "ApiEndpoint": "tcp://127.0.0.1:17411",
+  "EtcdEndpoint": "http://127.0.0.1:2379",
   "KeyPrefix": "my-game:",
+  "LocationNamespace": "zlink",
   "RedisEndpoint": "127.0.0.1:6379"
 }

@@ -15,7 +15,7 @@ inline nlohmann::json read_json (const std::filesystem::path &path)
 }
 struct NodeConfig
 {
-    std::string Id, RedisEndpoint, KeyPrefix, MeshEndpoint;
+    std::string Id, EtcdEndpoint, LocationNamespace, MeshEndpoint;
     std::optional<std::string> StreamEndpoint;
     int Capacity = Names::default_capacity;
     int RegionLimit = Names::default_region_limit;
@@ -24,8 +24,8 @@ struct NodeConfig
         const auto j = read_json (path);
         NodeConfig c;
         c.Id = j.at ("Id");
-        c.RedisEndpoint = j.at ("RedisEndpoint");
-        c.KeyPrefix = j.at ("KeyPrefix");
+        c.EtcdEndpoint = j.at ("EtcdEndpoint");
+        c.LocationNamespace = j.at ("LocationNamespace");
         c.MeshEndpoint = j.at ("MeshEndpoint");
         if (j.contains ("StreamEndpoint") && !j.at ("StreamEndpoint").is_null ())
             c.StreamEndpoint = j.at ("StreamEndpoint").get<std::string> ();
@@ -33,7 +33,7 @@ struct NodeConfig
         c.RegionLimit = j.value ("RegionLimit", Names::default_region_limit);
         if (c.Capacity <= 0 || c.RegionLimit <= 0)
             throw std::invalid_argument ("Capacity and RegionLimit must be positive");
-        if (c.Id.empty () || c.RedisEndpoint.empty () || c.KeyPrefix.empty ()
+        if (c.Id.empty () || c.EtcdEndpoint.empty () || c.LocationNamespace.empty ()
             || c.MeshEndpoint.empty ())
             throw std::invalid_argument ("Node configuration fields must be nonempty");
         return c;

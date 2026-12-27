@@ -15,7 +15,7 @@ inline nlohmann::json read_json (const std::filesystem::path &path)
 }
 struct NodeConfig
 {
-    std::string Id, RedisEndpoint, KeyPrefix, MeshEndpoint;
+    std::string Id, EtcdEndpoint, LocationNamespace, MeshEndpoint;
     std::optional<std::string> StreamEndpoint;
     int DungeonCapacity = 0;
     static NodeConfig load (const std::filesystem::path &path)
@@ -23,15 +23,15 @@ struct NodeConfig
         const auto j = read_json (path);
         NodeConfig c;
         c.Id = j.at ("Id");
-        c.RedisEndpoint = j.at ("RedisEndpoint");
-        c.KeyPrefix = j.at ("KeyPrefix");
+        c.EtcdEndpoint = j.at ("EtcdEndpoint");
+        c.LocationNamespace = j.at ("LocationNamespace");
         c.MeshEndpoint = j.at ("MeshEndpoint");
         if (j.contains ("StreamEndpoint") && !j.at ("StreamEndpoint").is_null ())
             c.StreamEndpoint = j.at ("StreamEndpoint").get<std::string> ();
         c.DungeonCapacity = j.value ("DungeonCapacity", 0);
         if (c.DungeonCapacity < 0)
             throw std::invalid_argument ("Negative DungeonCapacity");
-        if (c.Id.empty () || c.RedisEndpoint.empty () || c.KeyPrefix.empty ()
+        if (c.Id.empty () || c.EtcdEndpoint.empty () || c.LocationNamespace.empty ()
             || c.MeshEndpoint.empty ())
             throw std::invalid_argument ("Node configuration fields must be nonempty");
         return c;

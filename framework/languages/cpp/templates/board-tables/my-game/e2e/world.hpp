@@ -27,7 +27,7 @@ class World
         std::string config_name;
     };
     std::filesystem::path root_, bin_, logs_;
-    std::string project_, redis_;
+    std::string project_, redis_, etcd_;
     std::optional<RecordsLocation> persistence_source_;
     std::string docker_project_;
     std::vector<std::string> containers_;
@@ -42,12 +42,12 @@ class World
     int command_index_ = 0;
     int table_capacity_;
     bool foreground_;
-    std::vector<std::string> compose (std::initializer_list<std::string> arguments) const
+    std::vector<std::string> compose (const std::vector<std::string> &arguments) const
     {
         std::vector<std::string> result{"docker",         "compose",
                                         "--project-name", project_,
                                         "--file",         (root_ / "docker-compose.yml").string ()};
-        result.insert (result.end (), arguments);
+        result.insert (result.end (), arguments.begin (), arguments.end ());
         return result;
     }
     std::string run_command (const std::vector<std::string> &arguments)
@@ -66,6 +66,8 @@ class World
         config["TableCapacity"] = table_capacity_;
         config["RedisEndpoint"] = redis_;
         config["KeyPrefix"] = project_ + ":";
+        config["EtcdEndpoint"] = etcd_;
+        config["LocationNamespace"] = "zlink";
         if (role == "api") {
             config["ApiEndpoint"] = "tcp://127.0.0.1:0";
             config["PlayerRecordsKeyPrefix"] = records_location ().prefix;
@@ -147,17 +149,30 @@ class World
             redis_ = persistence_source_->redis;
         else if (docker_project_.empty ()) {
             redis_ = environment ("ZLINK_REDIS_TEST_ENDPOINT");
-        } else
+        } else {
             redis_ = "redis:6379";
-        if (redis_.empty ()) {
-            compose_started_ = true;
-            run_command (compose ({"up", "--detach", "--wait", "redis"}));
-            auto endpoint = run_command (compose ({"port", "redis", "6379"}));
-            endpoint.erase (endpoint.find_last_not_of ("\r\n ") + 1);
-            require (endpoint.starts_with ("127.0.0.1:") && !endpoint.ends_with (":0"),
-                     "Redis ephemeral endpoint missing");
-            redis_ = endpoint;
         }
+        if (docker_project_.empty ()) {
+            compose_started_ = true;
+            std::vector<std::string> services{"up", "--detach", "--wait", "location"};
+            if (redis_.empty ())
+                services.push_back ("redis");
+            run_command (compose (services));
+            auto location_endpoint = run_command (compose ({"port", "location", "2379"}));
+            location_endpoint.erase (location_endpoint.find_last_not_of ("\r\n ") + 1);
+            require (location_endpoint.starts_with ("127.0.0.1:")
+                       && !location_endpoint.ends_with (":0"),
+                     "Location server endpoint missing");
+            etcd_ = "http://" + location_endpoint;
+            if (redis_.empty ()) {
+                auto endpoint = run_command (compose ({"port", "redis", "6379"}));
+                endpoint.erase (endpoint.find_last_not_of ("\r\n ") + 1);
+                require (endpoint.starts_with ("127.0.0.1:") && !endpoint.ends_with (":0"),
+                         "Redis ephemeral endpoint missing");
+                redis_ = endpoint;
+            }
+        } else
+            etcd_ = "http://location:2379";
         start_node ("api", "api");
         if (!persistence_source_)
             start_node ("matchmaker", "matchmaker");
