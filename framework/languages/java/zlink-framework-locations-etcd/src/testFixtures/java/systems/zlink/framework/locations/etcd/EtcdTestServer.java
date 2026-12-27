@@ -60,8 +60,13 @@ public final class EtcdTestServer implements AutoCloseable {
     }
 
     EtcdTestServer(io.grpc.netty.shaded.io.netty.handler.ssl.SslContext tls) throws Exception {
+        this(0, tls);
+    }
+
+    EtcdTestServer(int port, io.grpc.netty.shaded.io.netty.handler.ssl.SslContext tls)
+            throws Exception {
         var builder =
-                NettyServerBuilder.forPort(0)
+                NettyServerBuilder.forPort(port)
                         .maxInboundMessageSize(MAX_REQUEST_BYTES + GRPC_OVERHEAD_BYTES);
         if (tls != null) builder.sslContext(tls);
         server =

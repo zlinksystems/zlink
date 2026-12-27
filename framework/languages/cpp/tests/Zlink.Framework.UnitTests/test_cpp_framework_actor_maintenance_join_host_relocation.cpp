@@ -376,17 +376,17 @@ TEST (ActorMaintenanceJoin, SourceRemainsSealedAfterAuthorityLoss)
     verify_source_after_relocation (source_exit_t::lost, false);
 }
 
-TEST (ActorMaintenanceJoin, ActorRetirementFailureAfterTargetCommit)
+TEST (ActorMaintenanceJoin, ActorSourceOwnership)
 {
     verify_source_after_relocation (source_exit_t::actor_cleanup, false);
 }
 
-TEST (ActorMaintenanceJoin, SpotRetirementFailureAfterTargetCommit)
+TEST (ActorMaintenanceJoin, SpotSourceOwnership)
 {
     verify_source_after_relocation (source_exit_t::spot_cleanup, false);
 }
 
-TEST (ActorMaintenanceJoin, MultipleMeshesKeepOwnershipAfterTargetCommitFailureDuringRetirement)
+TEST (ActorMaintenanceJoin, MultipleMeshSourceOwnership)
 {
     verify_source_after_relocation (source_exit_t::actor_cleanup, true);
 }

@@ -13,6 +13,14 @@ import java.util.function.Supplier;
 public final class ZLinkDeferredActorJoinHandlerScope {
     private ZLinkDeferredActorJoinHandlerScope() {}
 
+    /** A Spot request ends its registration scope when its reply has been encoded. */
+    public static <T> CompletionStage<T> finishRequest(CompletionStage<T> encoded) {
+        var state = ZLinkDeferredActorJoinScope.current();
+        return state == null
+                ? encoded
+                : encoded.whenComplete((reply, error) -> state.settle(error == null));
+    }
+
     public static <T> CompletionStage<T> run(
             Predicate<String> actorAllowed, Supplier<CompletionStage<T>> operation) {
         try (ZLinkDeferredActorJoinScope.Scope scope =

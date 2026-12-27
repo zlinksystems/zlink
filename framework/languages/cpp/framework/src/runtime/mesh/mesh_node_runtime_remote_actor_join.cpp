@@ -40,10 +40,8 @@ namespace
 framework_error_kind_t remote_join_failure_kind (const std::exception &error)
 {
     if (const auto *typed = dynamic_cast<const framework_exception_t *> (&error))
-        return typed->kind () == framework_error_kind_t::shutting_down
-                 ? framework_error_kind_t::unavailable
-                 : typed->kind ();
-    return detail::is_cancellation_exception (error) ? framework_error_kind_t::unavailable
+        return typed->kind ();
+    return detail::is_cancellation_exception (error) ? framework_error_kind_t::shutting_down
                                                      : framework_error_kind_t::internal_failure;
 }
 
@@ -602,6 +600,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::seal_remote_application_actor_jo
     try {
         const auto key = runtime::actor_authority_key (s->actor.actor_id ().value ());
         const auto read = co_await _user_spot_store->read_authority (key);
+        if (_state->spot_state->host_draining ())
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Actor Join interrupted by host shutdown");
         const auto *authority = std::get_if<authority_snapshot_t> (&read);
         const auto status = _node->status ();
         if (!authority || authority->allocation.state != placement_allocation_state_t::active
@@ -923,19 +924,17 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
       .target_route = target_route,
       .abort_target_before_cutover = [] { return true; },
       .before_source_preserved_resume =
-        [this, s, target_route] (
-          const runtime::stateful::source_relocation_settlement_t &settled) -> task_t<void> {
+        [this,
+         s] (const runtime::stateful::source_relocation_settlement_t &settled) -> task_t<void> {
           if (settled.outcome != runtime::stateful::relocation_authority_t::source_preserved
               || !s->completion_requested)
               co_return;
-          const auto failure_kind = target_route ().second
-                                      ? framework_error_kind_t::deadline_exceeded
-                                      : framework_error_kind_t::unavailable;
           const auto failures = _state->spot_state->runtime_failures ();
           try {
               spot_node_runtime_t spot (_state->spot_state);
               const actor_join_failed_t completion{s->completion_operation_id_high,
-                                                   s->completion_operation_id_low, failure_kind};
+                                                   s->completion_operation_id_low,
+                                                   framework_error_kind_t::deadline_exceeded};
               if (spot.actor_uses_spot_execution_gate (s->actor)) {
                   // Post ahead of the retained replay prefix without waiting on the sealed gate.
                   auto delivery = spot.deliver_actor_join_completion (
@@ -1073,20 +1072,13 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
             spot.fail_remote_actor_transfer (s->actor, false);
         }
         (void) co_await abort_remote_actor_join_seal (s);
-        const auto target_unavailable = [&] {
-            return !_node
-                   || !_node->transport ()
-                         .peer_route (s->target.node_rid.to_bytes (), s->target.node_generation)
-                         .second;
-        };
         const auto failure_kind =
           data_lost        ? framework_error_kind_t::data_lost
           : authority_lost ? framework_error_kind_t::unavailable
           : relocated.target_failure_code
             ? classify_remote_actor_join_target_failure (relocated.target_failure_code)
-          : target_unavailable () ? framework_error_kind_t::unavailable
-          : source_preserved      ? framework_error_kind_t::deadline_exceeded
-                                  : framework_error_kind_t::internal_failure;
+          : source_preserved ? framework_error_kind_t::deadline_exceeded
+                             : framework_error_kind_t::internal_failure;
         throw framework_exception_t (
           failure_kind,
           "canonical Actor Join relocation did not complete (terminal="

@@ -19,6 +19,10 @@ const parallelFiles =
 //  asserts an upper bound on real time, which a busy machine can miss, or when it
 //  shares files of the checkout with another test.
 const aloneTestFiles = new Map([
+  [
+    'test/contract/location-etcd-reconnect.test.js',
+    'checks the reconnect interval after a 60 second outage'
+  ],
   ['test/contract/location-runtime.test.js', 'start within 100 ms'],
   ['test/contract/placement-discovery-first-publication.test.js', 'fails before a 50 ms timer'],
   ['test/contract/stream-runtime.test.js', 'relays within 100 ms'],
