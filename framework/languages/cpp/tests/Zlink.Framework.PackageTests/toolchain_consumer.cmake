@@ -20,7 +20,6 @@ elseif(APPLE)
 else()
   set(runtime_environment "LD_LIBRARY_PATH=${installed_prefix}/lib")
 endif()
-
 function(configure_app name)
   file(REMOVE_RECURSE "${ZLINK_TOOLCHAIN_BUILD_DIR}/${name}")
   execute_process(

@@ -471,6 +471,9 @@ configure_args=(
 )
 if ((test_etcd)); then
   configure_args+=(-DZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON)
+  if [[ "$platform" == macos-arm64 ]]; then
+    configure_args+=("-DGTest_DIR=$(brew --prefix googletest)/lib/cmake/GTest")
+  fi
 fi
 cmake -S "$source_dir" -B "$build_dir" "${configure_args[@]}" \
   -DCMAKE_INSTALL_PREFIX="$prefix" \
@@ -484,6 +487,7 @@ if ((test_etcd)); then
     zlink_http_client zlink_stream_connector
   cmake --build "$build_dir" --parallel "$build_jobs" --target test_cpp_framework_locations_etcd
   ctest --test-dir "$build_dir" --output-on-failure -R '^test_cpp_framework_locations_etcd$'
+  exit 0
 else
   cmake --build "$build_dir" --parallel "$build_jobs"
 fi

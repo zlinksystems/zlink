@@ -73,7 +73,7 @@ class ZlinkFrameworkConan(ConanFile):
     }
     default_options = {
         "fPIC": True,
-        "with_etcd": False,
+        "with_etcd": True,
         "with_postgresql": False,
         "boost/*:header_only": True,
         # Mirrors vcpkg.json's redis-plus-plus async-std feature.

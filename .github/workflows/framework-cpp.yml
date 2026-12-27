@@ -949,6 +949,37 @@ jobs:
         shell: bash
         run: bash scripts/wire/fetch-wire.sh
 
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install Conan
+        id: conan
+        shell: bash
+        run: |
+          python -m pip install conan==2.32.0
+          conan_home="$(conan config home)"
+          mkdir -p "${conan_home}"
+          echo 'core.sources:download_urls=["origin", "https://c3i.jfrog.io/artifactory/conan-center-backup-sources/"]' >> "${conan_home}/global.conf"
+          echo 'core.net.http:max_retries=5' >> "${conan_home}/global.conf"
+          echo 'core.net.http:timeout=120' >> "${conan_home}/global.conf"
+          echo "conan_home=${conan_home}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache Conan packages
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ steps.conan.outputs.conan_home }}/p
+          key: framework-cpp-conan-${{ runner.os }}-${{ runner.arch }}-macos-arm64-2.32.0-${{ hashFiles('framework/languages/cpp/packaging/conan/conan.macos-arm64.lock') }}-${{ hashFiles('framework/languages/cpp/scripts/package-prebuilt.sh', 'framework/languages/cpp/packaging/prebuilt-platforms.json') }}-clang-clang++-
+          restore-keys: framework-cpp-conan-${{ runner.os }}-${{ runner.arch }}-macos-arm64-2.32.0-
+
+      - name: Install macOS build tools
+        shell: bash
+        run: brew install ninja gnu-tar googletest
+
       - name: Fetch Core and build the C++ binding
         id: packages
         shell: bash
