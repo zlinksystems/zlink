@@ -3,6 +3,7 @@ import {
   type RoutingId,
   type ZLinkActor,
   type ZLinkActorContext,
+  type ZLinkActorJoinOperationId,
   type ZLinkSpot,
   ZLinkSpotKind
 } from '../../contracts';
@@ -201,7 +202,7 @@ export class ZLinkActorRuntimeState {
   private ownsLocationValue = false;
   private locationGenerationValue: bigint | undefined;
   private movingValue = false;
-  private deferredJoinPendingValue = false;
+  private deferredJoinId: ZLinkActorJoinOperationId | undefined;
   private destroyTask: ZLinkActorDestroyOperation | undefined;
   createdInTerm?: number;
   private destroyDecision: Promise<boolean> | undefined;
@@ -371,27 +372,30 @@ export class ZLinkActorRuntimeState {
   }
 
   get hasPendingMembershipTransition(): boolean {
-    return this.movingValue || this.deferredJoinPendingValue;
+    return this.movingValue || this.deferredJoinId !== undefined;
   }
 
-  tryBeginDeferredJoin(): boolean {
+  tryBeginDeferredJoin(operationId: ZLinkActorJoinOperationId): boolean {
     if (this.hasPendingMembershipTransition || this.isDestroying) {
       return false;
     }
-    this.deferredJoinPendingValue = true;
+    this.deferredJoinId = operationId;
     return true;
   }
 
-  endDeferredJoin(): void {
-    this.deferredJoinPendingValue = false;
+  endDeferredJoin(operationId: ZLinkActorJoinOperationId): void {
+    if (this.deferredJoinId === operationId) this.deferredJoinId = undefined;
   }
 
   get hasActorOrCreation(): boolean {
     return this.actorValue !== undefined || this.creationTask !== undefined;
   }
 
-  beginMove(): void {
-    if (this.deferredJoinPendingValue || this.isDestroying) {
+  beginMove(joinId?: ZLinkActorJoinOperationId): void {
+    if (
+      (this.deferredJoinId !== undefined && this.deferredJoinId !== joinId) ||
+      this.isDestroying
+    ) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ActorMoving,
         `Actor '${this.actorId}' has a pending lifecycle operation.`,
@@ -668,7 +672,7 @@ export class ZLinkActorRuntimeState {
     this.ownsLocationValue = false;
     this.locationGenerationValue = undefined;
     this.movingValue = false;
-    this.deferredJoinPendingValue = false;
+    this.deferredJoinId = undefined;
     this.destroyTask = undefined;
     this.destroyDecision = undefined;
     this.closingConfirmed = false;
@@ -692,7 +696,7 @@ export class ZLinkActorRuntimeState {
     this.createRequestPayloadValue = undefined;
     this.locationGenerationValue = undefined;
     this.movingValue = false;
-    this.deferredJoinPendingValue = false;
+    this.deferredJoinId = undefined;
     this.destroyTask = undefined;
     this.destroyDecision = undefined;
     this.closingConfirmed = false;
