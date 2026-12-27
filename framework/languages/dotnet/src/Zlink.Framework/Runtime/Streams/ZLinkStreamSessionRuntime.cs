@@ -550,6 +550,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
         internal LinkedListNode<LivenessTimer>? DeferredNode { get; set; }
         internal (long Deadline, long Id) ScheduleKey { get; set; }
+        internal (long Deadline, long Target)? ObservedExpiry { get; set; }
         internal long? PendingDeadline { get; set; }
         internal (long Target, long Id) Target { get; set; }
 

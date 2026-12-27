@@ -1452,6 +1452,20 @@ public sealed partial class StreamSessionForcedCleanupTests
         AssertHeartbeatTimeoutFrame(socket.SentFrames.Last());
     }
 
+    [Fact]
+    public void Stream_reader_bounds_history_on_continuous_input()
+    {
+        var time = new ControllableTimeProvider();
+        var reader = new ZLinkStreamSessionLiveness.Reader(time, static () => { });
+        reader.ConnectionsChanged(50000);
+        for (var frame = 0; frame < 10000; frame++)
+        {
+            time.Advance(TimeSpan.FromTicks(1));
+            reader.RecordReceiveAttempt(time.GetTimestamp(), true);
+        }
+        Assert.Equal(64, reader.HistoryCapacity);
+    }
+
     [Theory]
     [InlineData(3)]
     [InlineData(1)]

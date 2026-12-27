@@ -29,15 +29,16 @@ internal sealed class ZLinkStreamSessionLiveness
         private int _connections;
         private bool _stopped;
 
-        // Only the suffix since the last empty read can affect a delayed notification.
-        private readonly List<(
-            long At,
-            long StartFrames,
-            int StartConnections,
-            long Frames,
-            int Connections
-        )> _history = [];
-        private int _first;
+        // Keep one batch for late registration. Scheduled deadlines capture their
+        // frame limit on the timer before this batch can be overwritten.
+        private readonly (long At, long Start, long End)[] _history = new (long, long, long)[
+            ZLinkReceiveBatchBudget.MaximumRecords
+        ];
+        private long _written;
+        private long _nextDeadline = long.MaxValue;
+        private long _nextTarget = long.MaxValue;
+
+        internal int HistoryCapacity => _history.Length;
 
         internal bool WakeRequested => Volatile.Read(ref _wakeRequested) != 0;
 
@@ -64,51 +65,36 @@ internal sealed class ZLinkStreamSessionLiveness
             {
                 if (_stopped)
                     return;
+                var now = time.GetTimestamp();
+                var wake = _nextDeadline < now && ReleaseDeadlines(now - 1);
                 _connections = count;
-                Snapshot(time.GetTimestamp());
+                Snapshot(now);
+                if (!wake)
+                    return;
             }
+            Wake();
         }
 
-        private void Snapshot(long at, bool frame = false)
+        private long FrameLimit =>
+            _frames + (long)_connections * ZLinkReceiveBatchBudget.MaximumRecords;
+
+        private void Snapshot(long at)
         {
-            if (_history.Count > _first && _history[^1].At == at)
-            {
-                var last = _history[^1];
-                if (last.StartFrames == last.Frames)
-                    last.StartConnections = _connections;
-                last.Frames = _frames;
-                last.Connections = _connections;
-                _history[^1] = last;
-            }
+            if (_written > 0 && _history[(_written - 1) % _history.Length].At == at)
+                _history[(_written - 1) % _history.Length].End = FrameLimit;
             else
-            {
-                var startFrames = _frames - (frame ? 1 : 0);
-                _history.Add((at, startFrames, _connections, _frames, _connections));
-            }
-
-            // Retire a prefix only once every deadline in it has exhausted its own budget.
-            while (
-                _first < _history.Count && _frames >= Math.Max(StartTarget(_first), Target(_first))
-            )
-                _first++;
-            if (_first > 1024 && _first * 2 >= _history.Count)
-            {
-                _history.RemoveRange(0, _first);
-                _first = 0;
-            }
+                _history[_written++ % _history.Length] = (at, FrameLimit, FrameLimit);
         }
 
-        private long StartTarget(int index)
+        private long LimitAt(long deadline)
         {
-            var point = _history[index];
-            return point.StartFrames
-                + (long)point.StartConnections * ZLinkReceiveBatchBudget.MaximumRecords;
-        }
-
-        private long Target(int index)
-        {
-            var point = _history[index];
-            return point.Frames + (long)point.Connections * ZLinkReceiveBatchBudget.MaximumRecords;
+            for (var i = 1; i <= Math.Min(_written, _history.Length); i++)
+            {
+                var point = _history[(_written - i) % _history.Length];
+                if (point.At <= deadline)
+                    return point.At == deadline ? point.Start : point.End;
+            }
+            return 0;
         }
 
         internal void Schedule(ZLinkStreamSessionRuntime.LivenessTimer timer, long deadline)
@@ -120,6 +106,7 @@ internal sealed class ZLinkStreamSessionLiveness
                     return;
                 timer.ScheduleKey = (deadline, ++_nextId);
                 _scheduled.Add(timer.ScheduleKey);
+                _nextDeadline = Math.Min(_nextDeadline, deadline);
                 _pending.Add(timer.ScheduleKey.Id, timer);
             }
         }
@@ -138,27 +125,36 @@ internal sealed class ZLinkStreamSessionLiveness
 
                 // Frames completed exactly at the deadline count. Connection changes at
                 // the deadline take effect before that timestamp's first frame.
-                var low = _first;
-                var high = _history.Count;
-                while (low < high)
-                {
-                    var mid = low + (high - low) / 2;
-                    if (_history[mid].At < deadline)
-                        low = mid + 1;
-                    else
-                        high = mid;
-                }
-                var target = low > _first ? Target(low - 1) : 0;
-                if (low < _history.Count && _history[low].At == deadline)
-                    target = StartTarget(low);
+                var target =
+                    timer.ObservedExpiry is { } observed && observed.Deadline == deadline
+                        ? observed.Target
+                        : LimitAt(deadline);
                 if (target <= _frames)
                     return true;
                 timer.PendingDeadline = deadline;
                 timer.Target = (target, ++_nextId);
                 _targets.Add(timer.Target);
+                _nextTarget = Math.Min(_nextTarget, target);
                 _pending.Add(timer.Target.Id, timer);
                 return false;
             }
+        }
+
+        private bool ReleaseDeadlines(long observedAt)
+        {
+            var before = _ready.Count;
+            while (_scheduled.Count > 0 && _scheduled.Min.Deadline <= observedAt)
+            {
+                var due = _pending[_scheduled.Min.Id];
+                var deadline = due.ScheduleKey.Deadline;
+                Cancel(due);
+                due.ObservedExpiry = (
+                    deadline,
+                    deadline == observedAt ? LimitAt(deadline) : FrameLimit
+                );
+                _ready.Enqueue(due);
+            }
+            return _ready.Count != before;
         }
 
         internal bool RecordReceiveAttempt(long startedAt, bool receivedFrame)
@@ -167,31 +163,20 @@ internal sealed class ZLinkStreamSessionLiveness
             {
                 if (_stopped)
                     return false;
+                var observedAt = receivedFrame ? time.GetTimestamp() : startedAt;
+                var readyBefore = _ready.Count;
                 if (receivedFrame)
                 {
+                    Snapshot(observedAt);
                     ++_frames;
-                    Snapshot(time.GetTimestamp(), true);
+                    _history[(_written - 1) % _history.Length].End = FrameLimit;
+                    if (observedAt < _nextDeadline && _frames < _nextTarget)
+                        return false;
                 }
                 else
-                {
                     _emptyAt = startedAt;
-                    // Keep the connection count at read start and any changes during the read.
-                    while (_first + 1 < _history.Count && _history[_first + 1].At <= startedAt)
-                        _first++;
-                    _history.RemoveRange(0, _first);
-                    _first = 0;
-                    Snapshot(time.GetTimestamp());
-                }
 
-                // Check absolute deadlines even when the timer callback has not run.
-                var observedAt = receivedFrame ? _history[^1].At : startedAt;
-                var readyBefore = _ready.Count;
-                while (_scheduled.Count > 0 && _scheduled.Min.Deadline <= observedAt)
-                {
-                    var due = _pending[_scheduled.Min.Id];
-                    Cancel(due);
-                    _ready.Enqueue(due);
-                }
+                ReleaseDeadlines(observedAt);
                 while (_targets.Count > 0 && (!receivedFrame || _targets.Min.Target <= _frames))
                 {
                     var timer = _pending[_targets.Min.Id];
@@ -237,6 +222,7 @@ internal sealed class ZLinkStreamSessionLiveness
                         due.Add(pending);
                     }
                     _targets.Clear();
+                    _nextTarget = long.MaxValue;
                 }
             }
         }
@@ -253,12 +239,14 @@ internal sealed class ZLinkStreamSessionLiveness
                 if (timer.ScheduleKey.Id != 0)
                 {
                     _scheduled.Remove(timer.ScheduleKey);
+                    _nextDeadline = _scheduled.Count == 0 ? long.MaxValue : _scheduled.Min.Deadline;
                     _pending.Remove(timer.ScheduleKey.Id);
                     timer.ScheduleKey = default;
                 }
                 if (timer.PendingDeadline is null)
                     return;
                 _targets.Remove(timer.Target);
+                _nextTarget = _targets.Count == 0 ? long.MaxValue : _targets.Min.Target;
                 _pending.Remove(timer.Target.Id);
                 timer.PendingDeadline = null;
             }
@@ -272,11 +260,13 @@ internal sealed class ZLinkStreamSessionLiveness
                 _scheduled.Clear();
                 _pending.Clear();
                 _targets.Clear();
+                _nextDeadline = long.MaxValue;
+                _nextTarget = long.MaxValue;
                 foreach (var deferred in _deferred)
                     deferred.DeferredNode = null;
                 _deferred.Clear();
                 _ready.Clear();
-                _history.Clear();
+                _written = 0;
             }
         }
 
