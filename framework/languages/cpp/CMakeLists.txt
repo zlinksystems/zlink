@@ -262,6 +262,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/diagnostics/monitoring_runtime.cpp
   framework/src/runtime/protocol/actor_join_recovery_codec.cpp
   framework/src/runtime/protocol/service_wire_codec.cpp
+  framework/src/runtime/protocol/operation_id_sequence.cpp
   framework/src/runtime/mesh/mesh_metadata_codec.cpp
   framework/src/runtime/protocol/relocation_envelope_codec.cpp
   framework/src/runtime/mesh/raw_mesh_node_receive.cpp
