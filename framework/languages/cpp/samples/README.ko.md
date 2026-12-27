@@ -81,7 +81,7 @@ cmake --build build --config Release --parallel
 
 샘플마다 `run_sample.ps1`과 `run_sample.sh`가 있고, 한 번의 호출은 샘플 하나를 실행한다.
 **Runner가 etcd Location server와 필요한 Redis를 Docker container로 직접 띄우고**(`location-server-image.txt`에 고정한 image, `127.0.0.1`의
-22000–22099 중 빈 port)를 실행이 끝날 때 제거한다. 필요한 application Redis도 runner가 실행별로 시작한다. 아래 블록은
+20000–20099 중 빈 port)를 실행이 끝날 때 제거한다. 필요한 application Redis도 runner가 실행별로 시작한다. 아래 블록은
 각 sample을 차례로 실행한다.
 
 **Linux · WSL — bash**

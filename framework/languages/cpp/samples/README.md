@@ -84,7 +84,7 @@ the executables. The Linux runners rebuild their own sample's targets before run
 
 Every sample has a `run_sample.ps1` and a `run_sample.sh`; one invocation runs one sample.
 **The runner starts an etcd Location server as a Docker container** (the image pinned in `location-server-image.txt`, a free port in
-22000-22099 on `127.0.0.1`) and removes it at the end. Nothing has to be started beforehand.
+20000-20099 on `127.0.0.1`) and removes it at the end. Nothing has to be started beforehand.
 The block below runs the seven in turn.
 
 **Linux · WSL — bash**

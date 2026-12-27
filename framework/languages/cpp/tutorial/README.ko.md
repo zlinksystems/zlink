@@ -90,7 +90,12 @@ handler와 filter의 로그는 **stderr**로 기록된다.
 **Linux · macOS · WSL — bash**
 
 ```bash title="linux"
-printf '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}\n' > location.json && image="$(cat location-server-image.txt)" && id="$(docker create --name zlink-tutorial-location -p 127.0.0.1:2379:2379 "$image")" && docker cp location.json "$id:/etc/zlink-location/location.json" && docker start "$id"
+printf '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}\n' > location.json && image="$(cat ../location-server-image.txt)" && docker run -d --rm --name zlink-tutorial-location -p 127.0.0.1:2379:2379 -v "$PWD/location.json:/etc/zlink-location/location.json:ro" "$image"
+for i in $(seq 1 60); do
+  if docker logs zlink-tutorial-location 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$'; then break; fi
+  sleep 1
+done
+docker logs zlink-tutorial-location 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$' || { echo 'Location server did not become ready' >&2; exit 1; }
 ./build/tutorial_server > server.log 2>&1 &
 echo $! > server.pid
 ./build/tutorial_client > client.log 2>&1 &
@@ -113,7 +118,9 @@ fi
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-$locationConfig = Join-Path $PWD "location.json"; '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}' | Set-Content -LiteralPath $locationConfig; $image = (Get-Content -Raw location-server-image.txt).Trim(); $id = docker create --name zlink-tutorial-location -p 127.0.0.1:2379:2379 $image; docker cp $locationConfig "${id}:/etc/zlink-location/location.json"; docker start $id | Out-Null
+$locationConfig = Join-Path $PWD "location.json"; '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}' | Set-Content -LiteralPath $locationConfig; $image = (Get-Content -Raw ../location-server-image.txt).Trim(); docker run -d --rm --name zlink-tutorial-location -p 127.0.0.1:2379:2379 --mount "type=bind,source=$locationConfig,target=/etc/zlink-location/location.json,readonly" $image | Out-Null
+for ($i = 0; $i -lt 60; $i++) { if ((docker logs zlink-tutorial-location 2>&1 | Out-String) -match '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') { break }; Start-Sleep -Seconds 1 }
+if ((docker logs zlink-tutorial-location 2>&1 | Out-String) -notmatch '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') { throw 'Location server did not become ready' }
 $server = Start-Process -NoNewWindow .\build\Release\tutorial_server.exe -RedirectStandardOutput server.out -RedirectStandardError server.log -PassThru
 $server.Id | Set-Content server.pid
 $client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -RedirectStandardOutput client.out -RedirectStandardError client.log -PassThru

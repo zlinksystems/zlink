@@ -11,8 +11,8 @@ readonly ZLINK_RUNNER_LOCATION_PULL_TIMEOUT_SECONDS=300
 readonly ZLINK_RUNNER_LOCATION_READY_TIMEOUT_SECONDS=60
 
 # The only place that names the image and its version. The Java and Kotlin runners share it.
-ZLINK_CPP_SAMPLE_LOCATION_PORT_MIN=22000
-ZLINK_CPP_SAMPLE_LOCATION_PORT_MAX=22099
+ZLINK_CPP_SAMPLE_LOCATION_PORT_MIN=20000
+ZLINK_CPP_SAMPLE_LOCATION_PORT_MAX=20099
 ZLINK_LOCATION_IMAGE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/location-server-image.txt"
 
 zlink_location_is_bind_conflict() {

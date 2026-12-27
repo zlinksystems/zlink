@@ -83,7 +83,6 @@ function Wait-ZlinkSampleLocationReady {
 function Start-ZlinkSampleLocation {
     param(
         [Parameter(Mandatory = $true)][string]$Scope,
-        [Parameter(Mandatory = $true)]
         [ValidateSet("Cpp")]
         [string]$Language = "Cpp"
     )
@@ -103,7 +102,7 @@ function Start-ZlinkSampleLocation {
             & chmod 644 $configPath
         }
 
-        $pool = [PSCustomObject]@{ LocationMinimum = 22000; LocationMaximum = 22099 }
+        $pool = [PSCustomObject]@{ LocationMinimum = 20000; LocationMaximum = 20099 }
         $rangeSize = $pool.LocationMaximum - $pool.LocationMinimum + 1
         $startOffset = Get-Random -Minimum 0 -Maximum $rangeSize
         for ($offset = 0; $offset -lt $rangeSize; $offset++) {

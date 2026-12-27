@@ -91,7 +91,12 @@ id and publishes its descriptor on the next lease renewal. Handler and filter lo
 **Linux · macOS · WSL — bash**
 
 ```bash title="linux"
-printf '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}\n' > location.json && image="$(cat location-server-image.txt)" && id="$(docker create --name zlink-tutorial-location -p 127.0.0.1:2379:2379 "$image")" && docker cp location.json "$id:/etc/zlink-location/location.json" && docker start "$id"
+printf '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}\n' > location.json && image="$(cat ../location-server-image.txt)" && docker run -d --rm --name zlink-tutorial-location -p 127.0.0.1:2379:2379 -v "$PWD/location.json:/etc/zlink-location/location.json:ro" "$image"
+for i in $(seq 1 60); do
+  if docker logs zlink-tutorial-location 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$'; then break; fi
+  sleep 1
+done
+docker logs zlink-tutorial-location 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$' || { echo 'Location server did not become ready' >&2; exit 1; }
 ./build/tutorial_server > server.log 2>&1 &
 echo $! > server.pid
 ./build/tutorial_client > client.log 2>&1 &
@@ -114,7 +119,9 @@ fi
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-$locationConfig = Join-Path $PWD "location.json"; '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}' | Set-Content -LiteralPath $locationConfig; $image = (Get-Content -Raw location-server-image.txt).Trim(); $id = docker create --name zlink-tutorial-location -p 127.0.0.1:2379:2379 $image; docker cp $locationConfig "${id}:/etc/zlink-location/location.json"; docker start $id | Out-Null
+$locationConfig = Join-Path $PWD "location.json"; '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}' | Set-Content -LiteralPath $locationConfig; $image = (Get-Content -Raw ../location-server-image.txt).Trim(); docker run -d --rm --name zlink-tutorial-location -p 127.0.0.1:2379:2379 --mount "type=bind,source=$locationConfig,target=/etc/zlink-location/location.json,readonly" $image | Out-Null
+for ($i = 0; $i -lt 60; $i++) { if ((docker logs zlink-tutorial-location 2>&1 | Out-String) -match '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') { break }; Start-Sleep -Seconds 1 }
+if ((docker logs zlink-tutorial-location 2>&1 | Out-String) -notmatch '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') { throw 'Location server did not become ready' }
 $server = Start-Process -NoNewWindow .\build\Release\tutorial_server.exe -RedirectStandardOutput server.out -RedirectStandardError server.log -PassThru
 $server.Id | Set-Content server.pid
 $client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -RedirectStandardOutput client.out -RedirectStandardError client.log -PassThru
@@ -270,7 +277,7 @@ file every time; it is not edited by hand.
 | `docker: error during connect` / `Cannot connect to the Docker daemon` | Docker Desktop is not running. Start it and repeat `docker run ...` |
 | `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:2379 failed` | Another Location server owns 2379. Stop the named tutorial container before restarting it |
 | Server log reports a `Location Store` connection failure | No Location server. The Channel steps still work; the Spot, Actor and Location steps fail |
-| Server is not ready immediately after a stop | The previous owner lease can remain valid for up to 30 seconds ([default owner lease TTL](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)). If startup fails while that lease is live, run the Server again after it expires. A Fixed RID stays `Preparing` for `3·margin` (15 seconds by default) after first observing an invalid or Missing lease, then publishes automatically. This wait also applies after a graceful stop. To clear stale tutorial records, stop earlier tutorial processes and use the command below; deleting keys still leaves the Fixed RID Missing-observation wait |
+| Server is not ready immediately after a stop | The previous owner lease can remain valid for up to 30 seconds ([default owner lease TTL](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)). If startup fails while that lease is live, run the Server again after it expires. A Fixed RID stays `Preparing` for `3·margin` (15 seconds by default) after first observing an invalid or Missing lease, then publishes automatically. This wait also applies after a graceful stop. Each run uses a fresh Location server container with a dedicated namespace, so stop the previous tutorial processes and start the container again. |
 | `bind: Address already in use` / `Only one usage of each socket address` | Another process holds a port from the table above. Check for a `tutorial_server` or `tutorial_client` left from an earlier run |
 | `curl: (7) Failed to connect to 127.0.0.1 port 5180` | The Client is not up yet, or died. Read the Client's stderr |
 
@@ -615,7 +622,7 @@ the page together. Marker names match the .NET tutorial.
 | `weight-runtime` | `Server/ops/channel_weight_handler.hpp` |
 | `spot-contracts` | `Shared/contracts.hpp` |
 | `spot-class` · `spot-handlers` | `Server/spots/game_room.hpp` |
-| `location-store` · `relocation-store` | `Server/main.cpp` |
+| `location-store` | `Server/main.cpp` |
 | `object-server` · `spot-register` | `Server/main.cpp` |
 | `location-store-client` · `spot-client-register` | `Client/main.cpp` |
 | `spot-create-call` · `spot-message-call` · `spot-send-call` · `spot-request-call` | `Client/main.cpp` |
