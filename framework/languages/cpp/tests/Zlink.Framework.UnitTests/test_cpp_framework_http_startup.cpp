@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/http/http_host_service.hpp"
 #include "runtime/http/http_startup_test_probe.hpp"
 #include <zlink/framework.hpp>
@@ -8,8 +9,10 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -225,16 +228,30 @@ TEST (HttpStartup, ShutdownAfterSuccessfulRunReturnsSameCompletedResult)
     EXPECT_EQ (second.result ().value (), terminal);
 }
 
-class teardown_barrier_service_t final : public hosted_service_t
+class teardown_barrier_service_t final : public hosted_service_t,
+                                         public runtime::hosted_service_lifecycle_t
 {
   public:
     std::promise<void> entered;
     std::promise<void> release;
 
+    std::atomic<int> drains{0};
+    std::atomic<int> stops{0};
+    std::function<void ()> on_drain;
+
     task_t<void> start (service_provider_t &) override { co_return; }
+
+    void begin_drain (std::chrono::steady_clock::time_point) noexcept override
+    {
+        ++drains;
+        if (on_drain)
+            on_drain ();
+    }
 
     void stop () noexcept override
     {
+        if (++stops != 1)
+            return;
         entered.set_value ();
         release.get_future ().wait ();
     }
@@ -255,6 +272,8 @@ TEST (HttpStartup, ShutdownDuringFailedRunTeardownSharesTerminalResult)
     EXPECT_EQ (status, std::future_status::ready);
     auto shutdown = app.shutdown (1s);
     EXPECT_FALSE (shutdown.await_ready ());
+    EXPECT_EQ (barrier->drains.load (), 0);
+    EXPECT_EQ (barrier->stops.load (), 1);
     barrier->release.set_value ();
     EXPECT_EQ (running.get (), 1);
     EXPECT_TRUE (shutdown.await_ready ());
@@ -317,6 +336,8 @@ TEST (HttpStartup, ShutdownBeforeStartupFailureJoinsWorkerBeforeReturning)
                 record ("rollback complete");
                 rolled_back.set_value ();
                 break;
+            case http_startup_event_t::waiting_for_shutdown:
+                break;
             case http_startup_event_t::shutdown_worker_joined:
                 record ("worker joined");
                 break;
@@ -368,6 +389,53 @@ TEST (HttpStartup, ShutdownBeforeStartupFailureJoinsWorkerBeforeReturning)
     boost::system::error_code error;
     reclaimed.bind (endpoint, error);
     EXPECT_FALSE (error) << error.message ();
+}
+
+TEST (HttpStartup, FailedRunWaitsForShutdownWhileBeginDrainIsBlocked)
+{
+    asio::io_context io;
+    tcp::acceptor occupied (io, {asio::ip::address_v4::loopback (), 0});
+    auto app = app_t::create ();
+    std::promise<void> before_bind, release_bind, draining, release_drain, waiting;
+    std::atomic<int> joins{0};
+    auto service = std::make_unique<teardown_barrier_service_t> ();
+    auto *barrier = service.get ();
+    barrier->on_drain = [&] {
+        draining.set_value ();
+        release_drain.get_future ().wait ();
+    };
+    auto stopped = barrier->entered.get_future ();
+    app.add_hosted_service (std::move (service));
+    app.add_zlink_framework ().http ().listen (http_uri (occupied.local_endpoint ()));
+    const http_startup_probe_scope_t probe ([&] (http_startup_event_t event) {
+        if (event == http_startup_event_t::before_bind) {
+            before_bind.set_value ();
+            release_bind.get_future ().wait ();
+        } else if (event == http_startup_event_t::waiting_for_shutdown) {
+            waiting.set_value ();
+        } else if (event == http_startup_event_t::shutdown_worker_joined) {
+            ++joins;
+        }
+    });
+
+    auto running = std::async (std::launch::async, [&] { return app.run (0, nullptr); });
+    EXPECT_EQ (before_bind.get_future ().wait_for (3s), std::future_status::ready);
+    auto stopping = std::async (std::launch::async, [&] { return app.shutdown (3s); });
+    EXPECT_EQ (draining.get_future ().wait_for (3s), std::future_status::ready);
+    release_bind.set_value ();
+    EXPECT_EQ (waiting.get_future ().wait_for (3s), std::future_status::ready);
+    EXPECT_EQ (barrier->stops.load (), 0);
+    release_drain.set_value ();
+    auto shutdown = stopping.get ();
+    EXPECT_EQ (stopped.wait_for (3s), std::future_status::ready);
+    EXPECT_FALSE (shutdown.await_ready ());
+    barrier->release.set_value ();
+    EXPECT_EQ (running.get (), 1);
+    EXPECT_EQ (barrier->drains.load (), 1);
+    EXPECT_EQ (barrier->stops.load (), 1);
+    EXPECT_EQ (joins.load (), 1);
+    ASSERT_TRUE (shutdown.await_ready ());
+    EXPECT_EQ (shutdown.result ().value (), stopped_terminal);
 }
 
 TEST (HttpStartup, SealBeforeStartPreventsAcceptLoop)

@@ -240,6 +240,9 @@ result_t<void> actor_transfer_coordinator_t::try_claim_source_on_lane (const std
                                                                        move_state_t move)
 {
     assert (_lane.is_on_lane ());
+    if (_source_draining)
+        return result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                        "Actor transfer coordinator is draining");
     if (_source_claims_sealed)
         return result_t<void>::failure (framework_error_kind_t::unavailable,
                                         "Actor maintenance inventory is sealed");
@@ -407,6 +410,11 @@ actor_transfer_coordinator_t::cancel_move (const std::string &actor_key,
           return discarded ? std::move (discarded.mapped ()) : std::vector<handoff_packet_t>{};
       })
       .get ();
+}
+
+void actor_transfer_coordinator_t::seal_source_admission ()
+{
+    _lane.run ([this] { _source_draining = true; }).get ();
 }
 
 bool actor_transfer_coordinator_t::matches_source_reservation_on_lane (

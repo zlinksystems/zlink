@@ -304,7 +304,8 @@ public_host_runtime_t::seal_session_remote (zlink::routing_id_t session_owner_no
                                             protocol::session_relocation_seal_t seal,
                                             std::chrono::milliseconds timeout,
                                             std::chrono::steady_clock::time_point,
-                                            session_relocation_seal_completion_t completion)
+                                            session_relocation_seal_completion_t completion,
+                                            foundation::operation_scope_t scope)
 {
     if (!completion)
         throw std::invalid_argument ("Session relocation seal requires a completion callback");
@@ -418,19 +419,27 @@ public_host_runtime_t::seal_session_remote (zlink::routing_id_t session_owner_no
             (*response) (terminal,
                          sealed ? std::optional{protocol::read_session_relocation_sealed (**sealed)}
                                 : std::nullopt);
-        }));
+        }),
+      scope);
 }
 
 task_t<stateful::relocation_prepare_result_t>
 public_host_runtime_t::prepare_relocation_remote (const zlink::routing_id_t &target_node,
                                                   protocol::relocation_prepare_t prepare,
-                                                  std::chrono::milliseconds timeout)
+                                                  std::chrono::milliseconds timeout,
+                                                  foundation::operation_scope_t scope)
 {
     if (timeout <= std::chrono::milliseconds::zero ())
         co_return stateful::relocation_prepare_result_t{
           stateful::relocation_reason_t::restore_failed};
-    const auto response =
-      co_await _transport->request_relocation_prepare (target_node.to_bytes (), prepare, timeout);
+    const auto response = co_await _transport->request_relocation_prepare (target_node.to_bytes (),
+                                                                           prepare, timeout, scope);
+    if (response.shutting_down)
+        co_return stateful::relocation_prepare_result_t{
+          stateful::relocation_reason_t::restore_failed,
+          static_cast<protocol::pb::FrameworkErrorCode> (
+            messaging::request_failure_mapper_t{}.target_failure_code (
+              framework_error_kind_t::shutting_down))};
     if (response.failed) {
         // Exact-identity fencing already ran in request_relocation_prepare
         // — this is not a timeout, it is the target's own explicit,
@@ -659,7 +668,8 @@ task_t<bool> public_host_runtime_t::await_previous_relocation_target (
     auto waiter = completion->task ();
     const auto transport = _transport;
     const auto operation = co_await transport->register_local_operation_async (
-      deadline, [completion] (operation_terminal_t result, result_t<zlink::message_t>) {
+      deadline,
+      [completion] (operation_terminal_t result, result_t<zlink::message_t>) {
           if (result == operation_terminal_t::completed)
               completion->complete (result_t<void>::success ());
           else
@@ -668,7 +678,8 @@ task_t<bool> public_host_runtime_t::await_previous_relocation_target (
                                            ? framework_error_kind_t::deadline_exceeded
                                            : framework_error_kind_t::shutting_down,
                                          "Waiting for the previous relocation target ended"));
-      });
+      },
+      {}, mesh_request_surface_t::none, true);
     if (!operation)
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "Relocation wait cannot register on a stopped host");

@@ -29,6 +29,7 @@ import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /**
  * Source request owner contract, raw node half: when the admitted sender has no live MeshNode
@@ -111,6 +112,7 @@ final class ZLinkSourceRequestOwnerUnavailableTest {
                                                             List.of(payload),
                                                             source.operationRegistry(),
                                                             operation,
+                                                            Function.identity(),
                                                             null))
                                     .toCompletableFuture();
                     try (var reply = (ZLinkBackendReceived) request.get(5, TimeUnit.SECONDS)) {

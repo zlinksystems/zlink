@@ -172,6 +172,20 @@ final class ZLinkSpotRoutedOutbound {
                         metadata.values(),
                         captureOutboundFlow(),
                         operations.remainingTimeout(operation.id()));
+        Function<List<Message>, TReply> decodeReply =
+                replyParts -> {
+                    trace(
+                            ZLinkMessageFlowOutcome.REPLY_RECEIVED,
+                            ZLinkDispatchMessageKind.RESPONSE,
+                            packetName,
+                            routerChannelId,
+                            spotId);
+                    try {
+                        return messages.decodeReply(replyParts, replyType, packetName);
+                    } finally {
+                        replyParts.forEach(Message::close);
+                    }
+                };
         try {
             return channels.requestToSpotViaRouterChannel(
                             routerChannelId,
@@ -184,22 +198,10 @@ final class ZLinkSpotRoutedOutbound {
                             parts,
                             operations,
                             operation,
+                            decodeReply,
                             requestAdmission)
                     .whenComplete((reply, failure) -> Message.closeAll(parts))
-                    .thenApply(
-                            replyParts -> {
-                                trace(
-                                        ZLinkMessageFlowOutcome.REPLY_RECEIVED,
-                                        ZLinkDispatchMessageKind.RESPONSE,
-                                        packetName,
-                                        routerChannelId,
-                                        spotId);
-                                try {
-                                    return messages.decodeReply(replyParts, replyType, packetName);
-                                } finally {
-                                    replyParts.forEach(Message::close);
-                                }
-                            });
+                    .thenApply(decodeReply);
         } catch (RuntimeException | Error failure) {
             Message.closeAll(parts);
             throw failure;

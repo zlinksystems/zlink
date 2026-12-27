@@ -51,7 +51,8 @@ mesh_node_runtime_t::seal_bound_sessions (
   zlink::routing_id_t target_node,
   std::uint64_t target_node_generation,
   std::chrono::milliseconds timeout,
-  std::chrono::steady_clock::time_point operation_deadline)
+  std::chrono::steady_clock::time_point operation_deadline,
+  runtime::foundation::operation_scope_t scope)
 {
     using runtime::foundation::operation_terminal_t;
     session_relocation_seal_outcome_t outcome;
@@ -144,7 +145,8 @@ mesh_node_runtime_t::seal_bound_sessions (
                             std::optional<host::session_relocation_seal_result_t> result) {
                   completion->complete (
                     result_t<completion_t>::success ({terminal, std::move (result)}));
-              });
+              },
+              scope);
         }
         catch (...) {
             submitted = false;
@@ -156,6 +158,7 @@ mesh_node_runtime_t::seal_bound_sessions (
         const auto completed = co_await completion_task;
         if (completed.terminal != operation_terminal_t::completed || !completed.result) {
             // The reply deadline leads to the coordinator's abort of confirmed seals.
+            outcome.shutting_down = completed.terminal == operation_terminal_t::shutdown;
             outcome.recovery_required = completed.terminal != operation_terminal_t::timed_out;
             co_return outcome;
         }
@@ -180,9 +183,10 @@ mesh_node_runtime_t::capture_session_bindings (
   std::chrono::steady_clock::time_point operation_deadline)
 {
     *attempted = true;
-    *outcome = co_await seal_bound_sessions (participants, relocation, coordinator,
-                                             std::move (target_node), target_node_generation,
-                                             _session_relocation_seal_timeout, operation_deadline);
+    *outcome = co_await seal_bound_sessions (
+      participants, relocation, coordinator, std::move (target_node), target_node_generation,
+      _session_relocation_seal_timeout, operation_deadline,
+      runtime::foundation::operation_scope_t::relocation_unit);
     if (!outcome->completed)
         co_return std::nullopt;
     std::vector<runtime::stateful::relocation_session_binding_t> bindings;
@@ -384,7 +388,7 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
               manifest.checksum_crc32c,
               static_cast<std::uint64_t> (std::max<std::int64_t> (0, target.application_version)),
               deadline_unix_ms},
-            std::chrono::seconds (5));
+            std::chrono::seconds (5), runtime::foundation::operation_scope_t::relocation_unit);
           co_return prepared;
       },
       .send_state_chunk =
@@ -614,7 +618,7 @@ mesh_node_runtime_t::relocate_application_unit (
               manifest.checksum_crc32c,
               static_cast<std::uint64_t> (std::max<std::int64_t> (0, target.application_version)),
               deadline_unix_ms},
-            std::chrono::seconds (5));
+            std::chrono::seconds (5), runtime::foundation::operation_scope_t::relocation_unit);
           co_return prepared;
       },
       .send_state_chunk =

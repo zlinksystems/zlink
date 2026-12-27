@@ -820,11 +820,13 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     void configure_bound_session_operations (bound_session_operations_t operations);
     void configure_late_session_route_update (
       std::function<void (const protocol::session_relocation_route_t &)> reporter);
-    task_t<bool> seal_session_remote (zlink::routing_id_t session_owner_node,
-                                      protocol::session_relocation_seal_t seal,
-                                      std::chrono::milliseconds timeout,
-                                      std::chrono::steady_clock::time_point operation_deadline,
-                                      session_relocation_seal_completion_t completion);
+    task_t<bool> seal_session_remote (
+      zlink::routing_id_t session_owner_node,
+      protocol::session_relocation_seal_t seal,
+      std::chrono::milliseconds timeout,
+      std::chrono::steady_clock::time_point operation_deadline,
+      session_relocation_seal_completion_t completion,
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<bool>
     activate_instance_spot_remote (const zlink::routing_id_t &target_node,
                                    protocol::instance_spot_activation_header_t request,
@@ -843,10 +845,11 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     // timeout, transport failure, or malformed/mismatched reply, so a
     // caller that wants to distinguish "target explicitly rejected this"
     // from "no usable reply arrived" can.
-    task_t<stateful::relocation_prepare_result_t>
-    prepare_relocation_remote (const zlink::routing_id_t &target_node,
-                               protocol::relocation_prepare_t prepare,
-                               std::chrono::milliseconds timeout);
+    task_t<stateful::relocation_prepare_result_t> prepare_relocation_remote (
+      const zlink::routing_id_t &target_node,
+      protocol::relocation_prepare_t prepare,
+      std::chrono::milliseconds timeout,
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<bool> cutover_relocation_remote (const zlink::routing_id_t &target_node,
                                             protocol::relocation_cutover_t cutover);
     task_t<bool> route_session_remote (const zlink::routing_id_t &session_owner_node,
@@ -931,7 +934,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source =
         std::nullopt,
       std::uint64_t node_generation = 0,
-      bool blocks_drain = true);
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
     task_t<zlink::submit_result_t> send_to_node (const zlink::routing_id_t &target,
                                                  const std::vector<zlink::message_t> &parts);
     task_t<zlink::submit_result_t> send_to_node (const zlink::routing_id_t &target,

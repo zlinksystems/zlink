@@ -441,6 +441,14 @@ class observation_t final : public mesh_runtime_observation_t
 
 } // namespace
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+std::shared_ptr<detail::mesh_node_runtime_t>
+route_mesh_runtime_service_t::test_node (const std::string &mesh_name) const
+{
+    return _state->require_hub (mesh_name)->node;
+}
+#endif
+
 route_mesh_runtime_service_t::route_mesh_runtime_service_t (
   std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> nodes,
   location_runtime_query_t *location_runtime,

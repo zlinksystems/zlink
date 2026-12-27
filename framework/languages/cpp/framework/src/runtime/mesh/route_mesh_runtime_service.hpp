@@ -27,6 +27,7 @@ class monitoring_runtime_state_t;
 namespace zlink::framework::runtime
 {
 
+class route_mesh_runtime_service_t;
 struct route_mesh_runtime_service_test_access_t;
 
 struct route_mesh_snapshot_projection_t
@@ -62,6 +63,9 @@ class route_mesh_runtime_service_t final : public route_mesh_runtime_t
 
   private:
     friend struct route_mesh_runtime_service_test_access_t;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::shared_ptr<detail::mesh_node_runtime_t> test_node (const std::string &mesh_name) const;
+#endif
 
     static constexpr auto management_refresh_interval = std::chrono::milliseconds (100);
 

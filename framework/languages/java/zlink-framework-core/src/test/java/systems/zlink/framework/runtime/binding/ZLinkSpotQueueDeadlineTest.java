@@ -54,6 +54,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.logging.Handler;
@@ -120,6 +121,7 @@ final class ZLinkSpotQueueDeadlineTest {
                                                 envelope(ZLinkChannelEnvelope.KIND_REQUEST, "R"),
                                                 operations,
                                                 operation,
+                                                Function.identity(),
                                                 admission));
                 var next =
                         fixture.withPermit(

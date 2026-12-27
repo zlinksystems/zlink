@@ -162,7 +162,7 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
   bool await_remote_admission,
   std::optional<bound_session_relay_source_t> bound_session_source,
   runtime::protocol::actor_route_fence_t stale_route,
-  bool blocks_drain)
+  runtime::foundation::operation_scope_t scope)
 {
     runtime::messaging::client_call_codec_t codec;
     const auto kind = header.kind () == stream_message_kind_t::send
@@ -180,7 +180,7 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
     co_return co_await detail::request_submission (relay_application_actor (
       actor, envelope, payload, timeout, zlink::routing_id_t::from (std::uint32_t{0}),
       std::move (stale_route), 0, runtime::protocol::wire_operation_id_t{}, 0,
-      await_remote_admission, std::move (bound_session_source), blocks_drain));
+      await_remote_admission, std::move (bound_session_source), scope));
 }
 
 request_task_t<std::optional<zlink::message_t>>
@@ -206,7 +206,7 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
   std::uint64_t original_reply_route_id,
   bool await_remote_admission,
   std::optional<bound_session_relay_source_t> bound_session_source,
-  bool blocks_drain)
+  runtime::foundation::operation_scope_t scope)
 {
     const auto received_at = std::chrono::system_clock::now ();
     try {
@@ -442,9 +442,9 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
         }
 
         host::pending_operation_t operation;
-        auto submission = request_to_actor (
-          native_actor, encoded.items (), operation, timeout, {}, authority_owner_generation,
-          owner_lease_generation, wire_bound_session_source, node_generation, blocks_drain);
+        auto submission = request_to_actor (native_actor, encoded.items (), operation, timeout, {},
+                                            authority_owner_generation, owner_lease_generation,
+                                            wire_bound_session_source, node_generation, scope);
         auto admitted = co_await detail::request_admission_source_t{};
         observe_request_failure (operation, admitted, "Actor relay request");
         const auto submitted = co_await submission;
@@ -553,6 +553,8 @@ mesh_node_runtime_t::bind_application_actor_session (const actor_ref_t &actor,
                                             ? framework_error_kind_t::protocol_error
                                           : terminal == terminal_t::timed_out
                                             ? framework_error_kind_t::deadline_exceeded
+                                          : terminal == terminal_t::shutdown
+                                            ? framework_error_kind_t::shutting_down
                                             : framework_error_kind_t::unavailable;
                         completion->complete (
                           result_t<runtime::protocol::stream_bind_reply_t>::failure (
@@ -655,16 +657,19 @@ mesh_node_runtime_t::retire_application_actor_session (runtime::stateful::stream
                       runtime::foundation::completion_payload_t payload) {
             using terminal_t = runtime::foundation::operation_terminal_t;
             if (terminal != terminal_t::completed) {
-                completion->complete (result_t<runtime::protocol::reply_header_t>::failure (
+                const auto kind =
                   terminal == terminal_t::protocol_error ? framework_error_kind_t::protocol_error
-                                                         : framework_error_kind_t::unavailable,
-                  "retired Actor session binding did not complete"));
+                  : terminal == terminal_t::timed_out    ? framework_error_kind_t::deadline_exceeded
+                  : terminal == terminal_t::shutdown     ? framework_error_kind_t::shutting_down
+                                                         : framework_error_kind_t::unavailable;
+                completion->complete (result_t<runtime::protocol::reply_header_t>::failure (
+                  kind, "retired Actor session binding did not complete"));
                 return;
             }
             completion->complete (
               result_t<runtime::protocol::reply_header_t>::success (*payload.reply_status ()));
         }),
-      admitted, !accept_only);
+      admitted, runtime::foundation::operation_scope_t::session_cleanup);
     if (!submitted) {
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "retired Actor session binding was not accepted");
@@ -709,8 +714,10 @@ task_t<void> mesh_node_runtime_t::notify_application_actor_disconnected (
       binding.target_node_generation,
       binding.actor.authority_owner_generation,
       binding.owner_lease_generation};
-    auto request = relay_application_actor (target, header, payload, timeout, false, std::nullopt,
-                                            std::move (route), !accept_only);
+    auto request = relay_application_actor (
+      target, header, payload, timeout, false, std::nullopt, std::move (route),
+      accept_only ? runtime::foundation::operation_scope_t::session_cleanup
+                  : runtime::foundation::operation_scope_t::request);
     if (accept_only) {
         // During host shutdown (§10), remote disconnect notifications keep the
         // Request wire shape and wait only for Core acceptance.

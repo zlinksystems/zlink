@@ -52,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.logging.FileHandler;
 import java.util.logging.Level;
@@ -320,6 +321,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                                     fixture.source
                                                                             .operationRegistry(),
                                                                     operation,
+                                                                    Function.identity(),
                                                                     null))
                                             .toCompletableFuture();
                             case "actor" ->
