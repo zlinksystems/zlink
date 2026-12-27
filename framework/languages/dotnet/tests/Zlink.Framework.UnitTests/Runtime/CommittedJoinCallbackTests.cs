@@ -123,7 +123,7 @@ public sealed class CommittedJoinCallbackTests
     public async Task DeferredJoin_RemoteRoomCanReturnActorDuringJoinedCallback()
     {
         var probe = new JoinProbe { RoomJoined = Joined.Leave, JoinTimeout = Limit };
-        var stores = (new ZLinkInMemoryProviderLocationStore(), new SynchronizedRelocationStore());
+        var stores = new ZLinkInMemoryProviderLocationStore();
         using var target = BuildHost(probe, "target", stores);
         await target.StartAsync();
         probe.Observe(target);
