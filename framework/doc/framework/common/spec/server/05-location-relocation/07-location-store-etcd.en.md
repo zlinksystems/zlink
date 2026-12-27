@@ -533,9 +533,18 @@ the four languages. The four languages use the same proto copy kept once in the 
   signaling a disconnect, or a device in between drops packets, a client without this check keeps
   sending calls on the old connection, which is still open. Every call fails at its deadline, and the
   client doesn't make another connection until the operating system gives up on the TCP connection.
-  - No PING is sent while no call is in progress. etcd counts a PING on a connection without calls, and
-    a PING more frequent than `--grpc-keepalive-min-time` (5 seconds by default), as a violation, and
-    closes the connection when violations accumulate.
+  - The 10 seconds are measured from the last data received on that connection, and the measurement
+    doesn't restart when one call ends and the next begins. If a call starts on a connection whose 10
+    seconds have already passed, the PING is sent right away. The 3-second limit of a PING already sent
+    doesn't go away because the call ended. If the measurement restarted with each call, a connection
+    that doesn't respond wouldn't be found while short calls follow one another. If the keepalive
+    setting of a gRPC library doesn't work this way, the provider enforces it itself.
+  - No PING is sent while no call is in progress. etcd closes the connection when PINGs keep arriving on
+    a connection without calls, or more often than `--grpc-keepalive-min-time` (5 seconds by default).
+  - For a connection whose TCP connection is made but on which nothing has been received yet, the time is
+    measured from when it was made. If the TLS handshake or the HTTP/2 connection setup hasn't finished
+    and a PING can't be sent, the provider closes the connection and connects again after at most 13
+    seconds.
   - Calls that end because the connection was closed also follow the rules above. A write whose result
     wasn't received isn't sent again on the new connection.
 - **One TCP connection attempt has a limit of 3 seconds.** When the limit passes, the provider ends the
@@ -583,7 +592,9 @@ aren't options.
 Confirm the following using only the public surface — the return values of the three SPI
 operations of the four language etcd providers, the key and value bytes stored in etcd in the §3
 format, and running and stopping the Location server.
-Each item leads to one test. Every provider-common item in
+Each item leads to one test. Items that check connections and resending also observe the number of
+connections and requests received by a test proxy placed between the provider and the endpoint. Every
+provider-common item in
 [SPI §9](02-location-store.en.md#9-verification-requirements) must also pass with this
 provider.
 
@@ -622,9 +633,11 @@ provider.
 - If the leader is stopped before the result is received, the operation ends with commit status unknown, and whether it applied can be decided with a direct read and the version.
 - If the provider reaches only a member separated from the majority, read and commit return a Store failure and don't return an old value as success.
 - A provider instance that uses a single endpoint keeps sending reads while that endpoint refuses connections for 60 seconds. Within 2 seconds of the endpoint accepting connections and being able to serve reads again, a read that the instance keeps sending succeeds.
-- A provider instance that uses a single endpoint keeps sending reads while all data in both directions on the established connection is dropped without closing it, and new connections are served normally. Within 15 seconds of the last data received on that connection, a read that the instance keeps sending succeeds.
-- A provider instance that uses a single endpoint keeps sending reads while, for 60 seconds, all data on the established connection is dropped and new connection attempts get no response. The old connection is never revived. Within 6 seconds of the endpoint accepting new connections and being able to serve reads, a read that the instance keeps sending succeeds.
-- In the two situations above, a write whose result wasn't received isn't sent again on the new connection.
+- A provider instance that uses a single endpoint sends a new read every second without waiting for earlier reads to finish. All data in both directions on the established connection is dropped without closing it, and new connections are served normally. A read succeeds within 16 seconds of the last data received on that connection.
+- With the same method, but sending reads one at a time, each after the previous one has finished, the old connection is also closed within 14 seconds of the last data received on it.
+- While a new read is sent every second in the same way, one connection is accepted but nothing is sent on it, and connections after it are served normally. A read succeeds within 16 seconds of that first connection being made.
+- While a new read is sent every second in the same way, for 60 seconds all data on the established connection is dropped and TCP connection requests get no response. The old connection is never revived. A read succeeds within 6 seconds of the endpoint accepting new connections and being able to serve reads.
+- One write reaches etcd, and everything from its response on is dropped. Even after the provider closes that connection, connects again, and reads succeed, the proxy has received that write request once.
 - In a cluster whose quota is full, a write ends as a Store failure and isn't returned as `Conflict` or `Applied`.
 
 **Snapshot and cleanup**
