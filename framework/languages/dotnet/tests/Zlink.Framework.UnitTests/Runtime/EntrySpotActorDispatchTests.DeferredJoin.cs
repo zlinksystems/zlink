@@ -89,6 +89,82 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
+    public async Task DeferredJoin_ReplayAcknowledgementFailureFinalizesAcceptedJoin()
+    {
+        using var shutdown = new CancellationTokenSource();
+        var node = new CapturingSpotNode();
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            runtime.Services.GetRequiredService<FlowJoinProbe>().TargetSpotId = "missing-spot";
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var completionCalls = 0;
+            actor.JoinCompletionCallback = () =>
+            {
+                Interlocked.Increment(ref completionCalls);
+                return ValueTask.CompletedTask;
+            };
+            using var captured = ZLinkActorHandoffIngress.CaptureMovingFrames(
+                ZLinkApplicationJobOrigin.Remote,
+                runtime,
+                CreateActorRequestParts(
+                    actorRef,
+                    "flow-join",
+                    "join",
+                    44,
+                    1,
+                    sourceSessionRid: null
+                )
+            );
+            var replay = ZLinkActorHandoffFrames.Restore(
+                actorRef,
+                [ZLinkActorHandoffFrames.Capture(captured[0], 0)]
+            );
+            var pipeline = new ZLinkActorInboundPipeline(
+                runtime,
+                new ZLinkEntrySpotActorInboundEndpoint(runtime),
+                "entry"
+            );
+            var acknowledgements = 0;
+            Task? currentEnd = null;
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                pipeline
+                    .DispatchReplayAsync(
+                        replay,
+                        _ =>
+                        {
+                            Interlocked.Increment(ref acknowledgements);
+                            currentEnd = ZLinkBoundSessionDispatchScope.CurrentEnd(actor.ActorId);
+                            shutdown.Cancel();
+                            throw new InvalidOperationException("acknowledgement failed");
+                        },
+                        shutdown.Token
+                    )
+                    .AsTask()
+            );
+
+            Assert.Equal(1, Volatile.Read(ref acknowledgements));
+            Assert.True(shutdown.IsCancellationRequested);
+            Assert.NotNull(currentEnd);
+            await currentEnd.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsType<ZLinkActorJoinCompletion.Failed>(
+                await actor.JoinCompletion.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.Equal(1, Volatile.Read(ref completionCalls));
+            await runtime
+                .GetOrCreateActorState(actor.ActorId)
+                .ExecuteDispatchAsync(static _ => ValueTask.CompletedTask, CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task DeferredJoin_CancelledDrainFinalizesAcceptedJoin()
     {
         const string actorId = "deferred-join-finalization";
@@ -97,8 +173,9 @@ public sealed partial class EntrySpotActorDispatchTests
         var completions = 0;
         var attempts = 0;
         Assert.True(
-            ZLinkBoundSessionDispatchScope.TryDeferJoin(actorId, () =>
-                Interlocked.Increment(ref completions)
+            ZLinkBoundSessionDispatchScope.TryDeferJoin(
+                actorId,
+                () => Interlocked.Increment(ref completions)
             )
         );
         Assert.True(
@@ -119,7 +196,8 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.NotNull(disposed);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            ZLinkReconciliationRunner.RunAsync(session.DrainAsync, static _ => { }, shutdown.Token)
+            ZLinkReconciliationRunner
+                .RunAsync(session.DrainAsync, static _ => { }, shutdown.Token)
                 .AsTask()
         );
         Assert.Equal(1, Volatile.Read(ref completions));
