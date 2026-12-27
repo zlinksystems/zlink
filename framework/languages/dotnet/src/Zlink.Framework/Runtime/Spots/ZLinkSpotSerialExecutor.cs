@@ -5,6 +5,11 @@ using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Spots;
 
+internal interface IZLinkCancellableRegistration
+{
+    bool TryCancelRegistration();
+}
+
 internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 {
     private const string ApplicationAdmissionOperationName = "spot-application-admission";
@@ -350,7 +355,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             lane,
             ct => ExecuteActorOperationAsync(actorId, operation, state, ct),
             claim,
-            cancellationToken
+            cancellationToken,
+            executionState: state
         );
     }
 
@@ -2106,15 +2112,39 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             // yielded continuation retain the application claim until their actual
             // terminal completion, so relocation cannot capture overlapping state.
             // Work taken during a pause also ends if its callback has not started.
-            if (item.CanCancelBeforeStart)
-                return lane.WaitCancellableAsync(item, joinStarted: false, cancellationToken);
-            return new ValueTask(item.Completion.WaitAsync(cancellationToken));
+            var wait = item.CanCancelBeforeStart
+                ? lane.WaitCancellableAsync(item, joinStarted: false, cancellationToken)
+                : new ValueTask(item.Completion.WaitAsync(cancellationToken));
+            return
+                cancellationToken.CanBeCanceled
+                && executionState is IZLinkCancellableRegistration registration
+                ? WaitForRegistrationAsync(wait, item, registration)
+                : wait;
         }
         catch (Exception error)
         {
             var completion = System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder.Create();
             completion.SetException(error);
             return completion.Task;
+        }
+    }
+
+    private static async ValueTask WaitForRegistrationAsync(
+        ValueTask wait,
+        ZLinkSerialWorkItem item,
+        IZLinkCancellableRegistration registration
+    )
+    {
+        try
+        {
+            await wait.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Once registration owns the turn, publish cancellation only after it returns.
+            if (!registration.TryCancelRegistration())
+                await item.Completion.ConfigureAwait(false);
+            throw;
         }
     }
 
