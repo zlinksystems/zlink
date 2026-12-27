@@ -644,6 +644,8 @@ class stateful_object_runtime_t
         std::string stable_type;
         object_state_t state = object_state_t::creating;
         std::weak_ptr<runtime::serial_execution_queue_t> execution_gate;
+        // The queue can retire before the next Store reservation arrives (§5.1).
+        bool ownership_lost = false;
         std::optional<authority_snapshot_t> location_fence;
         std::uint64_t attempt = 0;
         std::uint64_t creation_sequence = runtime::next_local_object_sequence ();

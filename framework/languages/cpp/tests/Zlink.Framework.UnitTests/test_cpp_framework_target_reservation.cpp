@@ -1614,6 +1614,49 @@ TEST (LocationRuntimeLeaseTest, OnOwnerLeaseEndedFiresOnStopAndUnsubscribeIsSafe
     unsubscribe ();
 }
 
+TEST (UserSpotCreationContractTest, ReservedObjectsFollowLocationRuntimeSectionFive)
+{
+    using status_t = serial_execution_queue_t::execution_status_t;
+    using namespace runtime::stateful;
+    offload_executor_t executor (1);
+    for (const auto kind : {object_kind_t::user_spot, object_kind_t::actor}) {
+        for (const bool observed : {false, true}) {
+            stateful_object_runtime_t objects;
+            object_ref_t first{kind, "member", 1, 1, "mesh", "host"};
+            auto next = first;
+            ++next.object_generation;
+            const auto begin = [&] (object_ref_t ref) {
+                return objects.begin_reserved_object_async (std::move (ref), "type", {})
+                  .result ()
+                  .value ();
+            };
+            const auto original = begin (first);
+            ASSERT_TRUE (original.factory_owner);
+            ASSERT_EQ (stateful_error_t::none,
+                       objects.commit_create_async (original.attempt).result ().value ());
+            auto gate = std::make_shared<serial_execution_queue_t> (
+              executor, serial_execution_queue_options_t{});
+            ASSERT_TRUE (objects.bind_execution_gate (first, gate).result ());
+            EXPECT_EQ (stateful_error_t::generation_stale, begin (next).error);
+            if (observed) {
+                ASSERT_TRUE (objects
+                               .discard_location_execution (
+                                 [] (const auto &) { return status_t::ownership_lost; })
+                               .result ());
+                gate.reset ();
+            } else {
+                gate->cancel_pending (status_t::ownership_lost);
+            }
+            const auto replacement = begin (next);
+            ASSERT_TRUE (replacement.factory_owner);
+            EXPECT_EQ (stateful_error_t::generation_stale, begin (first).error);
+            ASSERT_EQ (stateful_error_t::none,
+                       objects.commit_create_async (replacement.attempt).result ().value ());
+            EXPECT_EQ (create_status_t::existing, begin (next).status);
+        }
+    }
+}
+
 TEST (UserSpotCreationContractTest, OnClosingNeverCalledOnFailedCreation)
 {
     auto node = zlink::framework::test::runtime_failure_fixture<

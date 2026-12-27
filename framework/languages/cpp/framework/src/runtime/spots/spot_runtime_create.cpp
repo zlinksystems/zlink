@@ -409,6 +409,16 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
 
             const auto native = staged_native ? staged_native : context_state->native_spot.lock ();
             const auto published = co_await _state->lane.run_task ([&] {
+                if (context_state->serial_queue
+                    && context_state->serial_queue->execution_status ()
+                         == runtime::serial_execution_queue_t::execution_status_t::ownership_lost)
+                    return false;
+                if (admission_reserved && !staged_restore) {
+                    const auto pending = _state->pending_spot_creations_by_id.find (id_value);
+                    if (pending == _state->pending_spot_creations_by_id.end ()
+                        || pending->second.context.lock () != context_state)
+                        return false;
+                }
                 const auto previous = _state->spot_contexts_by_id.find (id_value);
                 const bool replacing_closed_instance =
                   previous != _state->spot_contexts_by_id.end () && previous->second._state
@@ -545,6 +555,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         std::shared_ptr<task_completion_source_t<void>> pending;
         std::shared_ptr<task_completion_source_t<void>> completion;
         std::shared_ptr<service::spot_t> stale_native;
+        bool discard = false;
         std::uint64_t reservation = 0;
     };
     const auto qualify_generation = [&] (std::uint64_t generation) {
@@ -558,7 +569,18 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
             throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                            "Spot creation has another incarnation");
     };
-    auto admission = co_await state->lane.run_task ([&] {
+    const auto lost = [] (const runtime::serial_execution_queue_t &queue) {
+        using status_t = runtime::serial_execution_queue_t::execution_status_t;
+        return queue.execution_status () == status_t::ownership_lost ? status_t::ownership_lost
+                                                                     : status_t::allowed;
+    };
+    const auto obsolete = [&] (const auto &spot) {
+        return spot && !spot->is_entry_spot () && object_generation != 0
+               && spot->object_generation != object_generation && spot->serial_queue
+               && lost (*spot->serial_queue)
+                    == runtime::serial_execution_queue_t::execution_status_t::ownership_lost;
+    };
+    auto admit = [&] {
         auto same_spot_type = [&] (const std::string &existing_name) {
             const auto existing_factory = state->spot_factories.find (existing_name);
             const auto requested_factory = state->spot_factories.find (spot_name);
@@ -570,6 +592,10 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         if (const auto existing = state->spot_contexts_by_id.find (id_value);
             existing != state->spot_contexts_by_id.end ()) {
             const auto &existing_state = existing->second._state;
+            if (obsolete (existing_state)) {
+                result.discard = true;
+                return result;
+            }
             const bool stale_closed_instance =
               existing_state && existing_state->is_instance_spot () && existing_state->closed
               && object_generation != 0 && existing_state->object_generation != object_generation
@@ -597,13 +623,19 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         }
         if (const auto pending = state->pending_spot_creations_by_id.find (id_value);
             pending != state->pending_spot_creations_by_id.end ()) {
-            qualify_generation (pending->second.object_generation);
-            if (!same_spot_type (pending->second.spot_name)) {
-                throw framework_exception_t (framework_error_kind_t::type_mismatch,
-                                             "spot id is already bound to a different spot type");
+            if (const auto prior = pending->second.context.lock (); obsolete (prior)) {
+                result.stale_native = prior->native_spot.lock ();
+                state->pending_spot_creations_by_id.erase (pending);
+            } else {
+                qualify_generation (pending->second.object_generation);
+                if (!same_spot_type (pending->second.spot_name)) {
+                    throw framework_exception_t (
+                      framework_error_kind_t::type_mismatch,
+                      "spot id is already bound to a different spot type");
+                }
+                result.pending = pending->second.completion;
+                return result;
             }
-            result.pending = pending->second.completion;
-            return result;
         }
         /* Host relocation §7.1 / §15: reject new Spot creation before reserving
          * a pending creation slot once admission closes or host drains. */
@@ -627,7 +659,15 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
                                          "spot creation reservation was not acquired");
         }
         return result;
-    });
+    };
+    auto admission = co_await state->lane.run_task (admit);
+    if (admission.discard) {
+        co_await owner.request_location_execution_discard (lost);
+        admission = co_await state->lane.run_task (admit);
+        if (admission.discard)
+            throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
+                                                           "Spot ownership has ended");
+    }
 
     if (admission.existing)
         co_return admission.existing;

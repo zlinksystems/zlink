@@ -459,6 +459,21 @@ void spot_context_state_t::run_local_close_steps (
                 const auto node = owner;
                 const auto context = self;
                 const auto disposal = member_disposal;
+                if (context->discarded_membership) {
+                    for (const auto &member : context->discarded_membership->members) {
+                        if (member.queue)
+                            co_await member.queue->cancel_pending_async (
+                              runtime::serial_execution_queue_t::execution_status_t::
+                                ownership_lost);
+                        const auto cleaned = co_await cleanup_local_actor_resources (
+                          node->native_node.lock (), node->root_services, member.actor, true);
+                        if (!cleaned)
+                            co_return detail::propagate_failure<bool> (
+                              cleaned, "Local Actor cleanup failed");
+                    }
+                    context->discarded_membership->members.clear ();
+                    co_return true;
+                }
                 auto members = co_await node->lane.run_task ([node, context] {
                     std::vector<actor_ref_t> result;
                     for (const auto &[id, type] : node->actor_types_by_id) {

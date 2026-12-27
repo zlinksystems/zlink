@@ -224,5 +224,20 @@ struct location_runtime_test_access_t
     }
 
     static state_lane_t &lane (location_runtime_t &runtime) { return *runtime._lane; }
+    static void before_discard (location_runtime_t &runtime, task_t<void> release)
+    {
+        auto barrier = std::make_shared<task_t<void>> (std::move (release));
+        runtime._lane->run_sync ([&] {
+            for (auto &observer : *runtime._execution_discard_requests) {
+                observer.discard = [original = std::move (observer.discard), barrier] (
+                                     serial_execution_queue_t::execution_admission_t allowed) {
+                    return [] (auto original, auto barrier, auto allowed) -> task_t<void> {
+                        co_await *barrier;
+                        co_await original (std::move (allowed));
+                    }(original, barrier, std::move (allowed));
+                };
+            }
+        });
+    }
 };
 } // namespace zlink::framework::runtime
