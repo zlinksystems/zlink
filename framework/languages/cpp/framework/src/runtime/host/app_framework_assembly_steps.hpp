@@ -58,6 +58,12 @@ class app_state_t::framework_assembly_t
     {
     }
 
+    ~framework_assembly_t ()
+    {
+        if (!_app_state->framework_applied)
+            _app_state->release_executor_hosts ();
+    }
+
     void configure_dispatch ();
     void bind_core_context (std::shared_ptr<zlink::context_t> &core_context,
                             zlink::context_options_t &core_options);

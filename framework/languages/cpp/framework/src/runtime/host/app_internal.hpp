@@ -225,6 +225,8 @@ class app_state_t
     std::exception_ptr finish_host_termination (bool shutdown_failed);
     std::exception_ptr release_termination_stores () noexcept;
     void complete_termination (termination_result_t terminal);
+    void acquire_shared_dispatch_executor_hosts ();
+    void release_executor_hosts () noexcept;
 
     service_collection_t services;
     handler_registry_t handlers;
@@ -242,7 +244,9 @@ class app_state_t
     std::optional<std::size_t> framework_hosted_service_position;
     bool framework_applied = false;
     bool stream_dispatch_executor_configured = false;
-    bool shared_dispatch_executors_configured = false;
+    bool handler_invocation_executor_configured = false;
+    bool blocking_call_executor_configured = false;
+    bool runtime_observation_executor_configured = false;
     std::vector<std::unique_ptr<hosted_service_t>> hosted_services;
     std::vector<std::shared_ptr<mesh_node_runtime_t>> route_mesh_nodes;
     std::function<bool ()> has_manual_service_topology;

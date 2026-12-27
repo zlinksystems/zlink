@@ -31,13 +31,16 @@
 namespace zlink::framework::detail
 {
 
+void acquire_handler_invocation_executor_host ();
 void shutdown_handler_invocation_executor () noexcept;
+void acquire_blocking_call_executor_host ();
 void release_blocking_call_executor_host () noexcept;
 
 } // namespace zlink::framework::detail
 
 namespace zlink::framework::observation_detail
 {
+void acquire_runtime_observation_executor_host ();
 void release_runtime_observation_executor_host () noexcept;
 }
 
@@ -82,14 +85,7 @@ app_state_t::~app_state_t ()
         submit_diagnostic_stderr ("zlink-cpp-host-stop stage=before-app-state-destroy-services");
     }
     hosted_services.clear ();
-    if (std::exchange (stream_dispatch_executor_configured, false)) {
-        monitoring->runtime_failures->capture ([&] { release_stream_dispatch_executor (); });
-    }
-    if (std::exchange (shared_dispatch_executors_configured, false)) {
-        monitoring->runtime_failures->capture ([&] { release_blocking_call_executor_host (); });
-        monitoring->runtime_failures->capture (
-          [&] { observation_detail::release_runtime_observation_executor_host (); });
-    }
+    release_executor_hosts ();
     {
         std::unique_lock lock (status_access->mutex);
         status_access->state = nullptr;
@@ -147,16 +143,36 @@ void app_state_t::close_framework_resources (service_provider_t &provider,
     if (shutdown_coroutine_executor) {
         failures->capture ([&] { runtime::shutdown_handler_coroutine_executor (); });
     }
-    if (std::exchange (stream_dispatch_executor_configured, false)) {
-        failures->capture ([&] { release_stream_dispatch_executor (); });
-    }
-    if (std::exchange (shared_dispatch_executors_configured, false)) {
-        failures->capture ([&] { release_blocking_call_executor_host (); });
-        failures->capture (
-          [&] { observation_detail::release_runtime_observation_executor_host (); });
-    }
-    failures->capture ([&] { shutdown_handler_invocation_executor (); });
+    release_executor_hosts ();
     failures->capture ([&] { provider.close (); });
+}
+
+void app_state_t::acquire_shared_dispatch_executor_hosts ()
+{
+    try {
+        acquire_handler_invocation_executor_host ();
+        handler_invocation_executor_configured = true;
+        acquire_blocking_call_executor_host ();
+        blocking_call_executor_configured = true;
+        observation_detail::acquire_runtime_observation_executor_host ();
+        runtime_observation_executor_configured = true;
+    }
+    catch (...) {
+        release_executor_hosts ();
+        throw;
+    }
+}
+
+void app_state_t::release_executor_hosts () noexcept
+{
+    if (std::exchange (stream_dispatch_executor_configured, false))
+        release_stream_dispatch_executor ();
+    if (std::exchange (runtime_observation_executor_configured, false))
+        observation_detail::release_runtime_observation_executor_host ();
+    if (std::exchange (blocking_call_executor_configured, false))
+        release_blocking_call_executor_host ();
+    if (std::exchange (handler_invocation_executor_configured, false))
+        shutdown_handler_invocation_executor ();
 }
 
 void app_state_t::stop_hosted_services (const std::vector<hosted_service_t *> &started) noexcept

@@ -970,8 +970,10 @@ int main (int argc, char **argv)
 
     app.monitoring ()
       .add_spot_events (names_t::mesh)
-      .on_spot_event (
-        [] (const fw::spot_event_t &event) { g_node_state->record_spot_event (event); });
+      .on_spot_event ([] (const fw::spot_event_t &event) {
+          if (g_node_state)
+              g_node_state->record_spot_event (event);
+      });
     auto &options = app.add_zlink_framework ();
     options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
     if (configuration.subscriber_only) {
