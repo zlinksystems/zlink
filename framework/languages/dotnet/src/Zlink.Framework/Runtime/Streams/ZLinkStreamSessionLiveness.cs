@@ -87,13 +87,22 @@ internal sealed class ZLinkStreamSessionLiveness
             }
 
             // Retire a prefix only once every deadline in it has exhausted its own budget.
-            while (_first < _history.Count && _frames >= Target(_first))
+            while (
+                _first < _history.Count && _frames >= Math.Max(StartTarget(_first), Target(_first))
+            )
                 _first++;
             if (_first > 1024 && _first * 2 >= _history.Count)
             {
                 _history.RemoveRange(0, _first);
                 _first = 0;
             }
+        }
+
+        private long StartTarget(int index)
+        {
+            var point = _history[index];
+            return point.StartFrames
+                + (long)point.StartConnections * ZLinkReceiveBatchBudget.MaximumRecords;
         }
 
         private long Target(int index)
@@ -141,10 +150,7 @@ internal sealed class ZLinkStreamSessionLiveness
                 }
                 var target = low > _first ? Target(low - 1) : 0;
                 if (low < _history.Count && _history[low].At == deadline)
-                    target =
-                        _history[low].StartFrames
-                        + (long)_history[low].StartConnections
-                            * ZLinkReceiveBatchBudget.MaximumRecords;
+                    target = StartTarget(low);
                 if (target <= _frames)
                     return true;
                 timer.PendingDeadline = deadline;

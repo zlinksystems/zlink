@@ -1455,8 +1455,10 @@ public sealed partial class StreamSessionForcedCleanupTests
     [Theory]
     [InlineData(3)]
     [InlineData(1)]
+    [InlineData(1, true)]
     public async Task Stream_reader_uses_connections_at_first_frame_for_equal_deadlines(
-        int connections
+        int connections,
+        bool delayConfirmation = false
     )
     {
         var registration = new ZLinkFrameworkRegistration();
@@ -1480,24 +1482,32 @@ public sealed partial class StreamSessionForcedCleanupTests
         var reader = new ZLinkStreamSessionLiveness.Reader(time, static () => { });
         using var current = new ZLinkStreamSessionRuntime.LivenessTimer(session);
         using var next = new ZLinkStreamSessionRuntime.LivenessTimer(session);
-        reader.ConnectionsChanged(2);
         time.Advance(TimeSpan.FromSeconds(1));
+        reader.ConnectionsChanged(2);
         var deadline = time.GetTimestamp();
         reader.RecordReceiveAttempt(deadline, true);
         reader.ConnectionsChanged(connections);
 
-        Assert.False(reader.Confirm(current, deadline));
+        if (!delayConfirmation)
+            Assert.False(reader.Confirm(current, deadline));
         time.Advance(TimeSpan.FromTicks(1));
-        Assert.False(reader.Confirm(next, time.GetTimestamp()));
+        if (!delayConfirmation)
+            Assert.False(reader.Confirm(next, time.GetTimestamp()));
         var due = new HashSet<ZLinkStreamSessionRuntime.LivenessTimer>();
         const int currentLimit = 2 * ZLinkReceiveBatchBudget.MaximumRecords;
         int nextLimit = 1 + connections * ZLinkReceiveBatchBudget.MaximumRecords;
         for (int frame = 2; frame <= Math.Max(currentLimit, nextLimit); frame++)
         {
             reader.RecordReceiveAttempt(time.GetTimestamp(), true);
+            if (delayConfirmation && frame == nextLimit)
+            {
+                Assert.False(reader.Confirm(current, deadline));
+                Assert.True(reader.Confirm(next, time.GetTimestamp()));
+            }
             reader.Collect(due, false);
             Assert.Equal(frame >= currentLimit, due.Contains(current));
-            Assert.Equal(frame >= nextLimit, due.Contains(next));
+            if (!delayConfirmation)
+                Assert.Equal(frame >= nextLimit, due.Contains(next));
         }
     }
 
