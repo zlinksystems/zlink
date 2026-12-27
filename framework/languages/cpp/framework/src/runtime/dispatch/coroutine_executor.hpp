@@ -7,6 +7,7 @@
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
@@ -188,6 +189,7 @@ class coroutine_executor_t
     }
 
     void drain ();
+    bool drain_until (std::chrono::steady_clock::time_point deadline);
     void post_native_continuation (std::function<void ()> work);
     // Queues a receive rotation's continuations as one batch whose items any
     // worker claims separately.

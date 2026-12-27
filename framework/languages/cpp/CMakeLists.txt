@@ -823,6 +823,9 @@ function(zlink_framework_cpp_add_test)
     list(APPEND test_path "$ENV{PATH}")
     string(REPLACE ";" "\\;" test_path "${test_path}")
     list(PREPEND test_environment "PATH=${test_path}")
+  elseif(ZLINK_FRAMEWORK_CPP_SHARED AND UNIX AND NOT APPLE)
+    list(PREPEND test_environment
+      "LD_LIBRARY_PATH=${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/lib:$ENV{LD_LIBRARY_PATH}")
   endif()
   set(test_labels ${ZLINK_TEST_LABELS})
   if(ZLINK_TEST_TIER)
@@ -2250,8 +2253,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;maintenance;relocation;termination"
     TIMEOUT 30)
 
-  zlink_framework_cpp_add_test_program(test_cpp_framework_dispatch_executor_lifecycle
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_dispatch_executor_lifecycle.cpp)
+  if(ZLINK_FRAMEWORK_CPP_SHARED)
+    add_executable(test_cpp_framework_dispatch_executor_lifecycle
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_dispatch_executor_lifecycle.cpp)
+    zlink_framework_cpp_enable_test_assertions(test_cpp_framework_dispatch_executor_lifecycle)
+    zlink_framework_cpp_enable_test_unused_result_errors(test_cpp_framework_dispatch_executor_lifecycle)
+    zlink_enable_coverage(test_cpp_framework_dispatch_executor_lifecycle)
+  else()
+    zlink_framework_cpp_add_test_program(test_cpp_framework_dispatch_executor_lifecycle
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_dispatch_executor_lifecycle.cpp)
+  endif()
   target_compile_features(test_cpp_framework_dispatch_executor_lifecycle PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_dispatch_executor_lifecycle PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
@@ -2267,12 +2278,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     NAME test_cpp_framework_dispatch_executor_process_exit
     COMMAND test_cpp_framework_dispatch_executor_lifecycle process-exit
     LABELS "framework-unit;framework-m6-runtime;termination"
-    TIMEOUT 2)
+    TIMEOUT 15)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_dispatch_executor_process_exit_after_host
     COMMAND test_cpp_framework_dispatch_executor_lifecycle process-exit-after-host
     LABELS "framework-unit;framework-m6-runtime;termination"
-    TIMEOUT 2)
+    TIMEOUT 15)
 
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_relocated_actor_shutdown

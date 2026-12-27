@@ -53,7 +53,17 @@ std::shared_ptr<runtime::offload_executor_t> runtime_observation_dispatcher ()
 bool schedule_runtime_observation_work (std::function<void ()> work) noexcept
 {
     try {
-        return runtime_observation_dispatcher ()->try_submit_internal (std::move (work));
+        constexpr unsigned maximum_replacements = 8;
+        auto &state = runtime_observation_dispatcher_state ();
+        for (unsigned attempt = 0; attempt < maximum_replacements; ++attempt) {
+            auto executor = runtime_observation_dispatcher ();
+            if (executor->try_submit_internal_preserving (work))
+                return true;
+            std::lock_guard lock (state.mutex);
+            if (state.executor == executor)
+                return false;
+        }
+        return false;
     }
     catch (...) {
         return false;
@@ -67,7 +77,8 @@ void acquire_runtime_observation_executor_host ()
     ++state.host_owners;
 }
 
-void release_runtime_observation_executor_host () noexcept
+void release_runtime_observation_executor_host (
+  std::chrono::steady_clock::time_point deadline) noexcept
 {
     auto &state = runtime_observation_dispatcher_state ();
     std::shared_ptr<runtime::offload_executor_t> executor;
@@ -77,8 +88,7 @@ void release_runtime_observation_executor_host () noexcept
             return;
         executor = std::move (state.executor);
     }
-    if (executor)
-        executor->drain ();
+    runtime::drain_or_retire (std::move (executor), deadline);
 }
 
 } // namespace zlink::framework::observation_detail

@@ -361,9 +361,9 @@ void shutdown_handler_invocation_executor () noexcept
             return;
         executor = std::move (handler_invocation_executor_ref ());
     }
-    if (executor) {
-        executor->drain ();
-    }
+    runtime::drain_or_retire (std::move (executor),
+                              std::chrono::steady_clock::now ()
+                                + runtime::default_offload_executor_drain_grace);
 }
 
 } // namespace detail

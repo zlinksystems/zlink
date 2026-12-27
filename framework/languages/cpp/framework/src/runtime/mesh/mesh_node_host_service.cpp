@@ -268,7 +268,11 @@ void mesh_node_host_service_t::stop () noexcept
     for (const auto &node : _nodes)
         node->signal_dispatch_activity ();
     if (_application_dispatch)
-        _runtime_failures->capture ([&] { _application_dispatch->drain (); });
+        _runtime_failures->capture ([&] {
+            runtime::drain_or_retire (_application_dispatch,
+                                      std::chrono::steady_clock::now ()
+                                        + runtime::default_offload_executor_drain_grace);
+        });
     _completion_dispatcher.reset ();
     for (auto &node : _nodes)
         _runtime_failures->capture ([&] { node->bind_descriptor_publisher ({}); });

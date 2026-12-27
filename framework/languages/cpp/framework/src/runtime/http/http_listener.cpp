@@ -109,12 +109,12 @@ class http_host_service_t::listener_t
                                    : handler_worker_count),
           worker_idle_timeout,
           "zlink-http-hdl"),
-        _connection_workers (
+        _connection_workers (std::make_shared<offload_executor_t> (
           0,
           std::max<std::size_t> (minimum_connection_worker_count,
                                  ::zlink::framework::runtime::available_processor_count ()),
           worker_idle_timeout,
-          "zlink-http-conn"),
+          "zlink-http-conn")),
         _acceptor (_io),
         _accept_retry_timer (_io)
     {
@@ -260,7 +260,7 @@ class http_host_service_t::listener_t
                 } else {
                     _active_connections.fetch_add (1, std::memory_order_acq_rel);
                     try {
-                        _connection_workers.submit ([this, connection] () mutable {
+                        _connection_workers->submit ([this, connection] () mutable {
                             auto guard =
                               std::unique_ptr<void, void (*) (void *)> (this, [] (void *listener) {
                                   static_cast<listener_t *> (listener)
@@ -319,7 +319,10 @@ class http_host_service_t::listener_t
             return;
         }
         _workers_stopped.store (true, std::memory_order_release);
-        _connection_workers.drain ();
+        ::zlink::framework::runtime::drain_or_retire (
+          _connection_workers,
+          std::chrono::steady_clock::now ()
+            + ::zlink::framework::runtime::default_offload_executor_drain_grace);
     }
 
     bool wait_for_active_requests (std::chrono::milliseconds timeout) const noexcept
@@ -575,7 +578,7 @@ class http_host_service_t::listener_t
     std::unordered_map<beast::tcp_stream *, std::function<void ()>> _sockets;
     parsed_http_endpoint_t _parsed;
     offload_executor_t _handler_executor;
-    offload_executor_t _connection_workers;
+    std::shared_ptr<offload_executor_t> _connection_workers;
     asio::io_context _io;
     tcp::acceptor _acceptor;
     asio::steady_timer _accept_retry_timer;

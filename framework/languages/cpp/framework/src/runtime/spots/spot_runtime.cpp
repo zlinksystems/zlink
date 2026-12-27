@@ -248,9 +248,9 @@ void drain_spot_node_executors (spot_node_builder_state_t &node,
     for (const auto &creation : plan.creations)
         (void) detail::task_result_access_t::read (creation);
     if (plan.deadline_executor)
-        plan.deadline_executor->drain ();
+        (void) plan.deadline_executor->drain_until (deadline);
     if (plan.worker_executor)
-        plan.worker_executor->drain ();
+        (void) plan.worker_executor->drain_until (deadline);
 
     node.lane.run_sync ([&] {
         for (const auto &context : plan.contexts) {

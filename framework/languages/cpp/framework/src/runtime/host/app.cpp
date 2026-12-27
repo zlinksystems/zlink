@@ -34,14 +34,15 @@ namespace zlink::framework::detail
 void acquire_handler_invocation_executor_host ();
 void shutdown_handler_invocation_executor () noexcept;
 void acquire_blocking_call_executor_host ();
-void release_blocking_call_executor_host () noexcept;
+void release_blocking_call_executor_host (std::chrono::steady_clock::time_point deadline) noexcept;
 
 } // namespace zlink::framework::detail
 
 namespace zlink::framework::observation_detail
 {
 void acquire_runtime_observation_executor_host ();
-void release_runtime_observation_executor_host () noexcept;
+void release_runtime_observation_executor_host (
+  std::chrono::steady_clock::time_point deadline) noexcept;
 }
 
 namespace zlink::framework::detail
@@ -84,8 +85,8 @@ app_state_t::~app_state_t ()
     if (trace_enabled) {
         submit_diagnostic_stderr ("zlink-cpp-host-stop stage=before-app-state-destroy-services");
     }
-    hosted_services.clear ();
     release_executor_hosts ();
+    hosted_services.clear ();
     {
         std::unique_lock lock (status_access->mutex);
         status_access->state = nullptr;
@@ -165,14 +166,17 @@ void app_state_t::acquire_shared_dispatch_executor_hosts ()
 
 void app_state_t::release_executor_hosts () noexcept
 {
-    if (std::exchange (stream_dispatch_executor_configured, false))
-        release_stream_dispatch_executor ();
-    if (std::exchange (runtime_observation_executor_configured, false))
-        observation_detail::release_runtime_observation_executor_host ();
-    if (std::exchange (blocking_call_executor_configured, false))
-        release_blocking_call_executor_host ();
+    const auto grace_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
+    const auto deadline =
+      std::min (delays.stop_deadline ().value_or (grace_deadline), grace_deadline);
     if (std::exchange (handler_invocation_executor_configured, false))
         shutdown_handler_invocation_executor ();
+    if (std::exchange (stream_dispatch_executor_configured, false))
+        release_stream_dispatch_executor ();
+    if (std::exchange (blocking_call_executor_configured, false))
+        release_blocking_call_executor_host (deadline);
+    if (std::exchange (runtime_observation_executor_configured, false))
+        observation_detail::release_runtime_observation_executor_host (deadline);
 }
 
 void app_state_t::stop_hosted_services (const std::vector<hosted_service_t *> &started) noexcept
