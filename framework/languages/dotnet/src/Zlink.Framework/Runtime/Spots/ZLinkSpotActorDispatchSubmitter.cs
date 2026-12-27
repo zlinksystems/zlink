@@ -63,30 +63,31 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
         ZLinkSpotExecutionRelocationSeal? relocationSeal,
         ZLinkSpotRelocationActorQueueReservation? queueReservation,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        Action<ZLinkActorReply>? registerReply = null
     )
     {
         ZLinkMessageParts.ThrowIfClosedApplicationMessage(payload, nameof(payload));
         var receivedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
-        var ownedPayload = payload.Copy();
-
+        using var operation = (
+            await AdmitActorOperationAsync(queueReservation).ConfigureAwait(false)
+        ).Enter();
+        ZLinkFrameworkDebugLog.SpotDiscovery(
+            $"actor_serial_submit_begin actor={runtimeState.ActorId} correlation_id={header.CorrelationId}"
+        );
+        var state = new ActorReplyDispatchState(
+            dispatcher,
+            actor,
+            runtimeState,
+            header,
+            payload.Copy(),
+            sourceSessionRid,
+            receivedAt,
+            cancellationToken,
+            registerReply
+        );
         try
         {
-            using var operation = (
-                await AdmitActorOperationAsync(queueReservation).ConfigureAwait(false)
-            ).Enter();
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"actor_serial_submit_begin actor={runtimeState.ActorId} correlation_id={header.CorrelationId}"
-            );
-            var state = new ActorReplyDispatchState(
-                dispatcher,
-                actor,
-                runtimeState,
-                header,
-                ownedPayload,
-                sourceSessionRid,
-                receivedAt
-            );
             await SubmitAsync(
                     runtimeState.ActorId,
                     DispatchForReplyAsync,
@@ -96,22 +97,17 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-
-            var reply =
-                state.Reply
-                ?? throw new InvalidOperationException(
-                    $"SPOT actor packet reply for '{header.Name}' was null."
-                );
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"actor_serial_submit_completed actor={runtimeState.ActorId} correlation_id={header.CorrelationId}"
-            );
-            return reply;
         }
         catch
         {
-            ownedPayload.Dispose();
+            state.TakePayload()?.Dispose();
             throw;
         }
+
+        ZLinkFrameworkDebugLog.SpotDiscovery(
+            $"actor_serial_submit_completed actor={runtimeState.ActorId} correlation_id={header.CorrelationId}"
+        );
+        return state.Reply;
     }
 
     private ValueTask<ZLinkFrameworkRuntime.ZLinkRuntimeOperationAdmission> AdmitActorOperationAsync(
@@ -178,9 +174,9 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
         CancellationToken cancellationToken
     )
     {
-        using var currentPayload = state.Payload;
+        using var currentPayload = state.TakePayload() ?? throw new OperationCanceledException();
         using var dispatch = state.RuntimeState.EnterForwardedDispatchExecution();
-        state.Reply = await state
+        var reply = await state
             .Dispatcher.DispatchForReplyAsync(
                 state.Actor,
                 state.RuntimeState,
@@ -191,6 +187,7 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
                 state.ReceivedAt
             )
             .ConfigureAwait(false);
+        state.Complete(reply);
     }
 
     private sealed class ActorDispatchState(
@@ -226,8 +223,10 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
         ZlinkStreamHeader header,
         Message payload,
         RoutingId? sourceSessionRid,
-        DateTimeOffset receivedAt
-    ) : IZLinkObjectExecutionRecord
+        DateTimeOffset receivedAt,
+        CancellationToken callerToken,
+        Action<ZLinkActorReply>? registerReply
+    ) : IZLinkObjectExecutionRecord, IZLinkCancellableRegistration
     {
         public ZLinkObjectExecutionStatus ExecutionStatus => RuntimeState.ExecutionStatus;
         public ZLinkSpotActorPacketDispatcher Dispatcher { get; } = dispatcher;
@@ -238,12 +237,38 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
 
         public ZlinkStreamHeader Header { get; } = header;
 
-        public Message Payload { get; } = payload;
+        private Message? _payload = payload;
+
+        public Message? TakePayload() => Interlocked.Exchange(ref _payload, null);
 
         public RoutingId? SourceSessionRid { get; } = sourceSessionRid;
 
         public DateTimeOffset ReceivedAt { get; } = receivedAt;
 
-        public ZLinkActorReply? Reply { get; set; }
+        private const int Pending = 0;
+        private const int Canceled = 1;
+        private const int Registering = 2;
+        private int _registration;
+        private ZLinkActorReply? _reply;
+
+        public ZLinkActorReply Reply =>
+            _reply
+            ?? throw new InvalidOperationException(
+                $"SPOT actor packet reply for '{Header.Name}' was null."
+            );
+
+        public bool TryCancelRegistration() =>
+            Interlocked.CompareExchange(ref _registration, Canceled, Pending) != Registering;
+
+        public void Complete(ZLinkActorReply? reply)
+        {
+            _reply = reply;
+            if (registerReply is null)
+                return;
+            if (callerToken.IsCancellationRequested)
+                TryCancelRegistration();
+            if (Interlocked.CompareExchange(ref _registration, Registering, Pending) == Pending)
+                registerReply(Reply);
+        }
     }
 }

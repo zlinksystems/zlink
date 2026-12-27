@@ -1250,7 +1250,8 @@ internal abstract partial class ZLinkSpotActivation
         Message body,
         ZLinkSpotRelocationReplayAdmission? replayAdmission,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        Action<ZLinkActorReply>? registerReply = null
     )
     {
         var validatedReplay = ValidateRelocationReplayAdmission(runtimeState, replayAdmission);
@@ -1262,7 +1263,8 @@ internal abstract partial class ZLinkSpotActivation
             validatedReplay?.Seal.QueueSeal,
             validatedReplay?.QueueReservation,
             cancellationToken,
-            sourceSessionRid
+            sourceSessionRid,
+            registerReply
         );
     }
 

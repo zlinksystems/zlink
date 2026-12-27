@@ -426,14 +426,14 @@ internal sealed class ZLinkActorDispatchRouter(
                     payload,
                     replayAdmission,
                     cancellationToken,
-                    sourceSessionRid
+                    sourceSessionRid,
+                    registerReply
                 )
                 .ConfigureAwait(false);
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"actor_dispatch_placement_completed actor={actor.Context.ActorId} correlation_id={header.CorrelationId} reply={spotReply is not null}"
             );
-            reply =
-                spotReply
+            return spotReply
                 ?? throw new InvalidOperationException(
                     $"Actor request handler for '{header.Name}' returned no reply."
                 );
@@ -471,8 +471,12 @@ internal sealed class ZLinkActorDispatchRouter(
             }
         }
 
-        // Register egress before releasing the Actor turn; observe admission outside it.
-        registerReply?.Invoke(reply);
+        // Align local User Spot reply registration with Session–Actor binding §7.
+        if (registerReply is not null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            registerReply(reply);
+        }
         return reply;
     }
 
