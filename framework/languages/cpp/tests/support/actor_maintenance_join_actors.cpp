@@ -68,6 +68,18 @@ fw::task_t<void> actor_t::on_join_completed (const fw::actor_join_completion_t &
     co_return;
 }
 
+fw::task_t<std::optional<std::string>>
+actor_t::on_duplicate_bind (const fw::actor_session_binding_identity_t &,
+                            const fw::actor_session_binding_identity_t &,
+                            std::stop_token)
+{
+    if (observations->duplicate_bind_gate) {
+        observations->duplicate_bind_gate->entered.complete (fw::result_t<void>::success ());
+        co_await observations->duplicate_bind_gate->release.task ();
+    }
+    co_return std::nullopt;
+}
+
 factory_t::factory_t (std::shared_ptr<observations_t> evidence) :
     observations (std::move (evidence))
 {

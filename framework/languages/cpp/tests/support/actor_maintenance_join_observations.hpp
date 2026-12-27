@@ -79,11 +79,17 @@ struct actor_relocation_gate_t
     fw::task_completion_source_t<void> entered;
     fw::task_completion_source_t<void> release;
 };
+struct duplicate_bind_gate_t
+{
+    fw::task_completion_source_t<void> entered;
+    fw::task_completion_source_t<void> release;
+};
 struct observations_t
 {
     std::shared_ptr<ordinary_spot_observation_t> ordinary_spot;
     std::shared_ptr<actor_relocation_gate_t> actor_capture;
     std::shared_ptr<actor_relocation_gate_t> actor_restore;
+    std::shared_ptr<duplicate_bind_gate_t> duplicate_bind_gate;
     bool reject_room_restore = false;
     fw::task_completion_source_t<void> room_restore_rejected;
     bool relay_completed = false;

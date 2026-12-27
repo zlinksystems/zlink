@@ -141,6 +141,13 @@ class stream_session_registry_t
                  std::uint64_t owner_lease_generation,
                  binding_publish_t publish = {},
                  std::uint64_t binding_generation = 0);
+    stateful_error_t begin_bind (const stream_connection_t &connection,
+                                 const std::string &actor_id,
+                                 std::uint64_t object_generation,
+                                 std::uint64_t binding_generation);
+    void cancel_bind (const stream_connection_t &connection,
+                      const std::string &actor_id,
+                      std::uint64_t binding_generation);
     std::pair<stateful_error_t, std::optional<stream_binding_t>>
     unbind (const stream_binding_t &binding);
     /* Restores a binding that was displaced by a later bind operation. This
@@ -217,6 +224,26 @@ class stream_session_registry_t
     using outbound_submit_t = task_t<void> (*) (const void *,
                                                 const stream_binding_t &,
                                                 stream_push_diagnostics_t *);
+    struct pending_close_result_t;
+    struct close_step_t
+    {
+        std::shared_ptr<task_t<void>> active;
+        std::shared_ptr<task_t<void>> close;
+        std::shared_ptr<task_completion_source_t<std::shared_ptr<pending_close_result_t>>> pending;
+        std::shared_ptr<stream_ingress_drain_t> drain;
+    };
+    struct pending_push_result_t
+    {
+        std::shared_ptr<task_t<void>> submitted;
+        std::exception_ptr failure;
+        std::shared_ptr<const std::string> matched_session;
+        bool stale = false;
+    };
+    struct pending_close_result_t
+    {
+        std::optional<close_step_t> step;
+        std::exception_ptr failure;
+    };
     task_t<result_t<void>> submit_outbound (const std::string &actor_id,
                                             std::uint64_t object_generation,
                                             std::uint64_t binding_generation,
@@ -250,6 +277,15 @@ class stream_session_registry_t
         std::uint64_t binding_generation = 0;
     };
 
+    struct pending_submission_t
+    {
+        using completion_list_t = std::vector<std::function<void ()>>;
+        using operation_t = std::function<void (const stream_binding_t *, completion_list_t &)>;
+        stream_connection_t connection;
+        std::uint64_t object_generation = 0;
+        std::vector<operation_t> operations;
+    };
+
     static bool exact_actor (const object_ref_t &left, const object_ref_t &right);
     std::pair<stateful_error_t, stream_binding_t>
     bind_verified (const stream_connection_t &connection,
@@ -259,6 +295,8 @@ class stream_session_registry_t
                    binding_publish_t publish = {},
                    std::uint64_t binding_generation = 0);
     session_binding_aggregate_t *current_aggregate_unlocked (const std::string &actor_id);
+    close_step_t close_step_unlocked (const protocol::bound_session_close_t &request,
+                                      const protocol::retired_bound_session_route_fence_t &owner);
     const session_binding_aggregate_t *
     current_aggregate_unlocked (const std::string &actor_id) const;
     static std::vector<stream_held_relay_t>
@@ -280,6 +318,7 @@ class stream_session_registry_t
     std::map<std::string, connection_state_t> _connections;
     std::map<std::string, std::uint64_t> _last_connection_generation;
     std::map<std::string, actor_binding_locator_t> _actor_bindings;
+    std::map<std::pair<std::string, std::uint64_t>, pending_submission_t> _pending_bindings;
     std::map<std::uint64_t, object_ref_t> _barriers;
     std::uint64_t _next_binding_generation = 1;
     std::uint64_t _next_barrier_token = 1;
