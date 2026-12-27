@@ -504,7 +504,8 @@ int main (int argc, char **argv)
       .add_singleton<maintenance_store_t> (std::make_unique<maintenance_store_t> (configuration));
     options.add_location_store (std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
       zlink::framework::etcd::etcd_location_options_t{
-        .endpoints = {topology.location_endpoint}, .key_namespace = topology.location_namespace}));
+        .endpoints = {configuration.location_endpoint},
+        .key_namespace = configuration.location_namespace}));
     // --8<-- [start:doc-zw-fanout-publisher]
     options.add_fanout_channel (names_t::broadcast_channel)
       .set_routing_id (zlink::routing_id_t::from ("zoneworld-ops-publisher"))

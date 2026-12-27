@@ -262,7 +262,8 @@ int main (int argc, char **argv)
     options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
     options.add_location_store (std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
       zlink::framework::etcd::etcd_location_options_t{
-        .endpoints = {topology.location_endpoint}, .key_namespace = topology.location_namespace}));
+        .endpoints = {configuration.location_endpoint},
+        .key_namespace = configuration.location_namespace}));
     auto mesh = options.add_route_mesh (names_t::mesh);
     mesh.set_automatic_routing_id_prefix ("gw");
     mesh.channel (names_t::zone_channel).client ();

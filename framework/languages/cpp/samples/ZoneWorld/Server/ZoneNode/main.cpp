@@ -984,8 +984,8 @@ int main (int argc, char **argv)
         options.add_location_store (
           std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
             zlink::framework::etcd::etcd_location_options_t{
-              .endpoints = {topology.location_endpoint},
-              .key_namespace = topology.location_namespace}));
+              .endpoints = {configuration.location_endpoint},
+              .key_namespace = configuration.location_namespace}));
         // --8<-- [start:doc-zw-node-register]
         auto mesh = options.add_route_mesh (names_t::mesh);
         mesh.set_automatic_routing_id_prefix ("zn");
