@@ -755,6 +755,14 @@ public final class ZLinkSerialExecutionQueue {
 
     private CompletionStage<Void> admissionFailureLocked(
             Object message, Predicate<Object> retains, ZLinkFrameworkErrorKind sealedKind) {
+        return admissionFailureLocked(message, retains, sealedKind, true);
+    }
+
+    private CompletionStage<Void> admissionFailureLocked(
+            Object message,
+            Predicate<Object> retains,
+            ZLinkFrameworkErrorKind sealedKind,
+            boolean rejectRelocated) {
         LifecycleTransition transition = lifecycleTransitionLocked();
         boolean closing = transition != null && transition.committed.getAsBoolean();
         boolean retainedMessage =
@@ -781,7 +789,9 @@ public final class ZLinkSerialExecutionQueue {
                                             ? ZLinkFrameworkErrorKind.UNAVAILABLE
                                             : sealedKind));
         }
-        return relocated ? CompletableFuture.failedFuture(new RelocatedOwnerException()) : null;
+        return rejectRelocated && relocated
+                ? CompletableFuture.failedFuture(new RelocatedOwnerException())
+                : null;
     }
 
     private LifecycleTransition lifecycleTransitionLocked() {
@@ -1053,8 +1063,15 @@ public final class ZLinkSerialExecutionQueue {
 
     public synchronized CompletionStage<Void> admitIngress(
             Supplier<CompletionStage<Void>> admission) {
+        return admitIngress(admission, true);
+    }
+
+    public synchronized CompletionStage<Void> admitIngress(
+            Supplier<CompletionStage<Void>> admission, boolean rejectRelocated) {
         Objects.requireNonNull(admission, "admission");
-        CompletionStage<Void> rejection = admissionFailureLocked();
+        CompletionStage<Void> rejection =
+                admissionFailureLocked(
+                        null, ignored -> false, ZLinkFrameworkErrorKind.REJECTED, rejectRelocated);
         return rejection == null ? admission.get() : rejection;
     }
 
