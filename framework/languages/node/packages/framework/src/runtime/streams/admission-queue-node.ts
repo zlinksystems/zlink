@@ -327,10 +327,11 @@ export class AdmissionQueueNode {
           kind === ZLinkFrameworkErrorKind.DeadlineExceeded
         ) {
           entry.queued = true;
-          entry.prev = this.waitingTail;
-          if (this.waitingTail === undefined) this.waitingHead = entry;
-          else this.waitingTail.next = entry;
-          this.waitingTail = entry;
+          entry.prev = undefined;
+          entry.next = this.waitingHead;
+          if (this.waitingHead === undefined) this.waitingTail = entry;
+          else this.waitingHead.prev = entry;
+          this.waitingHead = entry;
         } else {
           this.epoch = undefined;
           this.finish(entry, undefined, error);

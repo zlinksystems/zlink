@@ -302,7 +302,14 @@ test('a waiting shared submission uses the latest caller deadline', async (t) =>
 
 test('an in-flight deadline expires only due callers and resubmits survivors', async (t) => {
   const clock = enqueueClock();
-  const { requests, enqueue, pending, close } = enqueueGroup(undefined, clock, { honorTimeout: true });
+  const {
+    requests,
+    enqueue,
+    pending,
+    submitted,
+    whenSubmitted,
+    close
+  } = enqueueGroup(undefined, clock, { honorTimeout: true });
   t.after(close);
   for (const request of requests) request.result.catch(() => {});
   requests[0].complete();
@@ -311,15 +318,34 @@ test('an in-flight deadline expires only due callers and resubmits survivors', a
   assert.equal(pending.at(-1).id, 16);
   assert.equal(pending.at(-1).signal.aborted, false);
   const firstExpired = assert.rejects(first.result, expired);
-  clock.advance(25_000);
-  const second = enqueue(17, { connection: { ...identity } });
+  clock.advance(5000);
+  await completeAll(requests.slice(1));
+  const busy = Array.from({ length: 15 }, (_, index) => {
+    const id = index + 17;
+    const request = enqueue(id, {
+      connection: { ...identity, sessionRid: `busy-${id}` }
+    });
+    request.result.catch(() => {});
+    return request;
+  });
+  clock.advance(20_000);
+  const waiting = enqueue(32, { connection: { ...identity, sessionRid: 'dA' } });
+  waiting.result.catch(() => {});
+  const second = enqueue(33, { connection: { ...identity } });
   clock.advance(5000);
   await firstExpired;
   await new Promise((resolve) => queueMicrotask(resolve));
+  assert.deepEqual(submitted.slice(-1), [16]);
+  assert.equal(submitted.includes(32), false);
   assert.equal(pending.at(-1).timeoutMs, 25_000);
   pending.at(-1).complete();
   await second.result;
-  assert.equal(pending.length, 18);
+  await whenSubmitted(32);
+  assert.deepEqual(submitted.slice(-2), [16, 32]);
+  pending.at(-1).complete();
+  await waiting.result;
+  await completeAll(busy);
+  assert.equal(pending.length, submitted.length);
 });
 
 test('host shutdown aborts an in-flight Spot request and removes its listener', async (t) => {
