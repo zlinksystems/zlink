@@ -333,6 +333,137 @@ test('noncanonical counter payload is corrupt while another counter applies', as
   );
 });
 
+test('corrupt counter discards its writes without affecting sibling add and opaque put', async (t) => {
+  const bad = { value: 'bad' };
+  const other = { value: 'other' };
+  let applies = 0;
+  const store = await startFixture(t, async (body) => {
+    if (body.compare && body.compare.length > 0) {
+      applies++;
+      const puts = body.success.map((op) => op.request_put?.key?.toString() ?? '');
+      assert.equal(puts.some((k) => k.endsWith('\0p\0opaque')), false);
+      assert.equal(puts.some((k) => k.endsWith('\0bad')), false);
+      assert.equal(puts.some((k) => k.endsWith('\0p\0other')), true);
+      assert.equal(puts.some((k) => k.endsWith('\0p\0other-opaque')), true);
+      return applied;
+    }
+    const isPayloadRead = body.success.every((op) => op.request_range.key.includes('\0p\0'));
+    if (isPayloadRead) {
+      return {
+        header: { cluster_id: '1', revision: '2' },
+        responses: body.success.map(() => ({
+          response_range: { kvs: [{ value: Buffer.from('01'), mod_revision: '2' }] }
+        }))
+      };
+    }
+    return {
+      header: { cluster_id: '1', revision: '2' },
+      responses: body.success.map((op, i) => {
+        if (i === 0) return { response_range: { kvs: [{ value: encodeClock(10n) }] } };
+        if (op.request_range.key.toString().endsWith('\0bad')) {
+          return {
+            response_range: {
+              kvs: [
+                {
+                  value: encodeMetadata({ hasExpiry: false, expiresAtMs: 0n, payloadLength: 2 }),
+                  mod_revision: '2'
+                }
+              ]
+            }
+          };
+        }
+        return { response_range: { kvs: [] } };
+      })
+    };
+  });
+  const results = await Promise.all([
+    store.write({
+      conditions: [],
+      mutations: [
+        { kind: 'put', key: { value: 'opaque' }, bytes: Buffer.from('must-not-apply') },
+        { kind: 'add', key: bad, delta: 1n }
+      ]
+    }),
+    store.write({
+      conditions: [],
+      mutations: [
+        { kind: 'add', key: other, delta: 1n },
+        { kind: 'put', key: { value: 'other-opaque' }, bytes: Buffer.from('keep-me') }
+      ]
+    })
+  ]);
+  assert.deepEqual(
+    results.map((r) => r.kind),
+    ['corrupt', 'applied']
+  );
+  assert.equal(applies, 1);
+});
+
+test('a queued add cancelled before its first RPC is excluded while a sibling applies', async (t) => {
+  const firstApplyStarted = deferred();
+  const releaseFirstApply = deferred();
+  let applies = 0;
+  let reads = 0;
+  const cancelledKey = { value: 'cancelled' };
+  const survivorKey = { value: 'survivor' };
+  const store = await startFixture(t, async (body) => {
+    if (body.compare && body.compare.length > 0) {
+      applies++;
+      if (applies === 1) {
+        firstApplyStarted.resolve();
+        await releaseFirstApply.promise;
+      } else {
+        const puts = body.success.map((op) => op.request_put?.key?.toString() ?? '');
+        assert.equal(puts.some((k) => k.endsWith('\0cancelled')), false);
+        assert.equal(puts.some((k) => k.endsWith('\0survivor')), true);
+      }
+      return applied;
+    }
+    reads++;
+    const ranges = body.success.map((op) => op.request_range.key.toString());
+    if (reads === 1) return emptyRead(body);
+    assert.equal(ranges.some((k) => k.endsWith('\0cancelled')), false);
+    assert.equal(ranges.some((k) => k.endsWith('\0survivor')), true);
+    return emptyRead(body);
+  });
+  const blocker = store.write(add(1n));
+  const blockerResult = blocker.catch((error) => ({ error }));
+  try {
+    let timeout;
+    try {
+      await Promise.race([
+        firstApplyStarted.promise,
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('first apply RPC did not start')), 2_000);
+        })
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
+    const controller = new AbortController();
+    const cancelled = store.write({
+      conditions: [{ kind: 'sumAtMost', keys: [cancelledKey], delta: 2n, limit: 100n }],
+      mutations: [{ kind: 'add', key: cancelledKey, delta: 2n }]
+    }, controller.signal);
+    const survivor = store.write({
+      conditions: [{ kind: 'sumAtMost', keys: [survivorKey], delta: 3n, limit: 100n }],
+      mutations: [{ kind: 'add', key: survivorKey, delta: 3n }]
+    });
+    controller.abort();
+    const cancelledRejection = assert.rejects(cancelled, /stopped|failed/);
+    releaseFirstApply.resolve();
+    const blockerOutcome = await blockerResult;
+    if (blockerOutcome?.error) throw blockerOutcome.error;
+    await cancelledRejection;
+    assert.equal((await survivor).kind, 'applied');
+    assert.equal(applies, 2);
+    assert.equal(reads, 2);
+  } finally {
+    releaseFirstApply.resolve();
+    await blockerResult;
+  }
+});
+
 test('a later non-counter condition starts a new transaction', async (t) => {
   let calls = 0;
   const store = await fixture(t, () => {
