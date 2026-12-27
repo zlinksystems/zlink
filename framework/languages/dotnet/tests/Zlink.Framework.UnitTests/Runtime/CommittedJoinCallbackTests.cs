@@ -29,6 +29,7 @@ public sealed class CommittedJoinCallbackTests
     public enum Joined
     {
         Succeeds,
+        Leave,
         Throws,
 
         /// <summary>Succeeds after the Join timeout.</summary>
@@ -116,6 +117,51 @@ public sealed class CommittedJoinCallbackTests
         {
             await app.StopAsync();
         }
+    }
+
+    [Fact]
+    public async Task DeferredJoin_RemoteRoomCanReturnActorDuringJoinedCallback()
+    {
+        var probe = new JoinProbe { RoomJoined = Joined.Leave, JoinTimeout = Limit };
+        var stores = (new ZLinkInMemoryProviderLocationStore(), new SynchronizedRelocationStore());
+        using var target = BuildHost(probe, "target", stores);
+        await target.StartAsync();
+        probe.Observe(target);
+        var room = await CreateRoomAsync(target);
+        using var source = BuildHost(probe, "source", stores, peer: target);
+        await source.StartAsync();
+        probe.Observe(source);
+        try
+        {
+            var actor = await CreateActorAsync(source);
+            using var ready = new CancellationTokenSource(Limit);
+            await foreach (
+                var observed in source
+                    .Services.GetRequiredService<IZLinkRouteMeshRuntime>()
+                    .ObserveAsync(Mesh, ready.Token)
+            )
+                if (observed.Status.ReadyPeerCount >= 1)
+                    break;
+
+            await JoinRoomAsync(source, actor, room);
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+            await probe.WaitForAsync("target:leave-ended");
+            await probe.WaitForAsync("target:room-left");
+            await probe.WaitForAsync("source:entry-left");
+            var owner = probe.Count("target:entry-joined") == 1 ? target : source;
+            Assert.Equal(
+                owner == target ? "entry:target" : "entry:source",
+                await WhereAsync(owner, actor)
+            );
+            Assert.Equal(1, probe.Count("target:room-joined"));
+            probe.AssertFailures(0);
+        }
+        finally
+        {
+            await source.StopAsync();
+            await target.StopAsync();
+        }
+        Assert.Equal(1, probe.Count("completion"));
     }
 
     [Fact]
@@ -393,6 +439,7 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
     private readonly ConcurrentQueue<string> _logged = new();
     private readonly ConcurrentQueue<string> _reported = new();
 
+    public TimeSpan JoinTimeout { get; init; } = TimeSpan.FromSeconds(2);
     public CommittedJoinCallbackTests.Joined RoomJoined { get; init; }
     public CommittedJoinCallbackTests.Joined EntryJoined { get; init; }
     public Func<Task>? DuringRoomJoined { get; set; }
@@ -433,6 +480,7 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
 
     public void Complete(ZLinkActorJoinCompletion completion)
     {
+        Timeline.Enqueue("completion");
         _completions.Enqueue(
             completion is ZLinkActorJoinCompletion.Failed failed
                 ? $"Failed({failed.Kind})"
@@ -552,7 +600,8 @@ public sealed class JEntry(IZLinkEntrySpotContext context, JoinProbe probe, Join
     }
 }
 
-public sealed class JJoinHandler : IZLinkEntrySpotActorRequestHandler<JEntry, JActor, JJoin, JReply>
+public sealed class JJoinHandler(JoinProbe probe)
+    : IZLinkEntrySpotActorRequestHandler<JEntry, JActor, JJoin, JReply>
 {
     public ValueTask<JReply> HandleAsync(
         JEntry spot,
@@ -562,7 +611,7 @@ public sealed class JJoinHandler : IZLinkEntrySpotActorRequestHandler<JEntry, JA
         CancellationToken ct
     )
     {
-        actor.Context.JoinSpot(request.Room).Timeout(TimeSpan.FromSeconds(2)).Defer();
+        actor.Context.JoinSpot(request.Room).Timeout(probe.JoinTimeout).Defer();
         return ValueTask.FromResult(new JReply("ok"));
     }
 }
@@ -599,6 +648,13 @@ public sealed class JRoom(IZLinkSpotContext context, JoinProbe probe, JoinHost h
     public async ValueTask OnJoinedActorAsync(JActor actor, CancellationToken ct)
     {
         probe.Timeline.Enqueue(host.Name + ":room-joined");
+        if (probe.RoomJoined == CommittedJoinCallbackTests.Joined.Leave)
+        {
+            await Task.Yield();
+            await Context.LeaveActorAsync(actor, ct);
+            probe.Timeline.Enqueue(host.Name + ":leave-ended");
+            return;
+        }
         if (probe.DuringRoomJoined is { } during)
             await during();
         await probe.RunJoinedAsync(probe.RoomJoined, ct);

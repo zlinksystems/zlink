@@ -259,11 +259,74 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
+    [Fact]
+    public async Task DeferredJoin_JoinedActorCanLeaveForEntrySpot()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            new CapturingSpotNode(),
+            userSpotType: typeof(SerializedJoinSpot)
+        );
+        var actor = RegisterProbeActor(runtime, actorRef);
+        var state = runtime.GetOrCreateActorState(actor.ActorId);
+        var target = await runtime.CreateAsync<SerializedJoinSpot>();
+        var spot = Assert.IsType<SerializedJoinSpot>(
+            Assert
+                .Single(
+                    runtime.GetSpotNodeRuntime("entry").Spots,
+                    s => s.SpotId == target.Spot.SpotId
+                )
+                .Spot
+        );
+        var completions = 0;
+        actor.JoinCompletionCallback = () =>
+        {
+            Interlocked.Increment(ref completions);
+            return ValueTask.CompletedTask;
+        };
+        spot.BlockAdmission = true;
+        spot.AfterLeave = () =>
+        {
+            var error = Assert.Throws<ZLinkFrameworkException>(state.ReserveMembershipTransition);
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        };
+        try
+        {
+            using (var handler = ZLinkDeferredActorJoinHandlerScope.Open())
+            {
+                actor.Context.JoinSpot(target.Spot.SpotId, ZLinkMessage.Empty).Defer();
+                handler.Complete();
+            }
+            await spot.FirstAdmission.Task.WaitAsync(timeout);
+            var pending = Assert.Throws<ZLinkFrameworkException>(state.ReserveMembershipTransition);
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, pending.Kind);
+            var next = state.ExecuteDispatchAsync(_ => ValueTask.CompletedTask, default).AsTask();
+            spot.Release.SetResult();
+            Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+                await actor.JoinCompletion.Task.WaitAsync(timeout)
+            );
+            await next.WaitAsync(timeout);
+            await spot.Left.Task.WaitAsync(timeout);
+            Assert.Null(state.LiveActivation);
+            Assert.Equal(1, completions);
+            state.ReserveMembershipTransition();
+            state.ReleaseMembershipTransition();
+        }
+        finally
+        {
+            spot.Release.TrySetResult();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     private sealed class SerializedJoinSpot(IZLinkSpotContext context) : IZLinkSpot<ProbeActor>
     {
         private int _activeAdmissions;
         public IZLinkSpotContext Context { get; } = context;
         public bool BlockAdmission { get; set; }
+        public Action? AfterLeave { get; set; }
+        public TaskCompletionSource Left { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int AdmissionCount { get; private set; }
         public int JoinedCount { get; private set; }
         public TaskCompletionSource FirstAdmission { get; } =
@@ -295,10 +358,26 @@ public sealed partial class EntrySpotActorDispatchTests
             }
         }
 
-        public ValueTask OnJoinedActorAsync(ProbeActor actor, CancellationToken cancellationToken)
+        public async ValueTask OnJoinedActorAsync(
+            ProbeActor actor,
+            CancellationToken cancellationToken
+        )
         {
             JoinedCount++;
-            return ValueTask.CompletedTask;
+            if (AfterLeave is { } afterLeave)
+            {
+                try
+                {
+                    await Context.LeaveActorAsync(actor, cancellationToken);
+                    afterLeave();
+                    Left.SetResult();
+                }
+                catch (Exception error)
+                {
+                    Left.SetException(error);
+                    throw;
+                }
+            }
         }
 
         public ValueTask OnLeaveActorAsync(ProbeActor actor, CancellationToken cancellationToken) =>
