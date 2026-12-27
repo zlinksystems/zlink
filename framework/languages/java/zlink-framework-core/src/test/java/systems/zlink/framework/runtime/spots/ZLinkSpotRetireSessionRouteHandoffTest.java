@@ -612,7 +612,11 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
 
     private static ZLinkRelocationTargetPolicy rollingToVersionOne() {
         return new ZLinkRelocationTargetPolicy(
-                ZLinkFrameworkRelocationMode.ROLLING_UPDATE, 0, Optional.empty(), 1);
+                ZLinkFrameworkRelocationMode.ROLLING_UPDATE,
+                0,
+                Optional.empty(),
+                1,
+                candidate -> true);
     }
 
     private static ZLinkInternalMeshNode peer(

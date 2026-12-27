@@ -261,7 +261,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                 {terminal, std::move (reply), std::move (application_reply)}));
           });
         if (!accepted) {
-            // Request was not submitted to transport: safe to try another candidate (짠7).
+            // Request was not submitted to transport: safe to try another candidate (§7).
             co_return remote_result_t::success (std::nullopt);
         }
         const auto completed_remote = co_await remote->task ();
@@ -284,7 +284,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                    && completed_remote.reply.header.failure_code
                         == static_cast<std::uint32_t> (
                           protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE)) {
-            // Authority changed: re-read authority without excluding candidate (짠7).
+            // Authority changed: re-read authority without excluding candidate (§7).
             stale_authority_retry = true;
             co_return remote_result_t::success (std::nullopt);
         } else if (completed_remote.reply.header.terminal_result
@@ -346,7 +346,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
           framework_error_kind_t::internal_failure, error.what ());
     }
 
-    // Location Runtime 짠7: single stored-result read after lost answer, bounded by
+    // Location Runtime §7: single stored-result read after lost answer, bounded by
     // min(renew_timeout, caller_remaining) with separate caller deadline timer.
     const auto renew_timeout = _location_runtime
                                  ? _location_runtime->options ().owner_lease_renew_timeout

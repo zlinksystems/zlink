@@ -21,6 +21,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmissi
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -43,6 +44,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -474,7 +476,8 @@ public final class ZLinkUserSpotRetireRuntime {
             BooleanSupplier stopBeforeNextUnit,
             ZLinkFrameworkRelocationMode mode,
             long targetApplicationVersion,
-            Supplier<CompletionStage<Void>> targetPopulationPreflight,
+            Function<List<Consumer<List<ZLinkMeshNodeDescriptor>>>, CompletionStage<Void>>
+                    targetPopulationPreflight,
             Supplier<CompletionStage<Void>> closePlacement,
             Supplier<CompletionStage<Void>> onPreflightPassed,
             CompletionStage<?> cancellationSignal) {
@@ -484,18 +487,29 @@ public final class ZLinkUserSpotRetireRuntime {
         Objects.requireNonNull(onPreflightPassed, "onPreflightPassed");
         var targetPolicy =
                 new ZLinkRelocationTargetPolicy(
-                        mode, applicationVersion, maintenanceWave, targetApplicationVersion);
+                        mode,
+                        applicationVersion,
+                        maintenanceWave,
+                        targetApplicationVersion,
+                        candidate -> {
+                            var node = spots.routeMeshNodesByName.get(candidate.meshName());
+                            return node != null
+                                    && node.isCanonicalRelocationTargetAdmitted(
+                                            candidate.rid(), candidate.lifecycleGeneration());
+                        });
         ZLinkStoreCancellation cancellation = () -> !Instant.now().isBefore(deadline);
+        var checks = new HashMap<RelocationUnit, Consumer<List<ZLinkMeshNodeDescriptor>>>();
         return new ZLinkRelocationPreflight<>(
                         new HostWorkload(spots, actors, registrations, closePlacement),
-                        targetPopulationPreflight,
-                        unit ->
-                                unit.spot() == null
-                                        ? preflightActor(
-                                                unit.actors().getFirst(),
-                                                cancellation,
-                                                targetPolicy)
-                                        : preflightSpot(unit.spot(), cancellation, targetPolicy),
+                        units ->
+                                targetPopulationPreflight.apply(
+                                        ZLinkRelocationPreflight.targetChecks(units, checks)),
+                        unit -> {
+                            var policy = targetPolicy.recording(check -> checks.put(unit, check));
+                            return unit.spot() == null
+                                    ? preflightActor(unit.actors().getFirst(), cancellation, policy)
+                                    : preflightSpot(unit.spot(), cancellation, policy);
+                        },
                         cancellationSignal,
                         ZLinkExecutionSubmission.infrastructureExecutor())
                 .run()
@@ -548,7 +562,7 @@ public final class ZLinkUserSpotRetireRuntime {
             CompletionStage<?> cancellationSignal) {
         return new ZLinkRelocationPreflight<>(
                         new HostWorkload(spots, actors, registrations, closePlacement),
-                        () -> CompletableFuture.completedFuture(null),
+                        units -> CompletableFuture.completedFuture(null),
                         unit ->
                                 CompletableFuture.failedFuture(
                                         new RelocationBlockedException(

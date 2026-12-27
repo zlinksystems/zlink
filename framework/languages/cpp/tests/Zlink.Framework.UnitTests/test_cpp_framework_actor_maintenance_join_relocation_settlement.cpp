@@ -4,10 +4,13 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
+#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -292,8 +295,14 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     owner_lease_live (const fw::location_owner_token_t &owner,
                       zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
+        if (fail_lease_read) {
+            ++lease_reads;
+            throw std::runtime_error ("Owner lease observation failed");
+        }
         return _inner.owner_lease_live (owner, cancellation);
     }
+    bool fail_lease_read = false;
+    int lease_reads = 0;
     fw::runtime::stateful::owner_lease_observation_t
     observe_owner_lease (const fw::location_owner_token_t &owner,
                          zlink::framework::location_store_cancellation_t cancellation = {}) override
@@ -328,6 +337,9 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     bool finish_relocation (const object &target,
                             const fw::runtime::protocol::relocation_prepare_t &prepare) override
     {
+        if (fail_lease_read)
+            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                             "Target publication is unavailable");
         return _inner.finish_relocation (target, prepare);
     }
     std::optional<reference> read (kind type, const std::string &key) override
@@ -380,6 +392,37 @@ class observed_join_barrier_t final : public fw::detail::deferred_barrier_t
     std::shared_ptr<fw::detail::deferred_barrier_t> _inner;
     std::shared_ptr<fw::task_completion_source_t<fw::result_t<void>>> _result;
 };
+
+TEST (ActorMaintenanceJoin, TargetNormalizationPending)
+{
+    namespace host = fw::runtime::host;
+    namespace stateful = fw::runtime::stateful;
+    fw::runtime::in_memory_location_repository_t store;
+    fw::runtime::in_memory_relocation_store_t payloads;
+    auto authority = std::make_shared<join_settlement_authority_t> (store, nullptr);
+    authority->fail_lease_read = true;
+    const std::string rid = second_rid;
+    auto node = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
+      fw::test::runtime_failure_options (fw::runtime::mesh::raw_mesh_node_options_t{
+        .descriptor = {mesh_name,
+                       {rid.begin (), rid.end ()},
+                       1,
+                       1,
+                       "tcp://127.0.0.1:0",
+                       {},
+                       fw::runtime::mesh::service_node_state_t::preparing}})});
+    node->configure_relocation (
+      authority, std::make_shared<stateful::public_relocation_store_adapter_t> (
+                   std::make_shared<fw::runtime::provider_relocation_repository_t> (payloads)));
+    const stateful::object_ref_t actor{
+      stateful::object_kind_t::actor, actor_id, 1, 2, mesh_name, rid};
+    const auto finished = host::public_host_runtime_test_access_t::finish_relocation_target (
+      *node, actor, {"target", 1});
+    ASSERT_TRUE (finished);
+    EXPECT_FALSE (finished.value ());
+    EXPECT_EQ (authority->lease_reads, 1);
+    node->close ();
+}
 
 TEST (ActorMaintenanceJoin, RelayedSourceCleanupFailureDoesNotFailDeferredJoin)
 {

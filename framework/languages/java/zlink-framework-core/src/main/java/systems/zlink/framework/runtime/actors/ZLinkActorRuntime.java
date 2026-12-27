@@ -3574,6 +3574,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         });
     }
 
+    public Optional<ZLinkBackendActorRef> localActorRef(String actorId) {
+        var entry = actorRegistry.entry(actorId);
+        return entry == null ? Optional.empty() : Optional.of(entry.context().actorRef());
+    }
+
     public Optional<ZLinkActor> localActor(String actorId) {
         return Optional.ofNullable(actorRegistry.actor(actorId));
     }

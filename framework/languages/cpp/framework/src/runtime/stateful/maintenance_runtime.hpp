@@ -762,6 +762,8 @@ class maintenance_runtime_t
     send_boundary_records (const eligible_relocation_unit_t::canonical_wire_context_t &context,
                            const std::vector<protocol::relocation_data_t> &records,
                            const relocation_ingress_batch_t &batch);
+    task_t<relocation_terminal_t>
+    settle_boundary_failure (const std::shared_ptr<relocation_terminal_state_t> &state);
     task_t<void>
     submit_cutover (const eligible_relocation_unit_t::canonical_wire_context_t &context,
                     const protocol::relocation_cutover_t &cutover);

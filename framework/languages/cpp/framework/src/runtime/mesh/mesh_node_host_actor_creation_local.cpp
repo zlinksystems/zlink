@@ -57,7 +57,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_local_actor (
     }
 
     const auto node = *target_runtime;
-    // MeshNode 짠5.1: hold admission until the reservation is settled.
+    // MeshNode §5.1: hold admission until the reservation is settled.
     std::shared_ptr<void> activation_admission;
     std::optional<framework_exception_t> admission_error;
     try {

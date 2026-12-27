@@ -279,9 +279,15 @@ bool public_host_runtime_t::target_owner_lease_live (
 {
     if (!_relocation_authority || attempt.sources.empty ())
         return false;
-    const auto live =
-      _relocation_authority->owner_lease_live (relocation_target_fence (attempt).target_owner);
-    return !live || *live;
+    try {
+        const auto live =
+          _relocation_authority->owner_lease_live (relocation_target_fence (attempt).target_owner);
+        return live.value_or (true);
+    }
+    catch (...) {
+        // A failed read leaves the lease unknown, just like an empty observation.
+        return true;
+    }
 }
 
 bool public_host_runtime_t::can_retry_committed_relocation_target (

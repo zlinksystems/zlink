@@ -864,7 +864,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                 systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode.ROLLING_UPDATE,
                 0,
                 Optional.empty(),
-                17);
+                17,
+                candidate -> true);
     }
 
     private static ZLinkUserSpotAggregateStagingOwner unusedSpotStaging() {

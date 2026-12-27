@@ -180,15 +180,17 @@ final class ZLinkActorSessionCoordinator {
                 .meshName();
     }
 
+    Optional<ZLinkBackendActorRef> localActorRef(String actorId) {
+        return requireActors().localActorRef(actorId);
+    }
+
     ZLinkBackendActorRef actorRef(String actorId) {
-        ZLinkActor actor =
-                localActor(actorId)
-                        .orElseThrow(
-                                () ->
-                                        new ZLinkFrameworkException(
-                                                ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                "local actor is not available: " + actorId));
-        return requireActors().currentRef(actor);
+        return localActorRef(actorId)
+                .orElseThrow(
+                        () ->
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                        "local actor is not available: " + actorId));
     }
 
     CompletionStage<ZLinkActorRuntime.PreparedTransferredActor> prepareRelocatedActor(
