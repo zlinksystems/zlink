@@ -10,9 +10,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime.RelocationBlockedException;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -26,11 +31,11 @@ final class ZLinkRelocationPreflightTest {
     private final CompletableFuture<Void> cancellation = new CompletableFuture<>();
 
     @Test
-    void unitThatAppearsDuringTheCheckIsCheckedOnceAndListed() {
+    void openAndClosedRoundsFollowTheInventory() {
         host.units.addAll(List.of("a", "b"));
         host.onCheck =
                 unit -> {
-                    if (unit.equals("a")) host.units.add("late");
+                    if (!host.closed && unit.equals("a")) host.units.add("late");
                 };
 
         assertEquals(List.of("a", "b", "late"), run().join());
@@ -194,7 +199,7 @@ final class ZLinkRelocationPreflightTest {
         var stage =
                 new ZLinkRelocationPreflight<>(
                                 host,
-                                () -> {
+                                units -> {
                                     host.events.add("target");
                                     return CompletableFuture.failedFuture(unavailable);
                                 },
@@ -240,7 +245,7 @@ final class ZLinkRelocationPreflightTest {
         var result =
                 new ZLinkRelocationPreflight<>(
                                 settlingHost,
-                                () -> {
+                                units -> {
                                     settlingHost.events.add("target");
                                     return CompletableFuture.completedFuture(null);
                                 },
@@ -259,6 +264,46 @@ final class ZLinkRelocationPreflightTest {
     }
 
     @Test
+    void closedRoundSkipsClosingUnitStillListedAfterAuthorityRecheck() {
+        host.units.addAll(List.of("closing", "ready"));
+        var checks = new HashMap<String, Runnable>();
+        var confirmed = new ArrayList<String>();
+        // The local owner missed the CAS reply and its first read. Cleanup has since finished.
+        ZLinkAuthorityReadResult removed = new ZLinkAuthorityMissing(Instant.EPOCH);
+        var read = CompletableFuture.completedFuture(removed);
+        var sealed = new IllegalStateException("sealed by Close");
+        var inventory =
+                new ZLinkRelocationPreflight<>(
+                                host,
+                                units -> {
+                                    ZLinkRelocationPreflight.targetChecks(units, checks)
+                                            .forEach(Runnable::run);
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                unit -> {
+                                    if (unit.equals("ready")) {
+                                        checks.put(unit, () -> confirmed.add(unit));
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    return ZLinkRelocationClosingRace.settle(
+                                                    () -> null,
+                                                    () -> read,
+                                                    current -> current == removed,
+                                                    () -> false,
+                                                    () -> CompletableFuture.failedFuture(sealed))
+                                            .thenAccept(result -> assertTrue(result.isEmpty()));
+                                },
+                                cancellation,
+                                Runnable::run)
+                        .run()
+                        .toCompletableFuture()
+                        .join();
+
+        assertEquals(List.of("closing", "ready"), inventory);
+        assertEquals(List.of("ready"), confirmed);
+    }
+
+    @Test
     void closedRoundRechecksTargetWhenPreviouslyPassedUnitRemains() {
         host.units.add("existing");
         var accepted = host.accepted = new CompletableFuture<>();
@@ -269,7 +314,7 @@ final class ZLinkRelocationPreflightTest {
         var stage =
                 new ZLinkRelocationPreflight<>(
                                 host,
-                                () -> {
+                                units -> {
                                     host.events.add("target");
                                     return checks.getAndIncrement() == 0
                                             ? CompletableFuture.completedFuture(null)
@@ -322,6 +367,32 @@ final class ZLinkRelocationPreflightTest {
         assertTrue(host.checked().isEmpty());
     }
 
+    @Test
+    void finalSnapshotCoversEachRemainingUnitWithoutRepeatingItsCheck() {
+        for (int count : List.of(1, 10)) {
+            var source = new Host();
+            for (int i = 0; i < count; i++) source.units.add("actor-" + i);
+            var snapshots = new ArrayList<List<String>>();
+            var inventory =
+                    new ZLinkRelocationPreflight<>(
+                                    source,
+                                    units -> {
+                                        if (source.closed) snapshots.add(units);
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    source::check,
+                                    cancellation,
+                                    Runnable::run)
+                            .run()
+                            .toCompletableFuture()
+                            .join();
+
+            assertEquals(count, source.checked().size());
+            assertEquals(List.of(source.units), snapshots);
+            assertEquals(source.units, inventory);
+        }
+    }
+
     private CompletableFuture<List<String>> run() {
         return run(cancellation);
     }
@@ -329,7 +400,7 @@ final class ZLinkRelocationPreflightTest {
     private CompletableFuture<List<String>> run(CompletableFuture<Void> cancellationSignal) {
         return new ZLinkRelocationPreflight<>(
                         host,
-                        () -> {
+                        units -> {
                             host.events.add("target");
                             return CompletableFuture.completedFuture(null);
                         },
