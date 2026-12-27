@@ -1289,8 +1289,12 @@ public sealed class UserSpotStagingIngressTests
         Assert.Equal(new[] { "saved-work", "valid-after-control" }, harness.Executed);
     }
 
-    [Fact]
-    public async Task Relocated_user_spot_holds_confirmed_ingress_behind_saved_work_until_admission_opens()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Relocated_user_spot_holds_confirmed_ingress_behind_saved_work_until_admission_opens(
+        bool throwOnInitialize
+    )
     {
         var roots = new SynchronizedRelocationStore();
         await using var source = await StartRelocatableUserSpotHostAsync(relocationStore: roots);
@@ -1329,6 +1333,11 @@ public sealed class UserSpotStagingIngressTests
         target.Store.HoldAfterAggregateCommitForOwner = targetNode.RoutingId;
         target.Store.HoldNextPutFor = spotId;
         targetTracker.HoldInitialize = true;
+        var failures = new ConcurrentQueue<Exception>();
+        target.Runtime.ErrorSink.UnhandledCallbackException += failures.Enqueue;
+        targetTracker.InitializationFailure = throwOnInitialize
+            ? new InvalidOperationException()
+            : null;
 
         var sourceRuntime = source.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
         var relocation = sourceRuntime
@@ -1346,6 +1355,7 @@ public sealed class UserSpotStagingIngressTests
         sourceTracker.ReleaseSend.TrySetResult();
 
         await target.Store.PutHeld.Task.WaitAsync(deadline.Token);
+        Assert.Equal(0, targetTracker.Initializations);
         var committed = Assert
             .IsType<ZLinkAuthorityReadResult.Found>(
                 await source
@@ -1423,195 +1433,115 @@ public sealed class UserSpotStagingIngressTests
             new[] { "saved-work", "during-commit-gap", "during-initialize" },
             targetTracker.Executed
         );
+        Assert.Equal(1, targetTracker.Initializations);
+        if (targetTracker.InitializationFailure is { } failure)
+            Assert.Single(failures, item => ReferenceEquals(item, failure));
     }
 
     [Fact]
-    public async Task Relocated_user_spot_abort_in_target_initialize_does_not_execute_confirmed_ingress()
+    public async Task Reserved_user_spot_disposal_settles_ingress_before_replacement()
     {
-        var roots = new SynchronizedRelocationStore();
-        await using var source = await StartRelocatableUserSpotHostAsync(relocationStore: roots);
-        var spotRef = (
-            await source
-                .Manager.Create(RelocatableUserSpotType)
-                .InMesh(SpotCloseHost.MeshName)
-                .Async(CancellationToken.None)
-        ).Spot;
-        var spotId = spotRef.SpotId;
-        await using var target = await StartRelocatableUserSpotHostAsync(
-            source.Store,
-            relocationStore: roots,
-            separateStore: true
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = new ZLinkManagedMeshNode(context, MeshName);
+        await using var target = new ZLinkManagedMeshNode(context, MeshName);
+        using var drops = new IngressDrops(target);
+        var (sourceRid, targetRid, spot, staging) = await StartPairWithStagedUserSpotAsync(
+            source,
+            target
         );
-        await using var caller = await StartRelocatableUserSpotHostAsync(
-            source.Store,
-            relocationStore: roots,
-            clientOnly: true
-        );
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await source.WaitForPeerAsync(target, deadline.Token);
-        await caller.WaitForPeerAsync(source, deadline.Token);
-        await caller.WaitForPeerAsync(target, deadline.Token);
+        var spotId = spot.SpotId;
+        var errors = new ZLinkRuntimeErrorSink();
+        var runner = new ZLinkRuntimeTaskRunner(errors, CancellationToken.None);
+        var completions = new ZLinkMeshCompletionTable();
+        await using var pump = new ZLinkMeshDispatchPump(target, completions);
+        pump.SetNodeRouteHandler(static (_, _) => ValueTask.CompletedTask, runner);
+        var reserved = new ZLinkBackendSpotWrapper(target, spot, pump, completions);
+        var state = pump.RegisterSpot(spotId, spot);
+        pump.EnsureStarted();
 
-        var targetTracker = target.Provider.GetRequiredService<RelocatableUserSpotTracker>();
-        var targetNode = target.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node;
-        target.Store.HoldAfterPut = true;
-        target.Store.HoldAfterAggregateCommitForOwner = targetNode.RoutingId;
-        target.Store.HoldNextPutFor = spotId;
-        targetTracker.HoldInitialize = true;
-        targetTracker.ThrowOnInitialize = true;
-
-        var sourceRuntime = source.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
-        var relocation = sourceRuntime
-            .Catalog.TryRelocateForRetireAsync(
-                new ZLinkRelocationTargetSelection(
-                    ZLinkFrameworkRelocationMode.PlannedMaintenance,
-                    target.Runtime.Registration.ApplicationVersion
-                ),
-                ZLinkSpotRelocationPhase.Aggregates,
-                deadline.Token
+        using var send = Message.From("staged-send");
+        using var request = Message.From("staged-request");
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.SendToSpot(
+                sourceRid.ToHex(),
+                targetRid,
+                spot.SpotId,
+                SpotGeneration,
+                [send],
+                SendFlags.None,
+                metadata: default
             )
-            .AsTask();
-
-        await target.Store.PutHeld.Task.WaitAsync(deadline.Token);
-        var committed = Assert
-            .IsType<ZLinkAuthorityReadResult.Found>(
-                await source
-                    .Runtime.Registration.Locations.ResolveStore()!
-                    .ReadAuthorityAsync(ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId))
+        );
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.MessageFollowRequestToSpot(
+                sourceRid.ToHex(),
+                targetRid,
+                spot.SpotId,
+                SpotGeneration,
+                new MeshOperationId(42, 202),
+                target.Status().LifecycleGeneration,
+                CommittedAuthorityGeneration,
+                OwnerLeaseGeneration,
+                messageFollowHopCount: 1,
+                deadlineUnixMs: FutureDeadlineUnixMs(),
+                [request],
+                out var transportRequestOp,
+                TimeSpan.FromSeconds(5),
+                SendFlags.None,
+                metadata: default
             )
-            .Snapshot;
-        var committedRoute = new ZLinkSpotHandleSnapshot(
-            SpotCloseHost.MeshName,
-            committed.Allocation.Descriptor.Rid,
-            spotId,
-            committed.ObjectGeneration,
-            ZLinkSpotKind.User,
-            committed.AuthorityOwnerGeneration,
-            committed.Allocation.DescriptorLifecycleGeneration,
-            checked((ulong)committed.OwnerLeaseGeneration),
-            committed.OwnerId,
-            committed.StoreVersion
         );
-        var handle = new ZLinkResolvedSpotHandle(
-            committedRoute,
-            1,
-            _ => throw new InvalidOperationException("Use the committed route directly.")
-        );
+        await WaitUntilAsync(() => staging.Requests.Count == 2);
+        staging.Complete(accepted: true);
+        await WaitUntilAsync(() => state.Routes.Count == 2);
+        Assert.Contains(state.Routes, static route => route.CanReply);
+        await reserved.DisposeAsync();
 
-        var confirmReadEntered = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var releaseConfirmRead = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var confirmReadHeld = 0;
-        target.Store.AfterRead = async (key, result) =>
-        {
-            if (
-                IsAuthorityKey(key, spotId)
-                && result is ZLinkStoreReadResult.Found
-                && Interlocked.CompareExchange(ref confirmReadHeld, 1, 0) == 0
-            )
-            {
-                confirmReadEntered.TrySetResult();
-                await releaseConfirmRead.Task.WaitAsync(deadline.Token);
-            }
-        };
-
-        await new ZLinkRouteSpotSendCall<RelocatableUserSpotMessage>(
-            caller.Runtime,
-            handle,
-            new("during-aborted-initialize"),
-            instanceSpotType: null
-        ).Async();
-        var requestTask = new ZLinkRouteSpotRequestCall<RelocatableUserSpotMessage>(
-            caller.Runtime,
-            handle,
-            new("during-aborted-initialize-request"),
-            instanceSpotType: null
-        )
-            .Timeout(TimeSpan.FromSeconds(5))
-            .Async<RelocatableUserSpotMessage>(deadline.Token)
-            .AsTask();
-
-        await confirmReadEntered.Task.WaitAsync(deadline.Token);
-        Assert.Empty(targetTracker.Executed);
-
-        target.Store.ReleasePut.TrySetResult();
-        await targetTracker.InitializeEntered.Task.WaitAsync(deadline.Token);
-        targetTracker.ReleaseInitialize.TrySetResult();
-
-        var relocationResult = await relocation.WaitAsync(deadline.Token);
-        Assert.True(relocationResult.Completed, relocationResult.ToString());
-
-        // Wait until target initialization failure discards and releases the unpublished Spot.
-        var targetNodeRuntime = target.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
-        IZLinkBackendSpot? reRegistered = null;
-        var reRegisteredCreated = false;
-        await WaitUntilAsync(() =>
-        {
-            reRegistered = targetNodeRuntime.Node.GetOrCreateReservedSpot(
+        var next = (ZLinkManagedSpot)
+            target.GetOrCreateReservedSpot(
                 spotId,
-                committed.ObjectGeneration,
-                committed.AuthorityOwnerGeneration,
-                out reRegisteredCreated
+                SpotGeneration,
+                CommittedAuthorityGeneration,
+                out var created
             );
-            if (reRegisteredCreated)
-                return true;
-            // Do not dispose the aborting stage's wrapper while cleanup is still running.
-            reRegistered = null;
-            return false;
+        Assert.True(created);
+        await using var replacement = new ZLinkBackendSpotWrapper(target, next, pump, completions);
+        var received = new ConcurrentQueue<string>();
+        replacement.OnDispatchEvent(info =>
+        {
+            if (info.Event == ZLinkBackendSpotDispatchEvent.RouteReadable)
+                while (replacement.RecvRoute(RecvFlags.DontWait) is { } route)
+                    using (route)
+                        received.Enqueue(ReadPartsText(route.Parts));
+            return (ValueTask.CompletedTask, null);
         });
 
-        try
-        {
-            Assert.NotNull(reRegistered);
-            Assert.True(reRegisteredCreated);
-
-            // Now complete the held Store read with the committed target snapshot after abort/re-registration.
-            target.Store.AfterRead = null;
-            releaseConfirmRead.TrySetResult();
-
-            var requestFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                requestTask.WaitAsync(deadline.Token)
-            );
-            Assert.NotEqual(ZLinkFrameworkErrorKind.DeadlineExceeded, requestFailure.Kind);
-
-            var reRegisteredExecuted = new ConcurrentQueue<string>();
-            reRegistered!.OnDispatchEvent(info =>
-            {
-                if (info.Event == ZLinkBackendSpotDispatchEvent.RouteReadable)
-                    while (reRegistered.RecvRoute(RecvFlags.DontWait) is { } route)
-                        using (route)
-                            reRegisteredExecuted.Enqueue(ReadPartsText(route.Parts));
-                return (ValueTask.CompletedTask, null);
-            });
-
-            await new ZLinkRouteSpotSendCall<RelocatableUserSpotMessage>(
-                caller.Runtime,
-                handle,
-                new("after-reregister"),
-                instanceSpotType: null
-            ).Async();
-            await WaitUntilAsync(() =>
-                reRegisteredExecuted.Any(item =>
-                    item.Contains("after-reregister", StringComparison.Ordinal)
-                )
-            );
-
-            var received = reRegisteredExecuted.ToArray();
-            Assert.DoesNotContain(
-                received,
-                item => item.Contains("during-aborted-initialize", StringComparison.Ordinal)
-            );
-            Assert.Single(received);
-            Assert.Empty(targetTracker.Executed);
-        }
-        finally
-        {
-            if (reRegistered is not null)
-                await reRegistered.DisposeAsync();
-        }
+        var completion = await WaitForCompletionAsync(source, transportRequestOp);
+        Assert.Equal((int)RequestResult.InternalError, completion.TerminalResult);
+        Assert.Equal((int)Pb.FrameworkErrorCode.RouteNotConnected, completion.FailureErrno);
+        Assert.Empty(completion.Payload);
+        await drops.AssertDroppedAsync(1);
+        Assert.True(state.Routes.IsEmpty);
+        using var followUp = Message.From("after-reregister");
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.SendToSpot(
+                sourceRid.ToHex(),
+                targetRid,
+                spotId,
+                SpotGeneration,
+                [followUp],
+                SendFlags.None,
+                metadata: default
+            )
+        );
+        await WaitUntilAsync(() => received.Any(static item => item == "after-reregister"));
+        Assert.Equal(new[] { "after-reregister" }, received.ToArray());
+        await pump.DisposeAsync();
+        await runner.StopAsync();
+        errors.Dispose();
     }
 
     [Theory]
@@ -2666,7 +2596,8 @@ public sealed class UserSpotStagingIngressTests
     {
         internal bool HoldNextSend { get; set; }
         internal bool HoldInitialize { get; set; }
-        internal bool ThrowOnInitialize { get; set; }
+        internal Exception? InitializationFailure { get; set; }
+        internal int Initializations;
         internal TaskCompletionSource SendEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseSend { get; } =
@@ -2700,13 +2631,14 @@ public sealed class UserSpotStagingIngressTests
 
         public async ValueTask OnInitializeAsync(CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref Tracker.Initializations);
             if (Tracker.HoldInitialize)
             {
                 Tracker.InitializeEntered.TrySetResult();
                 await Tracker.ReleaseInitialize.Task.WaitAsync(cancellationToken);
             }
-            if (Tracker.ThrowOnInitialize)
-                throw new InvalidOperationException("Injected target initialization failure.");
+            if (Tracker.InitializationFailure is { } failure)
+                throw failure;
         }
     }
 

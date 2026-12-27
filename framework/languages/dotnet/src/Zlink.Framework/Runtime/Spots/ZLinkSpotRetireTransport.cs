@@ -919,36 +919,15 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
-        if (
-            stage.Spot.Existing
-            || Volatile.Read(ref stage.RelocatedInitializationCompleted) != 0
-            || stage.Spot.Activation is not ZLinkUserSpotActivation userSpot
-        )
+        if (stage.Spot.Existing || Volatile.Read(ref stage.RelocatedInitializationCompleted) != 0)
             return;
-        try
-        {
-            await userSpot
-                .InitializeRelocatedUserSpotAsync(stage.TargetAdmissionSeal, cancellationToken)
-                .ConfigureAwait(false);
-            Volatile.Write(ref stage.RelocatedInitializationCompleted, 1);
-        }
-        catch (Exception initializationFailure)
-        {
-            var failures = new ZLinkFailureCollector(initializationFailure);
-            await failures
-                .CaptureAsync(async () =>
-                    _ = await AbortLocalTargetStageAsync(
-                            new ZLinkAggregateFence(
-                                stage.Envelope.AggregateId,
-                                stage.Envelope.AggregateGeneration
-                            ),
-                            stage
-                        )
-                        .ConfigureAwait(false)
-                )
-                .ConfigureAwait(false);
-            failures.ThrowIfAny();
-        }
+        await stage
+            .Spot.Activation.InitializeRelocatedSpotAsync(
+                stage.TargetAdmissionSeal,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        Volatile.Write(ref stage.RelocatedInitializationCompleted, 1);
     }
 
     internal async ValueTask DrainTargetAttemptsAsync(CancellationToken forceStopToken)
