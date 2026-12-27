@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <filesystem>
 #include <iostream>
 #include <regex>
@@ -54,6 +55,68 @@ std::string_view function_body (std::string_view source, std::string_view signat
     if (end == std::string_view::npos)
         return {};
     return source.substr (begin, end - begin);
+}
+
+std::string without_cpp_comments_and_whitespace (std::string_view source)
+{
+    enum class state_t
+    {
+        code,
+        line_comment,
+        block_comment,
+        string_literal,
+        character_literal
+    };
+
+    std::string result;
+    result.reserve (source.size ());
+    state_t state = state_t::code;
+    bool escaped = false;
+    for (std::size_t i = 0; i < source.size (); ++i) {
+        const char c = source[i];
+        const char next = i + 1 < source.size () ? source[i + 1] : '\0';
+        if (state == state_t::line_comment) {
+            if (c == '\n') {
+                state = state_t::code;
+            }
+            continue;
+        }
+        if (state == state_t::block_comment) {
+            if (c == '*' && next == '/') {
+                state = state_t::code;
+                ++i;
+            }
+            continue;
+        }
+        if (state == state_t::string_literal || state == state_t::character_literal) {
+            result.push_back (c);
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if ((state == state_t::string_literal && c == '"')
+                       || (state == state_t::character_literal && c == '\'')) {
+                state = state_t::code;
+            }
+            continue;
+        }
+        if (c == '/' && next == '/') {
+            state = state_t::line_comment;
+            ++i;
+        } else if (c == '/' && next == '*') {
+            state = state_t::block_comment;
+            ++i;
+        } else if (c == '"') {
+            state = state_t::string_literal;
+            result.push_back (c);
+        } else if (c == '\'') {
+            state = state_t::character_literal;
+            result.push_back (c);
+        } else if (!std::isspace (static_cast<unsigned char> (c))) {
+            result.push_back (c);
+        }
+    }
+    return result;
 }
 
 using zlink::framework::tests::gate_t;
@@ -182,6 +245,8 @@ int main ()
     const auto live_location_reader =
       read_text_file (root / "framework/src/runtime/locations/live_location_reader.hpp");
     const auto app_host = root / "framework/src/runtime/host";
+    const auto app_location_services =
+      read_text_file (app_host / "app_framework_assembly_location_services.cpp");
     const auto app_runtime =
       read_text_file (app_host / "app.cpp") + read_text_file (app_host / "app_actor_gateway.cpp")
       + read_text_file (app_host / "app_actor_gateway_bind.cpp")
@@ -432,6 +497,61 @@ int main ()
       "IMP-CP-07", "actor resolver does not reject pending actor rows");
     gate.require (app_runtime.find ("actor_location_observer") != std::string::npos, "IMP-CP-07",
                   "actor resolver and runtime query do not share generation state");
+
+    /* CPP-LOC-001 — published location factories follow their dependencies. */
+    const auto compact_location_services =
+      without_cpp_comments_and_whitespace (app_location_services);
+    const auto peer_tracker_registration = compact_location_services.find (
+      "_state->services.add_factory<runtime::peer_owner_tracker_t>");
+    const auto live_reader_registration = compact_location_services.find (
+      "_state->services.add_factory<runtime::live_location_reader_t>");
+    const auto store_resolvers_registration = compact_location_services.find (
+      "_state->services.add_factory<runtime::store_location_resolvers_t>");
+    const auto location_runtime_registration = compact_location_services.find (
+      "_state->services.add_factory<runtime::location_runtime_t>");
+    const auto location_lifecycle_registration = compact_location_services.find (
+      "_state->services.add_factory<runtime::location_lifecycle_t>");
+    const auto spot_address_resolver_registration = compact_location_services.find (
+      "_state->services.add_factory<runtime::spot_address_resolver_t>");
+    const auto actor_address_resolver_registration = compact_location_services.find (
+      "_state->services.add_factory<runtime::actor_address_resolver_t>");
+    const auto actor_directory_registration =
+      compact_location_services.find ("_state->services.add_factory<actor_directory_t>");
+    const auto location_readiness_registration =
+      compact_location_services.find ("_state->services.add_factory<location_readiness_t>");
+    const auto location_runtime_query_registration =
+      compact_location_services.find ("_state->services.add_factory<location_runtime_query_t>");
+    gate.require (peer_tracker_registration != std::string::npos, "CPP-LOC-001",
+                  "peer owner tracker factory registration is missing");
+    gate.require (live_reader_registration != std::string::npos, "CPP-LOC-001",
+                  "live location reader factory registration is missing");
+    gate.require (store_resolvers_registration != std::string::npos, "CPP-LOC-001",
+                  "store location resolvers factory registration is missing");
+    gate.require (location_runtime_registration != std::string::npos, "CPP-LOC-001",
+                  "location runtime factory registration is missing");
+    gate.require (location_lifecycle_registration != std::string::npos, "CPP-LOC-001",
+                  "location lifecycle factory registration is missing");
+    gate.require (spot_address_resolver_registration != std::string::npos, "CPP-LOC-001",
+                  "spot address resolver factory registration is missing");
+    gate.require (actor_address_resolver_registration != std::string::npos, "CPP-LOC-001",
+                  "actor address resolver factory registration is missing");
+    gate.require (actor_directory_registration != std::string::npos, "CPP-LOC-001",
+                  "actor directory factory registration is missing");
+    gate.require (location_readiness_registration != std::string::npos, "CPP-LOC-001",
+                  "location readiness factory registration is missing");
+    gate.require (location_runtime_query_registration != std::string::npos, "CPP-LOC-001",
+                  "location runtime query factory registration is missing");
+    gate.require (peer_tracker_registration < live_reader_registration
+                    && live_reader_registration < store_resolvers_registration
+                    && store_resolvers_registration < location_runtime_registration
+                    && location_runtime_registration < location_lifecycle_registration
+                    && location_lifecycle_registration < spot_address_resolver_registration
+                    && location_lifecycle_registration < actor_address_resolver_registration
+                    && location_lifecycle_registration < actor_directory_registration
+                    && location_lifecycle_registration < location_readiness_registration
+                    && location_lifecycle_registration < location_runtime_query_registration,
+                  "CPP-LOC-001",
+                  "location service factories are registered before their dependencies");
 
     /* CPP-G0-ASYNC-001 — one-way terminators return the async admission result. */
     gate.require (!tree_contains (include_root, "void async ()"), "CPP-G0-ASYNC-001",
