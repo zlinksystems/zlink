@@ -909,8 +909,6 @@ def main(argv: list[str]) -> int:
     results = []
     try:
         for cell in expand(args, args.operation == "matrix"):
-            if cell.scenario.store:
-                store.acquire()  # a Store cell runs only against the run-owned Location server
             results.append(cell_run(args, cell, env, store))
             # A failed cell remains a failed cell. Matrix progression does not resubmit its measured operations.
     finally:

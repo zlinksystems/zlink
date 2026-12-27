@@ -74,6 +74,9 @@ function Cleanup([int]$Status) {
             $Status = 1
         }
     }
+    if ($Location) {
+        try { Remove-ZlinkSampleLocation $Location.ContainerId } catch { $Status = 1 }
+    }
     if ($RedisContainer) {
         Remove-ZlinkSampleRedis $RedisContainer
     }
@@ -340,7 +343,6 @@ try {
 
     $Status = 0
 } finally {
-    if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }
     $Status = Cleanup $Status
 }
 

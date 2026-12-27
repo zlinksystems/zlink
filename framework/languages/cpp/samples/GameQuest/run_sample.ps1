@@ -153,6 +153,9 @@ function Cleanup([int]$Status) {
         } catch {
         }
     }
+    if ($Location) {
+        try { Remove-ZlinkSampleLocation $Location.ContainerId } catch {}
+    }
     Close-ZlinkSampleRunDir -RunDir $RunDir -Status $Status -Label "GameQuest"
 }
 
@@ -257,7 +260,6 @@ try {
     Wait-ExactLineCount "replacement handler absence" @((Role-Logs "mission-a") + (Role-Logs "mission-b")) "gamequest-owner replacement-handler-invoked player=player-owner-failure" 0
     $Succeeded = $true
 } finally {
-    if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }
     Cleanup $(if ($Succeeded) { 0 } else { 1 })
 }
 

@@ -148,6 +148,9 @@ function Cleanup([int]$Status) {
             if (-not $process.WaitForExit(1000)) { $Status = 1 }
         } catch { $Status = 1 }
     }
+    if ($Location) {
+        try { Remove-ZlinkSampleLocation $Location.ContainerId } catch { $Status = 1 }
+    }
     Close-ZlinkSampleRunDir -RunDir $RunDir -Status $Status -Label "DeliveryDispatch"
     return $Status
 }
@@ -253,7 +256,6 @@ try {
     Wait-LogCount "candidates exhausted" $dispatchLogs "deliverydispatch-dispatch failed delivery=delivery-exhausted reason=candidates-exhausted" 1
     $Status = 0
 } finally {
-    if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }
     $Status = Cleanup $Status
 }
 

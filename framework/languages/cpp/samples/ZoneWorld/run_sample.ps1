@@ -574,7 +574,6 @@ try {
     Show-FailureLogs
     throw
 } finally {
-    if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }
     for ($index = $Processes.Count - 1; $index -ge 0; $index--) {
         $process = $Processes[$index]
         try {
@@ -582,6 +581,9 @@ try {
             [void]$process.WaitForExit(1000)
         } catch {
         }
+    }
+    if ($Location) {
+        try { Remove-ZlinkSampleLocation $Location.ContainerId } catch {}
     }
     if ($RedisContainer) { Remove-ZlinkSampleRedis $RedisContainer }
     Close-ZlinkSampleRunDir -RunDir $RunDir -Status $Status -Label "ZoneWorld"

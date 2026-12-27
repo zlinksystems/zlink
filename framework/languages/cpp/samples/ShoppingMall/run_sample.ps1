@@ -181,6 +181,9 @@ function Cleanup([int]$Status) {
         } catch {
         }
     }
+    if ($Location) {
+        try { Remove-ZlinkSampleLocation $Location.ContainerId } catch {}
+    }
     if ($RedisContainer) { Remove-ZlinkSampleRedis $RedisContainer }
     Close-ZlinkSampleRunDir -RunDir $RunDir -Status $Status -Label "ShoppingMall"
 }
@@ -297,7 +300,6 @@ try {
     Wait-PrefixExact "repeated external effect" @((Role-Logs "workflow-a") + (Role-Logs "workflow-b")) "shoppingmall-order external-effect-repeated order=" 0
     $Succeeded = $true
 } finally {
-    if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }
     Cleanup $(if ($Succeeded) { 0 } else { 1 })
 }
 

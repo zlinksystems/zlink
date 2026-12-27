@@ -94,6 +94,9 @@ function Cleanup([int]$Status) {
     foreach ($process in @($Processes)) {
         try { if (-not $process.HasExited) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue }; [void]$process.WaitForExit(1000) } catch {}
     }
+    if ($Location) {
+        try { Remove-ZlinkSampleLocation $Location.ContainerId } catch {}
+    }
     Close-ZlinkSampleRunDir -RunDir $RunDir -Status $Status -Label "SupportChat"
 }
 
@@ -136,6 +139,6 @@ try {
     $client.WaitForExit(); Remove-TrackedProcess $client
     if ($client.ExitCode -ne 0) { throw "SupportChat client failed with status $($client.ExitCode)." }
     $Succeeded = $true
-} finally { if ($Location) { Remove-ZlinkSampleLocation $Location.ContainerId }; Cleanup $(if ($Succeeded) { 0 } else { 1 }) }
+} finally { Cleanup $(if ($Succeeded) { 0 } else { 1 }) }
 if (-not $Succeeded) { exit 1 }
 Write-Host "supportchat-placement=completed"
