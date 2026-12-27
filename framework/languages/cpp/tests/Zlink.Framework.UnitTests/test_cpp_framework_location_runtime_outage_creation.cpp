@@ -591,6 +591,36 @@ class LocalPlacementOwner : public LocationOutageDuringCreation
 {
   protected:
     void verify_relocation_membership (bool to_entry);
+
+    void hold_materializer (rt::host::public_host_runtime_t &native,
+                            fw::framework_error_kind_t expected)
+    {
+        using access = rt::host::public_host_runtime_test_access_t;
+        auto original = access::exchange_materializer (native, {});
+
+        delay->hold_next = true;
+        access::exchange_materializer (
+          native,
+          [original, delay = delay, observed = observed,
+           expected] (const rt::host::user_spot_target_t &target,
+                      const rt::stateful::object_ref_t &object, const std::string &type,
+                      const std::vector<std::byte> &payload, const std::string &content_type)
+            -> fw::task_t<rt::host::user_spot_materialize_result_t> {
+              co_await delay->enter ();
+              try {
+                  co_return co_await original (target, object, type, payload, content_type);
+              }
+              catch (const fw::framework_exception_t &error) {
+                  EXPECT_EQ (expected, error.kind ()) << error.what ();
+                  observed->complete (fw::result_t<void>::success ());
+                  throw;
+              }
+          });
+    }
+
+    std::shared_ptr<creation_gate_t> delay = std::make_shared<creation_gate_t> ();
+    std::shared_ptr<fw::task_completion_source_t<void>> observed =
+      std::make_shared<fw::task_completion_source_t<void>> ();
 };
 
 TEST_F (LocalPlacementOwner, LocationSectionSeven)
@@ -603,28 +633,7 @@ TEST_F (LocalPlacementOwner, LocationSectionSeven)
     const auto target = host->nodes ().front ();
     const auto native = target->native_node ().shared_from_this ();
     const auto key = key_of (object_t::user_spot);
-    using access = rt::host::public_host_runtime_test_access_t;
-    auto original = access::exchange_materializer (*native, {});
-    auto delay = std::make_shared<creation_gate_t> ();
-    delay->hold_next = true;
-    auto observed = std::make_shared<fw::task_completion_source_t<void>> ();
-    access::exchange_materializer (
-      *native,
-      [original, delay, observed] (
-        std::shared_ptr<rt::host::public_host_runtime_t> node,
-        const rt::stateful::object_ref_t &object, const std::string &type,
-        const std::vector<std::byte> &payload,
-        const std::string &content_type) -> fw::task_t<rt::host::user_spot_materialize_result_t> {
-          co_await delay->enter ();
-          try {
-              co_return co_await original (node, object, type, payload, content_type);
-          }
-          catch (const fw::framework_exception_t &error) {
-              EXPECT_EQ (fw::framework_error_kind_t::shutting_down, error.kind ()) << error.what ();
-              observed->complete (fw::result_t<void>::success ());
-              throw;
-          }
-      });
+    hold_materializer (*native, fw::framework_error_kind_t::shutting_down);
     store->watch (key, false);
     auto pending = std::async (
       std::launch::async, [this] { return create (caller (), object_t::user_spot, wait_budget); });
@@ -639,12 +648,69 @@ TEST_F (LocalPlacementOwner, LocationSectionSeven)
 
     const auto outcome = pending.get ();
     EXPECT_FALSE (outcome.succeeded);
-    EXPECT_NE (fw::framework_error_kind_t::not_configured, outcome.error) << outcome.message;
+    // The target disconnected before the deadline and no stored result was found (§7).
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, outcome.error) << outcome.message;
     EXPECT_EQ (0, gate->instances.load ());
     EXPECT_FALSE (read (key));
     EXPECT_EQ (0, store->terminals.load ());
     EXPECT_FALSE (
       native->objects ().find (rt::stateful::object_kind_t::user_spot, created_room, std::nullopt));
+}
+
+TEST_F (LocalPlacementOwner, LocationSectionFivePointOne)
+{
+    room_only = true;
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    auto *host = fw::detail::app_test_access_t::mesh_host (owner.app);
+    ASSERT_NE (host, nullptr);
+    const auto target = host->nodes ().front ();
+    const auto native = target->native_node ().shared_from_this ();
+    const auto key = key_of (object_t::user_spot);
+    hold_materializer (*native, fw::framework_error_kind_t::unavailable);
+    store->watch (key, false);
+    auto pending = std::async (std::launch::async, [this] {
+        return create (caller (), object_t::user_spot, creation_timeout);
+    });
+    const auto entered = delay->entered.task ().result_for (wait_budget);
+    struct release_t
+    {
+        std::shared_ptr<creation_gate_t> delay;
+        ~release_t () { delay->release (); }
+    } release{delay};
+    ASSERT_TRUE (entered && *entered);
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    ASSERT_TRUE (renew_until_removed (key));
+    const auto next = create (caller (), object_t::user_spot);
+    ASSERT_TRUE (next.succeeded && next.created) << next.message;
+    const auto node = gate->node.lock ();
+    ASSERT_TRUE (node);
+    auto binding = [&] {
+        std::shared_ptr<rt::host::spot_handle_t> handle;
+        node->lane.run_sync ([&] {
+            const auto found = node->native_spots_by_id.find (created_room);
+            if (found != node->native_spots_by_id.end ())
+                handle = found->second;
+        });
+        return handle;
+    };
+    const auto before = binding ();
+    ASSERT_TRUE (before);
+    const auto generation = before->status ().generation;
+    delay->release ();
+    const auto finished = observed->task ().result_for (wait_budget);
+    EXPECT_TRUE (finished && *finished);
+    const auto outcome = pending.get ();
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, outcome.error) << outcome.message;
+    const auto after = binding ();
+    ASSERT_EQ (before, after);
+    EXPECT_EQ (generation, after->status ().generation);
+    const auto current = read (key);
+    ASSERT_TRUE (current);
+    EXPECT_EQ (generation, current->object_generation);
+    EXPECT_EQ (fw::placement_allocation_state_t::active, current->allocation.state);
+    const auto reply = ask (caller (), object_t::user_spot);
+    ASSERT_TRUE (reply);
+    EXPECT_EQ (1, reply.value ().value);
 }
 
 TEST_F (LocalPlacementOwner, UsesTheOwnerLeaseHeldByThisHost)

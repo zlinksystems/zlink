@@ -192,7 +192,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
             struct materialize_user_spot_t
             {
                 static task_t<host::user_spot_materialize_result_t>
-                run (std::shared_ptr<host::public_host_runtime_t> native,
+                run (host::user_spot_target_t target,
                      std::decay_t<decltype (registration)> registration,
                      serializer_registry_t *serializers,
                      stateful::object_ref_t object,
@@ -212,13 +212,20 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                     auto spot_id = spot_id_t (zlink::routing_id_t::from (rid_bytes).to_string ());
                     const auto native_id = std::string (spot_id);
                     auto native_spot =
-                      std::make_shared<host::spot_handle_t> (std::move (native), object);
+                      std::make_shared<host::spot_handle_t> (std::move (target.node), object);
                     co_await registration->spot_state->lane.run_task ([&] {
                         if (registration->spot_state->stopping.load ())
                             throw framework_exception_t (framework_error_kind_t::shutting_down,
                                                          "User Spot creation is stopping");
-                        registration->spot_state->native_spots_by_id.insert_or_assign (native_id,
-                                                                                       native_spot);
+                        auto &bindings = registration->spot_state->native_spots_by_id;
+                        const auto current = bindings.find (native_id);
+                        if (target.attempt.discarded ()
+                            || (current != bindings.end ()
+                                && current->second->status ().generation
+                                     >= object.object_generation))
+                            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                                         "User Spot creation is no longer current");
+                        bindings.insert_or_assign (native_id, native_spot);
                     });
                     detail::spot_node_runtime_t spots (registration->spot_state);
                     std::optional<detail::local_spot_create_result_t> created;
@@ -284,13 +291,12 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
             _nodes[index]->configure_user_spot_operations (
               store,
               [this, weak_registration = std::weak_ptr (registration)] (
-                std::shared_ptr<host::public_host_runtime_t> native,
-                const stateful::object_ref_t &object, const std::string &stable_type,
-                const std::vector<std::byte> &payload,
+                const host::user_spot_target_t &target, const stateful::object_ref_t &object,
+                const std::string &stable_type, const std::vector<std::byte> &payload,
                 const std::string &content_type) -> task_t<host::user_spot_materialize_result_t> {
                   return materialize_user_spot_t::run (
-                    std::move (native), detail::lock_runtime_owner (weak_registration),
-                    _serializers, object, stable_type, payload, content_type);
+                    target, detail::lock_runtime_owner (weak_registration), _serializers, object,
+                    stable_type, payload, content_type);
               },
               [weak_registration = std::weak_ptr (registration)] (
                 const std::string &spot_id, std::uint64_t object_generation,

@@ -294,8 +294,14 @@ struct user_spot_materialize_result_t
     std::function<task_t<void> (bool)> preparation_terminal;
 };
 
+struct user_spot_target_t
+{
+    std::shared_ptr<public_host_runtime_t> node;
+    object_creation_t attempt;
+};
+
 using user_spot_materializer_t =
-  std::function<task_t<user_spot_materialize_result_t> (std::shared_ptr<public_host_runtime_t>,
+  std::function<task_t<user_spot_materialize_result_t> (const user_spot_target_t &,
                                                         const stateful::object_ref_t &,
                                                         const std::string &,
                                                         const std::vector<std::byte> &,
