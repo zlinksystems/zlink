@@ -157,6 +157,15 @@ connection의 다른 object message가 섞여 전송될 수 있다.
 reply가 존재하지 않는 경로에서는 어느 배치에서도 안전한
 32 KiB 보수값을 chunk 크기로 사용한다.
 
+**Source는 자기가 Session으로 보낸 것이 모두 처리됐는지 확인한 뒤 마지막 payload chunk를 보낸다.** §4.1에서 `sealed`를 받은 participant마다,
+마지막 turn이 끝난 뒤 같은 command 42를 그 binding의 줄 끝에 넣어 한 번 더 보낸다
+([Session과 Actor binding §5](../04-session/02-session-actor-binding.ko.md#5-bind와-relay)). 앞선 command 36·54·56과 이전 relocation에서 넘겨받은
+Request의 command 33이 제출된 다음에 나가므로, 다시 받은 command 43은 source의 record가 모두 STREAM 제출 순서에 들어갔다는 뜻이다.
+`sealResult`가 `sealed`이든 `bindingAbsent`이든 그 participant의 확인이 끝난 것이며, 모든 participant의 확인을 받아야 마지막 chunk를 보낸다. 앞의 chunk는 이 확인과 함께 보내도 된다. 마지막 turn이 끝난 때부터
+`SessionRelocationSealTimeout` 안에 받지 못하거나 그 전에 Session owner와의 connection이 끝나면 이전을 실패로 끝낸다. Target은 아직 payload
+전체를 받지 못해 relay 수신 준비를 알릴 수 없으므로 [Location runtime §9.4](01-location-runtime.ko.md#94-relay-ready-accepted-전-취소)대로
+source를 복원한다. Session owner가 source와 같은 process이면 command 대신, 앞선 record가 STREAM 제출 순서에 들어간 것을 같은 줄에서 확인한다.
+
 Capture로 확정한 기존 queue prefix와 timer를 source는 relay lane에 다시 넣지 않는다. 이
 saved-work reference를 relay가 다시 만들거나 target이 saved-work record와 relay record를
 중복 제거하면 안 된다. Relay-ready 전에는 target의 명시적 실패 reply로 source가 memory payload를 원래 queue 순서로 복원하며 Location Store를 다시 읽지 않는다. Relay-ready 뒤 source 재개는 [§4.4](#44-ordered-relay와-one-way-cutover)의 authority 판정을 따른다.
@@ -588,7 +597,8 @@ Cross-node Actor Join의 commit 뒤 callback 실패가 Join 결과와 target pub
 |---|---|---|
 | Target 선택 또는 준비 전 실패 | Source | Source dispatch를 막지 않고 operation을 실패시킨다. |
 | Command 43이 `bindingAbsent` | Source, relocation 계속 | 그 participant를 bind되지 않은 participant로 다루고 `sessionBindings`와 command 44에서 뺀다([Session과 Actor binding §8.3](../04-session/02-session-actor-binding.ko.md#83-이미-정리된-binding에-대한-seal)). |
-| Seal 대기 deadline까지 command 43을 받지 못함(Session owner의 command 42 거부 포함) | Source | 이미 시작한 모든 participant capture를 source queue로 복원해 확정한 뒤, 이미 `sealed`인 participant에 matching command 44 abort를 보내고 operation을 실패로 끝낸다. 순서는 [Session과 Actor binding §8.1](../04-session/02-session-actor-binding.ko.md#81-seal-held-message와-route-전환)의 abort 순서다. |
+| Seal 대기 deadline까지 command 43을 받지 못함(Session owner의 command 42 거부 포함) | Source | 이미 시작한 모든 participant capture를 source queue로 복원해 확정한 뒤, command 42를 제출했고 `bindingAbsent`나 거부를 받지 않은 participant에 matching command 44 abort를 보내고 operation을 실패로 끝낸다. 순서는 [Session과 Actor binding §8.1](../04-session/02-session-actor-binding.ko.md#81-seal-held-message와-route-전환)의 abort 순서다. |
+| 순서 확인 command 43을 받지 못함([§4.2](#42-source는-실행을-멈추지만-message-수신은-멈추지-않는다)) | Source | 마지막 payload chunk를 보내지 않고 [Location runtime §9.4](01-location-runtime.ko.md#94-relay-ready-accepted-전-취소)대로 source queue와 matching Session seal을 복원한 뒤 operation을 실패로 끝낸다. |
 | Session seal 뒤, relay 수신 준비 reply가 accepted 상태가 되기 전 명시적인 실패 | Source | Target temporary queue를 실행하지 않는다. Memory에 유지한 payload로 source queue와 matching Session seal을 복원한다. |
 | PREPARE request나 chunk 전송이 시작된 뒤 연결 손실·handover로 실패, relay 수신 준비 reply가 accepted 상태가 되기 전 | Source | PREPARE와 chunk를 다시 보내지 않는다([Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)). Target의 명시적 실패를 받았으면 위 행대로 복원한다. 결과를 알 수 없으면 실패를 받았다는 사실만으로 source를 다시 열지 않고 [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)의 `Preserve` fence로 authority를 확정한 뒤 복원한다. |
 | Chunk 조립 결과가 Restore 요청의 checksum과 다름 | Source | Target은 복원을 시작하지 않고 명시적 실패 reply를 보내며 조립 중인 chunk를 제거한다. Source는 memory의 payload로 queue를 복원하고 operation을 실패로 끝낸다. 재시도하지 않는다. |
