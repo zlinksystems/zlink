@@ -110,9 +110,10 @@ struct public_host_runtime_test_access_t
         host._local_dispatch_completion_lane.close ();
     }
 
-    static task_t<void> forward_multicast (public_host_runtime_t &host,
-                                           task_t<std::vector<stateful::object_ref_t>> targets,
-                                           runtime::application_job_queue_t::permit_t permit)
+    static task_t<void>
+    forward_multicast (public_host_runtime_t &host,
+                       task_t<std::vector<stateful::multicast_target_t>> targets,
+                       runtime::application_job_queue_t::permit_t permit)
     {
         return host.enqueue_local_multicast (std::move (targets), "c", "topic", {}, {},
                                              host.status ().routing_id (), {}, std::move (permit));
@@ -199,9 +200,11 @@ struct public_host_runtime_test_access_t
 
     static task_t<void> activate (public_host_runtime_t &host,
                                   protocol::instance_activation_message_t command,
-                                  std::function<void (instance_spot_activation_result_t)> done)
+                                  std::function<void (instance_spot_activation_result_t)> done,
+                                  std::optional<mesh::service_mailbox_record_t> input = {})
     {
-        return host.dispatch_instance_spot_activation (std::move (command), {}, std::move (done));
+        return host.dispatch_instance_spot_activation (std::move (command), {}, std::move (done),
+                                                       std::move (input));
     }
 
     static task_t<void>
@@ -210,8 +213,8 @@ struct public_host_runtime_test_access_t
                       mesh::service_mailbox_t::claim_handle_t slot,
                       std::function<void (instance_spot_activation_result_t)> done)
     {
-        return host.dispatch_instance_spot_activation (std::move (command), {}, std::move (done),
-                                                       std::move (slot));
+        return activate (host, std::move (command), std::move (done),
+                         host._transport->mailbox ().take (slot).value ());
     }
 
     // The last operation that waits for the creation of this Spot. Null without one.
@@ -227,13 +230,47 @@ struct public_host_runtime_test_access_t
           .get ();
     }
 
+    static void add_expired_activation_received_keys (public_host_runtime_t &host,
+                                                      const std::string &spot_id,
+                                                      std::size_t count)
+    {
+        host._lifecycle_configuration_lane.run_sync ([&] {
+            const auto found = host._instance_spot_activation_admissions.find (spot_id);
+            if (found == host._instance_spot_activation_admissions.end ()
+                || !found->second->received)
+                return;
+            for (std::size_t index = 0; index < count; ++index)
+                found->second->received->insert_or_assign (
+                  "expired-test-" + std::to_string (index),
+                  std::weak_ptr<public_host_runtime_t::instance_activation_operation_t>{});
+        });
+    }
+
+    static std::array<std::size_t, 3> activation_received_state (public_host_runtime_t &host,
+                                                                 const std::string &spot_id)
+    {
+        return host._lifecycle_configuration_lane
+          .run ([&] {
+              const auto found = host._instance_spot_activation_admissions.find (spot_id);
+              if (found == host._instance_spot_activation_admissions.end ())
+                  return std::array<std::size_t, 3>{};
+              const auto &tail = found->second;
+              const auto creator = tail->creator.lock ();
+              return std::array<std::size_t, 3>{
+                tail->received ? tail->received->size () : 0, creator ? 1u : 0u,
+                creator && creator->admission.task ().await_ready () ? 1u : 0u};
+          })
+          .get ();
+    }
+
     static task_t<stateful::stateful_error_t>
     dispatch_ready_instance_spot (public_host_runtime_t &host,
                                   const protocol::instance_activation_message_t &command,
                                   const mesh::service_mailbox_t::claim_handle_t &slot,
                                   std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply)
     {
-        return host.dispatch_ready_instance_spot (command, slot, std::move (reply));
+        return host.dispatch_ready_instance_spot (
+          command, host._transport->mailbox ().take (slot).value (), std::move (reply));
     }
 
     static bool expire_activation (public_host_runtime_t &host, const std::string &spot_id)

@@ -403,6 +403,11 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                             ? std::make_optional (std::string (*decoded_header.flow_id))
                             : std::nullopt;
                         std::optional<flow_value_t> terminal_flow;
+                        // Ready messages pass their FIFO position on at queue admission.
+                        // The application job still counts until the handler starts.
+                        std::function<void ()> after_admission;
+                        if (request.target.authority_owner_generation != 0)
+                            after_admission = std::exchange (accept_activation, {});
                         auto running = std::make_shared<task_t<zlink::message_t>> (
                           detail::spot_node_runtime_t (registration->spot_state)
                             .dispatch_instance_activation (
@@ -414,10 +419,12 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                               services, *_serializers,
                               [job, accept = std::move (accept_activation)] {
                                   job->release_for_handler_entry ();
-                                  accept ();
+                                  if (accept)
+                                      accept ();
                               },
                               std::move (flow_id), decoded_header.flow_origin, terminal.get (),
-                              original, decoded_header.flow_id ? nullptr : &terminal_flow));
+                              original, decoded_header.flow_id ? nullptr : &terminal_flow,
+                              std::move (after_admission)));
                         detail::observe_task_completion (
                           *running, [running, job, is_request = request.request,
                                      decoded_header = std::move (decoded_header), terminal,

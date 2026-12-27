@@ -229,6 +229,10 @@ spot_node_runtime_t::reserve_actor_join_barrier (const actor_ref_t &actor_ref,
             auto executor = coordinator->actor_executor (key);
             if (!executor)
                 return {std::nullopt, std::move (coordinator), {}};
+            // Actor model §3.1. The barrier owns the source membership until commit.
+            if (const auto epoch = _state->actor_membership_epochs.find (key);
+                epoch != _state->actor_membership_epochs.end ())
+                work->source_membership_epoch = epoch->second;
             _state->pending_join_delivery_work.insert (work);
             return {std::nullopt, std::move (coordinator), std::move (executor)};
         })

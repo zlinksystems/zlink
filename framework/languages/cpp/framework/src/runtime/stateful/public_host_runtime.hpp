@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/foundation/operation_registry.hpp"
+#include "runtime/configuration/request_defaults.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/instance_spot_metrics.hpp"
 #include "runtime/dispatch/application_record.hpp"
@@ -283,6 +284,7 @@ struct host_options_t
     std::chrono::milliseconds session_relocation_seal_timeout =
       zlink::framework::detail::default_session_relocation_seal_timeout;
     std::chrono::milliseconds user_spot_operation_replay_retention = std::chrono::minutes (5);
+    std::chrono::milliseconds default_request_timeout = configuration::default_request_timeout;
 };
 
 struct user_spot_materialize_result_t
@@ -1044,32 +1046,33 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::variant<instance_activation_ready_t, instance_spot_activation_result_t>;
     struct instance_activation_operation_t
     {
-        task_completion_source_t<instance_activation_admission_t> &creation_outcome () noexcept
-        {
-            return joined_creation ? *joined_creation : admission;
-        }
-
         task_completion_source_t<instance_activation_admission_t> admission;
-        std::optional<task_completion_source_t<instance_activation_admission_t>> joined_creation;
+        task_completion_source_t<void> ordered;
         task_completion_source_t<void> terminal;
-        // The operation whose activation this one joined. Null for the creator itself.
-        std::shared_ptr<instance_activation_operation_t> creator;
-        // A creator keeps every operation received until its queue opens or it fails.
-        std::set<std::string> received;
+        // The FIFO tail identifies the activation open to new arrivals (§4.2).
+        std::weak_ptr<instance_activation_operation_t> creator;
+        // Operations in one activation share identities until each admission settles.
+        std::string received_key;
+        std::shared_ptr<
+          std::unordered_map<std::string, std::weak_ptr<instance_activation_operation_t>>>
+          received;
     };
     task_t<void> dispatch_instance_spot_activation (
       protocol::instance_activation_message_t command,
       std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_record,
       std::function<void (instance_spot_activation_result_t)> done = {},
-      std::optional<mesh::service_mailbox_t::claim_handle_t> slot = {},
+      std::optional<mesh::service_mailbox_record_t> input = {},
       bool replaced = false);
     task_t<void> dispatch_instance_spot_activation_core (
       std::shared_ptr<protocol::instance_activation_message_t> command,
       std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_record,
       std::function<void (instance_spot_activation_result_t)> done,
-      std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> admission,
-      std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission,
-      std::optional<mesh::service_mailbox_t::claim_handle_t> slot,
+      std::shared_ptr<instance_activation_operation_t> operation,
+      std::shared_ptr<instance_activation_operation_t> creator,
+      std::shared_ptr<instance_activation_operation_t> predecessor,
+      std::optional<mesh::service_mailbox_record_t> input,
+      std::optional<std::chrono::steady_clock::time_point> request_deadline,
+      std::string operation_key,
       std::function<void ()> arm_activation_deadline = {},
       std::shared_ptr<std::atomic_bool> deadline_settled = {});
     friend class spot_handle_t;
@@ -1192,8 +1195,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                             std::function<void ()> publish);
     task_t<stateful::stateful_error_t> dispatch_ready_instance_spot (
       const protocol::instance_activation_message_t &command,
-      const mesh::service_mailbox_t::claim_handle_t &slot,
-      std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target);
+      mesh::service_mailbox_record_t original,
+      std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target,
+      std::function<bool ()> claim_admission = {});
     task_t<bool>
     // The awaiting record continuation owns the owner, query and callback.
     dispatch_native_spot (const stateful::object_ref_t &object,
@@ -1607,7 +1611,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::function<task_t<void> ()>
     local_request_wait_cleanup (const std::shared_ptr<application_job_queue_t::waiter_t> &waiter);
     task_t<void>
-    enqueue_local_multicast (task_t<std::vector<stateful::object_ref_t>> target_snapshot,
+    enqueue_local_multicast (task_t<std::vector<stateful::multicast_target_t>> target_snapshot,
                              std::string channel_name,
                              std::string topic,
                              std::vector<zlink::message_t> parts,

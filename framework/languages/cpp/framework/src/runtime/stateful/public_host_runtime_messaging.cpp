@@ -446,7 +446,7 @@ task_t<void> spot_handle_t::publish (
     }
     const auto targets = _host->transport ().topology ().multicast_targets (channel_name);
     const auto local_descriptor = _host->transport ().topology ().local_descriptor ();
-    std::optional<task_t<std::vector<stateful::object_ref_t>>> local_targets;
+    std::optional<task_t<std::vector<stateful::multicast_target_t>>> local_targets;
     if (mesh::find_service_channel (local_descriptor, channel_name))
         local_targets.emplace (_host->_objects.multicast_local_targets (channel_name, topic));
     std::exception_ptr first_failure;

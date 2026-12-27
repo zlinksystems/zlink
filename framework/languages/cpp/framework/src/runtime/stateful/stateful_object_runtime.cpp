@@ -558,6 +558,7 @@ void stateful_object_runtime_t::activate_object_on_lane (object_record_t &object
         }
     }
     object.state = object_state_t::ready;
+    object.multicast_staging.reset ();
     record_actor_population (object, 1);
 }
 
@@ -828,18 +829,36 @@ void stateful_object_runtime_t::unset_subscription (const object_ref_t &spot,
       .get ();
 }
 
-task_t<std::vector<object_ref_t>>
+task_t<void>
+stateful_object_runtime_t::open_relocation_subscriptions (object_ref_t spot,
+                                                          multicast_target_t::staging_t staging)
+{
+    return _lane.run_task (
+      [this, spot = std::move (spot), staging = std::move (staging)] () mutable {
+          stateful_error_t error = stateful_error_t::none;
+          auto *record = find_record_locked (spot, error);
+          if (record && record->restore_identity == staging.restore)
+              record->multicast_staging =
+                std::make_shared<const multicast_target_t::staging_t> (std::move (staging));
+      });
+}
+
+task_t<std::vector<multicast_target_t>>
 stateful_object_runtime_t::multicast_local_targets (std::string channel_name,
                                                     std::string topic) const
 {
     return _lane.run_task (
       [this, subscription = std::make_pair (std::move (channel_name), std::move (topic))] {
-          std::vector<object_ref_t> targets;
+          std::vector<multicast_target_t> targets;
           for (const auto kind : {object_kind_t::user_spot, object_kind_t::instance_spot}) {
               for (auto record = _objects.lower_bound ({kind, {}});
                    record != _objects.end () && record->first.kind == kind; ++record) {
-                  if (record->second.subscriptions.contains (subscription))
-                      targets.push_back (record->second.reference);
+                  const auto &spot = record->second;
+                  if (kind == object_kind_t::user_spot && spot.restore_identity
+                      && !spot.multicast_staging)
+                      continue;
+                  if (spot.subscriptions.contains (subscription))
+                      targets.push_back ({spot.reference, spot.multicast_staging});
               }
           }
           return targets;
