@@ -590,8 +590,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     auto target =
       std::make_shared<host::public_host_runtime_t> (host::host_options_t{options ("target", 13)});
     auto authority = std::make_shared<stateful::public_authority_store_adapter_t> (locations);
-    target->configure_relocation (
-      authority);
+    target->configure_relocation (authority);
     const auto source_lease = claim ("source-owner");
     const auto target_lease = claim ("target-owner");
     const auto requester_lease =

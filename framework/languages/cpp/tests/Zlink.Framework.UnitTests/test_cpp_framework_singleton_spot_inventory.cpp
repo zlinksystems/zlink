@@ -190,8 +190,7 @@ TEST_F (SingletonSpotInventory, CancelResumesSourceBeforeStoreCleanupAndKeepsShu
                                 .handler_type = "test.pulse",
                                 .next_scheduled_at_unix_milliseconds = 2000000000000ULL};
     ASSERT_EQ (objects.register_timer (source, timer), stateful_error_t::none);
-    maintenance_runtime_t maintenance (
-      objects, adapter);
+    maintenance_runtime_t maintenance (objects, adapter);
     bool session_abort_submitted = false;
     std::string digest;
     const eligible_relocation_unit_t::canonical_wire_context_t wire{

@@ -236,8 +236,8 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
     auto evidence = std::make_shared<observations_t> ();
     host_t host;
     // Only the state-preserving case has an eligible placement target.
-    configure (host, evidence, first_rid, view,
-               default_follow_duration, 1, retained, entry_kind_t::member, retained ? 1 : 0);
+    configure (host, evidence, first_rid, view, default_follow_duration, 1, retained,
+               entry_kind_t::member, retained ? 1 : 0);
     {
         auto &locations = host.app.add_zlink_framework ().configure_locations ();
         locations.owner_lease_ttl = 180s;
@@ -409,8 +409,8 @@ void ended_actor_creation (bool exclusive, bool has_target)
 
     auto evidence = std::make_shared<observations_t> ();
     host_t host;
-    configure (host, evidence, first_rid, store,
-               default_follow_duration, 0, false, entry_kind_t::member, has_target ? 1 : 0);
+    configure (host, evidence, first_rid, store, default_follow_duration, 0, false,
+               entry_kind_t::member, has_target ? 1 : 0);
     {
         auto &locations = host.app.add_zlink_framework ().configure_locations ();
         locations.owner_lease_ttl = 180s;

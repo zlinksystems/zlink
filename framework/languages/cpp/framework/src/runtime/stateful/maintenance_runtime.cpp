@@ -1937,8 +1937,8 @@ void public_host_runtime_t::configure_relocation (
     _aggregate_relocation_authority = aggregate_authority;
     _relocation_cutover_wait = limits.cutover_wait_timeout;
     auto maintenance = std::make_unique<stateful::maintenance_runtime_t> (
-      _objects, std::move (authority), limits,
-      std::move (relocation_observer), std::move (aggregate_authority));
+      _objects, std::move (authority), limits, std::move (relocation_observer),
+      std::move (aggregate_authority));
     maintenance->configure_metrics (_relocation_metrics);
     attach_relocation_terminals (*maintenance);
     _maintenance = std::move (maintenance);

@@ -438,8 +438,8 @@ void start_cross_node_join_pair (host_t &source,
                                  const std::shared_ptr<fw::location_store_t> &target_store,
                                  const std::function<void ()> &before_send = {})
 {
-    configure (target, evidence, second_rid, target_store, default_follow_duration, 0,
-               false, entry_kind_t::none);
+    configure (target, evidence, second_rid, target_store, default_follow_duration, 0, false,
+               entry_kind_t::none);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -1191,8 +1191,8 @@ TEST (ActorMaintenanceJoinSettlementContracts, HostRelocationRejectsCreateAndJoi
     ASSERT_TRUE (actor_created);
     const auto actor_ref = std::get<fw::actor_create_created_t> (actor_created.value ()).actor;
 
-    configure (target, evidence, second_rid, target_store, default_follow_duration, 0,
-               false, entry_kind_t::member, 10);
+    configure (target, evidence, second_rid, target_store, default_follow_duration, 0, false,
+               entry_kind_t::member, 10);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -1342,8 +1342,8 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 
     host_t source;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, source_store, default_follow_duration, 0,
-               false, entry_kind_t::member, 1);
+    configure (source, evidence, first_rid, source_store, default_follow_duration, 0, false,
+               entry_kind_t::member, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -1610,8 +1610,8 @@ TEST (ActorMaintenanceJoinSettlementContracts,
       std::get<fw::actor_create_created_t> (actor_created.value ()).actor.node_rid ().value (),
       first_rid);
 
-    configure (target, evidence, second_rid, target_store, default_follow_duration, 0,
-               true, entry_kind_t::member, 1);
+    configure (target, evidence, second_rid, target_store, default_follow_duration, 0, true,
+               entry_kind_t::member, 1);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -1748,8 +1748,8 @@ TEST (ActorMaintenanceJoinSettlementContracts,
                            .result ();
     ASSERT_TRUE (actor_created);
 
-    configure (target, evidence, second_rid, target_store, default_follow_duration, 0,
-               true, entry_kind_t::member, 1);
+    configure (target, evidence, second_rid, target_store, default_follow_duration, 0, true,
+               entry_kind_t::member, 1);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -2065,8 +2065,8 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 
     host_t source, target;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, source_store, default_follow_duration, 0,
-               true, entry_kind_t::member, 1);
+    configure (source, evidence, first_rid, source_store, default_follow_duration, 0, true,
+               entry_kind_t::member, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -2308,8 +2308,8 @@ TEST (ActorMaintenanceJoinSettlementContracts,
                            .result ();
     ASSERT_TRUE (reopened_spot) << (reopened_spot.error () ? reopened_spot.error ()->what () : "");
 
-    configure (replacement, evidence, third_rid, shared, default_follow_duration, 0,
-               true, entry_kind_t::member, 10);
+    configure (replacement, evidence, third_rid, shared, default_follow_duration, 0, true,
+               entry_kind_t::member, 10);
     replacement.start ();
     ASSERT_TRUE (ready (replacement));
 

@@ -424,8 +424,8 @@ bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
 
     auto source = zlink::framework::app_t::create ();
-    configure_retry_relocation_app (source, location_store,
-                                    "host-relocation-retry-source", per_actor_shell);
+    configure_retry_relocation_app (source, location_store, "host-relocation-retry-source",
+                                    per_actor_shell);
     auto source_probe = std::make_unique<ready_host_probe_t> ();
     auto *source_ready = source_probe.get ();
     source.add_hosted_service (std::move (source_probe));
@@ -476,8 +476,8 @@ bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
     }
 
     auto target = zlink::framework::app_t::create ();
-    configure_retry_relocation_app (target, location_store,
-                                    "host-relocation-retry-target", per_actor_shell);
+    configure_retry_relocation_app (target, location_store, "host-relocation-retry-target",
+                                    per_actor_shell);
     auto target_probe = std::make_unique<ready_host_probe_t> ();
     auto *target_ready = target_probe.get ();
     target.add_hosted_service (std::move (target_probe));

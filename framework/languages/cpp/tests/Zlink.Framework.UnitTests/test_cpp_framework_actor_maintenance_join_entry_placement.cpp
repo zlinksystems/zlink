@@ -173,12 +173,12 @@ TEST_P (ActorEntryPlacement, CreatesOnlyWhereEntryAcceptsActorType)
     release_callbacks_t release{evidence};
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t accepting, entryless;
-    configure (accepting, evidence_owner, first_rid, store, default_follow_duration, 0,
-               false, entry_kind_t::member, entry_weight);
+    configure (accepting, evidence_owner, first_rid, store, default_follow_duration, 0, false,
+               entry_kind_t::member, entry_weight);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
-    configure (entryless, evidence_owner, second_rid, store, default_follow_duration,
-               0, false, GetParam (), entryless_weight);
+    configure (entryless, evidence_owner, second_rid, store, default_follow_duration, 0, false,
+               GetParam (), entryless_weight);
     entryless.start ();
     ASSERT_TRUE (ready (entryless));
     auto services = entryless.app.advanced ().services ().build_provider ();
@@ -236,12 +236,12 @@ TEST (ActorEntryPlacementDescriptor, PublishesEntryAccepted)
     configure (accepting, evidence_owner, first_rid, store);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
-    configure (entryless, evidence_owner, second_rid, store, default_follow_duration,
-               0, false, entry_kind_t::none);
+    configure (entryless, evidence_owner, second_rid, store, default_follow_duration, 0, false,
+               entry_kind_t::none);
     entryless.start ();
     ASSERT_TRUE (ready (entryless));
-    configure (other, evidence_owner, third_rid, store, default_follow_duration, 0,
-               false, entry_kind_t::other);
+    configure (other, evidence_owner, third_rid, store, default_follow_duration, 0, false,
+               entry_kind_t::other);
     other.start ();
     ASSERT_TRUE (ready (other));
     const auto published = published_entry_accepted (*store);
@@ -280,16 +280,17 @@ TEST_P (ActorEntryPlacementStaleDescriptor, TargetRejectsBeforeFactoryAndRequest
       std::make_shared<stale_entry_descriptor_store_t> (store);
     const bool local_target = GetParam () == placement_requester_t::entryless;
     host_t accepting, entryless, third;
-    configure (accepting, evidence_owner, first_rid, local_target ? actual_store : stale, default_follow_duration, 0, false, entry_kind_t::member, entry_weight);
+    configure (accepting, evidence_owner, first_rid, local_target ? actual_store : stale,
+               default_follow_duration, 0, false, entry_kind_t::member, entry_weight);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
-    configure (entryless, evidence_owner, second_rid, local_target ? stale : actual_store, default_follow_duration, 0, false, entry_kind_t::none,
-               entryless_weight);
+    configure (entryless, evidence_owner, second_rid, local_target ? stale : actual_store,
+               default_follow_duration, 0, false, entry_kind_t::none, entryless_weight);
     entryless.start ();
     ASSERT_TRUE (ready (entryless));
     if (GetParam () == placement_requester_t::third_node) {
-        configure (third, evidence_owner, third_rid, stale, default_follow_duration, 0,
-                   false, entry_kind_t::none, 0);
+        configure (third, evidence_owner, third_rid, stale, default_follow_duration, 0, false,
+                   entry_kind_t::none, 0);
         third.start ();
         ASSERT_TRUE (ready (third));
     }
@@ -342,12 +343,12 @@ TEST (ActorEntryPlacementAbortFailure, EntrylessTargetRejectsBeforeReservingAndR
     };
 
     host_t accepting, entryless;
-    configure (accepting, evidence, first_rid, requester_store,
-               default_follow_duration, 0, false, entry_kind_t::member, entry_weight);
+    configure (accepting, evidence, first_rid, requester_store, default_follow_duration, 0, false,
+               entry_kind_t::member, entry_weight);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
-    configure (entryless, evidence, second_rid, target_store, default_follow_duration,
-               0, false, entry_kind_t::none, entryless_weight);
+    configure (entryless, evidence, second_rid, target_store, default_follow_duration, 0, false,
+               entry_kind_t::none, entryless_weight);
     entryless.start ();
     ASSERT_TRUE (ready (entryless));
 
@@ -397,12 +398,12 @@ TEST (ActorEntryPlacementExisting, RequiresLiveOwnerWithoutNewCreationCandidates
     ASSERT_NE (snapshot, nullptr);
     auto missing =
       std::make_shared<stale_entry_descriptor_store_t> (store, snapshot->owner.owner_id);
-    configure (live_view, evidence_owner, second_rid, store, default_follow_duration,
-               0, false, entry_kind_t::none, 0);
+    configure (live_view, evidence_owner, second_rid, store, default_follow_duration, 0, false,
+               entry_kind_t::none, 0);
     live_view.start ();
     ASSERT_TRUE (ready (live_view));
-    configure (missing_owner_view, evidence_owner, third_rid, missing,
-               default_follow_duration, 0, false, entry_kind_t::none, 0);
+    configure (missing_owner_view, evidence_owner, third_rid, missing, default_follow_duration, 0,
+               false, entry_kind_t::none, 0);
     missing_owner_view.start ();
     ASSERT_TRUE (ready (missing_owner_view));
     auto live_services = live_view.app.advanced ().services ().build_provider ();
@@ -431,8 +432,7 @@ TEST (ActorEntryPlacementRegression, EntrylessNodeTakesJoinAndRelocation)
     release_callbacks_t release{evidence};
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t accepting, source, target;
-    configure (accepting, evidence_owner, first_rid, store, source_follow_duration, 0,
-               true);
+    configure (accepting, evidence_owner, first_rid, store, source_follow_duration, 0, true);
     accepting.start ();
     ASSERT_TRUE (ready (accepting));
     auto accepting_services = accepting.app.advanced ().services ().build_provider ();
@@ -441,8 +441,8 @@ TEST (ActorEntryPlacementRegression, EntrylessNodeTakesJoinAndRelocation)
                    .async ()
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (accepting_services, 0));
-    configure (source, evidence_owner, second_rid, store, source_follow_duration, 0,
-               true, entry_kind_t::none);
+    configure (source, evidence_owner, second_rid, store, source_follow_duration, 0, true,
+               entry_kind_t::none);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -469,8 +469,8 @@ TEST (ActorEntryPlacementRegression, EntrylessNodeTakesJoinAndRelocation)
                      .value (),
                    second_rid);
     }
-    configure (target, evidence_owner, third_rid, store, source_follow_duration, 0,
-               true, entry_kind_t::none);
+    configure (target, evidence_owner, third_rid, store, source_follow_duration, 0, true,
+               entry_kind_t::none);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), third_rid));
@@ -527,8 +527,7 @@ TEST (ActorMaintenanceJoin, HostRelocationAcquiresUnitsAfterEarlierDeferredJoin)
         generations.emplace (id, new_actor->actor.object_generation ());
     }
     ASSERT_TRUE (set_published_placement_weight (services, 0));
-    configure (joined, evidence_owner, second_rid, store, default_follow_duration, 0,
-               true);
+    configure (joined, evidence_owner, second_rid, store, default_follow_duration, 0, true);
     joined.start ();
     ASSERT_TRUE (ready (joined));
     auto joined_services = joined.app.advanced ().services ().build_provider ();
@@ -608,8 +607,7 @@ TEST (ActorMaintenanceJoin, RemoteJoinDoesNotLeaveLocalRelocationWork)
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t source, target;
     release_callbacks_t release{evidence};
-    configure (source, evidence_owner, first_rid, store, default_follow_duration, 0,
-               true);
+    configure (source, evidence_owner, first_rid, store, default_follow_duration, 0, true);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -618,8 +616,7 @@ TEST (ActorMaintenanceJoin, RemoteJoinDoesNotLeaveLocalRelocationWork)
                    .async ()
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (services, 0));
-    configure (target, evidence_owner, second_rid, store, default_follow_duration, 0,
-               true);
+    configure (target, evidence_owner, second_rid, store, default_follow_duration, 0, true);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();

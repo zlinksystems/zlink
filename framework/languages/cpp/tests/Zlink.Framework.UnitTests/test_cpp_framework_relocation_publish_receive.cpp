@@ -295,8 +295,7 @@ class RelocationPublishReceive : public testing::Test
             if (!deferred && record.complete_stateful_dispatch)
                 record.complete_stateful_dispatch ();
         };
-        target->configure_relocation (
-          authority);
+        target->configure_relocation (authority);
         target->configure_stateful_dispatch (
           [] (sf::accepted_record_authority_query_t)
             -> fw::task_t<std::optional<sf::accepted_record_authority_t>> {

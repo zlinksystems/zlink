@@ -850,33 +850,31 @@ struct creation_host_t
     app_t app = app_t::create ();
     std::thread runner;
 
-    creation_host_t (std::shared_ptr<creation_store_t> store,
-                     std::string rid)
+    creation_host_t (std::shared_ptr<creation_store_t> store, std::string rid)
     {
-        app.add_zlink_framework (
-          [this, store, rid] (zlink_framework_options_t &options) {
-              options.add_location_store (store);
-              options.configure_locations ().owner_lease_renew_interval = 10ms;
-              options.configure_locations ().owner_lease_fencing_margin =
-                zlink::framework::test::short_owner_lease_fencing_margin;
-              options.configure_locations ().polling_interval = 10ms;
-              auto mesh = options.add_route_mesh ("creation");
-              mesh.set_object_role (object_role_t::server)
-                .set_routing_id (zlink::routing_id_t::from (rid))
-                .listen ("tcp://127.0.0.1:0")
-                .add_entry_spot<creation_entry_t> ([this] (entry_spot_context_t context) {
-                    return std::make_shared<creation_entry_t> (std::move (context), scenario);
-                })
-                .add_actor_factory<configuration_actor_t, configuration_actor_factory_t> (
-                  "player", std::make_shared<configuration_actor_factory_t> (),
-                  [] (auto &factory) { factory.recreate_on_relocation (); });
-              mesh.add_spot_factory<creation_room_t> (
-                "room",
-                [this] (spot_context_t context) {
-                    return std::make_shared<creation_room_t> (std::move (context), scenario);
-                },
+        app.add_zlink_framework ([this, store, rid] (zlink_framework_options_t &options) {
+            options.add_location_store (store);
+            options.configure_locations ().owner_lease_renew_interval = 10ms;
+            options.configure_locations ().owner_lease_fencing_margin =
+              zlink::framework::test::short_owner_lease_fencing_margin;
+            options.configure_locations ().polling_interval = 10ms;
+            auto mesh = options.add_route_mesh ("creation");
+            mesh.set_object_role (object_role_t::server)
+              .set_routing_id (zlink::routing_id_t::from (rid))
+              .listen ("tcp://127.0.0.1:0")
+              .add_entry_spot<creation_entry_t> ([this] (entry_spot_context_t context) {
+                  return std::make_shared<creation_entry_t> (std::move (context), scenario);
+              })
+              .add_actor_factory<configuration_actor_t, configuration_actor_factory_t> (
+                "player", std::make_shared<configuration_actor_factory_t> (),
                 [] (auto &factory) { factory.recreate_on_relocation (); });
-          });
+            mesh.add_spot_factory<creation_room_t> (
+              "room",
+              [this] (spot_context_t context) {
+                  return std::make_shared<creation_room_t> (std::move (context), scenario);
+              },
+              [] (auto &factory) { factory.recreate_on_relocation (); });
+        });
         runner = std::thread ([this] {
             char name[] = "creation";
             char *args[] = {name, nullptr};

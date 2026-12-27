@@ -57,9 +57,9 @@ class database_t
           + " (namespace text NOT NULL,key bytea NOT NULL,value bytea NOT NULL,version bigint NOT "
             "NULL,expires_ms bigint NULL,PRIMARY KEY(namespace,key))"
           + "; CREATE INDEX ON " + records + " (namespace,expires_ms) WHERE expires_ms IS NOT NULL"
-          + "; CREATE SEQUENCE "
-          + options.schema + ".zlink_location_version AS bigint MINVALUE 1 NO CYCLE"
-          + "; INSERT INTO " + clock + " VALUES ('suite',1000,1)");
+          + "; CREATE SEQUENCE " + options.schema
+          + ".zlink_location_version AS bigint MINVALUE 1 NO CYCLE" + "; INSERT INTO " + clock
+          + " VALUES ('suite',1000,1)");
     }
 
     ~database_t ()

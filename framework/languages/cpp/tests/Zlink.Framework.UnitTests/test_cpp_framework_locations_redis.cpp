@@ -117,7 +117,6 @@ TEST (ZLinkFrameworkLocationsRedis, ScriptsReuseShaAndRecoverAfterFlush)
         ASSERT_NE (page, nullptr);
         ASSERT_EQ (page->items.size (), 1u);
         EXPECT_EQ (page->items.front ().value.version.value, std::to_string (expected_version));
-
     };
     const auto check_command_calls = [&] (const char *phase, int first_version, int count,
                                           long long expected_eval_calls) {

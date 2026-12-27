@@ -262,9 +262,7 @@ class room_t final : public fw::instance_spot_t
     scenario_t &_scenario;
 };
 
-void configure (host_t &host,
-                scenario_t &scenario,
-                const char *rid)
+void configure (host_t &host, scenario_t &scenario, const char *rid)
 {
     auto &options = host.app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = 10ms;

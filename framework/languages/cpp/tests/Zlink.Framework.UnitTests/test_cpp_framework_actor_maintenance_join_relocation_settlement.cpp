@@ -409,8 +409,7 @@ TEST (ActorMaintenanceJoin, TargetNormalizationPending)
                        "tcp://127.0.0.1:0",
                        {},
                        fw::runtime::mesh::service_node_state_t::preparing}})});
-    node->configure_relocation (
-      authority);
+    node->configure_relocation (authority);
     const stateful::object_ref_t actor{
       stateful::object_kind_t::actor, actor_id, 1, 2, mesh_name, rid};
     const auto finished = host::public_host_runtime_test_access_t::finish_relocation_target (
@@ -478,9 +477,8 @@ void settlement_after_target_destroy (bool drain)
         ~release_store_t () { store->release.complete (fw::result_t<void>::success ()); }
     } release_store{source_store};
     release_callbacks_t release{evidence};
-    configure (source, evidence_owner, first_rid, source_store,
-               default_follow_duration, 0, true, entry_kind_t::member, std::nullopt,
-               drain ? 30s : 10ms);
+    configure (source, evidence_owner, first_rid, source_store, default_follow_duration, 0, true,
+               entry_kind_t::member, std::nullopt, drain ? 30s : 10ms);
     source.app.advanced ()
       .services ()
       .add_factory<fw::runtime::stateful::authority_relocation_port_t> (
@@ -528,8 +526,7 @@ void settlement_after_target_destroy (bool drain)
             source_store->authority_key = item.key;
     ASSERT_FALSE (source_store->authority_key.value.empty ());
     ASSERT_TRUE (set_published_placement_weight (services, 0));
-    configure (target, evidence_owner, second_rid, store, default_follow_duration, 0,
-               true);
+    configure (target, evidence_owner, second_rid, store, default_follow_duration, 0, true);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();

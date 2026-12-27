@@ -242,8 +242,7 @@ void test_relocation_metric_starts_only_after_unit_admission (test_context_t &te
         const auto other = create_actor (objects, "metric-admission-b");
         auto authority = std::make_shared<memory_authority_store_t> ();
         maintenance_runtime_t relocation (
-          objects, authority,
-          relocation_limits_t{.outbound_units = 1}, {},
+          objects, authority, relocation_limits_t{.outbound_units = 1}, {},
           std::make_shared<memory_aggregate_authority_t> (authority));
         fw::task_completion_source_t<relocation_prepare_result_t> prepared;
         eligible_relocation_unit_t::canonical_wire_context_t first_wire{

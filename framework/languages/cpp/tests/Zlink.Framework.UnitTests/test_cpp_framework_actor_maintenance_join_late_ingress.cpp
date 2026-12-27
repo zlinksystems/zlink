@@ -325,8 +325,8 @@ TEST (ActorMaintenanceJoin, TargetRelayRetainsPacketsAcrossRestore)
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t source, target;
     configure (source, source_evidence, first_rid, store);
-    configure (target, target_evidence, second_rid, store, default_follow_duration, 0,
-               false, entry_kind_t::none);
+    configure (target, target_evidence, second_rid, store, default_follow_duration, 0, false,
+               entry_kind_t::none);
     source.start ();
     target.start ();
     ASSERT_TRUE (ready (source));

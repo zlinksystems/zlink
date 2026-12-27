@@ -134,8 +134,7 @@ TEST_P (ActorJoinRelocationPolicy, DisabledActorCanJoinLocallyAndFailsBeforeRemo
     auto target_observations = std::make_shared<observations_t> ();
     auto callbacks = std::make_shared<std::atomic<int>> (0);
     host_t source, target;
-    configure_policy_host (target, second_rid, mixed, locations, target_observations,
-                           callbacks);
+    configure_policy_host (target, second_rid, mixed, locations, target_observations, callbacks);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -157,8 +156,7 @@ TEST_P (ActorJoinRelocationPolicy, DisabledActorCanJoinLocallyAndFailsBeforeRemo
     ASSERT_TRUE (spot) << spot.error ()->what ();
     ASSERT_EQ (spot.value ().spot.node_rid ().value (), second_rid);
 
-    configure_policy_host (source, first_rid, mixed, locations, source_observations,
-                           callbacks);
+    configure_policy_host (source, first_rid, mixed, locations, source_observations, callbacks);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
