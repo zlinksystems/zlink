@@ -36,6 +36,8 @@ export function classifyError(code: number, description: string): ErrorKind {
 export const CHANNEL_OPTIONS: grpc.ChannelOptions = {
   'grpc.enable_retries': 0,
   'grpc.service_config_disable_resolution': 1,
+  'grpc.initial_reconnect_backoff_ms': 1000,
+  'grpc.max_reconnect_backoff_ms': 1000,
   'grpc.max_send_message_length': 16 * 1024 * 1024,
   'grpc.max_receive_message_length': 8 * 1024 * 1024
 };

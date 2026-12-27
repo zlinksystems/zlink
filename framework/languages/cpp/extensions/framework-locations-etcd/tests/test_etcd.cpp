@@ -3,6 +3,7 @@
 #include "fake_etcd.hpp"
 #include "../../../tests/support/cpp_source_root.hpp"
 
+#include <boost/asio/ip/tcp.hpp>
 #include <google/protobuf/unknown_field_set.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -16,6 +17,7 @@
 #include <new>
 #include <semaphore>
 #include <stop_token>
+#include <thread>
 #include <type_traits>
 #include <utility>
 
@@ -440,6 +442,60 @@ TEST (EtcdProvider, NospaceAndUnrecognizedErrorsRemainStoreFailures)
     };
     EXPECT_THROW (await (store.read ({"k"})), framework_exception_t);
     EXPECT_THROW (await (store.scan ({.prefix = ""})), framework_exception_t);
+}
+
+TEST (EtcdProvider, RecoversWithinTwoSecondsAfterLongRefusal)
+{
+    using namespace boost::asio;
+    using clock = std::chrono::steady_clock;
+    io_context io;
+    // Reserve the port without listening so each connect gets ECONNREFUSED.
+    ip::tcp::socket reservation (io, ip::tcp::v4 ());
+    reservation.bind ({ip::address_v4::loopback (), 0});
+    const auto address = "127.0.0.1:" + std::to_string (reservation.local_endpoint ().port ());
+    fake_etcd_t backend;
+    auto options = backend.options ();
+    options.endpoints = {"http://" + address};
+    options.operation_timeout = 250ms;
+    etcd_location_store_t store (options);
+    const auto read_missing = [&] {
+        try {
+            return std::holds_alternative<store_missing_t> (await (store.read ({"k"})));
+        }
+        catch (const framework_exception_t &) {
+            return false;
+        }
+    };
+
+    const auto until = clock::now () + 60s;
+    while (clock::now () < until) {
+        ASSERT_FALSE (read_missing ());
+        std::this_thread::sleep_for (25ms);
+    }
+
+    struct service_t final : KV::Service
+    {
+        fake_etcd_t &backend;
+        explicit service_t (fake_etcd_t &value) : backend (value) {}
+        grpc::Status Txn (grpc::ServerContext *context,
+                          const TxnRequest *request,
+                          TxnResponse *response) override
+        {
+            return backend.Txn (context, request, response);
+        }
+    } service (backend);
+    grpc::ServerBuilder builder;
+    builder.RegisterService (&service);
+    builder.AddListeningPort (address, grpc::InsecureServerCredentials ());
+    reservation.close ();
+    auto server = builder.BuildAndStart ();
+    ASSERT_TRUE (server);
+    const auto start = clock::now ();
+    while (!read_missing () && clock::now () - start < 2s)
+        std::this_thread::sleep_for (25ms);
+    const auto elapsed = clock::now () - start;
+    server->Shutdown ();
+    EXPECT_LT (elapsed, 2s);
 }
 
 TEST (EtcdProvider, CompactedConditionPayloadRestartsDecision)

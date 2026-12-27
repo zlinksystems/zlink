@@ -653,12 +653,34 @@ export class DefaultZLinkSpotManager {
 
   async publishRelocationSpot(
     activation: ZLinkSpotActivation,
-    beforeAdmission?: () => Promise<void>
+    beforeAdmission?: () => Promise<void>,
+    signal?: AbortSignal
   ): Promise<void> {
     // Spot timer §1: OnInitialize before Ready reattaches restored keys; the
     // relocation-ready completion and later callbacks use the ordinary rule.
     await activation.serial.postBarrierTurn(() =>
-      activation.timers.runRelocationInitialization(() => activation.spot.onInitialize?.())
+      activation.timers.runRelocationInitialization(async () => {
+        let abortEndedWait = signal?.aborted === true;
+        try {
+          throwIfAborted(signal);
+          await awaitWithAbort(
+            Promise.resolve().then(() => {
+              throwIfAborted(signal);
+              return activation.spot.onInitialize?.(signal);
+            }),
+            signal,
+            () => {
+              abortEndedWait = true;
+            }
+          );
+        } catch (error) {
+          if (abortEndedWait) throw error;
+          this.options.closeErrorSink?.reportRuntimeTaskException(
+            `relocated Spot '${String(activation.spotId)}' OnInitialize`,
+            error
+          );
+        }
+      })
     );
     await beforeAdmission?.();
     this.activations.publish(activation.meshName, activation.spotId);
@@ -2134,6 +2156,7 @@ export class DefaultZLinkSpotManager {
       flowOrigin: inboundFlow?.flowOrigin,
       messageSize: envelope.payload.byteLength
     });
+    const replyState = { submitted: false };
     try {
       const dispatch = () =>
         runWithFlow(inboundFlow, async () => {
@@ -2148,14 +2171,16 @@ export class DefaultZLinkSpotManager {
               `Unsupported MeshNode Spot record kind '${record.kind}'.`
             );
           }
-          const response = await this.routedSpotPackets.requestEncoded(
+          await this.routedSpotPackets.requestEncoded(
             spotId,
             packetName,
             decodePayload,
-            context
-          );
-          requireMeshSpotReply(
-            record.reply(encodeChannelReplyParts(envelope.header, response, codecs))
+            context,
+            (reply) => encodeChannelReplyParts(envelope.header, reply, codecs),
+            (encoded) => {
+              replyState.submitted = true;
+              requireMeshSpotReply(record.reply(encoded));
+            }
           );
         });
       await (admit === undefined
@@ -2185,6 +2210,7 @@ export class DefaultZLinkSpotManager {
               : undefined
           ));
     } catch (error) {
+      if (replyState.submitted) throw error;
       if (record.kind !== ReceiveKind.SpotRequest) {
         // The confirmation or the serial turn already reported this send.
         if (relocationAdmission !== undefined) return;

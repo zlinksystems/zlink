@@ -6094,6 +6094,7 @@ internal class ProbedBackendSpotNode : DispatchProxy
     private RouteChangeProxy? _routeProxy;
 
     internal ZLinkManagedMeshNode NativeNode => ((ZLinkBackendSpotNodeWrapper)_target).NativeNode;
+    internal ZLinkMeshDispatchPump Pump => ((ZLinkBackendSpotNodeWrapper)_target).Pump;
 
     internal static IZLinkBackendSpotNode Create(
         IZLinkBackendSpotNode target,

@@ -473,10 +473,11 @@ class planned_relocation_service_t final : public hosted_service_t
                           framework_error_kind_t::invalid_operation,
                           "planned relocation has no admitted workflow peer");
                     }
+                    const auto relocation_started = std::chrono::steady_clock::now ();
                     auto operation = _app.relocate ({.mode = relocation_mode_t::planned_maintenance,
                                                      .deadline = std::chrono::seconds (15)});
-                    const auto readiness_deadline = std::chrono::steady_clock::now ()
-                                                    + std::chrono::seconds (5);
+                    const auto readiness_deadline =
+                      std::chrono::steady_clock::now () + std::chrono::seconds (5);
                     while (!_stopping.load (std::memory_order_acquire)
                            && _runtime->status ().state != framework_runtime_state_t::relocating
                            && std::chrono::steady_clock::now () < readiness_deadline) {
@@ -496,9 +497,18 @@ class planned_relocation_service_t final : public hosted_service_t
                             }
                         }
                     });
-                    if (operation.result ().value ().outcome != relocation_outcome_t::relocated) {
-                        throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                                     "planned relocation did not complete");
+                    const auto result = operation.result ().value ();
+                    const auto elapsed_ms =
+                      std::chrono::duration_cast<std::chrono::milliseconds> (
+                        std::chrono::steady_clock::now () - relocation_started)
+                        .count ();
+                    if (result.outcome != relocation_outcome_t::relocated) {
+                        throw framework_exception_t (
+                          framework_error_kind_t::invalid_operation,
+                          "planned relocation did not complete (outcome="
+                            + std::to_string (static_cast<int> (result.outcome))
+                            + ", reason=" + std::to_string (static_cast<int> (result.reason))
+                            + ", elapsed_ms=" + std::to_string (elapsed_ms) + ")");
                     }
                     std::osyncstream (std::cout)
                       << "shoppingmall-order drained node=" << _instance_id << std::endl;

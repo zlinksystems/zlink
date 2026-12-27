@@ -7,6 +7,7 @@
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include "runtime/host/relocation_target_eligibility.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -609,13 +610,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         std::lock_guard lock (operation.mutex);
         return operation.shutdown_requested;
     };
-    const auto source_authority_lost =
-      [] (std::optional<runtime::stateful::relocation_reason_t> reason) {
-          return reason == runtime::stateful::relocation_reason_t::owner_lease_expired
-                 || reason == runtime::stateful::relocation_reason_t::authority_missing;
-      };
-    auto complete = [&] (relocation_result_t result,
-                         std::optional<runtime::stateful::relocation_reason_t> unit_failure = {}) {
+    auto complete = [&] (relocation_result_t result, bool authority_lost = false) {
         for (const auto &mesh_name : readiness_meshes) {
             auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh_name);
             if (runtime) {
@@ -640,7 +635,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             if (result.outcome == relocation_outcome_t::relocated) {
                 state.runtime_state.store (framework_runtime_state_t::relocated,
                                            std::memory_order_release);
-            } else if (committed_units != 0 || source_authority_lost (unit_failure)) {
+            } else if (committed_units != 0 || authority_lost) {
                 state.runtime_state.store (framework_runtime_state_t::error,
                                            std::memory_order_release);
             } else {
@@ -664,6 +659,21 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         lock.unlock ();
         for (auto &waiter : waiters)
             waiter->complete (result);
+    };
+    const auto record_settlement = [&] (const auto &unit) {
+        using unit_state = runtime::stateful::relocation_terminal_t;
+        if (unit.terminal == unit_state::completed) {
+            // Source retirement can fail after the target has acquired authority.
+            ++committed_units;
+            return true;
+        }
+        // A pre-commit conflict can preserve the source. Settlement determines authority.
+        const bool authority_lost =
+          unit.terminal == unit_state::data_lost || unit.terminal == unit_state::recovery_required
+          || unit.reason == runtime::stateful::relocation_reason_t::authority_unsettled_at_stop;
+        terminal.reason = relocation_reason_t::relocation_failed;
+        complete (terminal, authority_lost);
+        return false;
     };
 
     try {
@@ -883,16 +893,16 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                     complete (terminal);
                     co_return;
                 }
-                const auto moved = co_await node->relocate_application_actor (
-                  actor, *target, *authority, deadline_at);
-                if (moved.terminal != runtime::stateful::relocation_terminal_t::completed) {
-                    terminal.reason = relocation_reason_t::relocation_failed;
-                    complete (terminal, moved.reason);
+                auto moved = co_await node->relocate_application_actor (actor, *target, *authority,
+                                                                        deadline_at);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                if (runtime::actor_settlement_probe)
+                    runtime::actor_settlement_probe (moved);
+#endif
+                if (!record_settlement (moved))
                     co_return;
-                }
                 const std::vector<runtime::stateful::object_ref_t> source_unit{source.value ()};
                 co_await spot_runtime.retire_relocation_source (source_unit);
-                ++committed_units;
             }
         }
 
@@ -930,7 +940,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 auto spot_authority = co_await location_store->get ().read_authority (spot_key);
                 if (std::holds_alternative<authority_missing_t> (spot_authority)) {
                     terminal.reason = relocation_reason_t::relocation_failed;
-                    complete (terminal, runtime::stateful::relocation_reason_t::authority_missing);
+                    complete (terminal, true);
                     co_return;
                 }
 
@@ -987,13 +997,9 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 if (moved.terminal
                     == runtime::stateful::relocation_terminal_t::closed_before_relocation)
                     continue;
-                if (moved.terminal != runtime::stateful::relocation_terminal_t::completed) {
-                    terminal.reason = relocation_reason_t::relocation_failed;
-                    complete (terminal, moved.reason);
+                if (!record_settlement (moved))
                     co_return;
-                }
                 co_await spot_runtime.retire_relocation_source (sources);
-                ++committed_units;
                 relocated_ready_spots[node_mesh].push_back (unit.spot_id);
             }
         }

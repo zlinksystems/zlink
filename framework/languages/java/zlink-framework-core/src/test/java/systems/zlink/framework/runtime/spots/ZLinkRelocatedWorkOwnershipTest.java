@@ -748,7 +748,9 @@ final class ZLinkRelocatedWorkOwnershipTest {
                                 ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
                         new ZLinkFrameworkRuntimeTestAccess.Construction(),
                         end == PreparationEnd.TARGET_UNAVAILABLE
-                                ? ZLinkRelocatedWorkFixture::withoutAdmittedTargets
+                                ? node ->
+                                        ZLinkRelocatedWorkFixture.withoutAdmittedTargetsAfter(
+                                                node, () -> captured.isDone())
                                 : node -> node);
         var targetRestored = new CompletableFuture<Void>();
         restoreState =

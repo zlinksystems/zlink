@@ -12,6 +12,7 @@ import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.*;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -47,6 +48,80 @@ class ZLinkEtcdProviderTest {
 
     static boolean applying(TxnRequest request) {
         return request.getSuccessList().stream().anyMatch(RequestOp::hasRequestPut);
+    }
+
+    @Test
+    void reconnectsWithinTwoSecondsAfterOneMinuteOfConnectionRefusals() throws Exception {
+        try (var backend = new EtcdTestServer()) {
+            int port = backend.server.getPort();
+            var store = new ZLinkEtcdLocationStore(backend.options());
+            try (store) {
+                assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(KEY, null)));
+                assertTrue(backend.server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS));
+                long start = System.nanoTime();
+                do {
+                    assertFailure(IOException.class, () -> await(store.read(KEY, null)));
+                    assertFailure(
+                            IOException.class,
+                            () -> await(store.write(put("k", new byte[] {1}, null), null)));
+                    Thread.sleep(100);
+                } while (System.nanoTime() - start < TimeUnit.SECONDS.toNanos(60));
+
+                try (var restarted = new EtcdTestServer(port, null)) {
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                    while (true) {
+                        long remaining = deadline - System.nanoTime();
+                        assertTrue(remaining > 0, "Store did not recover within two seconds");
+                        try {
+                            var read = store.read(KEY, null).toCompletableFuture();
+                            assertInstanceOf(
+                                    ZLinkStoreReadMissing.class,
+                                    read.get(remaining, TimeUnit.NANOSECONDS));
+                            assertTrue(System.nanoTime() - deadline <= 0);
+                            break;
+                        } catch (ExecutionException error) {
+                            assertInstanceOf(IOException.class, error.getCause());
+                            Thread.sleep(25);
+                        }
+                    }
+                }
+                assertFailure(IOException.class, () -> await(store.read(KEY, null)));
+            }
+            assertTrue(store.schedulerTerminated());
+        }
+    }
+
+    @Test
+    void closeCancelsReconnectTimerDuringConnectionFailure() throws Exception {
+        try (var backend = new EtcdTestServer()) {
+            var store = new ZLinkEtcdLocationStore(backend.options());
+            try {
+                assertTrue(backend.server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS));
+                assertFailure(IOException.class, () -> await(store.read(KEY, null)));
+
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (!store.reconnectTimerActive() && System.nanoTime() < deadline)
+                    Thread.sleep(5);
+                assertTrue(store.reconnectTimerActive(), "Reconnect timer was not scheduled");
+                ScheduledFuture<?> reconnectTimer = store.reconnectTimer();
+                assertNotNull(reconnectTimer, "Scheduled reconnect timer was not available");
+
+                store.closeClient();
+                assertTrue(reconnectTimer.isCancelled(), "Reconnect timer was not cancelled");
+                assertTrue(
+                        store.schedulerQueueEmpty(), "Reconnect timer remained in scheduler queue");
+                assertFalse(
+                        store.reconnectTimerActive(),
+                        "Reconnect timer remained active after close");
+                assertFalse(
+                        store.reconnectTimerQueued(),
+                        "Reconnect timer remained in scheduler queue");
+                store.close();
+                assertTrue(store.schedulerTerminated());
+            } finally {
+                store.close();
+            }
+        }
     }
 
     @Test

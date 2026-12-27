@@ -1254,6 +1254,7 @@ export class ZLinkSpotNodeRuntimeManager {
       channelName: envelope.header.channelName,
       contentType: envelope.header.contentType
     };
+    const reply = { submitted: false };
     try {
       const dispatch = async () => {
         if (record.kind === ReceiveKind.SpotSend) {
@@ -1265,19 +1266,21 @@ export class ZLinkSpotNodeRuntimeManager {
           );
           return;
         }
-        const response = await activation.dispatchPacketEncoded(
+        await activation.dispatchPacketEncoded(
           envelope.packetName,
           decodePayload,
           context,
-          true
-        );
-        requireEntrySpotReply(
-          record.reply(encodeChannelReplyParts(envelope.header, response, codecs))
+          true,
+          (response) => encodeChannelReplyParts(envelope.header, response, codecs),
+          (encoded) => {
+            reply.submitted = true;
+            requireEntrySpotReply(record.reply(encoded));
+          }
         );
       };
       await (admit === undefined ? dispatch() : admit(dispatch));
     } catch (error) {
-      if (record.kind !== ReceiveKind.SpotRequest) throw error;
+      if (reply.submitted || record.kind !== ReceiveKind.SpotRequest) throw error;
       requireEntrySpotReply(record.reply(encodeChannelErrorReplyParts(envelope.header, error)));
     }
     return true;

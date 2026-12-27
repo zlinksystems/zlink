@@ -481,6 +481,10 @@ calculated and confirmed by the §12 tests.
 | `--auto-compaction-mode`·`--auto-compaction-retention` | `periodic`, `10m` | Keeps revisions longer than the 5-minute snapshot validity. A periodic value without a unit is read as hours, so the unit is written. |
 | `--quota-backend-bytes` | Sized to the operating data | When space runs out (`NOSPACE`), writes return errors (§10). |
 
+`--grpc-keepalive-min-time` isn't set above 10 seconds. The provider sends PINGs at least 10 seconds
+apart to find connections that don't respond ([§10.1](#101-etcd-call-rules)), and etcd closes the
+connection when PINGs keep arriving more often than this value.
+
 etcd notes that large requests can increase the latency of other requests. The §12 tests confirm
 that owner lease renewals still finish within the renew timeout (3 s by default) while the largest
 batch is processed.
@@ -516,6 +520,36 @@ the four languages. The four languages use the same proto copy kept once in the 
 - **Any other write whose result wasn't received isn't sent again.** That the connection moved to
   another endpoint or that re-authentication succeeded isn't evidence that the earlier write wasn't
   applied. That operation ends with commit status unknown, as in [§10](#10-result-loss-and-errors).
+- **The interval for reconnecting a lost connection is at most 1 second per endpoint.** After a
+  connection is refused or lost, the provider tries to connect again within 1 second, and the interval
+  doesn't grow while attempts keep failing. The ±20% jitter gRPC adds to the interval is allowed. By
+  default gRPC lengthens the interval after each failure, with a cap of 120 seconds. Calls sent while
+  it waits for the next attempt (`TRANSIENT_FAILURE`) fail immediately. Left as is, owner lease
+  renewal could keep failing after the Location server came back, until the next connection attempt.
+  A failed RPC isn't sent again just because the connection recovered.
+- **A connection that doesn't respond is discarded.** When a call is in progress and nothing has been
+  received on its connection for 10 seconds, the provider sends an HTTP/2 PING. If no answer arrives
+  within 3 seconds, it closes the connection and connects again. When a server disappears without
+  signaling a disconnect, or a device in between drops packets, a client without this check keeps
+  sending calls on the old connection, which is still open. Every call fails at its deadline, and the
+  client doesn't make another connection until the operating system gives up on the TCP connection.
+  - The 10 seconds are measured from the last data received on that connection, and the measurement
+    doesn't restart when one call ends and the next begins. If a call starts on a connection whose 10
+    seconds have already passed, the PING is sent right away. Each connection has at most one PING
+    waiting for an answer. While it waits, calls that start or end don't cause another PING and don't
+    change the 3-second limit of the PING already sent. If the measurement restarted with each call, a
+    connection that doesn't respond wouldn't be found while short calls follow one another. If the
+    keepalive setting of a gRPC library doesn't work this way, the provider enforces it itself.
+  - No PING is sent while no call is in progress. etcd closes the connection when PINGs keep arriving on
+    a connection without calls, or more often than `--grpc-keepalive-min-time` (5 seconds by default).
+  - If the TLS handshake and the HTTP/2 connection setup haven't finished within 13 seconds of the TCP
+    connection being made, the provider closes the connection and connects again, even if data arrived
+    in the meantime. A PING can't be sent yet at this stage.
+  - Calls that end because the connection was closed also follow the rules above. A write whose result
+    wasn't received isn't sent again on the new connection.
+- **One TCP connection attempt has a limit of 3 seconds.** When the limit passes, the provider ends the
+  attempt and tries again at the interval above. If a gRPC library doesn't offer this limit as a
+  setting, the provider enforces it itself.
 - **Errors are classified by the gRPC status code together with the status description,** because
   etcd uses the same code for different errors. This table owns the error classification, and §6, §7,
   and §10 use its results.
@@ -558,7 +592,11 @@ aren't options.
 Confirm the following using only the public surface — the return values of the three SPI
 operations of the four language etcd providers, the key and value bytes stored in etcd in the §3
 format, and running and stopping the Location server.
-Each item leads to one test. Every provider-common item in
+Each item leads to one test. Items that check connections and resending also observe the number of
+connections and requests received by a test proxy placed between the provider and the endpoint, and
+when the provider closed a connection. On a connection that is served normally, the proxy and the
+endpoint must finish the connection setup and one read within 0.5 seconds in total. Every
+provider-common item in
 [SPI §9](02-location-store.en.md#9-verification-requirements) must also pass with this
 provider.
 
@@ -596,6 +634,12 @@ provider.
 - Even if the leader is stopped right after a commit, a change that received `Applied` is read with the same version from the new leader.
 - If the leader is stopped before the result is received, the operation ends with commit status unknown, and whether it applied can be decided with a direct read and the version.
 - If the provider reaches only a member separated from the majority, read and commit return a Store failure and don't return an old value as success.
+- A provider instance that uses a single endpoint keeps sending reads while that endpoint refuses connections for 60 seconds. Within 2 seconds of the endpoint accepting connections and being able to serve reads again, a read that the instance keeps sending succeeds.
+- A provider instance that uses a single endpoint sends a new read every second without waiting for earlier reads to finish. All data in both directions on the established connection is dropped without closing it, and new connections are served normally. A read succeeds within 16 seconds of the last data received on that connection.
+- With the same method, but sending reads one at a time, each after the previous one has finished, the old connection is also closed within 14 seconds of the last data received on it.
+- While a new read is sent every second in the same way, one connection is accepted but nothing is sent on it, and connections after it are served normally. A read succeeds within 16 seconds of that first connection being made.
+- While a new read is sent every second in the same way, for 60 seconds all data on the established connection is dropped and TCP connection requests get no response. The old connection is never revived. A read succeeds within 6 seconds of the endpoint accepting new connections and being able to serve reads.
+- One write reaches etcd, and everything from its response on is dropped. Even after the provider closes that connection, connects again, and reads succeed, the proxy has received that write request once.
 - In a cluster whose quota is full, a write ends as a Store failure and isn't returned as `Conflict` or `Applied`.
 
 **Snapshot and cleanup**

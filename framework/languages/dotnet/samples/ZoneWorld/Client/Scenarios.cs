@@ -1136,6 +1136,7 @@ public static class Scenarios
                 published.AnnouncementId.Length > 0,
                 "the publish is answered with an id"
             );
+            Console.WriteLine($"d1 announcementId={published.AnnouncementId}");
 
             foreach (var delivery in deliveries)
             {

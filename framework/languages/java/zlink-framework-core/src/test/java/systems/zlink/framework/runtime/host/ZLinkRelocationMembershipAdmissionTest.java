@@ -42,6 +42,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.FixedPlayer;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.FixedPlayerFactory;
@@ -67,9 +68,12 @@ import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.net.Socket;
 import java.net.URI;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
@@ -1471,6 +1475,113 @@ final class ZLinkRelocationMembershipAdmissionTest {
         }
     }
 
+    @Test
+    void hostRelocationSectionFive() throws Exception {
+        verifyHostRelocation(MESH);
+    }
+
+    @Test
+    void hostRelocationSectionFiveAcrossMeshes() throws Exception {
+        verifyHostRelocation(SECOND_MESH);
+    }
+
+    @Test
+    void closedPlacementReadsOneTargetSnapshotForOneOrTenActors() throws Exception {
+        for (int count : List.of(1, 10)) {
+            try (var fixture = new TargetWaitFixture(false, false, MESH)) {
+                for (int i = 0; i < count; i++) fixture.createOnSource(Kind.ACTOR, "player");
+                fixture.startTarget(TARGET);
+                fixture.acceptTarget.set(true);
+                awaitCondition(() -> fixture.admitted(TARGET, true));
+                int openAuthorityReadsBeforeRelocation = fixture.openAuthorityReads.get();
+                assertRelocated(fixture.relocateSource(WAIT.multipliedBy(2)).toCompletableFuture());
+                assertTrue(
+                        fixture.openAuthorityReads.get() - openAuthorityReadsBeforeRelocation
+                                >= count);
+                assertEquals(1, fixture.closedDescriptorScans.get());
+                assertEquals(0, fixture.closedAuthorityReads.get());
+            }
+        }
+    }
+
+    @Test
+    void hostRelocationSectionFiveInventory() throws Exception {
+        try (var fixture = new TargetWaitFixture(false, 1L, MESH)) {
+            fixture.createOnOther(Kind.ACTOR, "resident");
+            awaitCondition(() -> fixture.admitted(OTHER_VERSION_RID, false));
+            String actor = fixture.createOnSource(Kind.ACTOR, "player");
+            fixture.startTarget(TARGET);
+            fixture.acceptTarget.set(true);
+            var scan = new ZLinkRelocationPreflightWorkloadTest.Gate();
+            awaitCondition(() -> fixture.admitted(TARGET, true));
+            fixture.holdTargetScan(0, scan);
+            var relocation = fixture.relocateSource(WAIT.multipliedBy(2)).toCompletableFuture();
+            try {
+                await(scan.entered);
+                assertFalse(fixture.allSourceAdmissionsOpen());
+                assertTrue(fixture.admitted(OTHER_VERSION_RID, false));
+                fixture.acceptTarget.set(false);
+            } finally {
+                scan.release.complete(null);
+            }
+            await(fixture.targetCheck);
+            awaitCondition(fixture::allSourceAdmissionsOpen);
+            assertEquals(ZLinkFrameworkRuntimeState.SERVING, fixture.source.status().state());
+            assertFalse(fixture.relocatingPublished.get());
+            assertFalse(relocation.isDone());
+            fixture.acceptTarget.set(true);
+            assertRelocated(relocation);
+            assertEquals(ZLinkFrameworkRuntimeState.RELOCATED, fixture.source.status().state());
+            assertEquals(TARGET, fixture.owner(Kind.ACTOR, actor));
+        }
+    }
+
+    private void verifyHostRelocation(String mesh) throws Exception {
+        try (var fixture = new TargetWaitFixture(false, true, mesh)) {
+            String actor = fixture.createOnSource(Kind.ACTOR, "player");
+            fixture.startTarget(TARGET);
+            var relocation = fixture.relocateSource(WAIT.multipliedBy(2)).toCompletableFuture();
+            int first = await(fixture.targetCheck);
+            awaitCondition(() -> fixture.scanCount.get() > first);
+            assertFalse(fixture.everClosedDuringScan.get());
+            assertEquals(ZLinkFrameworkRuntimeState.SERVING, fixture.source.status().state());
+            assertTrue(fixture.allSourceAdmissionsOpen());
+            assertFalse(fixture.relocatingPublished.get());
+            assertFalse(relocation.isDone());
+            fixture.acceptTarget.set(true);
+            assertRelocated(relocation);
+            assertEquals(TARGET, fixture.owner(Kind.ACTOR, actor));
+        }
+    }
+
+    @Test
+    void hostRelocationSectionFiveAdmission() throws Exception {
+        try (var fixture = new TargetWaitFixture(false, true, MESH)) {
+            var held = gate("factory:held");
+            var creation =
+                    fixture.source
+                            .actorManager()
+                            .create("held", "actor")
+                            .submit()
+                            .toCompletableFuture();
+            await(held.entered);
+            fixture.startTarget(TARGET);
+            fixture.acceptTarget.set(true);
+            var relocation = fixture.relocateSource(WAIT.multipliedBy(2)).toCompletableFuture();
+            awaitCondition(() -> !fixture.allSourceAdmissionsOpen());
+            fixture.acceptTarget.set(false);
+            held.release.complete(null);
+            assertInstanceOf(ZLinkActorCreateResult.Created.class, await(creation));
+            await(fixture.targetCheck);
+            awaitCondition(fixture::allSourceAdmissionsOpen);
+            assertEquals(ZLinkFrameworkRuntimeState.SERVING, fixture.source.status().state());
+            assertFalse(fixture.relocatingPublished.get());
+            assertFalse(relocation.isDone());
+            fixture.acceptTarget.set(true);
+            assertRelocated(relocation);
+        }
+    }
+
     /**
      * Spec §5.1, §7: when an in-flight local creation is the only workload and no eligible target
      * exists, admission stays open while waiting for a target.
@@ -1853,6 +1964,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
         }
     }
 
+    private static final String SECOND_MESH = "workload-secondary";
     private static final systems.zlink.contracts.core.RoutingId OTHER_VERSION_RID =
             systems.zlink.contracts.core.RoutingId.from("workload-other-v2");
     private static final AtomicReference<CompletableFuture<Void>> ACTIVE_STREAM_CONNECTED =
@@ -1883,11 +1995,19 @@ final class ZLinkRelocationMembershipAdmissionTest {
                 new ZLinkProviderLocationRepository(sharedStore);
         final CompletableFuture<Void> firstTargetScan = new CompletableFuture<>();
         final CompletableFuture<Void> streamConnected = new CompletableFuture<>();
+
+        final AtomicBoolean acceptTarget = new AtomicBoolean();
+        final CompletableFuture<Integer> targetCheck = new CompletableFuture<>();
+        final String controlledMesh;
         final AtomicBoolean everClosedDuringScan = new AtomicBoolean();
         final AtomicBoolean relocatingPublished = new AtomicBoolean();
+        final AtomicInteger closedDescriptorScans = new AtomicInteger();
+        final AtomicInteger closedAuthorityReads = new AtomicInteger();
+        final AtomicInteger openAuthorityReads = new AtomicInteger();
         final AtomicInteger scanCount = new AtomicInteger();
         final AtomicInteger emptyTargetScans = new AtomicInteger();
         final AtomicInteger holdTargetScanAt = new AtomicInteger(-1);
+        volatile ZLinkInternalMeshNode sourceNode;
         final AtomicReference<ZLinkRelocationPreflightWorkloadTest.Gate> heldScanGate =
                 new AtomicReference<>();
         final AtomicReference<ZLinkStoreKey> heldWriteKey = new AtomicReference<>();
@@ -1898,18 +2018,79 @@ final class ZLinkRelocationMembershipAdmissionTest {
         ZLinkFrameworkRuntime target;
         private int nextId;
 
+        // Scan zero selects the first scan after placement closes.
         void holdTargetScan(int scanNumber, ZLinkRelocationPreflightWorkloadTest.Gate gate) {
             heldScanGate.set(gate);
             holdTargetScanAt.set(scanNumber);
         }
 
+        boolean admitted(RoutingId rid, boolean hasRoom) {
+            return repository
+                    .listMeshNodes(MESH, ZLinkPageRequest.firstPage())
+                    .toCompletableFuture()
+                    .join()
+                    .items()
+                    .stream()
+                    .anyMatch(
+                            node ->
+                                    rid.equals(node.rid())
+                                            && node.applicationVersion() == 1L
+                                            && node.state() == ZLinkFrameworkRuntimeState.SERVING
+                                            && hasRoom == node.capacity().actors().hasRoomFor(1)
+                                            && sourceNode.isCanonicalRelocationTargetAdmitted(
+                                                    node.rid(), node.lifecycleGeneration()));
+        }
+
+        private ZLinkInternalMeshNode observeTarget(ZLinkInternalMeshNode node) {
+            if (MESH.equals(node.name())) sourceNode = node;
+            return (ZLinkInternalMeshNode)
+                    Proxy.newProxyInstance(
+                            ZLinkInternalMeshNode.class.getClassLoader(),
+                            new Class<?>[] {ZLinkInternalMeshNode.class},
+                            (proxy, method, args) -> {
+                                try {
+                                    Object result = method.invoke(node, args);
+                                    if (method.getName()
+                                                    .equals("isCanonicalRelocationTargetAdmitted")
+                                            && controlledMesh.equals(node.name())
+                                            && TARGET.equals(args[0])
+                                            && Boolean.TRUE.equals(result)
+                                            && !acceptTarget.get()) {
+                                        targetCheck.complete(scanCount.get());
+                                        return false;
+                                    }
+                                    return result;
+                                } catch (InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            });
+        }
+
         TargetWaitFixture(boolean withStream, boolean withOtherVersionHost) throws Exception {
+            this(withStream, withOtherVersionHost, null);
+        }
+
+        TargetWaitFixture(boolean withStream, boolean withOtherVersionHost, String controlledMesh)
+                throws Exception {
+            this(withStream, withOtherVersionHost ? 2L : 0L, controlledMesh);
+        }
+
+        TargetWaitFixture(boolean withStream, long otherVersion, String controlledMesh)
+                throws Exception {
+            this.controlledMesh = controlledMesh;
             ACTIVE_STREAM_CONNECTED.set(streamConnected);
             var sourceStore =
                     new ZLinkLocationStore() {
                         @Override
                         public CompletionStage<ZLinkStoreReadResult> read(
                                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+                            if (key.value().startsWith("authority\0")) {
+                                if (inClosedPreflight()) {
+                                    closedAuthorityReads.incrementAndGet();
+                                } else {
+                                    openAuthorityReads.incrementAndGet();
+                                }
+                            }
                             return sharedStore.read(key, cancellation);
                         }
 
@@ -1940,6 +2121,9 @@ final class ZLinkRelocationMembershipAdmissionTest {
                         public CompletionStage<ZLinkStoreScanResult> scan(
                                 ZLinkStoreScanRequest request,
                                 ZLinkStoreCancellation cancellation) {
+                            if (request.prefix().contains("mesh-node") && inClosedPreflight()) {
+                                closedDescriptorScans.incrementAndGet();
+                            }
                             boolean relocationTargetCheck =
                                     request.prefix().contains("mesh-node")
                                             && StackWalker.getInstance()
@@ -1958,11 +2142,11 @@ final class ZLinkRelocationMembershipAdmissionTest {
                                                                             }));
                             if (relocationTargetCheck) {
                                 int currentScan = scanCount.incrementAndGet();
-                                if (source != null && !allSourceAdmissionsOpen()) {
-                                    everClosedDuringScan.set(true);
-                                }
+                                boolean closed = source != null && !allSourceAdmissionsOpen();
+                                if (closed) everClosedDuringScan.set(true);
                                 firstTargetScan.complete(null);
-                                if (currentScan == holdTargetScanAt.get()) {
+                                int requested = holdTargetScanAt.get();
+                                if (currentScan == requested || (requested == 0 && closed)) {
                                     var gate = heldScanGate.getAndSet(null);
                                     if (gate != null) {
                                         gate.entered.complete(null);
@@ -1985,15 +2169,26 @@ final class ZLinkRelocationMembershipAdmissionTest {
                         }
                     };
             var sourceOptions = buildOptions(SOURCE, 1L, sourceStore, null, withStream);
-            source = ZLinkFrameworkRuntimeTestAccess.start(sourceOptions);
+            source =
+                    controlledMesh == null
+                            ? ZLinkFrameworkRuntimeTestAccess.start(sourceOptions)
+                            : ZLinkFrameworkRuntimeTestAccess.startHost(
+                                    sourceOptions,
+                                    ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                                            new ZLinkJavaBackendAdapterFactory(),
+                                            this::observeTarget));
             awaitReady(source);
             String sourceEndpoint =
                     source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
-            if (withOtherVersionHost) {
+            if (otherVersion > 0) {
                 other =
                         ZLinkFrameworkRuntimeTestAccess.start(
                                 buildOptions(
-                                        OTHER_VERSION_RID, 2L, sharedStore, sourceEndpoint, false));
+                                        OTHER_VERSION_RID,
+                                        otherVersion,
+                                        sharedStore,
+                                        sourceEndpoint,
+                                        false));
                 awaitReady(other);
                 for (var host : java.util.List.of(source, other)) {
                     try (var ready =
@@ -2192,6 +2387,10 @@ final class ZLinkRelocationMembershipAdmissionTest {
             return ZLinkFrameworkRuntimeTestAccess.actors(source).activeActorCount(MESH);
         }
 
+        private boolean inClosedPreflight() {
+            return source != null && !relocatingPublished.get() && !allSourceAdmissionsOpen();
+        }
+
         boolean allSourceAdmissionsOpen() {
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(source);
             return isOpen(spots.activationAdmission(MESH))
@@ -2223,7 +2422,23 @@ final class ZLinkRelocationMembershipAdmissionTest {
             options.addLocationStore(store);
             options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
             var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(rid);
+            if (OTHER_VERSION_RID.equals(rid) && applicationVersion == 1L) {
+                node.setActorCapacity(1);
+            }
             if (peer != null) node.peerConnections().connect(peer);
+            if (SECOND_MESH.equals(controlledMesh)) {
+                var second =
+                        options.addRouteMesh(SECOND_MESH)
+                                .listen("tcp://127.0.0.1:0")
+                                .setRoutingId(rid);
+                if (peer != null) {
+                    second.peerConnections()
+                            .connect(
+                                    source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, SECOND_MESH)
+                                            .endpoint());
+                }
+                second.objects().server();
+            }
             var objects = node.objects().server();
             objects.addEntrySpot(Lobby.class);
             objects.addActorFactory(

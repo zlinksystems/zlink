@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_internal.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 
@@ -459,6 +460,10 @@ task_t<void> spot_node_runtime_t::retire_relocation_source (
 task_t<void> spot_node_runtime_t::retire_relocation_source_in (
   spot_node_runtime_t self, std::vector<runtime::stateful::object_ref_t> sources)
 {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (runtime::source_retirement_probe)
+        runtime::source_retirement_probe ();
+#endif
     // Relocation §10: retire application ownership once, retaining native Follow routes.
     // Members leave the local registry before their source Spot scope is closed.
     const auto report_failure = [&self] (const runtime::stateful::object_ref_t &source) {

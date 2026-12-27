@@ -624,6 +624,36 @@ class serial_turn_handle_impl_t final
         return _holds_application_while_waiting;
     }
 
+    void settle_transfer (const std::shared_ptr<serial_application_record_t> &record,
+                          std::function<void ()> transfer,
+                          std::exception_ptr &primary) noexcept
+    {
+        if (!transfer)
+            return;
+        _queue.settle_application_owned (_name, primary, std::move (transfer));
+        // The waiting turn retains its queue through _queue_owner. A cancelled turn
+        // need not survive until the shared gate imports this control.
+        const auto waiter = record->transfer.finish ();
+        if (!waiter)
+            return;
+        _queue.settle_application_owned (_name, primary, [&waiter, &record] {
+            (void) waiter->_queue.submit_control (
+              [weak = waiter->weak_from_this (), record] {
+                  const auto self = weak.lock ();
+                  if (!self)
+                      return;
+                  auto &queue = self->_queue;
+                  std::unique_lock lock (queue._mutex, std::defer_lock);
+                  if (!queue.owns_shared_gate ())
+                      lock.lock ();
+                  // Keep permit preparation and selection in the same gate turn (§2).
+                  if (record->transfer.detach ())
+                      (void) queue.schedule_drain_locked ([] {});
+              },
+              nullptr, [] {});
+        });
+    }
+
     void set_holds_application_while_waiting (bool hold) noexcept
     {
         assert (current_shared_gate == &_queue);
@@ -1538,8 +1568,15 @@ task_t<bool> serial_execution_queue_t::adopt_application_prefix (
             return true;
         std::optional<std::deque<work_item_t>> suffix;
         std::vector<work_item_t> prepared;
-        std::vector<std::pair<std::shared_ptr<serial_turn_handle_impl_t>, runtime::handler_entry_t>>
-          releases;
+        struct release_t
+        {
+            std::shared_ptr<serial_turn_handle_impl_t> turn;
+            std::shared_ptr<serial_application_record_t> record;
+            runtime::handler_entry_t initial;
+            std::function<void ()> transfer;
+            std::function<void ()> owner;
+        };
+        std::vector<release_t> releases;
         std::exception_ptr primary;
         std::size_t queued = 0;
         std::size_t lifecycle_start = 0;
@@ -1573,7 +1610,7 @@ task_t<bool> serial_execution_queue_t::adopt_application_prefix (
                 lock.lock ();
             }
             if ((_closed.load (std::memory_order_acquire) == execution_status_t::allowed)) {
-                releases.reserve (2 * _application.queue.size () + 3 * prefix.size ());
+                releases.reserve (_application.queue.size () + prefix.size ());
                 lifecycle_start = _lifecycle.queue.size ();
                 suffix.emplace ();
                 mutate_fifo_locked (_application, [&] {
@@ -1589,29 +1626,29 @@ task_t<bool> serial_execution_queue_t::adopt_application_prefix (
                     const auto application_prefix_size = _application.queue.size ();
                     // Allocate every suffix slot before moving any accepted work.
                     _application.queue.resize (application_prefix_size + suffix->size ());
-                    for (auto &item : *suffix) {
-                        if (!item.application_record)
-                            continue;
-                        auto &initial =
-                          releases.emplace_back (item.turn, runtime::handler_entry_t{}).second;
-                        item.application_record->admission.take_over (&initial);
-                        releases.emplace_back (
-                          item.turn, std::exchange (item.application_record->transferred, {}));
-                    }
+                    const auto adopt = [&] (work_item_t &item) -> release_t & {
+                        auto &release = releases.emplace_back ();
+                        release.turn = item.turn;
+                        if (item.application_record) {
+                            item.application_record->admission.take_over (&release.initial);
+                            release.transfer =
+                              std::exchange (item.application_record->transferred, {});
+                            if (release.transfer) {
+                                release.record = item.application_record;
+                                release.record->transfer.begin ();
+                            }
+                        }
+                        return release;
+                    };
+                    for (auto &item : *suffix)
+                        if (item.application_record)
+                            adopt (item);
                     std::size_t application_index = 0, lifecycle_index = lifecycle_start;
                     for (auto &work : prefix) {
                         auto &item = work.options.lane == serial_work_lane_t::application
                                        ? _application.queue[application_index++]
                                        : _lifecycle.queue[lifecycle_index++];
-                        if (item.application_record) {
-                            auto &initial =
-                              releases.emplace_back (item.turn, runtime::handler_entry_t{}).second;
-                            item.application_record->admission.take_over (&initial);
-                            releases.emplace_back (
-                              item.turn, std::exchange (item.application_record->transferred, {}));
-                        }
-                        releases.emplace_back (item.turn,
-                                               std::move (work.options.transfer_owner_reservation));
+                        adopt (item).owner = std::move (work.options.transfer_owner_reservation);
                     }
                     static_assert (std::is_nothrow_move_assignable_v<work_item_t>);
                     for (std::size_t index = 0; index != suffix->size (); ++index)
@@ -1644,11 +1681,14 @@ task_t<bool> serial_execution_queue_t::adopt_application_prefix (
         if (lock.owns_lock ())
             lock.unlock ();
         suffix.reset ();
-        for (auto &release : releases)
-            settle_application_owned (release.first->_name, primary, [&release] {
-                if (auto callback = std::exchange (release.second, {}))
-                    callback ();
-            });
+        for (auto &release : releases) {
+            const auto &name = release.turn->_name;
+            if (release.initial)
+                settle_application_owned (name, primary, std::move (release.initial));
+            release.turn->settle_transfer (release.record, std::move (release.transfer), primary);
+            if (release.owner)
+                settle_application_owned (name, primary, std::move (release.owner));
+        }
         if (!adopted) {
             const auto reject = [this, &primary] (work_item_t &item) {
                 const auto failure = [&primary] {
@@ -1702,7 +1742,7 @@ task_t<bool> serial_execution_queue_t::adopt_application_prefix (
                 std::rethrow_exception (primary);
             return false;
         }
-        const auto &name = releases.back ().first->_name;
+        const auto &name = releases.back ().turn->_name;
         bool scheduled = true;
         settle_application_owned (name, primary, [this, &lock, &scheduled] {
             if (shared_spot_gate ()) {
@@ -1789,6 +1829,7 @@ serial_execution_queue_t::take_application_suffix (
           }
           // Ownership changes and callbacks follow the producer boundary.
           for (auto &record : suffix) {
+              record->transfer.detach ();
               record->take_over ();
               auto &owned =
                 std::get<serial_application_admission_t::durable_t> (record->admission.reservation);
@@ -3050,6 +3091,7 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
     auto &lane = lane_locked (options.lane);
     work_item_t item;
     std::shared_ptr<serial_turn_handle_impl_t> admitted_turn;
+    std::shared_ptr<serial_application_record_t> record;
     std::pair<runtime::handler_entry_t, std::function<void ()>> released;
     std::function<void ()> continuation;
     bool accepted;
@@ -3078,7 +3120,7 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
         bind_completion (item, std::move (options.completion));
         const auto accept_here = (shared_spot_gate () || !owns_shared_gate ())
                                  && item.lane == serial_work_lane_t::application;
-        const auto record = accept_here ? item.application_record : nullptr;
+        record = accept_here ? item.application_record : nullptr;
         const auto restore = [&] {
             if (!record)
                 return;
@@ -3155,6 +3197,8 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
         }
         if (accepted && submission_id)
             ++_next_submission_id;
+        if (released.second)
+            record->transfer.begin ();
     }
     catch (...) {
         if (producer.owns_lock ())
@@ -3171,11 +3215,7 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
                                       if (release)
                                           release ();
                                   });
-        settle_application_owned (settlement_name, primary,
-                                  [release = std::exchange (released.second, {})] {
-                                      if (release)
-                                          release ();
-                                  });
+        admitted_turn->settle_transfer (record, std::move (released.second), primary);
         settle_application_owned (settlement_name, primary,
                                   [this, control = std::exchange (continuation, {})] () mutable {
                                       if (control)
@@ -3280,6 +3320,9 @@ serial_execution_queue_t::next_application_locked () noexcept
           }
           return !_application_start_policy || _application_start_policy (item.retained_message);
       });
+    if (next != _application.queue.end () && next->application_record
+        && !next->application_record->transfer.ready (next->turn))
+        next = _application.queue.end ();
     const bool ready =
       next != _application.queue.end ()
       && (!next->application_record || !next->application_record->admission.stopped ())

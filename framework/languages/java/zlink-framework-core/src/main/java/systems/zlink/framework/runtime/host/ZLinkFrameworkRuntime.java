@@ -16,6 +16,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.locations.ZLinkLocationReadiness;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkLocationRuntimeQuery;
+import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.monitoring.ZLinkClientServerRuntime;
 import systems.zlink.framework.monitoring.ZLinkFanoutRuntime;
 import systems.zlink.framework.monitoring.ZLinkFrameworkRuntimeStatus;
@@ -43,6 +44,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher.RoutingIdCollisionException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreNewsMesh;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
@@ -92,6 +94,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 
@@ -1729,17 +1733,18 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             "No eligible relocation target became Ready before the deadline"));
         }
         var targetCheck = new AtomicReference<>(TargetCheck.NOT_STARTED);
-        Supplier<CompletionStage<Void>> targetPreflight =
-                () -> {
-                    targetCheck.set(TargetCheck.CHECKING);
-                    return validateRelocationTargets(mode, targetVersion, deadline)
-                            .thenRun(
-                                    () -> {
-                                        if (!operation.cancellation().isDone()) {
-                                            targetCheck.set(TargetCheck.CONFIRMED);
-                                        }
-                                    });
-                };
+        Function<List<Consumer<List<ZLinkMeshNodeDescriptor>>>, CompletionStage<Void>>
+                targetPreflight =
+                        checks -> {
+                            targetCheck.set(TargetCheck.CHECKING);
+                            return validateRelocationTargets(targetVersion, deadline, checks)
+                                    .thenRun(
+                                            () -> {
+                                                if (!operation.cancellation().isDone()) {
+                                                    targetCheck.set(TargetCheck.CONFIRMED);
+                                                }
+                                            });
+                        };
         Supplier<CompletionStage<Void>> closePlacement = () -> closeRelocationPlacement(operation);
         CompletionStage<Void> attempt =
                 spotRetire == null
@@ -1926,7 +1931,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     }
 
     private CompletionStage<Void> validateRelocationTargets(
-            ZLinkFrameworkRelocationMode mode, long targetVersion, Instant deadline) {
+            long targetVersion,
+            Instant deadline,
+            List<Consumer<List<ZLinkMeshNodeDescriptor>>> checks) {
+        if (!checks.isEmpty()) {
+            return validateRelocationTargetPopulation(targetVersion, deadline, checks);
+        }
         return automaticRouteMeshRetirePreflight()
                 .thenCompose(
                         reason ->
@@ -1937,7 +1947,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         reason ->
                                 reason == ZLinkTerminationReason.NONE
                                         ? validateRelocationTargetPopulation(
-                                                mode, targetVersion, deadline)
+                                                targetVersion, deadline, checks)
                                         : CompletableFuture.failedFuture(
                                                 new RelocationBlockedException(
                                                         toPublicRelocationReason(reason),
@@ -1946,7 +1956,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     }
 
     private CompletionStage<Void> validateRelocationTargetPopulation(
-            ZLinkFrameworkRelocationMode mode, long targetVersion, Instant deadline) {
+            long targetVersion,
+            Instant deadline,
+            List<Consumer<List<ZLinkMeshNodeDescriptor>>> checks) {
         if (storeLocationResolvers == null) {
             return CompletableFuture.failedFuture(
                     new systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime
@@ -1954,61 +1966,53 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             ZLinkFrameworkRelocationReason.STORE_UNAVAILABLE,
                             "Location Store is unavailable"));
         }
+        var snapshot = new ArrayList<ZLinkMeshNodeDescriptor>();
         CompletionStage<Void> result = CompletableFuture.completedFuture(null);
-        for (var registration : this.registration.meshNodes()) {
+        for (var mesh : registration.meshNodes()) {
             result =
                     result.thenCompose(
                             ignored ->
                                     withinRelocationDeadline(
                                                     storeLocationResolvers.listLiveMeshNodes(
-                                                            registration.meshName()),
+                                                            mesh.meshName()),
                                                     deadline)
                                             .thenAccept(
                                                     nodes -> {
-                                                        boolean found =
-                                                                nodes.stream()
-                                                                        .anyMatch(
-                                                                                node ->
-                                                                                        node.state()
-                                                                                                        == ZLinkFrameworkRuntimeState
-                                                                                                                .SERVING
-                                                                                                && !node.rid()
-                                                                                                        .equals(
-                                                                                                                registration
-                                                                                                                        .routingId())
-                                                                                                && node
-                                                                                                                .applicationVersion()
-                                                                                                        == targetVersion
-                                                                                                && this
-                                                                                                        .registration
-                                                                                                        .maintenanceWave()
-                                                                                                        .map(
-                                                                                                                source ->
-                                                                                                                        node.maintenanceWave()
-                                                                                                                                .map(
-                                                                                                                                        target ->
-                                                                                                                                                !target
-                                                                                                                                                        .equals(
-                                                                                                                                                                source))
-                                                                                                                                .orElse(
-                                                                                                                                        true))
-                                                                                                        .orElse(
-                                                                                                                true));
-                                                        if (!found) {
-                                                            throw new systems.zlink.framework
-                                                                    .runtime.spots
-                                                                    .ZLinkUserSpotRetireRuntime
-                                                                    .RelocationBlockedException(
+                                                        if (!hasRelocationTarget(
+                                                                mesh, nodes, targetVersion)) {
+                                                            throw new RelocationBlockedException(
                                                                     ZLinkFrameworkRelocationReason
                                                                             .TARGET_UNAVAILABLE,
                                                                     "No eligible relocation target"
                                                                             + " is Ready in Mesh: "
-                                                                            + registration
-                                                                                    .meshName());
+                                                                            + mesh.meshName());
                                                         }
+                                                        snapshot.addAll(nodes);
                                                     }));
         }
-        return result;
+        return result.thenRun(() -> checks.forEach(check -> check.accept(snapshot)));
+    }
+
+    private boolean hasRelocationTarget(
+            MeshNodeRegistration mesh, List<ZLinkMeshNodeDescriptor> nodes, long targetVersion) {
+        var local = meshNodes.nodesByName().get(mesh.meshName());
+        if (local == null) {
+            return false;
+        }
+        var wave = registration.maintenanceWave();
+        for (var node : nodes) {
+            if (node.state() == ZLinkFrameworkRuntimeState.SERVING
+                    && node.objectRole() == ZLinkMeshNodeObjectRole.SERVER
+                    && !node.rid().equals(mesh.routingId())
+                    && node.applicationVersion() == targetVersion
+                    && (wave.isEmpty() || !wave.equals(node.maintenanceWave()))
+                    && node.placementWeight() > 0
+                    && local.isCanonicalRelocationTargetAdmitted(
+                            node.rid(), node.lifecycleGeneration())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ZLinkFrameworkRelocationReason relocationReason(

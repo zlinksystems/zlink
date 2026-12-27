@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "client.hpp"
 #include <charconv>
+#include <grpc/impl/channel_arg_names.h>
 #include <limits>
 #include <stdexcept>
 #include <openssl/pem.h>
@@ -161,6 +162,7 @@ client_t::client_t (const etcd_location_options_t &options) : _credentials (opti
     }
     grpc::ChannelArguments arguments;
     arguments.SetInt ("grpc.enable_retries", 0);
+    arguments.SetInt (GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 1000);
     arguments.SetInt ("grpc.service_config_disable_resolution", 1);
     arguments.SetMaxSendMessageSize (16 * 1024 * 1024);
     arguments.SetMaxReceiveMessageSize (8 * 1024 * 1024);

@@ -4338,8 +4338,9 @@ test('concurrent timer cancel callers share completion after the running callbac
   const registry = new framework.ZLinkSpotTimerRegistry(
     undefined, undefined, undefined, undefined, undefined, undefined, clock
   );
+  const spot = { context: {} };
   const timer = await registry.add(
-    'shared-cancel', 1, undefined, BlockingTimerHandler, serial, {}
+    'shared-cancel', 1, undefined, BlockingTimerHandler, serial, spot
   );
 
   clock.fireNext();
@@ -4453,7 +4454,7 @@ test('spot timer clock observes only its registry while an Instance Spot schedul
     try {
       await registry.add('isolated', 10, {
         overrunPolicy: framework.ZLinkTimerOverrunPolicy.DelayNextTick
-      }, TickHandler, serial, {});
+      }, TickHandler, serial, { context: {} });
       await manager.materializeInstance('test.mesh', 'idle', spotId, 1n);
       await clock.runNext();
 
@@ -4614,11 +4615,12 @@ test('spot timer registry replaces the same key and suppresses the queued old ge
     const registry = new framework.ZLinkSpotTimerRegistry(
       undefined, undefined, undefined, undefined, undefined, undefined, clock
     );
-    const first = await registry.add('heartbeat', 10, undefined, FirstHandler, serial, {});
+    const spot = { context: {} };
+    const first = await registry.add('heartbeat', 10, undefined, FirstHandler, serial, spot);
     await clock.runNext(10);
     assert.equal(queued.length, 1);
 
-    const second = await registry.add('heartbeat', 10, undefined, SecondHandler, serial, {});
+    const second = await registry.add('heartbeat', 10, undefined, SecondHandler, serial, spot);
     assert.equal(first.isDisposed, true);
     const stale = queued.shift();
     await Promise.resolve(stale.work()).then(stale.resolve, stale.reject);

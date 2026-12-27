@@ -1,6 +1,10 @@
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const zlink = require('@zlink-systems/zlink');
+const {
+  freezeReadyInstanceSpot
+} = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 
 const framework = require('../../packages/framework/dist/internal');
 const {
@@ -18,6 +22,14 @@ const {
   internalFrameworkErrorKind,
   ZLinkFrameworkInternalErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
+const {
+  frozenUserSpotRecord,
+  multipartApplication
+} = require('./helpers/frozen-user-spot-record');
+const {
+  decodeChannelEnvelope,
+  encodeChannelEnvelopeParts
+} = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 
 // Spot timer §1 exception: on a relocation target, Configure and the pre-Ready
 // OnInitialize reattach a handler to a key restored from the source payload. The
@@ -95,7 +107,14 @@ function createDeferred() {
 function relocationTarget(
   StageSpot,
   clock,
-  { applicationSignaled = false, objectKind = 'user_spot' } = {}
+  {
+    applicationSignaled = false,
+    objectKind = 'user_spot',
+    closeErrorSink,
+    spotPacketHandlers = [],
+    relocation = { kind: 'recreate' },
+    providerResolver
+  } = {}
 ) {
   const mode = applicationSignaled
     ? framework.ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
@@ -104,7 +123,9 @@ function relocationTarget(
     {
       detachedTaskRunner,
       spotFactories: [StageSpot],
-      userSpotRelocationCoordinationMode: () => mode
+      spotPacketHandlers,
+      userSpotRelocationCoordinationMode: () => mode,
+      closeErrorSink
     },
     clock
   );
@@ -119,7 +140,7 @@ function relocationTarget(
               : 'instanceSpotFactoryRegistrations']: {
               Stage: {
                 implementation: StageSpot,
-                relocation: { kind: 'recreate' },
+                relocation,
                 options: { relocationCoordinationMode: mode }
               }
             }
@@ -128,12 +149,350 @@ function relocationTarget(
       ])
     },
     meshNode: () => ({ restoreSpotAuthority() {}, rememberSpotRoute() {} }),
-    spotManager: () => manager
+    spotManager: () => manager,
+    providerResolver
   });
   return { manager, runtime };
 }
 
-function envelope(timers, objectKind = 'user_spot') {
+const initializeFailures = [
+  { label: 'synchronous exception', kind: 'sync', error: new Error('sync init failed') },
+  {
+    label: 'synchronous AbortError',
+    kind: 'sync',
+    error: new DOMException('failed', 'AbortError')
+  },
+  {
+    label: 'asynchronous exception',
+    kind: 'async',
+    error: new Error('async init failed')
+  },
+  {
+    label: 'asynchronous AbortError',
+    kind: 'async',
+    error: new DOMException('failed', 'AbortError')
+  }
+];
+
+for (const objectKind of ['user_spot', 'instance_spot']) {
+  for (const initializeFailure of initializeFailures) {
+    test(
+      `${objectKind} ${initializeFailure.label} preserves restored state and replays messages`,
+      async () => {
+        const clock = createClock();
+        const ticks = [];
+        const messages = [];
+        const messagesDone = createDeferred();
+        const errors = [];
+        const errorSink = new ZLinkRuntimeTaskErrorSink();
+        errorSink.onRuntimeTaskException((failure) => errors.push(failure));
+        const delivered = createDeferred();
+        const deliveredAgain = createDeferred();
+        let initializeCalls = 0;
+        class Probe {
+          handle(spot, message) {
+            messages.push([spot.state, message.label]);
+            if (messages.length >= 3) messagesDone.resolve();
+            return { echoed: message.label };
+          }
+        }
+        class TickHandler {
+          async handle(_spot, tick) {
+            ticks.push(tick);
+            if (ticks.length === 1) delivered.resolve();
+            if (ticks.length === 2) deliveredAgain.resolve();
+          }
+        }
+        class StageSpot {
+          configure() {
+            this.context.handlers.addTimerHandler(TickHandler);
+          }
+          onInitialize() {
+            initializeCalls++;
+            assert.equal(this.state, 'restored-state');
+            if (initializeFailure.kind === 'sync') throw initializeFailure.error;
+            return this.context.addTimer('tick', 50, TickHandler).then(() => {
+              throw initializeFailure.error;
+            });
+          }
+        }
+        class StateAdapter {
+          async restore(spot, payload) {
+            spot.state = Buffer.from(payload).toString('utf8');
+          }
+        }
+        const savedMessage = relocationMessage(objectKind, 'saved');
+        const boundaryMessage = relocationMessage(objectKind, 'boundary');
+        const { manager, runtime } = relocationTarget(StageSpot, clock, {
+          objectKind,
+          closeErrorSink: errorSink,
+          spotPacketHandlers: [{ spotType: StageSpot, handlerType: Probe, packetName: 'Probe' }],
+          relocation: { kind: 'snapshot', adapterType: StateAdapter },
+          providerResolver: { resolve: (type) => new type() }
+        });
+        const stage = await restoreTarget(
+          runtime,
+          [restoredTimer()],
+          objectKind,
+          [{ sequence: 1n, payload: savedMessage }],
+          Buffer.from('restored-state')
+        );
+        const activation = activationOf(stage);
+        try {
+          await stage.owner.replayRelayedMessage(
+            stage.staging,
+            encodeAuthorityKey(objectKind, SPOT_ID).value,
+            { sequence: 0n, payload: boundaryMessage }
+          );
+          const authority = {
+            ...committedAuthority,
+            allocation: { ...committedAuthority.allocation, objectKind }
+          };
+          await stage.owner.publish(stage.staging, authority);
+          await stage.owner.normalize(stage.staging, authority);
+          await stage.owner.openAdmission(stage.staging);
+          assert.equal(initializeCalls, 1);
+          assert.equal(errors.length, 1);
+          assert.equal(errors[0].taskName, `relocated Spot '${SPOT_ID}' OnInitialize`);
+          assert.equal(errors[0].error, initializeFailure.error);
+          assert.equal(manager.resolveRelocationActivation(MESH, SPOT_ID), activation);
+          const followupParts = encodeChannelEnvelopeParts(1, MESH, 'Probe', {
+            label: 'followup'
+          }).map((part) => zlink.Message.from(part));
+          let followupReply;
+          try {
+            const record = {
+              parts: followupParts,
+              reply(parts) {
+                followupReply = parts.map((part) => zlink.Message.from(part));
+                return zlink.SubmitResult.Ok;
+              }
+            };
+            if (objectKind === 'instance_spot') {
+              await manager.dispatchMeshInstance(
+                MESH,
+                { spotId: SPOT_ID },
+                {
+                  ...record,
+                  kind: framework.ReceiveKind.InstanceSpotActivation,
+                  operationKind: framework.OperationKind.InstanceSpotRequest,
+                  sourceNodeRid: 'source'
+                }
+              );
+            } else {
+              await manager.dispatchMeshSpot(
+                MESH,
+                { ownerKind: framework.ReadyOwnerKind.Spot, spotId: SPOT_ID },
+                { ...record, kind: framework.ReceiveKind.SpotRequest }
+              );
+            }
+            const followup = decodeChannelEnvelope(followupReply);
+            assert.deepEqual(JSON.parse(followup.payload.toString()), { echoed: 'followup' });
+          } finally {
+            for (const part of followupParts) part.close();
+            for (const part of followupReply ?? []) part.close();
+          }
+          await messagesDone.promise;
+          assert.deepEqual(messages, [
+            ['restored-state', 'saved'],
+            ['restored-state', 'boundary'],
+            ['restored-state', 'followup']
+          ]);
+          assert.equal(clock.pending, 1);
+          clock.fireNext();
+          await delivered.promise;
+          await new Promise((resolve) => setImmediate(resolve));
+          clock.fireNext();
+          await deliveredAgain.promise;
+          assert.equal(initializeCalls, 1);
+          assert.equal(ticks.length, 2);
+          assert.deepEqual(
+            ticks.map((tick) => [tick.deliveryIndex, tick.scheduledIndex, tick.periodMs]),
+            [
+              [8n, 8n, 1_000],
+              [9n, 9n, 1_000]
+            ]
+          );
+        } finally {
+          await manager.abortRelocationSpot(activation);
+        }
+      }
+    );
+  }
+}
+
+test('an abort after synchronous OnInitialize failure keeps the app exception diagnostic', async () => {
+  const clock = createClock();
+  const errors = [];
+  const errorSink = new ZLinkRuntimeTaskErrorSink();
+  errorSink.onRuntimeTaskException((failure) => errors.push(failure));
+  const caller = new AbortController();
+  const initializeFailure = new Error('sync init failed');
+  class TickHandler {
+    handle() {}
+  }
+  class StageSpot {
+    configure() {
+      this.context.handlers.addTimerHandler(TickHandler);
+    }
+    onInitialize() {
+      queueMicrotask(() => queueMicrotask(() => caller.abort()));
+      throw initializeFailure;
+    }
+  }
+  const { manager, runtime } = relocationTarget(StageSpot, clock, { closeErrorSink: errorSink });
+  const stage = await restoreTarget(runtime, [restoredTimer()]);
+  const activation = activationOf(stage);
+  try {
+    await stage.owner.publish(stage.staging, committedAuthority, caller.signal);
+    assert.equal(caller.signal.aborted, true);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].taskName, `relocated Spot '${SPOT_ID}' OnInitialize`);
+    assert.equal(errors[0].error, initializeFailure);
+    assert.equal(manager.activeSpotCount(MESH), 1);
+  } finally {
+    await manager.abortRelocationSpot(activation);
+  }
+});
+
+for (const scenario of ['complete', 'exception', 'deadline', 'verified cutover']) {
+  test(`shutdown waits for OnInitialize: ${scenario}`, { timeout: 5000 }, async () => {
+    const clock = createClock();
+    const initialized = createDeferred();
+    const completion = createDeferred();
+    const errors = [];
+    const errorSink = new ZLinkRuntimeTaskErrorSink();
+    errorSink.onRuntimeTaskException((failure) => errors.push(failure));
+    class TickHandler {
+      handle() {}
+    }
+    class StageSpot {
+      configure() {
+        this.context.handlers.addTimerHandler(TickHandler);
+      }
+      onInitialize(signal) {
+        initialized.resolve(signal);
+        return this.context.addTimer('tick', 50, TickHandler).then(() => completion.promise);
+      }
+    }
+    const { manager, runtime } = relocationTarget(StageSpot, clock, {
+      closeErrorSink: errorSink
+    });
+    const restored = await restoreTarget(runtime, [restoredTimer()]);
+    const activation = activationOf(restored);
+    const address = `inproc://target-init-${process.pid}-${scenario.replace(' ', '-')}`;
+    const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
+      builder.addRouteMesh(MESH).listen(address).routingId('target');
+    });
+    const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+    try {
+      await host.start();
+      const target = host.serviceRelocation;
+      const stage = {
+        ...restored,
+        phase: 'ready',
+        lane: Promise.resolve(),
+        cutoverReceived: true,
+        offer: {
+          prepareFingerprint: 'target-init',
+          reservation: { prepared: {}, plan: { targetDescriptor: { meshName: MESH } } }
+        },
+        releaseActivation() {},
+        releaseJoinAdmission() {}
+      };
+      const startsDuringDrain = scenario === 'verified cutover';
+      target.commitTargetReservation = async () => {
+        return committedAuthority;
+      };
+      target.clearTargetRelocationPublication = async (_stage, authority) => authority;
+      const stagingId = stage.staging.id;
+      target.targetStages.set(stagingId, stage);
+      const preCutoverAborted = createDeferred();
+      const preCutoverStage = {
+        phase: 'ready',
+        lane: Promise.resolve(),
+        cutoverReceived: false,
+        offer: {
+          prepareFingerprint: 'pre-cutover-shutdown',
+          reservation: {
+            prepared: { actor: {} },
+            plan: { targetDescriptor: { meshName: MESH } }
+          }
+        },
+        staging: {},
+        owner: {
+          async abort() {
+            preCutoverAborted.resolve();
+          },
+          async normalize() {},
+          async publish() {}
+        },
+        releaseActivation() {},
+        releaseJoinAdmission() {}
+      };
+      target.targetStages.set(`${stagingId}-pre-cutover`, preCutoverStage);
+      if (!startsDuringDrain) {
+        void target.beginTargetFinalize(MESH, stagingId, stage, new AbortController().signal);
+        await initialized.promise;
+      }
+      const expires = scenario === 'deadline';
+      const shutdown = host.shutdown({ deadlineMs: expires ? 250 : 2000 });
+      await preCutoverAborted.promise;
+      assert.equal(preCutoverStage.phase, 'failed');
+      await assert.rejects(
+        target.handlePrepareControl(MESH, `after-shutdown-${scenario}`, {}, 'source'),
+        (error) => error.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
+      );
+      const signal = await initialized.promise;
+      assert.ok(signal instanceof AbortSignal);
+      assert.equal(signal.aborted, false);
+      assert.equal(manager.activeSpotCount(MESH), 0);
+      assert.equal(clock.pending, 0);
+      if (expires) {
+        const rejected = assert.rejects(
+          stage.finalize,
+          (error) =>
+            error.name === 'ServiceRelocationPostCommitError' && error.cause?.name === 'AbortError'
+        );
+        const result = await shutdown;
+        assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.ForceStopped);
+        assert.equal(result.reason, framework.ZLinkFrameworkTerminationReason.DeadlineExceeded);
+        await rejected;
+        assert.equal(signal.aborted, true);
+        assert.equal(signal.reason.name, 'DeadlineExceededError');
+        assert.equal(manager.activeSpotCount(MESH), 0);
+        assert.deepEqual(manager.relocationActivations(MESH), []);
+        assert.equal(clock.pending, 0);
+      } else {
+        const failure = new Error('initialization failed during drain');
+        if (scenario === 'exception') completion.reject(failure);
+        else completion.resolve();
+        const result = await shutdown;
+        assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);
+        await stage.finalize;
+        assert.equal(stage.phase, 'open');
+        assert.equal(manager.resolveRelocationActivation(MESH, SPOT_ID), activation);
+        assert.equal(clock.pending, 1);
+        assert.equal(errors.length, scenario === 'exception' ? 1 : 0);
+        if (scenario === 'exception') {
+          assert.equal(errors[0].taskName, `relocated Spot '${SPOT_ID}' OnInitialize`);
+          assert.equal(errors[0].error, failure);
+        }
+      }
+    } finally {
+      completion.resolve();
+      await host.stop();
+      await manager.abortRelocationSpot(activation);
+    }
+  });
+}
+
+function envelope(
+  timers,
+  objectKind = 'user_spot',
+  queuedMessages = [],
+  applicationState = new Uint8Array()
+) {
   return {
     aggregateId: 'aggregate-timer-rebind',
     aggregateGeneration: 1n,
@@ -145,9 +504,9 @@ function envelope(timers, objectKind = 'user_spot') {
         stableType: 'Stage',
         objectGeneration: 3n,
         authorityOwnerGeneration: 3n,
-        applicationState: new Uint8Array(),
+        applicationState,
         boundSessionState: new Uint8Array(),
-        queuedMessages: [],
+        queuedMessages,
         timers
       }
     ],
@@ -169,9 +528,54 @@ const committedAuthority = {
   }
 };
 
+function relocationMessage(objectKind, label) {
+  const source = {
+    nodeRid: `source-${label}`,
+    nodeGeneration: 1n,
+    ownerId: 'source-owner',
+    leaseGeneration: 1n
+  };
+  const route = {
+    targetNodeRid: 'target-node',
+    targetNodeGeneration: 1n,
+    targetSpotId: SPOT_ID,
+    objectGeneration: 3n,
+    authorityOwnerGeneration: 3n,
+    leaseGeneration: 1n,
+    ownerId: 'source-owner',
+    storeVersion: '1'
+  };
+  const application = multipartApplication(encodeChannelEnvelopeParts(3, MESH, 'Probe', { label }));
+  if (objectKind === 'user_spot') return frozenUserSpotRecord({ source, route, application });
+  return freezeReadyInstanceSpot(
+    source,
+    {
+      kind: 'instanceSpot',
+      activation: 'ready',
+      route,
+      instanceIntent: true,
+      sourceNodeRid: source.nodeRid,
+      sourceNodeGeneration: source.nodeGeneration,
+      sourceSpotId: 'source-spot',
+      operationKind: 'send',
+      operation: { high: 0n, low: 0n }
+    },
+    application
+  );
+}
+
 // Target restore before the authority CAS, then the post-CAS publication.
-async function restoreTarget(runtime, timers, objectKind = 'user_spot') {
-  const stage = await runtime.materializeTargetEnvelope(MESH, envelope(timers, objectKind));
+async function restoreTarget(
+  runtime,
+  timers,
+  objectKind = 'user_spot',
+  queuedMessages = [],
+  applicationState = new Uint8Array()
+) {
+  const stage = await runtime.materializeTargetEnvelope(
+    MESH,
+    envelope(timers, objectKind, queuedMessages, applicationState)
+  );
   await stage.owner.restoreSavedWork(stage.staging);
   return stage;
 }

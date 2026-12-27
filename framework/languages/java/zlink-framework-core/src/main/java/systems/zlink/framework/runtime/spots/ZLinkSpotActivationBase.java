@@ -6,6 +6,7 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
+import systems.zlink.framework.runtime.actors.ZLinkDeferredActorJoinHandlerScope;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.*;
@@ -29,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -624,6 +626,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                 return CompletableFuture.completedFuture(null);
             }
             Message payloadCopy = Message.from(packet.payload());
+            var response = new AtomicReference<List<Message>>();
             return host.admitApplicationJob(
                             () -> {
                                 host.traceSpotRouteFlow(
@@ -644,28 +647,14 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                                         context.spotId());
                                                 startSpotHandler();
                                                 received.requestProgress().handlerStarted();
+                                                var encoded =
+                                                        encodeSpotRouteReply(
+                                                                handler,
+                                                                payloadCopy,
+                                                                requestHeader,
+                                                                received.receivedAt());
                                                 return ZLinkFlowContext.propagate(
-                                                        host.runWithOutbound(
-                                                                        context.dispatchOutbound(),
-                                                                        () ->
-                                                                                handlerInvoker
-                                                                                        .invokeRequest(
-                                                                                                handler,
-                                                                                                spotSurface,
-                                                                                                payloadCopy,
-                                                                                                contentType,
-                                                                                                metadata,
-                                                                                                received
-                                                                                                        .receivedAt(),
-                                                                                                context
-                                                                                                                .handlerInstances()
-                                                                                                        ::instance))
-                                                                .thenAccept(
-                                                                        reply ->
-                                                                                replySpotRoutePayload(
-                                                                                        received,
-                                                                                        requestHeader,
-                                                                                        reply)));
+                                                        encoded.thenAccept(response::set));
                                             } catch (RuntimeException failure) {
                                                 return CompletableFuture.failedFuture(failure);
                                             }
@@ -674,6 +663,8 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                     .whenComplete(
                             (ignored, error) -> {
                                 if (error != null) {
+                                    List<Message> parts = response.get();
+                                    if (parts != null) parts.forEach(Message::close);
                                     host.replySpotRouteDispatchError(
                                             received,
                                             packet.packetName(),
@@ -682,6 +673,32 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                             ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
                                             error);
                                 }
+                            })
+                    .thenRun(
+                            () -> {
+                                try {
+                                    received.reply(response.get());
+                                } catch (RuntimeException | Error failure) {
+                                    host.reportDispatchError(
+                                            DispatchFailureReport.of(
+                                                            ZLinkDispatchErrorSurface.SPOT_ROUTE,
+                                                            ZLinkDispatchMessageKind.REQUEST,
+                                                            ZLinkDispatchErrorReason
+                                                                    .HANDLER_EXCEPTION,
+                                                            ZLinkDispatchErrorAction.REPLY_ERROR)
+                                                    .packetName(packet.packetName())
+                                                    .spotId(context.spotId())
+                                                    .sourceRid(received.routingId().orElse(null))
+                                                    .correlationId(
+                                                            received.requestSeq()
+                                                                    .map(Object::toString)
+                                                                    .orElse(null))
+                                                    .error(failure));
+                                    throw failure;
+                                }
+                            })
+                    .whenComplete(
+                            (ignored, error) -> {
                                 payloadCopy.close();
                                 closeRouteReceived(received);
                                 if (error == null) {
@@ -1078,12 +1095,36 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         }
     }
 
-    /** Writes a kind-2 reply with the request's identity and flow fields. */
-    private static void replySpotRoutePayload(
-            ZLinkBackendReceived received,
+    /** Encodes a kind-2 reply with the request's identity and flow fields. */
+    private CompletionStage<List<Message>> encodeSpotRouteReply(
+            SpotPacketHandlerRegistration handler,
+            Message request,
             systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
-            Message reply) {
-        received.reply(List.of(ZLinkSpotRouteMessages.encodeReplyHeader(requestHeader), reply));
+            Instant receivedAt) {
+        var payload =
+                host.runWithOutbound(
+                        context.dispatchOutbound(),
+                        () ->
+                                handlerInvoker.invokeRequest(
+                                        handler,
+                                        spotSurface,
+                                        request,
+                                        requestHeader.contentType(),
+                                        requestHeader.metadata(),
+                                        receivedAt,
+                                        context.handlerInstances()::instance));
+        return ZLinkDeferredActorJoinHandlerScope.finishRequest(
+                payload.thenApply(
+                        reply -> {
+                            try {
+                                return List.of(
+                                        ZLinkSpotRouteMessages.encodeReplyHeader(requestHeader),
+                                        reply);
+                            } catch (RuntimeException error) {
+                                reply.close();
+                                throw error;
+                            }
+                        }));
     }
 
     final void closeActiveRouteReceives() {

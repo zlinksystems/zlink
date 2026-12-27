@@ -63,7 +63,7 @@ class ZLinkEtcdClientLiveTest {
         var scheduler = Executors.newSingleThreadScheduledExecutor();
         var key = ByteString.copyFromUtf8("client-capability/" + UUID.randomUUID());
         var payload = ByteString.copyFrom(new byte[] {1, 0, -1});
-        try (var client = new EtcdClient(options());
+        try (var client = new EtcdClient(options(), scheduler);
                 var operation = new EtcdClient.Operation(client.timeoutNanos, null, scheduler)) {
             try {
                 var put = PutRequest.newBuilder().setKey(key).setValue(payload);
@@ -116,7 +116,7 @@ class ZLinkEtcdClientLiveTest {
 
     static void rejects(ZLinkEtcdLocationOptions options) throws Exception {
         var scheduler = Executors.newSingleThreadScheduledExecutor();
-        try (var client = new EtcdClient(options);
+        try (var client = new EtcdClient(options, scheduler);
                 var operation = new EtcdClient.Operation(client.timeoutNanos, null, scheduler)) {
             var failure =
                     assertThrows(

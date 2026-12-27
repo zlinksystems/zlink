@@ -37,6 +37,14 @@ framework_error_kind_t classify_remote_actor_join_target_failure (
 namespace
 {
 
+framework_error_kind_t remote_join_failure_kind (const std::exception &error)
+{
+    if (const auto *typed = dynamic_cast<const framework_exception_t *> (&error))
+        return typed->kind ();
+    return detail::is_cancellation_exception (error) ? framework_error_kind_t::shutting_down
+                                                     : framework_error_kind_t::internal_failure;
+}
+
 std::string node_submit_target (const zlink::routing_id_t &node)
 {
     return "mesh:node:" + node.to_hex ();
@@ -588,10 +596,13 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::seal_remote_application_actor_jo
             "target Actor relocation authority is unavailable"),
           "target Actor relocation authority is unavailable");
     }
-    std::optional<std::string> authority_lookup_error;
+    std::optional<result_t<actor_join_reply_t>> authority_lookup_error;
     try {
         const auto key = runtime::actor_authority_key (s->actor.actor_id ().value ());
         const auto read = co_await _user_spot_store->read_authority (key);
+        if (_state->spot_state->host_draining ())
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Actor Join interrupted by host shutdown");
         const auto *authority = std::get_if<authority_snapshot_t> (&read);
         const auto status = _node->status ();
         if (!authority || authority->allocation.state != placement_allocation_state_t::active
@@ -668,14 +679,12 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::seal_remote_application_actor_jo
         }
     }
     catch (const std::exception &e) {
-        authority_lookup_error = e.what ();
+        authority_lookup_error =
+          result_t<actor_join_reply_t>::failure (remote_join_failure_kind (e), e.what ());
     }
     if (authority_lookup_error)
-        co_return co_await fail_remote_actor_join (
-          *s,
-          result_t<actor_join_reply_t>::failure (framework_error_kind_t::internal_failure,
-                                                 *authority_lookup_error),
-          "Actor relocation authority lookup failed");
+        co_return co_await fail_remote_actor_join (*s, *authority_lookup_error,
+                                                   "Actor relocation authority lookup failed");
     co_return co_await seal_remote_application_actor_join_call (std::move (s));
 }
 
@@ -690,7 +699,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::seal_remote_application_actor_jo
                                                  "bound Session relocation seal deadline elapsed"),
           "bound Session relocation seal deadline elapsed");
     }
-    std::optional<std::string> session_seal_error;
+    std::optional<result_t<actor_join_reply_t>> session_seal_error;
     try {
         const auto relocation = runtime::protocol::actor_join_relocation_id (s->transfer_id);
         const auto &authority = *s->source_authority;
@@ -716,14 +725,12 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::seal_remote_application_actor_jo
         s->session_seal = co_await output;
     }
     catch (const std::exception &e) {
-        session_seal_error = e.what ();
+        session_seal_error =
+          result_t<actor_join_reply_t>::failure (remote_join_failure_kind (e), e.what ());
     }
     if (session_seal_error)
-        co_return co_await fail_remote_actor_join (
-          *s,
-          result_t<actor_join_reply_t>::failure (framework_error_kind_t::internal_failure,
-                                                 *session_seal_error),
-          "bound Session relocation seal failed");
+        co_return co_await fail_remote_actor_join (*s, *session_seal_error,
+                                                   "bound Session relocation seal failed");
     if (!s->session_seal.completed || s->session_seal.checkpoints.size () > 1) {
         co_return co_await fail_remote_actor_join (
           *s,
@@ -822,6 +829,10 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
     session_bindings.reserve (s->session_seal.checkpoints.size ());
     for (const auto &checkpoint : s->session_seal.checkpoints)
         session_bindings.push_back (make_session_binding (checkpoint));
+    const auto target_route = [this, s] {
+        return _node->transport ().peer_route (s->target.node_rid.to_bytes (),
+                                               s->target.node_generation);
+    };
     runtime::stateful::eligible_relocation_unit_t::canonical_wire_context_t wire{
       .relocation = s->relocation,
       .target_attempt_generation = runtime::stateful::first_target_attempt_generation,
@@ -910,11 +921,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
             s->actor_authority_owner_generation, s->target.node_rid.to_bytes (),
             s->target.node_generation, s->source_node_generation);
       },
-      .target_route =
-        [this, s] {
-            return _node->transport ().peer_route (s->target.node_rid.to_bytes (),
-                                                   s->target.node_generation);
-        },
+      .target_route = target_route,
       .abort_target_before_cutover = [] { return true; },
       .before_source_preserved_resume =
         [this,
@@ -922,12 +929,12 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
           if (settled.outcome != runtime::stateful::relocation_authority_t::source_preserved
               || !s->completion_requested)
               co_return;
-          const auto failure_kind = framework_error_kind_t::deadline_exceeded;
           const auto failures = _state->spot_state->runtime_failures ();
           try {
               spot_node_runtime_t spot (_state->spot_state);
               const actor_join_failed_t completion{s->completion_operation_id_high,
-                                                   s->completion_operation_id_low, failure_kind};
+                                                   s->completion_operation_id_low,
+                                                   framework_error_kind_t::deadline_exceeded};
               if (spot.actor_uses_spot_execution_gate (s->actor)) {
                   // Post ahead of the retained replay prefix without waiting on the sealed gate.
                   auto delivery = spot.deliver_actor_join_completion (
