@@ -570,6 +570,134 @@ public sealed class RelocationClosingRaceTests
         Assert.Null(await ReadAuthorityAsync(rawStore, kind, targetObject.Id));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SpotWide_preflight_uses_current_members(bool holdDelete)
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        var spot = await source.CreateUserSpotAsync();
+        var actor = await source.CreateActorAsync($"a-{Guid.NewGuid():N}");
+        var kept = await source.CreateActorAsync($"b-{Guid.NewGuid():N}");
+        await source.JoinActorToSpotAsync(actor.ActorId, spot.SpotId);
+        await source.JoinActorToSpotAsync(kept.ActorId, spot.SpotId);
+        await using var target = await RaceHost.StartAsync("target", rawStore, roots);
+        await WaitForPeersAsync(source, target);
+
+        Assert.True(source.Runtime.TryGetActorState(actor.ActorId, out var state));
+        var member = Assert.IsType<RaceActor>(state.Actor);
+        var context = Assert.IsAssignableFrom<IZLinkSpotContext>(state.LiveActivation);
+        var inventory = Signal();
+        using var resume = new ManualResetEventSlim();
+        var deleting = Signal();
+        var releaseDelete = Signal();
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId);
+        source.Store.HoldDelete(key, deleting, releaseDelete);
+        member.ObserveContext = () =>
+        {
+            member.ObserveContext = null;
+            inventory.TrySetResult();
+            Assert.True(resume.Wait(Wait));
+        };
+        var relocation = Task.Run(() => source.RelocateAsync());
+        try
+        {
+            await inventory.Task.WaitAsync(Wait);
+            await context.LeaveActorAsync(member).AsTask().WaitAsync(Wait);
+            Assert.True(await source.Actors.DestroyAsync(actor).AsTask().WaitAsync(Wait));
+            await deleting.Task.WaitAsync(Wait);
+            if (!holdDelete)
+            {
+                releaseDelete.TrySetResult();
+                using var deadline = new CancellationTokenSource(Wait);
+                while (source.Runtime.TryGetActorState(actor.ActorId, out _))
+                    await Task.Delay(5, deadline.Token);
+            }
+            resume.Set();
+            var result = await relocation.WaitAsync(Wait);
+            Assert.Equal(ZLinkFrameworkRelocationReason.None, result.Reason);
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+            Assert.Equal(
+                target.NodeRid,
+                (await ReadSpotAuthorityAsync(rawStore, spot.SpotId))?.NodeRid
+            );
+            Assert.Equal(
+                target.NodeRid,
+                (await ReadActorAuthorityAsync(rawStore, kept.ActorId))?.NodeRid
+            );
+            Assert.Equal(0, source.Probe.CaptureCount(actor.ActorId));
+            Assert.Equal(1, source.Probe.CaptureCount(kept.ActorId));
+            var removed = await ReadActorAuthorityAsync(rawStore, actor.ActorId);
+            if (holdDelete)
+                Assert.True(
+                    removed is { IsClosing: true } && removed.Value.NodeRid == source.NodeRid
+                );
+            else
+            {
+                Assert.Null(removed);
+                Assert.False(source.Runtime.TryGetActorState(actor.ActorId, out _));
+            }
+        }
+        finally
+        {
+            resume.Set();
+            releaseDelete.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task SpotWide_member_authority_follows_the_source_seal()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        var spot = await source.CreateUserSpotAsync();
+        var actor = await source.CreateActorAsync($"member-{Guid.NewGuid():N}");
+        await source.JoinActorToSpotAsync(actor.ActorId, spot.SpotId);
+        await using var target = await RaceHost.StartAsync("target", rawStore, roots);
+        await WaitForPeersAsync(source, target);
+
+        Assert.True(source.Runtime.TryGetActorState(actor.ActorId, out var state));
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId);
+        var reading = Signal();
+        var resume = Signal();
+        var closing = Signal();
+        var releaseClosing = Signal();
+        releaseClosing.SetResult();
+        source.Store.HoldClosingWrite(key, closing, releaseClosing);
+        source.Store.HoldMemberRead(key, state, reading, resume);
+        var relocation = source.RelocateAsync();
+        try
+        {
+            await reading.Task.WaitAsync(Wait);
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                source.Actors.DestroyAsync(actor).AsTask().WaitAsync(Wait)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+
+        var result = await relocation.WaitAsync(Wait);
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.None, result.Reason);
+        Assert.False(closing.Task.IsCompleted);
+        var repository = new ZLinkProviderLocationRepository(rawStore);
+        var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await repository.ReadAuthorityAsync(key)
+        );
+        Assert.Equal(actor.ObjectGeneration, found.Snapshot.ObjectGeneration);
+        Assert.Equal(target.NodeRid, found.Snapshot.Allocation.Descriptor.Rid);
+        Assert.Equal(
+            target.NodeRid,
+            (await ReadSpotAuthorityAsync(rawStore, spot.SpotId))?.NodeRid
+        );
+    }
+
     [Fact]
     public async Task SpotWide_member_actor_destroy_during_capture_fails_with_unavailable()
     {
@@ -1250,6 +1378,22 @@ public sealed class RelocationClosingRaceTests
 
         private ZLinkStoreKey? _failReadKey;
         private Exception? _failReadError;
+        private TaskCompletionSource? _memberRead;
+        private TaskCompletionSource? _resumeRead;
+        private ZLinkActorRuntimeState? _member;
+
+        internal void HoldMemberRead(
+            ZLinkAuthorityKey key,
+            ZLinkActorRuntimeState state,
+            TaskCompletionSource started,
+            TaskCompletionSource resume
+        )
+        {
+            _closingKey = ZLinkProviderLocationRepository.AuthorityMetaKey(key);
+            _member = state;
+            _memberRead = started;
+            _resumeRead = resume;
+        }
 
         private readonly AsyncLocal<bool> _holdScanContext = new();
         private TaskCompletionSource? _scanStarted;
@@ -1388,6 +1532,15 @@ public sealed class RelocationClosingRaceTests
             CancellationToken cancellationToken = default
         )
         {
+            if (
+                _closingKey == key
+                && _member?.Handoff.IsSourceMigrationInProgress == true
+                && Interlocked.Exchange(ref _memberRead, null) is { } started
+            )
+            {
+                started.TrySetResult();
+                await _resumeRead!.Task.WaitAsync(cancellationToken);
+            }
             if (
                 _failReadKey == key
                 && Interlocked.Exchange(ref _failReadError, null) is { } readError
@@ -1635,7 +1788,15 @@ public sealed class RelocationClosingRaceTests
 
     public sealed class RaceActor(IZLinkActorContext context, RaceProbe probe) : IZLinkActor
     {
-        public IZLinkActorContext Context { get; } = context;
+        internal Action? ObserveContext { get; set; }
+        public IZLinkActorContext Context
+        {
+            get
+            {
+                ObserveContext?.Invoke();
+                return context;
+            }
+        }
         internal int State { get; set; }
 
         public ValueTask OnJoinCompletedAsync(
