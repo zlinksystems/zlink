@@ -1,10 +1,59 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace Zlink.Framework.SampleRegressionTests;
 
 public sealed partial class RegressionTests
 {
+    [Fact]
+    public void ZoneWorldAnnouncementRunnerRequiresAndMatchesThePublishedId()
+    {
+        var sampleRoot = ResolveSampleRoot("ZoneWorld");
+        var client = ReadSource(Path.Combine(sampleRoot, "Client", "Scenarios.cs"));
+        var shell = ReadSource(Path.Combine(sampleRoot, "run_sample.sh"));
+        var powershell = ReadSource(Path.Combine(sampleRoot, "run_sample.ps1"));
+
+        Assert.Contains(
+            "d1 announcementId={published.AnnouncementId}",
+            client,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("d1 announcementId=([[:alnum:]_-]+)", shell, StringComparison.Ordinal);
+        Assert.Contains("D1 announcement ID missing", shell, StringComparison.Ordinal);
+        Assert.Contains("([^[:alnum:]_-]|$)", shell, StringComparison.Ordinal);
+        Assert.Contains("d1 announcementId=(\\S+)", powershell, StringComparison.Ordinal);
+        Assert.Contains(
+            "Get-Content -Raw -LiteralPath $ClientLog",
+            powershell,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "IsNullOrWhiteSpace($AnnouncementId)",
+            powershell,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("(?<![A-Za-z0-9_-])", powershell, StringComparison.Ordinal);
+        Assert.Contains("(?![A-Za-z0-9_-])", powershell, StringComparison.Ordinal);
+        Assert.Contains("$announcementId", powershell, StringComparison.Ordinal);
+
+        static bool HasAnnouncementId(string line, string announcementId) =>
+            !string.IsNullOrWhiteSpace(announcementId)
+            && Regex.IsMatch(
+                line,
+                "(?<![A-Za-z0-9_-])"
+                    + Regex.Escape("announcement=" + announcementId)
+                    + "(?![A-Za-z0-9_-])",
+                RegexOptions.CultureInvariant
+            );
+
+        Assert.True(HasAnnouncementId("announcement=ann-0001, zones=3", "ann-0001"));
+        Assert.False(HasAnnouncementId("announcement=ann-00010, zones=3", "ann-0001"));
+        Assert.False(HasAnnouncementId("xannouncement=ann-0001, zones=3", "ann-0001"));
+        Assert.False(HasAnnouncementId("announcement=ann-0002, zones=3", "ann-0001"));
+        Assert.False(HasAnnouncementId("announcement=ann-0001, zones=3", ""));
+    }
+
     [Fact]
     public void ZoneWorld_Bot_Spawn_Evidence_Follows_Completed_Join()
     {
