@@ -8,7 +8,7 @@
 
 시나리오 하나만 실행하려면 `./run-e2e.sh --scenario worlds`를 사용합니다. 마지막 request의 응답을 받은 뒤 연결을 닫습니다. send 직후 연결을 닫으면 서버가 메시지를 처리하지 못할 수 있습니다.
 
-accounts API 노드가 두 world를 안내합니다. 각 world는 별도 Session 주소, mesh, Redis를 사용합니다. Player Actor가 골드를 소유하고 world의 Redis에 `player:<id>`로 저장합니다. 채널 변경은 Session 연결을 유지하며 Actor를 이동시킵니다.
+accounts API 노드가 두 world를 안내합니다. 각 world는 별도 Session 주소, mesh, etcd Location server, Redis 게임 데이터 저장소를 사용합니다. Player Actor가 골드를 소유하고 world의 Redis에 `player:<id>`로 저장합니다. 채널 변경은 Session 연결을 유지하며 Actor를 이동시킵니다.
 
 이 템플릿은 새 게임을 설계할 때 참고하는 예제입니다. 새 프로젝트에서 게임에 맞는 노드, Spot, Actor, 메시지를 설계하고 이 템플릿의 구조와 규칙을 참고합니다. 템플릿의 이름을 바꾸거나 원본을 수정해서 게임 프로젝트로 사용하지 않습니다.
 
@@ -35,14 +35,14 @@ flowchart LR
 
 ## 서버와 e2e 실행
 
-프로젝트 디렉터리에서 명령을 실행합니다. 서버를 로컬로 빌드하려면 CMake, Ninja, C++20 컴파일러가 필요합니다. Redis를 띄우는 데 Docker Compose v2를 사용합니다. Windows에서는 Linux 컨테이너 모드와 PowerShell 7을 사용합니다.
+프로젝트 디렉터리에서 명령을 실행합니다. 서버를 로컬로 빌드하려면 CMake, Ninja, C++20 컴파일러가 필요합니다. Location server와 Redis 게임 데이터 저장소를 띄우는 데 Docker Compose v2를 사용합니다. Windows에서는 Linux 컨테이너 모드와 PowerShell 7을 사용합니다.
 
 | 셸 | 서버 실행 | 별도 터미널에서 e2e 실행 |
 | --- | --- | --- |
 | Bash | `./run-server.sh` | `./run-e2e.sh` |
 | Windows | `.\run-server.cmd` | `.\run-e2e.cmd` |
 
-서버가 빌드를 완료하면 Redis와 노드를 시작합니다. 게임 클라이언트는 `Server ready` 뒤에 출력된 WebSocket 주소로 접속합니다. 서버 터미널에서 Ctrl+C를 누르면 노드와 Redis가 종료됩니다. e2e는 `.logs/server.json`을 게시한 서버가 있으면 자동으로 연결합니다. 서버가 없으면 Docker에서 격리 환경을 실행합니다. 연결 실행에서는 Play 노드를 교체하는 `update`를 제외합니다.
+서버가 빌드를 완료하면 Location server, Redis 저장소와 노드를 시작합니다. 게임 클라이언트는 `Server ready` 뒤에 출력된 WebSocket 주소로 접속합니다. 서버 터미널에서 Ctrl+C를 누르면 노드, Location server와 Redis 저장소가 종료됩니다. e2e는 `.logs/server.json`을 게시한 서버가 있으면 자동으로 연결합니다. 서버가 없으면 Docker에서 격리 환경을 실행합니다. 연결 실행에서는 Play 노드를 교체하는 `update`를 제외합니다.
 
 각 실행의 `.logs/run-<id>/`에 노드 stdout(`*.out.log`), stderr(`*.err.log`), Framework message-flow(`*.flow.log`), 실패 상세(`failure.log`)를 저장합니다. 빌드와 Compose 로그도 `.logs/`에 저장합니다.
 
@@ -65,7 +65,7 @@ GCC 13 이상 또는 Visual Studio 2022 17.4 이상과 CMake 3.24 이상, Ninja�
 
 ## 클라이언트 연결
 
-Session 설정의 `StreamEndpoint`는 `ws://127.0.0.1:0`입니다. 운영체제가 포트를 정하면 Session은 `READY`에 실제 `streamEndpoint`를 게시합니다. 로컬에서는 `run-server`가 표시하는 주소를 사용합니다. 컨테이너 외부에서 접근해야 할 때는 인터페이스와 포트를 배포 구성에서 지정합니다. mesh와 Redis 주소는 내부 연결에 사용합니다.
+Session 설정의 `StreamEndpoint`는 `ws://127.0.0.1:0`입니다. 운영체제가 포트를 정하면 Session은 `READY`에 실제 `streamEndpoint`를 게시합니다. 로컬에서는 `run-server`가 표시하는 주소를 사용합니다. 컨테이너 외부에서 접근해야 할 때는 인터페이스와 포트를 배포 구성에서 지정합니다. mesh, Location server와 Redis 주소는 내부 연결에 사용합니다.
 
 ### 첫 패킷
 
@@ -149,11 +149,11 @@ int main (int argc, char **argv)
 
 ## 배포
 
-배포마다 Redis 주소와 고유한 `KeyPrefix`를 설정합니다. world마다 Redis, Play 노드와 Session을 시작합니다. accounts 설정에 READY에서 얻은 두 Session 주소를 넣고 API 노드를 시작합니다. 각 노드의 실제 주소와 구성은 `server/config/` 및 `zlink.structure.json`에서 확인합니다. 실행 파일에는 구성 JSON 경로를 전달합니다.
+world마다 `EtcdEndpoint`를 지정하고, `LocationNamespace`는 Location server namespace와 맞춥니다(기본값 `zlink`). 게임 데이터용 `RedisEndpoint`와 `KeyPrefix`를 설정합니다. 각 world에서 Location server, Redis 저장소, Play 노드와 Session을 시작합니다. accounts 설정에 READY에서 얻은 두 Session 주소를 넣고 API 노드를 시작합니다. 각 노드의 실제 주소와 구성은 `server/config/` 및 `zlink.structure.json`에서 확인합니다. 실행 파일에는 구성 JSON 경로를 전달합니다.
 
 ### 구성과 상태 소유
 
-world A와 B 각각에 Redis를 구성하고 노드의 `RedisEndpoint`, `WorldId`, `KeyPrefix`를 맞춥니다. 채널 A1이 `field@1`, A2가 `field@2`, B가 별도의 `field@1`을 시작합니다. A1 정원은 하나, A2 정원은 둘입니다. 교체 검증은 `create-update-zone`과 `UPDATE_ZONE_CREATED`를 사용해 `field@3`을 만들고 교체 A1에 새 Player가 입장하여 골드를 얻는 것을 확인합니다. 이전 플레이어는 relocation된 Zone에 남습니다.
+world A와 B 각각에 Location server와 Redis 저장소를 구성하고 노드의 `EtcdEndpoint`, `LocationNamespace`, `RedisEndpoint`, `WorldId`, `KeyPrefix`를 맞춥니다. 채널 A1이 `field@1`, A2가 `field@2`, B가 별도의 `field@1`을 시작합니다. A1 정원은 하나, A2 정원은 둘입니다. 교체 검증은 `create-update-zone`과 `UPDATE_ZONE_CREATED`를 사용해 `field@3`을 만들고 교체 A1에 새 Player가 입장하여 골드를 얻는 것을 확인합니다. 이전 플레이어는 relocation된 Zone에 남습니다.
 
 `server/channel/data.hpp`의 Boost.Asio Redis client가 자기 I/O thread에서 load/save를 실행합니다. `Zone::earn`은 Spot의 I/O worker를 통해 저장을 기다립니다. 운영 저장소를 교체할 때 이 adapter를 변경합니다. `GoldBalance`는 성공한 요청마다 10골드를 추가하고 1000 ms 간격을 적용합니다. 결과가 `9,007,199,254,740,991`을 넘으면 상태를 유지하고 거부합니다. Actor 상태에는 남은 시간을 밀리초로, Zone 상태에는 현재 연결된 플레이어 ID를 보관합니다. `ChannelViewRequest`는 목록을 반환합니다. Message Follow는 30초입니다.
 

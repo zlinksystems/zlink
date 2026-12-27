@@ -15,7 +15,8 @@ inline nlohmann::json read_json (const std::filesystem::path &path)
 }
 struct NodeConfig
 {
-    std::string Id, WorldId, RedisEndpoint, KeyPrefix, MeshEndpoint;
+    std::string Id, WorldId, RedisEndpoint, KeyPrefix, EtcdEndpoint, LocationNamespace,
+      MeshEndpoint;
     std::optional<std::string> StreamEndpoint;
     std::vector<std::string> ZoneIds;
     int ZoneCapacity = 0;
@@ -27,13 +28,15 @@ struct NodeConfig
         c.WorldId = j.at ("WorldId");
         c.RedisEndpoint = j.at ("RedisEndpoint");
         c.KeyPrefix = j.at ("KeyPrefix");
+        c.EtcdEndpoint = j.at ("EtcdEndpoint");
+        c.LocationNamespace = j.at ("LocationNamespace");
         c.MeshEndpoint = j.at ("MeshEndpoint");
         if (j.contains ("StreamEndpoint") && !j.at ("StreamEndpoint").is_null ())
             c.StreamEndpoint = j.at ("StreamEndpoint").get<std::string> ();
         c.ZoneIds = j.value ("ZoneIds", std::vector<std::string>{});
         c.ZoneCapacity = j.value ("ZoneCapacity", 0);
         if (c.Id.empty () || c.RedisEndpoint.empty () || c.KeyPrefix.empty ()
-            || c.MeshEndpoint.empty ())
+            || c.EtcdEndpoint.empty () || c.LocationNamespace.empty () || c.MeshEndpoint.empty ())
             throw std::invalid_argument ("Node configuration fields must be nonempty");
         (void) Names::mesh (c.WorldId);
         for (const auto &id : c.ZoneIds)

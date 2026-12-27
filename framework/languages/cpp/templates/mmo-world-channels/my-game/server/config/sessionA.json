@@ -1,8 +1,10 @@
 {
   "Id": "sessionA",
   "WorldId": "A",
-  "RedisEndpoint": "localhost:6379",
-  "KeyPrefix": "my-game-world-a:",
+  "EtcdEndpoint": "http://127.0.0.1:2379",
+  "LocationNamespace": "zlink",
   "MeshEndpoint": "tcp://127.0.0.1:0",
-  "StreamEndpoint": "ws://127.0.0.1:0"
+  "StreamEndpoint": "ws://127.0.0.1:0",
+  "RedisEndpoint": "127.0.0.1:6379",
+  "KeyPrefix": "my-game-world-a:"
 }

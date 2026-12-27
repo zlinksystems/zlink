@@ -18,7 +18,7 @@ e2e는 실행 중인 서버에 자동으로 연결합니다. 서버를 Ctrl+C로
 
 Session이 출력한 WebSocket URL로 연결합니다. 테이블 ID를 지정해 입장하려면 `JoinTableRequest`를, 대기열에 등록하려면 `FindMatch`를 보냅니다. Matchmaker node의 `Pool` Instance Spot은 play node의 `RoomProvisioner` Instance Spot으로 `PrepareRoom`을 보냅니다. `RoomProvisioner`가 Table을 만들고 `RoomPrepared`로 응답합니다. 두 Actor가 입장하면 Table이 매치를 확정합니다.
 
-Player Actor는 `LoadPlayer` 한 번으로 잔액을 읽고 입장 요청에 담습니다. Table은 라운드가 끝나면 한 번의 `CommitRound`로 잔액을 저장하고 확인을 받은 뒤 결과를 보냅니다. API node는 Redis에 라운드 식별자와 잔액을 원자적으로 저장합니다. `persist`는 새 API node·play node·Session이 같은 플레이어 기록을 사용하고, 새 Actor가 정산 잔액을 읽는지 확인합니다. `api.json`에서 API listener 주소를 설정합니다. Play node는 공유 Location Store에서 채널을 찾습니다. API node를 교체할 때 플레이어 기록의 key prefix를 유지합니다. hand 번호를 처음부터 부여하는 Table에는 새 ID를 사용합니다.
+Player Actor는 `LoadPlayer` 한 번으로 잔액을 읽고 입장 요청에 담습니다. Table은 라운드가 끝나면 한 번의 `CommitRound`로 잔액을 저장하고 확인을 받은 뒤 결과를 보냅니다. API node는 Redis에 라운드 식별자와 잔액을 원자적으로 저장합니다. `persist`는 새 API node·play node·Session이 같은 플레이어 기록을 사용하고, 새 Actor가 정산 잔액을 읽는지 확인합니다. `api.json`에서 API listener 주소를 설정합니다. Play node는 공유 Location Store에서 채널을 찾습니다. API node를 교체할 때 플레이어 기록의 `KeyPrefix`를 유지합니다. hand 번호를 처음부터 부여하는 Table에는 새 ID를 사용합니다.
 
 ## 메시지 계약과 연결 종료
 

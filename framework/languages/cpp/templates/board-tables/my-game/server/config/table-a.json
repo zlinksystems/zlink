@@ -2,6 +2,8 @@
   "Id": "tableA",
   "MeshEndpoint": "tcp://127.0.0.1:0",
   "StreamEndpoint": null,
+  "EtcdEndpoint": "http://127.0.0.1:2379",
   "KeyPrefix": "my-game:",
+  "LocationNamespace": "zlink",
   "RedisEndpoint": "127.0.0.1:6379"
 }

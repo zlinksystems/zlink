@@ -6,7 +6,7 @@ This C++ template hosts four-seat card tables on two play nodes. The Session nod
 flowchart LR
   Players -->|STREAM| Session["Session node"]
   Session -->|relay| Tables["Play node ×N (table)"]
-  Tables -->|"Location / lease"| Location["Redis"]
+  Tables -->|"Location / lease"| Location["etcd Location server"]
   Tables -->|MatchRequest / EnterReport| Pool["Matchmaker node (Pool)"]
   Pool -->|PrepareRoom| Tables
   Tables -->|RoomPrepared| Pool
@@ -24,7 +24,7 @@ Public Framework 0.35.0 is pinned in `bootstrap.cmake`, the only file that names
 
 ### Endpoint and first packet
 
-Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`, loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and Redis addresses are internal endpoints.
+Framework placement uses etcd; Redis stores player records. Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`, loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and Redis addresses are internal endpoints.
 
 The listener is reachable from its host/network namespace. Use the loopback WebSocket URL printed at startup. For external clients, configure a reachable `StreamEndpoint` interface and port and expose it from the deployment.
 
@@ -146,7 +146,7 @@ pwsh -NoProfile -File ./run-e2e.ps1 -Scenario table,reconnect,match,match-cancel
 pwsh -NoProfile -File ./run-e2e.ps1 -CheckStructure
 ```
 
-When the foreground server is stopped, the default runner and nodes execute in containers. The script checks structure before Redis startup, then uses a unique Compose network, project, container names and Redis key prefixes. Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
+When the foreground server is stopped, the default runner and nodes execute in containers. The script checks structure before starting the etcd Location server and player-record Redis, then uses a unique Compose network, project, container names, and LocationNamespace. Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
 
 The runner removes its node containers. The script removes remaining containers carrying this run's label, its Compose resources and its image tags. Cleanup failures return exit code 1. Build and orchestration logs remain in `.logs/docker-<project>/`; node logs and generated configurations remain in `.logs/run-<id>/`. Unix runners use the caller UID and Docker socket group so those files remain caller-owned.
 
@@ -177,7 +177,7 @@ Build and run local processes from this directory:
 ./run-e2e.sh --local
 ```
 
-The script runs `cmake -P bootstrap.cmake`, `cmake --preset default` and `cmake --build --preset default` before executing `build/bin/my-game-e2e`. The runner starts Redis in an isolated Compose project. Set `ZLINK_REDIS_TEST_ENDPOINT=host:port` to use an existing Redis instance in local or foreground mode. Runs use unique key prefixes.
+The script runs `cmake -P bootstrap.cmake`, `cmake --preset default` and `cmake --build --preset default` before executing `build/bin/my-game-e2e`. The runner starts the etcd Location server and player-record Redis in an isolated Compose project. Set `ZLINK_REDIS_TEST_ENDPOINT=host:port` to use an existing Redis instance in local or foreground mode. Runs use LocationNamespace values set to the server namespace (zlink by default).
 
 On Windows, run:
 
@@ -220,7 +220,7 @@ A Player Actor asks the API node for its balance once through `LoadPlayer`. It i
 
 ## Deployment sequence
 
-Start Redis, the API node, Matchmaker, play nodes A and B, then the Session node. Configure the API listener endpoint in `api.json`. Play nodes discover the channel through the shared Location Store. Set deployment-specific Redis endpoints and a unique key prefix in all configurations. Both Table processes register Entry, Player and Table factories in `my-game-tables`; Session nodes only the `players` STREAM listener and mesh object client.
+Start the etcd Location server and player-record Redis, then the API node, Matchmaker, play nodes A and B, and the Session node. Configure the API listener endpoint in `api.json`. Play nodes discover the channel through the shared Location Store. Set `EtcdEndpoint` and a `LocationNamespace` matching the Location server (zlink by default) for object locations, and `RedisEndpoint` and `KeyPrefix` for player records. Both Table processes register Entry, Player and Table factories in `my-game-tables`; Session nodes only the `players` STREAM listener and mesh object client.
 
 For an update, write `drain` to the affected play node's standard input. Require `RELOCATION_REQUESTED`, `RELOCATED` and `SAFE_TO_SHUTDOWN`, then send `shutdown` and require `STOPPED` plus exit code zero. Restart with the same configuration. Existing Table identities remain under Location Store authority.
 

@@ -23,7 +23,7 @@ class World
     };
     std::filesystem::path root_, bin_, logs_;
     std::string project_, accounts_;
-    std::map<std::string, std::string> redis_, endpoints_;
+    std::map<std::string, std::string> redis_, etcd_, endpoints_;
     std::string docker_project_;
     std::vector<std::string> containers_;
     static std::string environment (const char *name)
@@ -63,6 +63,8 @@ class World
             const auto world = config.at ("WorldId").get<std::string> ();
             config["RedisEndpoint"] = redis_.at (world);
             config["KeyPrefix"] = project_ + ":world:" + world + ":";
+            config["EtcdEndpoint"] = etcd_.at (world);
+            config["LocationNamespace"] = "zlink";
             config["MeshEndpoint"] = "tcp://127.0.0.1:0";
         }
         const auto suffix = name + (replacement ? "-replacement" : "");
@@ -81,7 +83,8 @@ class World
 #endif
         std::vector<std::string> arguments{executable.string (), path.string ()};
         if (!docker_project_.empty ()) {
-            const auto container = docker_project_ + "-" + logs_.filename ().string () + "-" + suffix;
+            const auto container =
+              docker_project_ + "-" + logs_.filename ().string () + "-" + suffix;
             constexpr auto container_config = "/app/node.json";
             const auto image = environment ("MY_GAME_NODE_IMAGE");
             const auto runner = environment ("MY_GAME_RUNNER_CONTAINER");
@@ -145,15 +148,26 @@ class World
         }
         if (docker_project_.empty ()) {
             compose_started_ = true;
-            run_command (compose ({"up", "--detach", "--wait", "dbA", "dbB"}));
+            run_command (
+              compose ({"up", "--detach", "--wait", "locationA", "locationB", "dbA", "dbB"}));
             for (const auto *world : {"A", "B"}) {
-                auto endpoint = run_command (compose ({"port", std::string ("db") + world, "6379"}));
+                auto endpoint =
+                  run_command (compose ({"port", std::string ("location") + world, "2379"}));
                 endpoint.erase (endpoint.find_last_not_of ("\r\n ") + 1);
                 require (endpoint.starts_with ("127.0.0.1:") && !endpoint.ends_with (":0"),
+                         "Location server endpoint missing");
+                etcd_[world] = "http://" + endpoint;
+                auto redis_endpoint =
+                  run_command (compose ({"port", std::string ("db") + world, "6379"}));
+                redis_endpoint.erase (redis_endpoint.find_last_not_of ("\r\n ") + 1);
+                require (redis_endpoint.starts_with ("127.0.0.1:")
+                           && !redis_endpoint.ends_with (":0"),
                          "Redis endpoint missing");
-                redis_[world] = endpoint;
+                redis_[world] = redis_endpoint;
             }
         } else {
+            etcd_["A"] = "http://locationA:2379";
+            etcd_["B"] = "http://locationB:2379";
             redis_["A"] = "dbA:6379";
             redis_["B"] = "dbB:6379";
         }

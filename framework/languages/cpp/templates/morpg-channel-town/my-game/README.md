@@ -15,19 +15,19 @@ flowchart LR
   TownA -->|relocation| TownB
   TownB -->|GetOrCreate| InstanceA
   InstanceA <-->|host relocation| InstanceB
-  TownB -->|Location / lease| Redis
+  TownB -->|Location / lease| Location server
 ```
 
 ## Server and e2e
 
-Run the server from the project directory. The local build requires CMake, Ninja, a C++20 compiler and Docker Compose for Redis.
+Run the server from the project directory. The local build requires CMake, Ninja, a C++20 compiler and Docker Compose to run the Location server.
 
 | Shell | Start the server | Run e2e in a second terminal |
 | --- | --- | --- |
 | Bash | `./run-server.sh` | `./run-e2e.sh` |
 | Windows (PowerShell 7) | `.\run-server.cmd` | `.\run-e2e.cmd` |
 
-Use the WebSocket address printed after `Server ready` for game clients. Press Ctrl+C in the server terminal to stop the nodes and Redis. E2e attaches automatically when the server has published `.logs/server.json`. With no running server, e2e starts an isolated Docker deployment. Attached runs skip `update`, which replaces a Play node.
+Use the WebSocket address printed after `Server ready` for game clients. Press Ctrl+C in the server terminal to stop the nodes and Location server. E2e attaches automatically when the server has published `.logs/server.json`. With no running server, e2e starts an isolated Docker deployment. Attached runs skip `update`, which replaces a Play node.
 
 Each run saves node stdout (`*.out.log`), stderr (`*.err.log`), Framework message-flow (`*.flow.log`) and failure details (`failure.log`, on failure) under `.logs/run-<id>/`. Build and Docker Compose logs are also under `.logs/`. See [한국어](README.ko.md).
 
@@ -41,7 +41,7 @@ Public Framework 0.35.0 is pinned in `bootstrap.cmake`, the only file that names
 
 ### Endpoint and first packet
 
-Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and Redis addresses are internal endpoints.
+Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and EtcdEndpoint and LocationNamespace values are internal endpoints.
 
 The listener is reachable from its host/network namespace. Keep a deployment running separately from e2e, which owns and removes its nodes; configure a reachable `StreamEndpoint` interface and port and expose it from containers for external clients. The server and e2e use this WebSocket configuration. The WebSocket URL has no application path (use `/`). Browsers can use it; an HTTPS page requires a secure `wss://` deployment, which this default does not provide.
 
@@ -152,11 +152,11 @@ Windows:
 .\run-e2e.cmd -CheckDomain
 ```
 
-The runner and nodes execute in containers. The script checks structure before Redis startup, then uses a unique Compose network, project, container names and Redis key prefixes. Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
+The runner and nodes execute in containers. The script checks structure before Location server startup, then uses a unique Compose network, project, container names and LocationNamespace values set to the server namespace (zlink by default). Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
 
 The runner removes its node containers. The script removes remaining containers carrying this run's label, its Compose resources and its image tags. Cleanup failures return exit code 1. Build and orchestration logs remain in `.logs/docker-<project>/`; node logs and generated configurations remain in `.logs/run-<id>/`. Unix runners use the caller UID and Docker socket group so those files remain caller-owned.
 
-The scripts and runner validate the actual structure files, start Redis with an OS-assigned loopback port, start five node containers, execute the selected scenarios and clean up their own resources. Each run uses a unique Compose project and Redis key prefix. Configurations and stdout/stderr logs, including Normal message-flow diagnostics, remain in `.logs/run-<id>/`. Cleanup failure returns exit code 1.
+The scripts and runner validate the actual structure files, start Location server with an OS-assigned loopback port, start five node containers, execute the selected scenarios and clean up their own resources. Each run uses a unique Compose project and Location server key prefix. Configurations and stdout/stderr logs, including Normal message-flow diagnostics, remain in `.logs/run-<id>/`. Cleanup failure returns exit code 1.
 
 | Scenario | Assertions |
 | --- | --- |
@@ -165,7 +165,7 @@ The scripts and runner validate the actual structure files, start Redis with an 
 | `reconnect` | Reconnect the second player with a new physical Session, retaining Actor identity, RunId, Phase, stage and Dungeon roster. |
 | `update` | Drain the completed Instance, observe relocation and SafeToShutdown, preserve both Sessions and Dungeon state, stop and replace that Instance, then verify it accepts a distinct new party run. |
 
-The three party scenarios share a fixture so each can run alone or in combination. Both play nodes (dungeon) have `DungeonCapacity: 1`; the occupied target leaves the replacement as the available owner for a fresh dungeon. Placement remains a Framework decision. `./run-e2e.sh --check-structure` validates the actual files without starting Redis or play nodes. `./run-e2e.sh --check-domain` runs the 91 domain checks without starting Redis or play nodes.
+The three party scenarios share a fixture so each can run alone or in combination. Both play nodes (dungeon) have `DungeonCapacity: 1`; the occupied target leaves the replacement as the available owner for a fresh dungeon. Placement remains a Framework decision. `./run-e2e.sh --check-structure` validates the actual files without starting Location server or play nodes. `./run-e2e.sh --check-domain` runs the 91 domain checks without starting Location server or play nodes.
 
 ## Local debugging
 
@@ -177,7 +177,7 @@ Build and run local processes from this directory:
 ./run-e2e.sh --local
 ```
 
-The script runs `cmake -P bootstrap.cmake`, `cmake --preset default` and `cmake --build --preset default` before executing `build/bin/my-game-e2e`. Redis still runs in an isolated Compose project.
+The script runs `cmake -P bootstrap.cmake`, `cmake --preset default` and `cmake --build --preset default` before executing `build/bin/my-game-e2e`. The Location server runs in an isolated Compose project.
 
 On Windows, run:
 
@@ -211,7 +211,7 @@ This template answers `SessionInfoRequest` with a typed `SessionInfo` push; Fram
 
 Bootstrap Town providers sequentially and wait for each READY before starting the next. Each provider's public Town stable-type capacity must equal its configured fixed Town count; the structure checker enforces this. Earlier providers are full and later providers are absent, making each fixed Town's declared initial owner deterministic. Entry declarations describe the application Entry registered by Town and Instance, excluding Framework default Entries.
 
-Start Redis, townA (town-1), townB (town-2), instanceA, instanceB, then the session node. Wait for each process's `READY` record. All listeners bind port zero and readiness reports Framework-published endpoints. Configure production Redis and key prefixes through `server/config/*.json`; distribute each actual Session endpoint to clients. Party order defines the leader. Members can leave a party while it is Forming; after preparation starts, the PartyRun retains its roster through Dungeon entry, completion and relocation.
+Start Location server, townA (town-1), townB (town-2), instanceA, instanceB, then the session node. Wait for each process's `READY` record. All listeners bind port zero and readiness reports Framework-published endpoints. Configure production Location server endpoints and matching `LocationNamespace` values through `server/config/*.json`; distribute each actual Session endpoint to clients. Party order defines the leader. Members can leave a party while it is Forming; after preparation starts, the PartyRun retains its roster through Dungeon entry, completion and relocation.
 
 For maintenance, send `drain` on the selected process's stdin. Wait for `RELOCATION_REQUESTED`, `RELOCATED` and `SAFE_TO_SHUTDOWN`, then send `shutdown` and require `STOPPED` plus exit code 0. Start the replacement with the same configuration and wait for `READY` before assigning new work. A failed lifecycle operation must stop the deployment sequence.
 

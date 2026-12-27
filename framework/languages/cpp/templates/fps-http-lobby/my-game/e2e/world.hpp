@@ -26,7 +26,7 @@ class World
         std::string container;
     };
     std::filesystem::path root_, bin_, logs_;
-    std::string project_, redis_;
+    std::string project_, etcd_;
     std::string docker_project_;
     std::vector<std::string> containers_;
     static std::string environment (const char *name)
@@ -60,8 +60,8 @@ class World
     start_node (const std::string &name, const std::string &role, bool bootstrap = true)
     {
         auto config = read_json (root_ / "server/config" / (name + ".json"));
-        config["RedisEndpoint"] = redis_;
-        config["KeyPrefix"] = project_ + ":";
+        config["EtcdEndpoint"] = etcd_;
+        config["LocationNamespace"] = "zlink";
         config["MeshEndpoint"] = "tcp://127.0.0.1:0";
         if (role == "match" && test_room_capacity_)
             config["RoomCapacity"] = *test_room_capacity_;
@@ -85,18 +85,20 @@ class World
 #endif
         std::vector<std::string> arguments{executable.string (), config_path.string ()};
         if (!docker_project_.empty ()) {
-            const auto container = docker_project_ + "-" + logs_.filename ().string () + "-" + suffix;
+            const auto container =
+              docker_project_ + "-" + logs_.filename ().string () + "-" + suffix;
             constexpr auto container_config = "/app/node.json";
             const auto image = environment ("MY_GAME_NODE_IMAGE");
             const auto runner = environment ("MY_GAME_RUNNER_CONTAINER");
             require (!image.empty () && !runner.empty (), "Missing Docker runner settings");
             run_command ({"docker", "create", "-i", "--name", container, "--label",
                           "my-game.e2e=" + docker_project_, "--env", "ZLINK_CPP_HOST_STOP_TRACE=1",
-                          "--network", "container:" + runner,
-                          image, "/app/bin/my-game-" + role, container_config});
+                          "--network", "container:" + runner, image, "/app/bin/my-game-" + role,
+                          container_config});
             containers_.push_back (container);
             node->container = container;
-            run_command ({"docker", "cp", config_path.string (), container + ":" + container_config});
+            run_command (
+              {"docker", "cp", config_path.string (), container + ":" + container_config});
             arguments = {"docker", "start", "-a", "-i", container};
         }
         node->process = std::make_unique<Process> (arguments, logs_ / (suffix + ".out.log"),
@@ -125,8 +127,8 @@ class World
             return;
         const auto path = logs_ / (node.name + ".docker-inspect");
         try {
-            Process process ({"docker", "inspect", node.container},
-                             path.string () + ".json", path.string () + ".err.log");
+            Process process ({"docker", "inspect", node.container}, path.string () + ".json",
+                             path.string () + ".err.log");
             node.process->trace ("docker.inspect.exit",
                                  std::to_string (process.wait_exit (std::chrono::seconds (3))));
         }
@@ -179,14 +181,14 @@ class World
         }
         if (docker_project_.empty ()) {
             compose_started_ = true;
-            run_command (compose ({"up", "--detach", "--wait", "redis"}));
-            auto endpoint = run_command (compose ({"port", "redis", "6379"}));
+            run_command (compose ({"up", "--detach", "--wait", "location"}));
+            auto endpoint = run_command (compose ({"port", "location", "2379"}));
             endpoint.erase (endpoint.find_last_not_of ("\r\n ") + 1);
             require (endpoint.starts_with ("127.0.0.1:") && !endpoint.ends_with (":0"),
-                     "Redis ephemeral endpoint missing");
-            redis_ = endpoint;
+                     "Location server endpoint missing");
+            etcd_ = "http://" + endpoint;
         } else {
-            redis_ = "redis:6379";
+            etcd_ = "http://location:2379";
         }
         matches_["matchA"] = start_node ("match-a", "match").first;
         matches_["matchB"] = start_node ("match-b", "match").first;

@@ -11,7 +11,7 @@ target_include_directories(MyGame.Shared INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}"
 target_compile_features(MyGame.Shared INTERFACE cxx_std_20)
 target_link_libraries(MyGame.Shared INTERFACE Boost::headers nlohmann_json::nlohmann_json Threads::Threads)
 add_executable(my-game-session server/session/main.cpp)
-target_link_libraries(my-game-session PRIVATE MyGame.Shared zlink::framework zlink::framework_locations_redis)
+target_link_libraries(my-game-session PRIVATE MyGame.Shared zlink::framework zlink::framework_locations_etcd)
 add_executable(my-game-e2e e2e/main.cpp)
 target_link_libraries(my-game-e2e PRIVATE MyGame.Shared zlink::stream_connector)
 foreach(target my-game-session my-game-e2e)

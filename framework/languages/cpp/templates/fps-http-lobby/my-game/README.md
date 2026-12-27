@@ -12,7 +12,7 @@ flowchart LR
     lobby -->|RouteMesh: PrepareRoom| matchA
     lobby -->|RouteMesh: PrepareRoom| matchB
     session -->|relay| matchA
-    matchA -->|Location / lease| location[(Redis)]
+    matchA -->|Location / lease| location[(Location server)]
     matchB -->|Location / lease| location
     matchA <-->|host relocation| matchB
     players -->|HTTP POST /match| lobby["API node (matchmaking)"]
@@ -20,14 +20,14 @@ flowchart LR
 
 ## Server and e2e
 
-Run the server from the project directory. The local build requires CMake, Ninja, a C++20 compiler and Docker Compose for Redis.
+Run the server from the project directory. The local build requires CMake, Ninja, a C++20 compiler and Docker Compose to run the Location server.
 
 | Shell | Start the server | Run e2e in a second terminal |
 | --- | --- | --- |
 | Bash | `./run-server.sh` | `./run-e2e.sh` |
 | Windows (PowerShell 7) | `.\run-server.cmd` | `.\run-e2e.cmd` |
 
-Use the WebSocket address printed after `Server ready` for game clients. Press Ctrl+C in the server terminal to stop the nodes and Redis. E2e attaches automatically when the server has published `.logs/server.json`. With no running server, e2e starts an isolated Docker deployment. Attached runs skip `lobby` (API node restart) and `update` (Play node replacement).
+Use the WebSocket address printed after `Server ready` for game clients. Press Ctrl+C in the server terminal to stop the nodes and Location server. E2e attaches automatically when the server has published `.logs/server.json`. With no running server, e2e starts an isolated Docker deployment. Attached runs skip `lobby` (API node restart) and `update` (Play node replacement).
 
 Each run saves node stdout (`*.out.log`), stderr (`*.err.log`), Framework message-flow (`*.flow.log`) and failure details (`failure.log`, on failure) under `.logs/run-<id>/`. Build and Docker Compose logs are also under `.logs/`. See [한국어](README.ko.md).
 
@@ -41,7 +41,7 @@ Public Framework 0.35.0 is pinned in `bootstrap.cmake`, the only file that names
 
 ### Endpoint and first packet
 
-Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and Redis addresses are internal endpoints.
+Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and EtcdEndpoint and LocationNamespace values are internal endpoints.
 
 The listener is reachable from its host/network namespace. Keep a deployment running separately from e2e, which owns and removes its nodes; configure a reachable `StreamEndpoint` interface and port and expose it from containers for external clients. The WebSocket listener supports native and browser clients.
 
@@ -136,7 +136,7 @@ PowerShell 7 provides the same commands:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The scripts build node and runner images, check `zlink.structure.json`, then start Redis and nodes in a unique Compose project. Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. The runner copies configuration before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
+The scripts build node and runner images, check `zlink.structure.json`, then start Location server and nodes in a unique Compose project. Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. The runner copies configuration before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
 
 The runner removes its node containers. The script removes containers carrying this run's label, its Compose resources and image tags. Cleanup failures return exit code 1. Build and orchestration logs remain in `.logs/docker-<project>/`; node logs and generated settings remain in `.logs/run-<id>/`. Unix runners use the caller UID and Docker socket group so those files remain caller-owned.
 
@@ -179,9 +179,9 @@ On Windows:
 .\run-e2e.cmd -Local
 ```
 
-The script runs `cmake -P bootstrap.cmake`, `cmake --preset default` and `cmake --build --preset default` before starting `build/bin/my-game-e2e`. Redis remains in an isolated Compose project. Use `--no-build` or `-NoBuild` to reuse a local debugger build. Local build-only uses `--local --build-only` or `-Local -BuildOnly`.
+The script runs `cmake -P bootstrap.cmake`, `cmake --preset default` and `cmake --build --preset default` before starting `build/bin/my-game-e2e`. Location server remains in an isolated Compose project. Use `--no-build` or `-NoBuild` to reuse a local debugger build. Local build-only uses `--local --build-only` or `-Local -BuildOnly`.
 
-Start Redis, play node A (match), play node B (match), Session, then the API node. Each role has its own executable and JSON file in `server/config/`. Listeners bind port 0 and publish their endpoints in `READY`; the runner supplies the Session endpoint to the API node. For a play node (match) update, send `drain`, wait for `RELOCATION_REQUESTED`, `RELOCATED` and `SAFE_TO_SHUTDOWN`, then send `shutdown` and require exit code zero before starting its replacement. The API node keeps pending HTTP requests in process memory, so lobby restart preserves already prepared Rooms but drops requests that have not paired.
+Start Location server, play node A (match), play node B (match), Session, then the API node. Each role has its own executable and JSON file in `server/config/`. Listeners bind port 0 and publish their endpoints in `READY`; the runner supplies the Session endpoint to the API node. For a play node (match) update, send `drain`, wait for `RELOCATION_REQUESTED`, `RELOCATED` and `SAFE_TO_SHUTDOWN`, then send `shutdown` and require exit code zero before starting its replacement. The API node keeps pending HTTP requests in process memory, so lobby restart preserves already prepared Rooms but drops requests that have not paired.
 
 ## Framework behavior to know
 

@@ -23,7 +23,7 @@ class World
         std::string name;
     };
     std::filesystem::path root_, bin_, logs_;
-    std::string project_, redis_;
+    std::string project_, etcd_;
     std::string docker_project_;
     std::vector<std::string> containers_;
     static std::string environment (const char *name)
@@ -55,8 +55,8 @@ class World
     start_node (const std::string &name, const std::string &role, bool replacement = false)
     {
         auto config = read_json (root_ / "server/config" / (name + ".json"));
-        config["RedisEndpoint"] = redis_;
-        config["KeyPrefix"] = project_ + ":";
+        config["EtcdEndpoint"] = etcd_;
+        config["LocationNamespace"] = "zlink";
         config["MeshEndpoint"] = "tcp://127.0.0.1:0";
         const auto suffix = name + (replacement ? "-replacement" : "");
         const auto config_path = logs_ / (suffix + ".json");
@@ -74,7 +74,8 @@ class World
 #endif
         std::vector<std::string> arguments{executable.string (), config_path.string ()};
         if (!docker_project_.empty ()) {
-            const auto container = docker_project_ + "-" + logs_.filename ().string () + "-" + suffix;
+            const auto container =
+              docker_project_ + "-" + logs_.filename ().string () + "-" + suffix;
             constexpr auto container_config = "/app/node.json";
             const auto image = environment ("MY_GAME_NODE_IMAGE");
             const auto runner = environment ("MY_GAME_RUNNER_CONTAINER");
@@ -83,7 +84,8 @@ class World
                           "my-game.e2e=" + docker_project_, "--network", "container:" + runner,
                           image, "/app/bin/my-game-" + role, container_config});
             containers_.push_back (container);
-            run_command ({"docker", "cp", config_path.string (), container + ":" + container_config});
+            run_command (
+              {"docker", "cp", config_path.string (), container + ":" + container_config});
             arguments = {"docker", "start", "-a", "-i", container};
         }
         node->process = std::make_unique<Process> (arguments, logs_ / (suffix + ".out.log"),
@@ -135,14 +137,14 @@ class World
         }
         if (docker_project_.empty ()) {
             compose_started_ = true;
-            run_command (compose ({"up", "--detach", "--wait", "redis"}));
-            auto endpoint = run_command (compose ({"port", "redis", "6379"}));
+            run_command (compose ({"up", "--detach", "--wait", "location"}));
+            auto endpoint = run_command (compose ({"port", "location", "2379"}));
             endpoint.erase (endpoint.find_last_not_of ("\r\n ") + 1);
             require (endpoint.starts_with ("127.0.0.1:") && !endpoint.ends_with (":0"),
-                     "Redis ephemeral endpoint missing");
-            redis_ = endpoint;
+                     "Location server endpoint missing");
+            etcd_ = "http://" + endpoint;
         } else {
-            redis_ = "redis:6379";
+            etcd_ = "http://location:2379";
         }
         for (const auto &name : {"regionA", "regionB"})
             regions_[name] = start_node (name, "region").first;

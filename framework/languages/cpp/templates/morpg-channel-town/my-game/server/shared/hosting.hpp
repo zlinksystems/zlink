@@ -1,7 +1,7 @@
 #pragma once
 #include "config.hpp"
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 #include <atomic>
 #include <iostream>
 #include <syncstream>
@@ -37,18 +37,18 @@ class NodeControl final : public fx::hosted_service_t
     {
         auto &runtime = services.get_required<fx::framework_runtime_t> ();
         auto serving_ready = std::make_shared<fx::task_completion_source_t<void>> ();
-        auto runtime_observation = runtime.observe (
-          Limits::observation_capacity, [serving_ready] (const auto &observed) {
-                if (observed.loss.discarded_terminal_count != 0)
-                    serving_ready->complete (fx::result_t<void>::failure (
-                      fx::framework_error_kind_t::internal_failure, "Startup observation lost"));
-                else if (observed.status.state == fx::framework_runtime_state_t::serving)
-                    serving_ready->complete (fx::result_t<void>::success ());
-                else if (observed.status.state != fx::framework_runtime_state_t::preparing)
-                    serving_ready->complete (fx::result_t<void>::failure (
-                      fx::framework_error_kind_t::internal_failure,
-                      "Runtime startup failed: "
-                        + std::to_string (static_cast<int> (observed.status.state))));
+        auto runtime_observation =
+          runtime.observe (Limits::observation_capacity, [serving_ready] (const auto &observed) {
+              if (observed.loss.discarded_terminal_count != 0)
+                  serving_ready->complete (fx::result_t<void>::failure (
+                    fx::framework_error_kind_t::internal_failure, "Startup observation lost"));
+              else if (observed.status.state == fx::framework_runtime_state_t::serving)
+                  serving_ready->complete (fx::result_t<void>::success ());
+              else if (observed.status.state != fx::framework_runtime_state_t::preparing)
+                  serving_ready->complete (fx::result_t<void>::failure (
+                    fx::framework_error_kind_t::internal_failure,
+                    "Runtime startup failed: "
+                      + std::to_string (static_cast<int> (observed.status.state))));
           });
         co_await serving_ready->task ();
         runtime_observation->close ();
@@ -57,24 +57,21 @@ class NodeControl final : public fx::hosted_service_t
         auto mesh_ready = std::make_shared<fx::task_completion_source_t<void>> ();
         auto mesh_observation = meshes.observe (
           Names::mesh, Limits::observation_capacity, [this, mesh_ready] (const auto &observed) {
-                if (observed.loss.discarded_terminal_count != 0)
-                    mesh_ready->complete (fx::result_t<void>::failure (
-                      fx::framework_error_kind_t::internal_failure,
-                      "Readiness observation lost"));
-                else if (observed.status.is_ready
-                         && (!placement_ || observed.status.placement.is_available))
-                    mesh_ready->complete (fx::result_t<void>::success ());
+              if (observed.loss.discarded_terminal_count != 0)
+                  mesh_ready->complete (fx::result_t<void>::failure (
+                    fx::framework_error_kind_t::internal_failure, "Readiness observation lost"));
+              else if (observed.status.is_ready
+                       && (!placement_ || observed.status.placement.is_available))
+                  mesh_ready->complete (fx::result_t<void>::success ());
           });
         co_await mesh_ready->task ();
         mesh_observation->close ();
         if (!config_.TownIds.empty ()) {
             auto &spots = services.get_required<fx::spot_manager_t> ();
             for (const auto &id : config_.TownIds) {
-                const auto created = await_host (
-                  spots.get_or_create (id, Names::town)
-                    .in_mesh (Names::mesh)
-                    .async (),
-                  Limits::packet);
+                const auto created =
+                  await_host (spots.get_or_create (id, Names::town).in_mesh (Names::mesh).async (),
+                              Limits::packet);
                 if (created.state == fx::spot_create_state_t::rejected)
                     throw std::runtime_error ("Town bootstrap rejected: " + id);
             }
@@ -82,14 +79,11 @@ class NodeControl final : public fx::hosted_service_t
         nlohmann::json output{
           {"id", config_.Id},
           {"meshEndpoint",
-           runtime.listener_status (fx::listener_kind_t::route_mesh, Names::mesh)
-             .endpoint}};
+           runtime.listener_status (fx::listener_kind_t::route_mesh, Names::mesh).endpoint}};
         output["streamEndpoint"] =
           config_.StreamEndpoint
             ? nlohmann::json (
-                runtime
-                  .listener_status (fx::listener_kind_t::stream, Names::stream)
-                  .endpoint)
+                runtime.listener_status (fx::listener_kind_t::stream, Names::stream).endpoint)
             : nlohmann::json (nullptr);
         std::osyncstream (std::cout) << Control::ready << output.dump () << std::endl;
         co_return;
@@ -124,8 +118,7 @@ class NodeControl final : public fx::hosted_service_t
                             std::osyncstream (std::cout) << Control::relocated << std::endl;
                             // Availability of this public observation is required; state is not inferred.
                             (void) safe_to_shutdown (runtime.status ());
-                            auto safe =
-                              std::make_shared<fx::task_completion_source_t<void>> ();
+                            auto safe = std::make_shared<fx::task_completion_source_t<void>> ();
                             auto observation = runtime.observe (
                               Limits::observation_capacity, [safe] (const auto &observed) {
                                   if (observed.loss.discarded_terminal_count != 0)
@@ -192,12 +185,9 @@ inline fx::zlink_framework_options_t &configure_host (fx::app_t &app, const Node
     options.services ().add_singleton (std::make_unique<NodeConfig> (config));
     options.set_message_follow_duration (Limits::message_follow);
     options.configure_dispatch ().message_flow (fx::message_flow_log_mode_t::normal);
-    options.add_location_store<fx::redis::redis_location_store_t> ()
-      .set_connection_string (config.RedisEndpoint)
-      .set_key_prefix (config.KeyPrefix + "location:");
-    options.add_relocation_store<fx::redis::redis_relocation_store_t> ()
-      .set_connection_string (config.RedisEndpoint)
-      .set_key_prefix (config.KeyPrefix + "relocation:");
+    options.add_location_store (
+      std::make_shared<fx::etcd::etcd_location_store_t> (fx::etcd::etcd_location_options_t{
+        .endpoints = {config.EtcdEndpoint}, .key_namespace = config.LocationNamespace}));
     return options;
 }
 inline int

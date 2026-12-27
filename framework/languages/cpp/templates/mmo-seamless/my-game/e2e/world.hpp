@@ -23,7 +23,7 @@ class World
         std::string name;
     };
     std::filesystem::path root_, bin_, logs_;
-    std::string project_, redis_;
+    std::string project_, etcd_;
     std::string docker_project_;
     std::vector<std::string> containers_;
     static std::string environment (const char *name)
@@ -57,8 +57,8 @@ class World
         auto config = read_json (root_ / "server/config" / (name + ".json"));
         if (role == "zone" && name == "zone-b")
             config["ZoneCapacity"] = Names::zone_count - 1;
-        config["RedisEndpoint"] = redis_;
-        config["KeyPrefix"] = project_ + ":";
+        config["EtcdEndpoint"] = etcd_;
+        config["LocationNamespace"] = "zlink";
         config["MeshEndpoint"] = "tcp://127.0.0.1:0";
         const auto suffix = name + (replacement ? "-replacement" : "");
         const auto config_path = logs_ / (suffix + ".json");
@@ -139,14 +139,14 @@ class World
         }
         if (docker_project_.empty ()) {
             compose_started_ = true;
-            run_command (compose ({"up", "--detach", "--wait", "redis"}));
-            auto endpoint = run_command (compose ({"port", "redis", "6379"}));
+            run_command (compose ({"up", "--detach", "--wait", "location"}));
+            auto endpoint = run_command (compose ({"port", "location", "2379"}));
             endpoint.erase (endpoint.find_last_not_of ("\r\n ") + 1);
             require (endpoint.starts_with ("127.0.0.1:") && !endpoint.ends_with (":0"),
-                     "Redis ephemeral endpoint missing");
-            redis_ = endpoint;
+                     "Location server endpoint missing");
+            etcd_ = "http://" + endpoint;
         } else {
-            redis_ = "redis:6379";
+            etcd_ = "http://location:2379";
         }
         zone_a_ = start_node ("zone-a", "zone").first;
         start_node ("zone-b", "zone");

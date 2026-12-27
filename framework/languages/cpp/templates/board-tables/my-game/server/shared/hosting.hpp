@@ -2,7 +2,7 @@
 #include "config.hpp"
 #include "player_records.hpp"
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 #include <atomic>
 #include <iostream>
 #include <thread>
@@ -182,12 +182,9 @@ inline fx::zlink_framework_options_t &configure_host (fx::app_t &app, const Node
     options.services ().add_singleton (std::make_unique<NodeConfig> (config));
     options.set_message_follow_duration (Limits::message_follow);
     options.configure_dispatch ().message_flow (fx::message_flow_log_mode_t::normal);
-    options.add_location_store<fx::redis::redis_location_store_t> ()
-      .set_connection_string (config.RedisEndpoint)
-      .set_key_prefix (config.KeyPrefix + "location:");
-    options.add_relocation_store<fx::redis::redis_relocation_store_t> ()
-      .set_connection_string (config.RedisEndpoint)
-      .set_key_prefix (config.KeyPrefix + "relocation:");
+    options.add_location_store (
+      std::make_shared<fx::etcd::etcd_location_store_t> (fx::etcd::etcd_location_options_t{
+        .endpoints = {config.EtcdEndpoint}, .key_namespace = config.LocationNamespace}));
     return options;
 }
 inline int

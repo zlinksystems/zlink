@@ -23,7 +23,7 @@ class World
         std::string name;
     };
     std::filesystem::path root_, bin_, logs_;
-    std::string project_, redis_;
+    std::string project_, etcd_;
     std::string docker_project_;
     std::vector<std::string> containers_;
     static std::string environment (const char *name)
@@ -54,8 +54,8 @@ class World
     std::pair<Node *, nlohmann::json> start_node (const std::string &name)
     {
         auto config = read_json (root_ / "server/config" / (name + ".json"));
-        config["RedisEndpoint"] = redis_;
-        config["KeyPrefix"] = project_ + ":";
+        config["EtcdEndpoint"] = etcd_;
+        config["LocationNamespace"] = "zlink";
         // Port zero: Framework publishes the bound endpoints in READY.
         constexpr auto ephemeral = "tcp://127.0.0.1:0";
         config["MeshEndpoint"] = ephemeral;
@@ -136,14 +136,14 @@ class World
         }
         if (docker_project_.empty ()) {
             compose_started_ = true;
-            run_command (compose ({"up", "--detach", "--wait", "redis"}));
-            auto endpoint = run_command (compose ({"port", "redis", "6379"}));
+            run_command (compose ({"up", "--detach", "--wait", "location"}));
+            auto endpoint = run_command (compose ({"port", "location", "2379"}));
             endpoint.erase (endpoint.find_last_not_of ("\r\n ") + 1);
             require (endpoint.starts_with ("127.0.0.1:") && !endpoint.ends_with (":0"),
-                     "Redis ephemeral endpoint missing");
-            redis_ = endpoint;
+                     "Location server endpoint missing");
+            etcd_ = "http://" + endpoint;
         } else {
-            redis_ = "redis:6379";
+            etcd_ = "http://location:2379";
         }
         const auto [node, ready] = start_node (Names::session);
         session_ = node;
