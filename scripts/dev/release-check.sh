@@ -321,7 +321,7 @@ def validate_nuget():
     )
     workflow = ".github/workflows/release-dotnet.yml"
     packages = listed_names(workflow, r"^  DOTNET_PACKAGES: >-\n((?:    \S+\n)+)")
-    unpublished = listed_names(workflow, r"^  DOTNET_PACKAGES_UNPUBLISHED:(.*)$")
+    unpublished = listed_names(workflow, r'^  DOTNET_PACKAGES_UNPUBLISHED: "?([^"]*)"?$')
     projects = []
     dependencies = {}
     for path in sorted((root / "framework/languages/dotnet/src").glob("*/*.csproj")):
@@ -337,7 +337,7 @@ def validate_nuget():
             error(f"{path.relative_to(root)}: Description 누락")
         package_id = re.search(r"<PackageId>([^<]+)</PackageId>", source)
         effective_id = package_id.group(1) if package_id else path.stem
-        if not (effective_id == "Zlink" or effective_id.startswith("Zlink.") or effective_id == "zlink-location-postgresql-admin"):
+        if not (effective_id == "Zlink" or effective_id.startswith("Zlink.")):
             error(f"{path.relative_to(root)}: 공개 PackageId가 Zlink.*가 아님: {effective_id}")
         if path.parent.name == "Systems.Zlink.Stream.Connector" or effective_id == "Zlink.HttpClient":
             if "<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>" not in source:

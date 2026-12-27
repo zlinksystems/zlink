@@ -28,8 +28,8 @@
     <PackageVersion Include="Zlink.Framework" Version="$(ZLinkSampleFrameworkVersion)" />
     <PackageVersion Include="Zlink.Framework.Contracts" Version="$(ZLinkSampleFrameworkVersion)" />
     <PackageVersion Include="Zlink.Framework.AspNetCore" Version="$(ZLinkSampleFrameworkVersion)" />
-    <PackageVersion Include="Zlink.Framework.Locations.Redis" Version="$(ZLinkSampleFrameworkVersion)" />
     <PackageVersion Include="Zlink.Framework.Codecs.Protobuf" Version="$(ZLinkSampleFrameworkVersion)" />
+    <PackageVersion Include="Zlink.Framework.Locations.Etcd" Version="$(ZLinkSampleFrameworkVersion)" />
     <PackageVersion Include="Zlink.Stream.Connector" Version="$(ZLinkSampleFrameworkVersion)" />
   </ItemGroup>
 

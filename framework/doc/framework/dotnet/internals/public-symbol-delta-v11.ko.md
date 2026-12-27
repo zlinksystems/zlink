@@ -24,7 +24,7 @@ reflection과 native symbol 우회 option은 public API에 노출하지 않는�
 | Object location | global `SpotId`, `ActorId`와 immutable `SpotRef`·`ActorRef` |
 | Host lifecycle | `IZLinkFrameworkRuntime.RelocateAsync(...)`, `ShutdownAsync(...)`와 status/result |
 | Provider SPI | `IZLinkLocationStore` |
-| Redis extension | `ZLinkRedisLocationStore` |
+| etcd extension | `ZLinkEtcdLocationStore` |
 | Internal only | authority record, reservation, recovery state machine, wire command와 raw socket |
 
 Actor·Spot application은 provider record나 wire command를 알 필요가 없다. Provider도 Framework의 private

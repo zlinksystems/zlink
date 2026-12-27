@@ -40,9 +40,7 @@ PROJECTS=(
   src/Zlink.Framework.AspNetCore/Zlink.Framework.AspNetCore.csproj
   src/Zlink.Framework.Codecs.MessagePack/Zlink.Framework.Codecs.MessagePack.csproj
   src/Zlink.Framework.Codecs.Protobuf/Zlink.Framework.Codecs.Protobuf.csproj
-  src/Zlink.Framework.Locations.Redis/Zlink.Framework.Locations.Redis.csproj
   src/Zlink.Framework.Locations.Etcd/Zlink.Framework.Locations.Etcd.csproj
-  src/Zlink.Framework.Locations.Postgresql/Zlink.Framework.Locations.Postgresql.csproj
   src/Zlink.HttpClient/Zlink.HttpClient.csproj
   src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj
 )
@@ -53,9 +51,7 @@ PACKAGE_IDS=(
   Zlink.Framework.AspNetCore
   Zlink.Framework.Codecs.MessagePack
   Zlink.Framework.Codecs.Protobuf
-  Zlink.Framework.Locations.Redis
   Zlink.Framework.Locations.Etcd
-  Zlink.Framework.Locations.Postgresql
   Zlink.HttpClient
   Zlink.Stream.Connector
 )
@@ -66,25 +62,10 @@ ASSEMBLY_NAMES=(
   Zlink.Framework.AspNetCore
   Zlink.Framework.Codecs.MessagePack
   Zlink.Framework.Codecs.Protobuf
-  Zlink.Framework.Locations.Redis
   Zlink.Framework.Locations.Etcd
-  Zlink.Framework.Locations.Postgresql
   Zlink.HttpClient
   Systems.Zlink.Stream.Connector
 )
-TOOL_PACKAGES=(
-  "zlink-location-postgresql-admin|src/Zlink.Framework.Locations.Postgresql.Admin/Zlink.Framework.Locations.Postgresql.Admin.csproj"
-)
-tool_package_ids=()
-tool_projects=()
-tool_package_source_patterns=""
-for tool in "${TOOL_PACKAGES[@]}"; do
-  IFS='|' read -r package_id project <<< "$tool"
-  tool_package_ids+=("$package_id")
-  tool_projects+=("$project")
-  printf -v pattern '      <package pattern="%s" />\n' "$package_id"
-  tool_package_source_patterns+="$pattern"
-done
 packable_projects=()
 # Templates are user projects, outside the Framework package manifest.
 mapfile -t all_projects < <(git -C "$DOTNET_ROOT" ls-files -- '*.csproj' ':(exclude,glob)**/templates/**' \
@@ -109,7 +90,7 @@ for project_path in "${all_projects[@]}"; do
   esac
 done
 mapfile -t packable_projects < <(printf '%s\n' "${packable_projects[@]}" | sort)
-mapfile -t expected_projects < <(printf '%s\n' "${PROJECTS[@]}" "${tool_projects[@]}" | sort)
+mapfile -t expected_projects < <(printf '%s\n' "${PROJECTS[@]}" | sort)
 if [[ "$(printf '%s\n' "${packable_projects[@]}")" != "$(printf '%s\n' "${expected_projects[@]}")" ]]; then
   printf 'Packable project manifest differs from the frozen manifest.\nExpected:\n%s\nActual:\n%s\n' \
     "$(printf '%s\n' "${expected_projects[@]}")" \
@@ -126,14 +107,10 @@ for project in "${PROJECTS[@]}"; do
     --property:ZLinkHttpClientDependencyVersion="$VERSION" \
     --nologo >/dev/null
 done
-for project in "${tool_projects[@]}"; do
-  dotnet pack "$DOTNET_ROOT/$project" \
-    --configuration Release --output "$PACKAGE_DIR" --property:PackageVersion="$VERSION" --nologo >/dev/null
-done
 
 mapfile -t packages < <(find "$PACKAGE_DIR" -maxdepth 1 -type f -name '*.nupkg' ! -name '*.symbols.nupkg' -printf '%f\n' | sort)
-if [[ "${#packages[@]}" -ne "$((${#PACKAGE_IDS[@]} + ${#TOOL_PACKAGES[@]}))" ]]; then
-  printf 'Expected %d packages, found %d:\n%s\n' "$((${#PACKAGE_IDS[@]} + ${#TOOL_PACKAGES[@]}))" "${#packages[@]}" "${packages[*]}" >&2
+if [[ "${#packages[@]}" -ne "${#PACKAGE_IDS[@]}" ]]; then
+  printf 'Expected %d packages, found %d:\n%s\n' "${#PACKAGE_IDS[@]}" "${#packages[@]}" "${packages[*]}" >&2
   exit 1
 fi
 for index in "${!PACKAGE_IDS[@]}"; do
@@ -178,16 +155,6 @@ for index in "${!PACKAGE_IDS[@]}"; do
     "$package_id" "$(sha256sum "$package" | cut -d' ' -f1)" "${expected_assemblies[*]}"
 done
 
-for package_id in "${tool_package_ids[@]}"; do
-  tool_package="$PACKAGE_DIR/$package_id.$VERSION.nupkg"
-  [[ -f "$tool_package" ]] || { echo "Missing .NET tool package: $package_id" >&2; exit 1; }
-  unzip -Z1 "$tool_package" | grep -Eq '^tools/[^/]+/any/DotnetToolSettings.xml$' || {
-    echo "$package_id has no .NET tool command metadata." >&2; exit 1;
-  }
-  unzip -p "$tool_package" '*.nuspec' | grep -Fq '<packageType name="DotnetTool"' || {
-    echo "$package_id is not a .NET tool." >&2; exit 1;
-  }
-done
 
 cp "$SCRIPT_DIR/PackageContractSnapshot.cs" "$INSPECTOR_DIR/PackageContractSnapshot.cs"
 cat >"$INSPECTOR_DIR/PackageInspector.csproj" <<EOF
@@ -239,18 +206,16 @@ grep -Fxq "$exact_provider_dependency" "$framework_snapshot" || {
   echo "Zlink.Framework must pin the provider abstractions package to the exact framework package version." >&2
   exit 1
 }
-for provider in Redis Etcd Postgresql; do
-  provider_package="Zlink.Framework.Locations.$provider"
-  provider_snapshot="$WORK_DIR/package-snapshots/$provider_package.package.txt"
-  grep -Fxq "$exact_provider_dependency" "$provider_snapshot" || {
-    echo "$provider_package must depend on the exact provider abstractions package." >&2
-    exit 1
-  }
-  if grep -Fq "id=Zlink.Framework version=" "$provider_snapshot"; then
-    echo "$provider_package must not depend on the Framework runtime package." >&2
-    exit 1
-  fi
-done
+provider_package="Zlink.Framework.Locations.Etcd"
+provider_snapshot="$WORK_DIR/package-snapshots/$provider_package.package.txt"
+grep -Fxq "$exact_provider_dependency" "$provider_snapshot" || {
+  echo "$provider_package must depend on the exact provider abstractions package." >&2
+  exit 1
+}
+if grep -Fq "id=Zlink.Framework version=" "$provider_snapshot"; then
+  echo "$provider_package must not depend on the Framework runtime package." >&2
+  exit 1
+fi
 grep -Fxq "$exact_http_contracts_dependency" "$http_client_snapshot" || {
   echo "Zlink.HttpClient must declare its Zlink.Framework.Contracts package dependency." >&2
   exit 1
@@ -277,7 +242,7 @@ if [[ -n "$SNAPSHOT_OUTPUT" ]]; then
   mkdir -p "$SNAPSHOT_OUTPUT/packages"
   cp "$WORK_DIR/package-snapshots"/*.package.txt "$SNAPSHOT_OUTPUT/packages/"
 else
-  for package_id in "${PACKAGE_IDS[@]}" "${tool_package_ids[@]}"; do
+  for package_id in "${PACKAGE_IDS[@]}"; do
     expected="$SPEC_PACKAGE_DIR/$package_id.package.txt"
     actual="$WORK_DIR/package-snapshots/$package_id.package.txt"
     [[ -f "$expected" ]] || {
@@ -305,10 +270,8 @@ cat >"$CONSUMER_DIR/NuGet.Config" <<EOF
       <package pattern="Zlink.Framework.AspNetCore" />
       <package pattern="Zlink.Framework.Codecs.MessagePack" />
       <package pattern="Zlink.Framework.Codecs.Protobuf" />
-      <package pattern="Zlink.Framework.Locations.Redis" />
       <package pattern="Zlink.Framework.Locations.Etcd" />
-      <package pattern="Zlink.Framework.Locations.Postgresql" />
-${tool_package_source_patterns}      <package pattern="Zlink.HttpClient" />
+      <package pattern="Zlink.HttpClient" />
       <package pattern="Zlink.Stream.Connector" />
     </packageSource>
     <packageSource key="bindings">
@@ -319,10 +282,8 @@ ${tool_package_source_patterns}      <package pattern="Zlink.HttpClient" />
       <package pattern="Grpc.*" />
       <package pattern="K4os.*" />
       <package pattern="MessagePack*" />
-      <package pattern="Npgsql" />
       <package pattern="Microsoft.*" />
       <package pattern="Pipelines.*" />
-      <package pattern="StackExchange.*" />
       <package pattern="System.*" />
     </packageSource>
   </packageSourceMapping>
@@ -348,9 +309,7 @@ cat >"$SOURCE_CONSUMER_DIR/SourceConsumer.csproj" <<EOF
     <ProjectReference Include="$DOTNET_ROOT/src/Zlink.Framework.AspNetCore/Zlink.Framework.AspNetCore.csproj" />
     <ProjectReference Include="$DOTNET_ROOT/src/Zlink.Framework.Codecs.MessagePack/Zlink.Framework.Codecs.MessagePack.csproj" />
     <ProjectReference Include="$DOTNET_ROOT/src/Zlink.Framework.Codecs.Protobuf/Zlink.Framework.Codecs.Protobuf.csproj" />
-    <ProjectReference Include="$DOTNET_ROOT/src/Zlink.Framework.Locations.Redis/Zlink.Framework.Locations.Redis.csproj" />
     <ProjectReference Include="$DOTNET_ROOT/src/Zlink.Framework.Locations.Etcd/Zlink.Framework.Locations.Etcd.csproj" />
-    <ProjectReference Include="$DOTNET_ROOT/src/Zlink.Framework.Locations.Postgresql/Zlink.Framework.Locations.Postgresql.csproj" />
     <ProjectReference Include="$DOTNET_ROOT/src/Zlink.HttpClient/Zlink.HttpClient.csproj" />
     <ProjectReference Include="$DOTNET_ROOT/src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj" />
   </ItemGroup>
@@ -364,9 +323,7 @@ using Zlink.Framework.Codecs.MessagePack;
 using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Configuration;
-using Zlink.Framework.Locations.Redis;
 using Zlink.Framework.Locations.Etcd;
-using Zlink.Framework.Locations.Postgresql;
 using Zlink.Framework.LocationProvider;
 using Zlink.HttpClient;
 
@@ -378,9 +335,7 @@ var assemblies = new[]
     typeof(ServiceCollectionExtensions).Assembly,
     typeof(ZLinkMessagePackCodec).Assembly,
     typeof(ZLinkProtobufCodec).Assembly,
-    typeof(ZLinkRedisLocationStore).Assembly,
     typeof(ZLinkEtcdLocationStore).Assembly,
-    typeof(ZLinkPostgresqlLocationStore).Assembly,
     typeof(ZLinkHttpClient).Assembly,
     typeof(IZlinkStreamConnector).Assembly
 };
@@ -404,9 +359,7 @@ cat >"$CONSUMER_DIR/Consumer.csproj" <<EOF
     <PackageReference Include="Zlink.Framework.AspNetCore" Version="$VERSION" />
     <PackageReference Include="Zlink.Framework.Codecs.MessagePack" Version="$VERSION" />
     <PackageReference Include="Zlink.Framework.Codecs.Protobuf" Version="$VERSION" />
-    <PackageReference Include="Zlink.Framework.Locations.Redis" Version="$VERSION" />
     <PackageReference Include="Zlink.Framework.Locations.Etcd" Version="$VERSION" />
-    <PackageReference Include="Zlink.Framework.Locations.Postgresql" Version="$VERSION" />
     <PackageReference Include="Zlink.HttpClient" Version="$VERSION" />
     <PackageReference Include="Zlink.Stream.Connector" Version="$VERSION" />
   </ItemGroup>
@@ -447,9 +400,7 @@ using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Codecs.MessagePack;
 using Zlink.Framework.Codecs.Protobuf;
-using Zlink.Framework.Locations.Redis;
 using Zlink.Framework.Locations.Etcd;
-using Zlink.Framework.Locations.Postgresql;
 using Zlink.Framework.LocationProvider;
 using Zlink.HttpClient;
 
@@ -486,19 +437,15 @@ var packagedAssemblies = new[]
     typeof(ServiceCollectionExtensions).Assembly,
     typeof(ZLinkMessagePackCodec).Assembly,
     typeof(ZLinkProtobufCodec).Assembly,
-    typeof(ZLinkRedisLocationStore).Assembly,
     typeof(ZLinkEtcdLocationStore).Assembly,
-    typeof(ZLinkPostgresqlLocationStore).Assembly,
     typeof(ZLinkHttpClient).Assembly,
     typeof(IZlinkStreamConnector).Assembly
 };
-if (packagedAssemblies.Select(static item => item.GetName().Name).Distinct(StringComparer.Ordinal).Count() != 11)
+if (packagedAssemblies.Select(static item => item.GetName().Name).Distinct(StringComparer.Ordinal).Count() != packagedAssemblies.Length)
     throw new InvalidOperationException("Every framework contract package must load its own public assembly.");
 if (typeof(ZLinkMessagePackCodec).GetProperty(nameof(ZLinkMessagePackCodec.Default)) is null
     || typeof(ZLinkProtobufCodec).GetProperty(nameof(ZLinkProtobufCodec.Default)) is null
-    || typeof(ZLinkRedisLocationStore).GetConstructor([typeof(ZLinkRedisLocationOptions)]) is null
     || typeof(ZLinkEtcdLocationStore).GetConstructor([typeof(ZLinkEtcdLocationOptions)]) is null
-    || typeof(ZLinkPostgresqlLocationStore).GetConstructor([typeof(ZLinkPostgresqlLocationOptions)]) is null
     || typeof(ZLinkHttpClient).GetMethod(nameof(ZLinkHttpClient.Create), Type.EmptyTypes) is null
     || typeof(ServiceCollectionExtensions).GetMethod(nameof(ServiceCollectionExtensions.AddZLinkFramework)) is null
     || typeof(ZlinkStreamConnectorFactory).GetMethod(nameof(ZlinkStreamConnectorFactory.Create)) is null)

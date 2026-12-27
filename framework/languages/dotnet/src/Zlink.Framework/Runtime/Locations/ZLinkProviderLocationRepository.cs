@@ -811,8 +811,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
     // applied" nonzero marker (ZLinkAutoConnectReconciler's _localGeneration
     // gate), never as a real sequence number, so VersionOf below falls back
     // to a stable 1 when the provider's version string isn't a plain
-    // decimal integer -- true for the live Redis provider, whose per-key Put
-    // version is a freshly issued GUID, not a counter.
+    // decimal integer.
     private static ulong VersionOf(ZLinkStoreVersion version) =>
         ulong.TryParse(
             version.Value,
@@ -1019,13 +1018,9 @@ internal sealed partial class ZLinkProviderLocationRepository(
             .ConfigureAwait(false);
     }
 
-    // The Redis key for these four uniform record types is a public,
-    // cross-language contract (21-location-runtime.md#2.4): the Redis
-    // provider hashes ZLinkStoreKey.Value with SHA-256 to build the actual
-    // Redis key (ZLinkRedisLocationKeys.OpaqueRecordKey), so ZLinkStoreKey
-    // .Value itself must equal the exact NUL-delimited logical key preimage
-    // the spec pins -- raw UTF-8 bytes, no percent-encoding or length
-    // framing. The record-kind segments below (mesh-node/owner-lease/
+    // Store keys are shared across providers and languages. Encode each logical
+    // key as NUL-delimited UTF-8 without percent-encoding or length framing.
+    // The record-kind segments below (mesh-node/owner-lease/
     // client-server/fanout-publisher/authority/creation-terminal) double as
     // scan prefixes: a NUL byte
     // terminates each variable segment, so prefix scans by MeshName/

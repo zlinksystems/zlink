@@ -12,16 +12,11 @@
         "Zlink.Framework.Codecs.Protobuf",
         "Zlink.Framework.Contracts",
         "Zlink.Framework.Locations.Etcd",
-        "Zlink.Framework.Locations.Postgresql",
-        "Zlink.Framework.Locations.Redis",
         "Zlink.Framework.Provider.Abstractions",
         "Zlink.HttpClient",
-        "Zlink.Stream.Connector",
-        "zlink-location-postgresql-admin"
+        "Zlink.Stream.Connector"
       ],
-      "excludedPackages": [
-        {"name": "zlink-location-postgresql-admin", "reason": "Packaged command-line tool with no library surface."}
-      ],
+      "excludedPackages": [],
       "terminators": {
         "async": "Async",
         "blocking": "Submit",
@@ -1148,7 +1143,7 @@
       "languages": {
         ".NET": {
           "callTypeFilter": {
-            "assemblies": ["Zlink.Framework.AspNetCore", "Zlink.Framework.Codecs.MessagePack", "Zlink.Framework.Codecs.Protobuf", "Zlink.Framework.Locations.Etcd", "Zlink.Framework.Locations.Postgresql", "Zlink.Framework.Locations.Redis"],
+            "assemblies": ["Zlink.Framework.AspNetCore", "Zlink.Framework.Codecs.MessagePack", "Zlink.Framework.Codecs.Protobuf", "Zlink.Framework.Locations.Etcd"],
             "namePatterns": [["IZLink", "Call"], ["ZLink", "RequestBuilder"]]
           },
           "callTypes": []
