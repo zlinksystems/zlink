@@ -555,6 +555,39 @@ abort_reservation_without_terminal (target_reservation_ops_t ops,
     co_return false;
 }
 
+task_t<result_t<std::optional<creation_terminal_record_t>>>
+confirm_remote_abort (target_reservation_ops_t ops,
+                      unconfirmed_reservation_tracker_t::handle_t tracked,
+                      object_creation_key_t key,
+                      object_reservation_fence_t fence,
+                      creation_operation_identity_t operation,
+                      std::chrono::steady_clock::time_point deadline)
+{
+    if (!ops.cleanup_discarded_reservation || !ops.read_creation_terminal
+        || std::chrono::steady_clock::now () >= deadline)
+        co_return result_t<std::optional<creation_terminal_record_t>>::failure (
+          framework_error_kind_t::unavailable, "Reservation cleanup unavailable");
+    const auto authority = key.kind == placement_object_kind_t::actor
+                             ? actor_authority_key (key.global_id)
+                             : spot_authority_key (key.global_id);
+    auto removed = std::make_shared<task_completion_source_t<void>> ();
+    // Registration transfers responsibility. Only the Store can confirm removal (§7).
+    auto submitted = co_await observe_until (
+      invoke_owned (ops.cleanup_discarded_reservation,
+                    discarded_reservation_t{key, authority, fence.reservation_id,
+                                            fence.target.owner, true, removed}),
+      deadline);
+    if (submitted) {
+        tracked.mark_creation_finished ();
+        auto confirmed = co_await observe_until (removed->task (), deadline);
+        if (confirmed)
+            co_return co_await observe_until (invoke_owned (ops.read_creation_terminal, operation),
+                                              deadline);
+    }
+    co_return result_t<std::optional<creation_terminal_record_t>>::failure (
+      framework_error_kind_t::unavailable, "Reservation removal unconfirmed");
+}
+
 void finish_late_reserve (const target_reservation_ops_t &ops,
                           unconfirmed_reservation_tracker_t::handle_t tracked,
                           const object_creation_key_t &key,

@@ -1334,25 +1334,63 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       std::string (fence.target.node_rid.value ())};
 
                     // Pre-callback abort helper: cancels reservation only (never Failed terminal).
-                    const auto abort_only = [&] (messaging::request_wire_failure_t failure) {
-                        return [] (target_reservation_ops_t ops,
-                                   unconfirmed_reservation_tracker_t::handle_t tracked,
-                                   const object_creation_key_t &key,
-                                   const object_reservation_fence_t &fence,
-                                   const auto &finish_in_flight,
-                                   messaging::request_wire_failure_t failure) -> task_t<void> {
-                            const bool confirmed = co_await abort_reservation_without_terminal (
-                              ops, tracked, key, fence);
-                            if (!confirmed && ops.owns_live && !ops.owns_live ()) {
-                                finish_in_flight (true, 0, 0,
-                                                  protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED,
-                                                  {}, 0);
-                                co_return;
+                    const auto cancel_reservation =
+                      [] (target_reservation_ops_t ops,
+                          unconfirmed_reservation_tracker_t::handle_t tracked,
+                          object_creation_key_t key, object_reservation_fence_t fence,
+                          creation_operation_identity_t operation,
+                          std::chrono::steady_clock::time_point deadline_steady, const auto &self,
+                          const auto &request, const auto &local_status,
+                          const auto &finish_in_flight,
+                          const messaging::request_failure_mapper_t &failure_mapper,
+                          messaging::request_wire_failure_t failure) -> task_t<void> {
+                        const bool confirmed =
+                          co_await abort_reservation_without_terminal (ops, tracked, key, fence);
+                        if (!confirmed && ops.owns_live && !ops.owns_live ()) {
+                            if (request.source_node_routing_id
+                                != local_status.routing_id ().to_bytes ()) {
+                                const auto observed = co_await confirm_remote_abort (
+                                  ops, tracked, key, fence, operation, deadline_steady);
+                                const auto current = self->status ();
+                                if (observed
+                                    && current.lifecycle_generation ()
+                                         == request.target_node_generation
+                                    && current.state == decltype (current.state)::serving) {
+                                    if (!observed.value ()) {
+                                        const auto unavailable =
+                                          failure_mapper
+                                            .target_failure_reply (
+                                              framework_error_kind_t::unavailable)
+                                            .value ();
+                                        finish_in_flight (
+                                          false, unavailable.terminal_result,
+                                          unavailable.failure_code,
+                                          protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
+                                        co_return;
+                                    }
+                                    if (auto decoded = mesh_node_host_service_detail::
+                                          decode_user_spot_creation_terminal (
+                                            observed.value ()->terminal_envelope, request)) {
+                                        finish_in_flight (
+                                          false, decoded->reply.header.terminal_result,
+                                          decoded->reply.header.failure_code, decoded->reply.result,
+                                          decoded->reply.spot_id, decoded->reply.object_generation,
+                                          decoded->application_reply);
+                                        co_return;
+                                    }
+                                }
                             }
-                            finish_in_flight (false, failure.terminal_result, failure.failure_code,
-                                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {},
-                                              0);
-                        }(ops, tracked, key, fence, finish_in_flight, failure);
+                            finish_in_flight (
+                              true, 0, 0, protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
+                            co_return;
+                        }
+                        finish_in_flight (false, failure.terminal_result, failure.failure_code,
+                                          protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
+                    };
+                    const auto abort_only = [&] (messaging::request_wire_failure_t failure) {
+                        return cancel_reservation (ops, tracked, key, fence, operation,
+                                                   deadline_steady, self, request, local_status,
+                                                   finish_in_flight, failure_mapper, failure);
                     };
 
                     const auto settle_terminal =
@@ -1387,29 +1425,40 @@ public_host_runtime_t::dispatch_user_spot_batch (
                             // The Store response can outlive the attempt when the lease ends.
                             auto applied_ready =
                               std::make_shared<std::optional<authority_snapshot_t>> ();
+                            const auto complete =
+                              [] (
+                                std::shared_ptr<location_repository_t> store,
+                                object_creation_key_t key, object_reservation_fence_t current_fence,
+                                bool accepted, bool rejected,
+                                creation_terminal_publication_t publication, auto ready_payload,
+                                std::shared_ptr<std::optional<authority_snapshot_t>> applied_ready,
+                                const authority_snapshot_t &refreshed) -> task_t<bool> {
+                                current_fence.expected_store_version = refreshed.store_version;
+                                object_creation_completion_t completion;
+                                if (accepted)
+                                    completion =
+                                      object_creation_completed_t{ready_payload, publication};
+                                else if (rejected)
+                                    completion = object_creation_rejected_t{publication};
+                                else
+                                    completion = object_creation_failed_t{publication};
+                                const auto result = co_await store->complete_creation (
+                                  {key, current_fence, std::move (completion)});
+                                const auto *completed =
+                                  std::get_if<object_creation_completed_result_t> (&result);
+                                if (completed)
+                                    *applied_ready = completed->ready;
+                                co_return completed != nullptr;
+                            };
                             const auto settled = co_await settle_target_creation (
                               {ops, spot_authority_key (request.spot_id), creating_snapshot,
                                fence.reservation_id, operation,
-                               [store, key, fence, accepted, rejected, publication, ready_payload,
-                                applied_ready] (
-                                 const authority_snapshot_t &refreshed) -> task_t<bool> {
-                                   auto current_fence = fence;
-                                   current_fence.expected_store_version = refreshed.store_version;
-                                   object_creation_completion_t completion;
-                                   if (accepted)
-                                       completion =
-                                         object_creation_completed_t{ready_payload, publication};
-                                   else if (rejected)
-                                       completion = object_creation_rejected_t{publication};
-                                   else
-                                       completion = object_creation_failed_t{publication};
-                                   const auto result = co_await store->complete_creation (
-                                     {key, current_fence, std::move (completion)});
-                                   const auto *completed =
-                                     std::get_if<object_creation_completed_result_t> (&result);
-                                   if (completed)
-                                       *applied_ready = completed->ready;
-                                   co_return completed != nullptr;
+                               [complete, store, key, fence, accepted, rejected, publication,
+                                ready_payload,
+                                applied_ready] (const authority_snapshot_t &refreshed) {
+                                   return complete (store, key, fence, accepted, rejected,
+                                                    publication, ready_payload, applied_ready,
+                                                    refreshed);
                                }});
                             if (settled.outcome == settle_outcome_t::lease_ended) {
                                 co_await end_preparation (preparation_terminal, attempt);

@@ -464,6 +464,7 @@ struct discarded_reservation_t
     location_owner_token_t owner;
     // The owner saw this reservation in the Store, so no write of it is still under way.
     bool stored = false;
+    std::shared_ptr<task_completion_source_t<void>> removed = {};
 };
 struct object_already_exists_t
 {
@@ -1142,9 +1143,13 @@ class location_repository_t
             deleted = std::holds_alternative<object_aborted_t> (result)
                       || std::holds_alternative<object_already_aborted_t> (result);
         }
-        std::erase_if (discarded, [&] (const auto &item) {
+        const auto released = [&] (const auto &item) {
             return item.reservation_id == stored ? deleted : item.stored || !same_lease (item);
-        });
+        };
+        for (const auto &item : discarded)
+            if (item.removed && released (item))
+                item.removed->complete (result_t<void>::success ());
+        std::erase_if (discarded, released);
         co_return discarded;
     }
     task_t<object_reserve_result_t> reserve (object_reserve_request_t request,

@@ -277,25 +277,47 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     };
     const messaging::request_failure_mapper_t failure_mapper;
     // Pre-callback errors & cancellation abort only — never write a Failed terminal (Pitfall #3).
+    const auto cancel_reservation =
+      [] (target_reservation_ops_t ops, unconfirmed_reservation_tracker_t::handle_t tracked,
+          object_creation_key_t key, object_reservation_fence_t fence,
+          creation_operation_identity_t operation,
+          std::chrono::steady_clock::time_point deadline_steady, const auto &node,
+          const auto &request, const auto &finish,
+          messaging::request_wire_failure_t wire_failure) -> task_t<void> {
+        const messaging::request_failure_mapper_t failure_mapper;
+        const bool confirmed =
+          co_await abort_reservation_without_terminal (ops, tracked, key, fence);
+        if (!confirmed && ops.owns_live && !ops.owns_live ()) {
+            const auto observed =
+              co_await confirm_remote_abort (ops, tracked, key, fence, operation, deadline_steady);
+            const auto current = node->status ();
+            if (observed && current.lifecycle_generation () == request.target_node_generation
+                && current.state == decltype (current.state)::serving) {
+                if (!observed.value ()) {
+                    finish (actor_create_failure (
+                      request.correlation,
+                      failure_mapper.target_failure_reply (framework_error_kind_t::unavailable)
+                        .value ()));
+                    co_return;
+                }
+                if (auto replay = decode_actor_creation_terminal_reply (
+                      observed.value ()->terminal_envelope, request)) {
+                    finish (std::move (*replay));
+                    co_return;
+                }
+            }
+            finish (actor_create_suppressed ());
+            co_return;
+        }
+        finish (confirmed ? actor_create_failure (request.correlation, wire_failure)
+                          : actor_create_failure (request.correlation,
+                                                  terminal::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                                  code::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE));
+    };
     const auto abort_only = [&] (auto failure) {
-        return
-          [] (target_reservation_ops_t ops, unconfirmed_reservation_tracker_t::handle_t tracked,
-              const object_creation_key_t &key, const object_reservation_fence_t &fence,
-              const auto &finish, std::uint64_t correlation,
-              messaging::request_wire_failure_t wire_failure)
-            -> task_t<void> {
-              const bool confirmed =
-                co_await abort_reservation_without_terminal (ops, tracked, key, fence);
-              if (!confirmed && ops.owns_live && !ops.owns_live ()) {
-                  finish (actor_create_suppressed ());
-                  co_return;
-              }
-              finish (confirmed ? actor_create_failure (correlation, wire_failure)
-                                : actor_create_failure (
-                                    correlation, terminal::REQUEST_TERMINAL_RESULT_CONFLICT,
-                                    code::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE));
-          }(ops, tracked, key, fence, finish, request.correlation,
-            failure_mapper.target_failure_reply (failure).value ());
+        return cancel_reservation (ops, tracked, key, fence, operation, deadline_steady, node,
+                                   request, finish,
+                                   failure_mapper.target_failure_reply (failure).value ());
     };
 
 

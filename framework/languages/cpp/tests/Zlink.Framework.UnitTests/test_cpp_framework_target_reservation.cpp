@@ -1300,7 +1300,7 @@ std::vector<std::byte> make_user_spot_payload (user_spot_authority_state_t state
 class TargetReservationCleanup : public ::testing::Test
 {
   protected:
-    void check_cleanup (bool before_abort)
+    void check_cleanup (bool before_abort, bool reply = false)
     {
         auto backing = std::make_shared<in_memory_location_store_t> ();
         auto store = std::make_shared<recording_location_store_t> (backing);
@@ -1361,6 +1361,35 @@ class TargetReservationCleanup : public ::testing::Test
 
         const auto next = claim ();
         ASSERT_NE (owner.lease_generation, next.lease_generation);
+        if (reply) {
+            std::vector<discarded_reservation_t> watched;
+            int reads = 0;
+            ops.cleanup_discarded_reservation = [&] (discarded_reservation_t item) {
+                watched.push_back (std::move (item));
+                return completed_void ();
+            };
+            ops.read_creation_terminal = [&] (const creation_operation_identity_t &operation)
+              -> task_t<std::optional<creation_terminal_record_t>> {
+                ++reads;
+                co_return make_terminal (operation);
+            };
+            auto pending =
+              confirm_remote_abort (ops, tracked, request.key, reserved.fence, make_operation (),
+                                    std::chrono::steady_clock::now () + 5s);
+            ASSERT_EQ (1u, watched.size ());
+            EXPECT_FALSE (pending.await_ready ());
+            EXPECT_EQ (0, reads);
+            const auto remaining = repo.cleanup_reservations (watched, next).result ().value ();
+            ASSERT_TRUE (remaining.empty ());
+            const auto answer = pending.result ().value ();
+            ASSERT_TRUE (answer);
+            ASSERT_TRUE (answer.value ());
+            EXPECT_EQ (make_terminal (make_operation ()).terminal_envelope,
+                       answer.value ()->terminal_envelope);
+            EXPECT_EQ (1, reads);
+            EXPECT_EQ (0u, tracker->size ());
+            return;
+        }
         tracker
           ->settle_on_renewal_checked (
             [&] (const discarded_reservation_t &item) -> task_t<bool> {
@@ -1376,6 +1405,11 @@ class TargetReservationCleanup : public ::testing::Test
           repo.read_authority (key).result ().value ()));
     }
 };
+
+TEST_F (TargetReservationCleanup, TargetFollowsLocationSectionSeven)
+{
+    check_cleanup (true, true);
+}
 
 TEST_F (TargetReservationCleanup, OwnerLeaseAtAbortAdmission)
 {
