@@ -248,9 +248,10 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
             const auto *deletion = std::get_if<store_delete_t> (&mutation);
             return deletion && deletion->key.value == request_key;
         };
+        // Target-owned creation (§7): creation-request rows are never written or deleted.
         EXPECT_EQ (std::count_if (provider.attempted->mutations.begin (),
                                   provider.attempted->mutations.end (), drops_request),
-                   1);
+                   0);
         bool authority = false, capacity = false, terminal_condition = false;
         const store_put_t *terminal = nullptr;
         unsigned terminal_mutations = 0;
@@ -427,7 +428,9 @@ void CreationTerminalTest::verify_creation_conditions (bool user_spot)
                                       return missing && missing->key.value == marker;
                                   }),
                    1);
-        EXPECT_EQ (conditions.size (), transition == 0 ? 7u + limited_dimensions : 4u);
+        // Target-owned creation (§7): Reserve and completion never store, condition on,
+        // or delete creation-request records.
+        EXPECT_EQ (conditions.size (), transition == 0 ? 6u + limited_dimensions : 4u);
         const auto request_key = std::string ("creation-request") + '\0' + fence.reservation_id;
         const auto &mutations = provider.creation_writes.front ().mutations;
         const auto missing_request = [&] (const store_condition_t &condition) {
@@ -436,20 +439,16 @@ void CreationTerminalTest::verify_creation_conditions (bool user_spot)
         };
         const auto puts_request = [&] (const store_mutation_t &mutation) {
             const auto *put = std::get_if<store_put_t> (&mutation);
-            return put && put->key.value == request_key
-                   && put->bytes == reserve_request.creation_request && !put->retention;
+            return put && put->key.value == request_key;
         };
         const auto deletes_request = [&] (const store_mutation_t &mutation) {
             const auto *deletion = std::get_if<store_delete_t> (&mutation);
             return deletion && deletion->key.value == request_key;
         };
-        EXPECT_EQ (std::count_if (conditions.begin (), conditions.end (), missing_request),
-                   transition == 0 ? 1 : 0);
-        EXPECT_EQ (std::count_if (mutations.begin (), mutations.end (), puts_request),
-                   transition == 0 ? 1 : 0);
-        EXPECT_EQ (std::count_if (mutations.begin (), mutations.end (), deletes_request),
-                   transition == 0 ? 0 : 1);
-        expect_creation_request_count (transition == 0 ? 1 : 0);
+        EXPECT_EQ (std::count_if (conditions.begin (), conditions.end (), missing_request), 0);
+        EXPECT_EQ (std::count_if (mutations.begin (), mutations.end (), puts_request), 0);
+        EXPECT_EQ (std::count_if (mutations.begin (), mutations.end (), deletes_request), 0);
+        expect_creation_request_count (0);
         EXPECT_EQ (sums, transition == 0 ? limited_dimensions : 0u);
         EXPECT_TRUE (std::any_of (conditions.begin (), conditions.end (), [&] (const auto &c) {
             const auto *v = std::get_if<store_value_condition_t> (&c);

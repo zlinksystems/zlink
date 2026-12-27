@@ -44,6 +44,8 @@ struct completion_payload_t
     using frame_t = result_t<zlink::message_t>;
     using sealed_t = std::shared_ptr<const service::v1::SessionRelocationSealed>;
 
+    bool submitted_to_binding = false;
+
     completion_payload_t () : _value (frame_t::success ({})) {}
     completion_payload_t (zlink::message_t message) :
         _value (frame_t::success (std::move (message)))
@@ -197,15 +199,16 @@ class operation_submission_t
     {
     }
     operation_submission_t &operator= (operation_submission_t &&) = delete;
-    ~operation_submission_t () { end (); }
+    ~operation_submission_t () { finish (); }
 
     explicit operator bool () const noexcept { return _item != nullptr; }
-    // `waiting` is set only when the submission still waits for admission.
-    void end (std::unique_ptr<waiting_submission_t> waiting = {}) noexcept;
+    // Called with the binding request's return value, including immediate admission.
+    void end (std::unique_ptr<waiting_submission_t> waiting) noexcept;
 
   private:
     friend class operation_registry_state_t;
     void begin (operation_completion_item_t &item) noexcept;
+    void finish () noexcept;
     // Whoever ends later, this submission or the terminal, owns the item.
     operation_completion_item_t *_item = nullptr;
 };

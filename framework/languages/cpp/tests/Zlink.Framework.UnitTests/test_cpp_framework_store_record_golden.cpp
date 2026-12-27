@@ -722,19 +722,14 @@ int main (int, char **)
         assert (reservation->fence.authority_owner_generation == 3);
         assert (reservation->creating.pending_creation);
         auto pending = *reservation->creating.pending_creation;
-        assert (pending.request_content_reference == "record-v1");
-        assert (pending.request_encoded_size == actor_request.creation_request.size ());
-        const auto expected_request_digest =
-          from_hex ("0150a92bb1212cd00516b65fde0704614760000963874fcbb11eaa734ee87809");
-        assert (std::equal (expected_request_digest.begin (), expected_request_digest.end (),
-                            pending.request_sha256.begin (), [] (auto expected, auto actual) {
-                                return expected == std::to_integer<std::uint8_t> (actual);
-                            }));
-        assert (repository.read_creation_request (pending).result ().value ()
-                == actor_request.creation_request);
+        // Target-owned creation (§7): Reserve no longer persists creation-request records
+        // or populates legacy request metadata on pendingCreation.
+        assert (!pending.reservation_id.empty ());
+        assert (pending.request_content_reference.empty ());
+        assert (pending.request_encoded_size == 0);
+        assert (!repository.read_creation_request (pending).result ().value ());
 
-        // The shared key vector uses r1. Seed its preimage so the production
-        // reader must derive that exact key to retrieve the raw request.
+        // Verify the shared request key vector derivation stays exact.
         const auto request_key_raw =
           from_hex (request_key_vector->at ("preimageHex").get<std::string> ());
         const auto request_key_value = std::string (
@@ -746,30 +741,8 @@ int main (int, char **)
         assert (request_key_digest == request_key_vector->at ("sha256Hex").get<std::string> ());
         assert (prefix + ":" + namespace_tag + ":" + request_key_digest
                 == request_key_vector->at ("redisKey").get<std::string> ());
-        const auto request_seeded =
-          store
-            .write ({.conditions = {store_missing_condition_t{{request_key_value}}},
-                     .mutations = {store_put_t{
-                       {request_key_value}, actor_request.creation_request, std::nullopt}}})
-            .result ()
-            .value ();
-        assert (std::holds_alternative<store_write_applied_t> (request_seeded));
         pending.reservation_id = "r1";
-        assert (repository.read_creation_request (pending).result ().value ()
-                == actor_request.creation_request);
-
-        auto rejected = pending;
-        rejected.request_content_reference = "inline-v1:AA";
-        assert (!repository.read_creation_request (rejected).result ().value ());
-        rejected = pending;
-        rejected.reservation_id = "missing";
-        assert (!repository.read_creation_request (rejected).result ().value ());
-        rejected = pending;
-        ++rejected.request_encoded_size;
-        assert (!repository.read_creation_request (rejected).result ().value ());
-        rejected = pending;
-        rejected.request_sha256.front () ^= std::byte{1};
-        assert (!repository.read_creation_request (rejected).result ().value ());
+        assert (!repository.read_creation_request (pending).result ().value ());
 
         const auto object_counter = std::get<store_found_t> (
           store

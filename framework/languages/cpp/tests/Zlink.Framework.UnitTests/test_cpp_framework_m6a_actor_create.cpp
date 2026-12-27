@@ -18,6 +18,7 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/locations/service_descriptor_registry.hpp"
 #include "runtime/fanout/raw_fanout_owner.hpp"
 #include "runtime/client_server/raw_client_server_owner.hpp"
@@ -80,11 +81,38 @@ void verify_actor_create_command_49_roundtrip ()
       22,
       "actor-1",
       "player",
-      {"reservation-1", "store-1", 23, 24, bytes ("target"), 25, "owner-1", 26, 1},
-      27};
+      27,
+      bytes ("target"),
+      25,
+      {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
     assert (::zlink::framework::test::decode_actor_create_header (
               protocol::encode_actor_create_header (request))
             == request);
+
+    namespace creation = runtime::mesh_node_host_service_detail;
+    const auto failed = creation::decode_actor_creation_terminal_reply (
+      creation::creation_failed_envelope (placement_object_kind_t::actor), request);
+    assert (failed
+            && failed->reply.header.terminal_result
+                 == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+    assert (failed->reply.header.failure_code == wire_pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED);
+    assert (!failed->application_reply);
+    const auto actor = ::zlink::framework::detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("target"), request.stable_type, request.actor_id, 23);
+    const protocol::application_payload_t application{
+      request.stable_type, "application/octet-stream", {0x41, 0x42}};
+    for (const auto outcome :
+         {protocol::actor_create_result_t::created, protocol::actor_create_result_t::rejected}) {
+        const auto stored = creation::actor_terminal_envelope (
+          wire_pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt, outcome, actor, application);
+        const auto recovered = creation::decode_actor_creation_terminal_reply (stored, request);
+        assert (recovered && recovered->reply.result == outcome);
+        assert (recovered->reply.actor_id == request.actor_id);
+        assert (recovered->reply.node_routing_id == request.target_node_routing_id);
+        assert (recovered->reply.object_generation == actor.object_generation ());
+        assert (recovered->application_reply);
+        assert (recovered->application_reply->payload_bytes () == application.payload_bytes ());
+    }
 
     const auto project = [] (const protocol::actor_create_reply_t &reply) {
         const auto encoded = protocol::encode_service_infrastructure_reply (reply, nullptr);
@@ -110,9 +138,14 @@ void verify_actor_create_command_49_roundtrip ()
 
     const auto rejected = project (
       {{19, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
-       protocol::actor_create_result_t::rejected});
+       protocol::actor_create_result_t::rejected,
+       bytes ("target"),
+       "actor-1",
+       23});
     assert (rejected.result == protocol::actor_create_result_t::rejected);
-    assert (rejected.node_routing_id.empty ());
+    assert (rejected.node_routing_id == bytes ("target"));
+    assert (rejected.actor_id == "actor-1");
+    assert (rejected.object_generation == 23);
 }
 
 void verify_actor_create_retries_until_route_is_admitted ()
@@ -135,7 +168,7 @@ void verify_actor_create_retries_until_route_is_admitted ()
     std::promise<completion_t> completion_promise;
     auto completion = completion_promise.get_future ();
     auto submitted = source.request_actor_create (
-      target_descriptor.node_routing_id, std::move (request), 2s,
+      target_descriptor.node_routing_id, std::move (request), {}, 2s,
       foundation::completion_sink_t::with_reply (
         [&completion_promise] (foundation::operation_terminal_t terminal,
                                foundation::completion_payload_t payload) {
@@ -222,7 +255,7 @@ void verify_actor_create_intent_removal_ends_operation ()
         std::atomic<unsigned> completions{0};
         const auto deadline = std::chrono::steady_clock::now () + 2s;
         assert (await_task (source.request_actor_create (
-          remote.node_routing_id, actor_create_request (local, remote, "intent-actor"), 2s,
+          remote.node_routing_id, actor_create_request (local, remote, "intent-actor"), {}, 2s,
           [&] (auto terminal, auto) {
               assert (completions.fetch_add (1) == 0);
               promise.set_value (terminal);
@@ -273,7 +306,7 @@ void verify_actor_create_readiness_deadline_is_timed_out ()
     auto completion = completion_promise.get_future ();
     const auto submitted_at = std::chrono::steady_clock::now ();
     auto submitted = source.request_actor_create (
-      target_descriptor.node_routing_id, std::move (request), 50ms,
+      target_descriptor.node_routing_id, std::move (request), {}, 50ms,
       [&completion_promise] (
         foundation::operation_terminal_t terminal,
         ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
@@ -316,7 +349,7 @@ void verify_actor_create_from_dispatch_thread_does_not_block ()
 
     const auto submitted_at = std::chrono::steady_clock::now ();
     auto submitted = source.request_actor_create (
-      target_descriptor.node_routing_id, std::move (request), 500ms,
+      target_descriptor.node_routing_id, std::move (request), {}, 500ms,
       [&callback_called, &callback_terminal] (foundation::operation_terminal_t terminal,
                                               ::zlink::framework::result_t<zlink::message_t>) {
           callback_terminal.store (terminal, std::memory_order_release);

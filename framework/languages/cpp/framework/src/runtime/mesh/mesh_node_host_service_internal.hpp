@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/locations/location_repository_values.hpp"
+#include "runtime/locations/target_reservation.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 
 #include <atomic>
@@ -61,18 +62,6 @@ location_write_intent_t mesh_new_claim_intent (
   const std::vector<std::shared_ptr<detail::mesh_node_builder_state_t>> &registrations,
   const mesh_node_descriptor_t &descriptor);
 
-std::vector<std::byte> encode_creation_intent (const std::string &content_type,
-                                               std::vector<std::uint8_t> body);
-
-struct decoded_creation_intent_t
-{
-    std::string content_type;
-    std::vector<std::byte> body;
-};
-
-std::optional<decoded_creation_intent_t>
-decode_creation_intent (const std::vector<std::byte> &stored);
-
 task_t<std::optional<pending_object_creation_t>>
 read_actor_creation_reservation (location_repository_t &store,
                                  const protocol::actor_create_header_t &request);
@@ -99,6 +88,42 @@ std::optional<user_spot_creation_terminal_t>
 decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
                                     const protocol::user_spot_create_header_t &request);
 
+// Builds a dependency-injected target_reservation_ops_t backed by location_repository_t.
+target_reservation_ops_t
+make_target_reservation_ops (std::shared_ptr<location_repository_t> store,
+                             std::function<bool ()> owns_live = {},
+                             on_owner_lease_ended_fn on_owner_lease_ended = {},
+                             cleanup_discarded_reservation_fn cleanup_reservation = {});
+
+// Extracts raw application creation payload bytes from frame 2 of cmd 47/49.
+std::optional<std::vector<std::uint8_t>>
+extract_creation_payload_frame (const std::vector<zlink::message_t> &parts);
+
+inline constexpr std::size_t kMaxCreationTerminalResultBytes = 1024u * 1024u;
+
+struct prepared_creation_terminal_t
+{
+    std::vector<std::byte> envelope;
+    bool oversized = false;
+    bool encode_failed = false;
+
+    bool failed () const noexcept { return oversized || encode_failed; }
+};
+
+// Serializes the creation terminal result (including Application reply) and checks
+// the 1,048,576-byte limit before submitting to the Store (01-location-runtime §7).
+// When the serialized terminal exceeds the limit OR encoding/validation fails,
+// returns failed() == true with the typed Failed envelope for `kind` so callers
+// treat it identically to a callback exception (delete Creating, return capacity,
+// discard object, record Failed once, and finish with InternalFailure).
+prepared_creation_terminal_t
+prepare_creation_terminal_envelope (placement_object_kind_t kind,
+                                    service::v1::RequestTerminalResult terminal_result,
+                                    std::optional<service::v1::FrameworkErrorCode> failure_code,
+                                    std::optional<protocol::actor_create_result_t> creation_result,
+                                    const std::optional<actor_ref_t> &actor,
+                                    const std::optional<protocol::application_payload_t> &reply);
+
 std::vector<std::byte>
 actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
                          std::optional<service::v1::FrameworkErrorCode> failure_code,
@@ -122,6 +147,12 @@ void execute_actor_create_operation_target (
   std::shared_ptr<location_repository_t> store,
   std::shared_ptr<detail::mesh_node_builder_state_t> registration,
   const protocol::actor_create_header_t &request,
+  std::vector<std::uint8_t> creation_payload,
+  std::shared_ptr<unconfirmed_reservation_tracker_t> tracker,
+  std::function<std::optional<location_owner_token_t> ()> current_owner,
+  std::function<bool ()> owns_live,
+  on_owner_lease_ended_fn on_owner_lease_ended,
+  cleanup_discarded_reservation_fn cleanup_reservation,
   host::actor_create_operation_target_completion_t completion);
 
 class terminal_callback_guard_t final

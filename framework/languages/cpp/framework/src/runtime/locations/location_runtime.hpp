@@ -398,6 +398,21 @@ class location_runtime_t
         };
     }
 
+    using owner_lease_ended_listener_t = std::function<void ()>;
+
+    // Registers a non-blocking, exception-isolated listener invoked whenever the current
+    // owner lease token ends (stale lease, exact different token during recovery, outage
+    // latch/discard, or runtime stop). Returns an unsubscribe handle safe to destroy after
+    // location_runtime_t teardown. Listener runs without holding heartbeat locks.
+    std::function<void ()> on_owner_lease_ended (owner_lease_ended_listener_t listener) const;
+
+    task_t<void> set_unconfirmed_reservation_renewal (std::function<void ()> renew)
+    {
+        return _lane->run_task ([this, renew = std::move (renew)] () mutable {
+            _unconfirmed_reservation_renewal = std::move (renew);
+        });
+    }
+
     using descriptor_publisher_t = std::function<task_t<bool> (
       location_write_intent_t, std::stop_token, std::chrono::steady_clock::time_point)>;
 
@@ -746,11 +761,24 @@ class location_runtime_t
 
     void clear_owner_lease_on_lane () const
     {
-        update_owner_lease_on_lane ([] (auto &lease) {
+        bool had_token = false;
+        update_owner_lease_on_lane ([&] (auto &lease) {
+            had_token = lease.token.has_value ();
             lease.token.reset ();
             lease.admission_deadline.reset ();
         });
+        if (had_token)
+            notify_owner_lease_ended ();
     }
+
+    struct owner_lease_ended_registry_t
+    {
+        std::mutex mutex;
+        std::uint64_t next_id = 1;
+        std::vector<std::pair<std::uint64_t, owner_lease_ended_listener_t>> listeners;
+    };
+
+    void notify_owner_lease_ended () const noexcept;
 
     void observe_store_outage_on_lane (std::chrono::steady_clock::time_point observed_at);
 
@@ -1033,6 +1061,9 @@ class location_runtime_t
     // Owner subscriptions contain no retained object inventory or Ready evidence.
     descriptor_publisher_t _descriptor_publisher;
     std::function<void ()> _descriptor_renewal;
+    std::function<void ()> _unconfirmed_reservation_renewal;
+    std::shared_ptr<owner_lease_ended_registry_t> _owner_lease_ended =
+      std::make_shared<owner_lease_ended_registry_t> ();
     std::shared_ptr<std::vector<execution_observer_t>> _execution_discard_requests =
       std::make_shared<std::vector<execution_observer_t>> ();
     mutable std::shared_ptr<state_lane_t> _lane = std::make_shared<state_lane_t> ();

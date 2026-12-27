@@ -203,7 +203,8 @@ TEST_P (LocationContention, DistinctActorsDoNotContend)
     EXPECT_EQ (store.reservation_conditions,
                settings.at ("expectedReservationConditions").get<int> ());
 
-    EXPECT_LE (store.reads.load (), actor_count * 12);
+    // Target-owned creation (§7) adds authority-before-terminal read on complete_creation.
+    EXPECT_LE (store.reads.load (), actor_count * 14);
     EXPECT_EQ (store.scans.load (), 0);
     const auto active = capacity_key (descriptor, "actors", "active");
     const auto pending = capacity_key (descriptor, "actors", "pending");

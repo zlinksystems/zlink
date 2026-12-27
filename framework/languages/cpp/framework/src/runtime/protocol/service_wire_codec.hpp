@@ -743,20 +743,16 @@ struct session_relocation_route_t
                             const session_relocation_route_t &) = default;
 };
 
-struct user_spot_reservation_fence_t
-{
-    std::string reservation_id;
-    std::string expected_store_version;
-    std::uint64_t object_generation = 0;
-    std::uint64_t authority_owner_generation = 0;
-    std::vector<std::uint8_t> target_node_routing_id;
-    std::uint64_t target_node_generation = 0;
-    std::string target_owner_id;
-    std::uint64_t target_owner_lease_generation = 0;
-    std::uint32_t pending_capacity_delta = 0;
+inline constexpr std::string_view kCreationRequestPacketName = "ZLinkFrameworkCreationRequest";
+inline constexpr std::size_t kMaxCreationRequestPayloadBytes = 1024u * 1024u;
 
-    friend bool operator== (const user_spot_reservation_fence_t &,
-                            const user_spot_reservation_fence_t &) = default;
+struct creation_payload_descriptor_t
+{
+    std::string packet_name;
+    std::string content_type;
+
+    friend bool operator== (const creation_payload_descriptor_t &,
+                            const creation_payload_descriptor_t &) = default;
 };
 
 struct user_spot_create_header_t
@@ -767,14 +763,14 @@ struct user_spot_create_header_t
     std::uint64_t source_node_generation = 0;
     std::string spot_id;
     std::string stable_type;
-    user_spot_reservation_fence_t reservation;
     std::uint64_t deadline_unix_ms = 0;
+    std::vector<std::uint8_t> target_node_routing_id;
+    std::uint64_t target_node_generation = 0;
+    creation_payload_descriptor_t payload_descriptor;
 
     friend bool operator== (const user_spot_create_header_t &,
                             const user_spot_create_header_t &) = default;
 };
-
-using object_reservation_fence_t = user_spot_reservation_fence_t;
 
 struct actor_create_header_t
 {
@@ -784,8 +780,10 @@ struct actor_create_header_t
     std::uint64_t source_node_generation = 0;
     std::string actor_id;
     std::string stable_type;
-    object_reservation_fence_t reservation;
     std::uint64_t deadline_unix_ms = 0;
+    std::vector<std::uint8_t> target_node_routing_id;
+    std::uint64_t target_node_generation = 0;
+    creation_payload_descriptor_t payload_descriptor;
 
     friend bool operator== (const actor_create_header_t &, const actor_create_header_t &) = default;
 };
@@ -967,8 +965,10 @@ relocation_control_t decode_relocation_service_reply (std::span<const std::uint8
 // actually retained or transmitted.
 frozen_record_t summarize_frozen_application_record (frozen_application_record_t record);
 frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes);
-std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &record);
-std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &record);
+std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &record,
+                                                          std::size_t payload_bytes = 0);
+std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &record,
+                                                      std::size_t payload_bytes = 0);
 std::vector<std::uint8_t> encode_user_spot_close_header (const user_spot_close_header_t &record);
 std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload);
 zlink::message_t

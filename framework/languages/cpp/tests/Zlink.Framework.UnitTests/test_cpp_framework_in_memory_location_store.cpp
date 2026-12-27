@@ -906,8 +906,10 @@ TEST (ZLinkFrameworkInMemoryLocationStore, EncodedAuthorityLimitPreservesReserva
     const auto creating =
       std::get<authority_snapshot_t> (store.read_authority (key).result ().value ());
     EXPECT_EQ (creating.store_version, reserved.creating.store_version);
-    EXPECT_EQ (store.read_creation_request (*reserved.creating.pending_creation).result ().value (),
-               std::optional{request.creation_request});
+    EXPECT_FALSE (store.read_creation_request (*reserved.creating.pending_creation)
+                    .result ()
+                    .value ()
+                    .has_value ());
 
     const auto committed = std::get<object_committed_t> (
       store.commit ({request.key, reserved.fence, {std::byte{0x43}}}).result ().value ());
@@ -945,8 +947,7 @@ TEST (ZLinkFrameworkInMemoryLocationStore, OwnerRemovalDeletesRequestWithCorrupt
     const auto reserved = std::get<object_reserved_t> (store.reserve (request).result ().value ());
     ASSERT_TRUE (reserved.creating.pending_creation);
     const auto &pending = *reserved.creating.pending_creation;
-    ASSERT_EQ (store.read_creation_request (pending).result ().value (),
-               std::optional{request.creation_request});
+    ASSERT_FALSE (store.read_creation_request (pending).result ().value ().has_value ());
     runtime::in_memory_location_repository_test_access_t::corrupt_creation_reference (store, key);
 
     EXPECT_EQ (store.remove_all_by_owner (owner).result ().value (), 1);

@@ -12,8 +12,10 @@ namespace zlink::framework::runtime::mesh_node_host_service_detail
 namespace wire = protocol::service_wire;
 namespace proto = wire::pb;
 
-std::vector<std::byte>
-actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
+namespace
+{
+proto::CreationOperationTerminalV2
+build_creation_terminal (service::v1::RequestTerminalResult terminal_result,
                          std::optional<service::v1::FrameworkErrorCode> failure_code,
                          std::optional<protocol::actor_create_result_t> creation_result,
                          const std::optional<actor_ref_t> &actor,
@@ -39,7 +41,7 @@ actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
                 set_actor (*creation.mutable_case_2 ());
                 break;
             case protocol::actor_create_result_t::rejected:
-                creation.mutable_case_3 ();
+                set_actor (*creation.mutable_case_3 ());
                 break;
         }
     }
@@ -51,6 +53,52 @@ actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
         auto &inline_payload = *terminal.mutable_payload ();
         inline_payload.assign (payload.begin (), payload.end ());
     }
+    return terminal;
+}
+} // namespace
+
+prepared_creation_terminal_t
+prepare_creation_terminal_envelope (placement_object_kind_t kind,
+                                    service::v1::RequestTerminalResult terminal_result,
+                                    std::optional<service::v1::FrameworkErrorCode> failure_code,
+                                    std::optional<protocol::actor_create_result_t> creation_result,
+                                    const std::optional<actor_ref_t> &actor,
+                                    const std::optional<protocol::application_payload_t> &reply)
+{
+    try {
+        auto terminal =
+          build_creation_terminal (terminal_result, failure_code, creation_result, actor, reply);
+        const auto byte_size = terminal.ByteSizeLong ();
+        if (byte_size > kMaxCreationTerminalResultBytes
+            || byte_size > wire::BOUNDS.creationTerminalEnvelopeBytes)
+            return {creation_failed_envelope (kind), true, false};
+        if (const auto error = wire::validate (terminal)) {
+            if (reply
+                && reply->payload_bytes ().size () > wire::BOUNDS.creationTerminalEnvelopeBytes)
+                return {creation_failed_envelope (kind), true, false};
+            // Any reply/envelope validation failure after the callback ran is treated as
+            // a typed Failed creation result, never a pre-callback abort (01-location-runtime §7).
+            return {creation_failed_envelope (kind), false, true};
+        }
+        std::vector<std::byte> result (byte_size);
+        if (!terminal.SerializeToArray (result.data (), static_cast<int> (result.size ())))
+            return {creation_failed_envelope (kind), false, true};
+        return {std::move (result), false, false};
+    }
+    catch (...) {
+        return {creation_failed_envelope (kind), false, true};
+    }
+}
+
+std::vector<std::byte>
+actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
+                         std::optional<service::v1::FrameworkErrorCode> failure_code,
+                         std::optional<protocol::actor_create_result_t> creation_result,
+                         const std::optional<actor_ref_t> &actor,
+                         const std::optional<protocol::application_payload_t> &reply)
+{
+    auto terminal =
+      build_creation_terminal (terminal_result, failure_code, creation_result, actor, reply);
     if (const auto error = wire::validate (terminal))
         throw std::invalid_argument (std::string (error->rule));
     std::vector<std::byte> result (terminal.ByteSizeLong ());
@@ -90,7 +138,10 @@ actor_result_from_terminal (const creation_terminal_record_t &terminal,
     }
     if (creation.has_case_2 ())
         return actor_create_created_t{actor_from (creation.case_2 ()), std::move (reply)};
-    return actor_create_rejected_t{std::move (reply)};
+    if (creation.has_case_3 ())
+        return actor_create_rejected_t{std::move (reply)};
+    throw framework_exception_t (framework_error_kind_t::data_lost,
+                                 "creation terminal is missing a recognized creation result");
 }
 
 std::vector<std::byte> creation_failed_envelope (placement_object_kind_t kind)
@@ -148,14 +199,21 @@ decode_actor_creation_terminal_reply (const std::vector<std::byte> &envelope,
     const auto &creation = decoded->creation ();
     if (creation.has_case_1 ()) {
         result.reply.result = protocol::actor_create_result_t::existing;
-        result.reply.node_routing_id = request.reservation.target_node_routing_id;
+        result.reply.node_routing_id = request.target_node_routing_id;
         result.reply.actor_id = creation.case_1 ().actor_id ();
         result.reply.object_generation = creation.case_1 ().actor_object_generation ();
     } else if (creation.has_case_2 ()) {
         result.reply.result = protocol::actor_create_result_t::created;
-        result.reply.node_routing_id = request.reservation.target_node_routing_id;
+        result.reply.node_routing_id = request.target_node_routing_id;
         result.reply.actor_id = creation.case_2 ().actor_id ();
         result.reply.object_generation = creation.case_2 ().actor_object_generation ();
+    } else if (creation.has_case_3 ()) {
+        result.reply.result = protocol::actor_create_result_t::rejected;
+        result.reply.node_routing_id = request.target_node_routing_id;
+        result.reply.actor_id = creation.case_3 ().actor_id ();
+        result.reply.object_generation = creation.case_3 ().actor_object_generation ();
+    } else {
+        return std::nullopt;
     }
     result.application_reply = decode_terminal_reply (*decoded);
     return result;
@@ -177,11 +235,24 @@ decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
         && !decoded->has_creation ())
         return result;
     if (decoded->terminal_result () != proto::REQUEST_TERMINAL_RESULT_OK
-        || !decoded->creation ().has_case_3 ())
+        || !decoded->has_creation ())
         return std::nullopt;
-    result.reply.result = proto::USER_SPOT_CREATE_RESULT_REJECTED;
-    result.reply.spot_id = request.spot_id;
-    result.reply.object_generation = request.reservation.object_generation;
+    const auto &creation = decoded->creation ();
+    if (creation.has_case_1 ()) {
+        result.reply.result = proto::USER_SPOT_CREATE_RESULT_EXISTING;
+        result.reply.spot_id = creation.case_1 ().actor_id ();
+        result.reply.object_generation = creation.case_1 ().actor_object_generation ();
+    } else if (creation.has_case_2 ()) {
+        result.reply.result = proto::USER_SPOT_CREATE_RESULT_CREATED;
+        result.reply.spot_id = creation.case_2 ().actor_id ();
+        result.reply.object_generation = creation.case_2 ().actor_object_generation ();
+    } else if (creation.has_case_3 ()) {
+        result.reply.result = proto::USER_SPOT_CREATE_RESULT_REJECTED;
+        result.reply.spot_id = creation.case_3 ().actor_id ();
+        result.reply.object_generation = creation.case_3 ().actor_object_generation ();
+    } else {
+        return std::nullopt;
+    }
     result.application_reply = decode_terminal_reply (*decoded);
     return result;
 }

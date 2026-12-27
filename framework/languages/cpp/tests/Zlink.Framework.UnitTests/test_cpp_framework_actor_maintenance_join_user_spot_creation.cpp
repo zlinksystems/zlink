@@ -486,12 +486,16 @@ class user_spot_capacity_race_store_t final : public fw::location_store_t
     }
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
     {
-        const auto &flow = fw::runtime::flow_context_t::current ();
-        if (!pause_after_missing && armed.load () && flow && flow->flow_id == loser_flow
+        if (!pause_after_missing && armed.load ()
             && std::any_of (request.conditions.begin (), request.conditions.end (),
                             [] (const auto &condition) {
                                 return std::holds_alternative<fw::store_sum_at_most_condition_t> (
                                   condition);
+                            })
+            && std::any_of (request.mutations.begin (), request.mutations.end (),
+                            [&] (const auto &mutation) {
+                                const auto *put = std::get_if<fw::store_put_t> (&mutation);
+                                return put && put->key.value == authority_key;
                             })
             && armed.exchange (false)) {
             paused.set_value ();

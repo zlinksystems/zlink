@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 #include <zlink/framework/contracts/locations/stores.hpp>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 
 namespace metric_test
 {
@@ -21,6 +24,24 @@ class store_t final : public zlink::framework::location_store_t
         std::erase_if (_values, [now] (const auto &entry) {
             return entry.second.expires_at && *entry.second.expires_at <= now;
         });
+    }
+    static std::int64_t parse_counter (const zlink::framework::store_value_t &value)
+    {
+        std::string text;
+        text.reserve (value.bytes.size ());
+        for (const auto byte : value.bytes)
+            text.push_back (static_cast<char> (byte));
+        std::size_t consumed = 0;
+        const auto parsed = std::stoll (text, &consumed);
+        if (consumed != text.size ())
+            throw std::logic_error ("Invalid counter value in metrics fixture");
+        return parsed;
+    }
+    static std::vector<std::byte> encode_counter (std::int64_t value)
+    {
+        const auto text = std::to_string (value);
+        return {reinterpret_cast<const std::byte *> (text.data ()),
+                reinterpret_cast<const std::byte *> (text.data () + text.size ())};
     }
 
   public:
@@ -46,11 +67,25 @@ class store_t final : public zlink::framework::location_store_t
         const auto now = clock_t::now ();
         expire (now);
         for (const auto &condition : request.conditions) {
+            bool corrupt = false;
             const bool matched = std::visit (
               [&] (const auto &value) -> bool {
                   using T = std::decay_t<decltype (value)>;
                   if constexpr (std::is_same_v<T, store_sum_at_most_condition_t>) {
-                      throw std::logic_error ("Counter conditions are outside the metrics fixture");
+                      std::int64_t sum = 0;
+                      for (const auto &key : value.keys) {
+                          const auto found = _values.find (key.value);
+                          if (found == _values.end ())
+                              continue;
+                          try {
+                              sum += parse_counter (found->second);
+                          }
+                          catch (...) {
+                              corrupt = true;
+                              return false;
+                          }
+                      }
+                      return sum <= value.limit - value.delta;
                   } else {
                       const auto found = _values.find (value.key.value);
                       if constexpr (std::is_same_v<T, store_missing_condition_t>)
@@ -63,8 +98,32 @@ class store_t final : public zlink::framework::location_store_t
                   }
               },
               condition);
+            if (corrupt)
+                return done (store_write_result_t{store_write_corrupt_t{now}});
             if (!matched)
                 return done (store_write_result_t{store_write_conflict_t{now}});
+        }
+        // Validate counter mutations before mutating _values so writes remain atomic.
+        std::map<std::string, std::int64_t> counter_updates;
+        for (const auto &mutation : request.mutations) {
+            if (const auto *add = std::get_if<store_add_t> (&mutation)) {
+                const auto found = _values.find (add->key.value);
+                std::int64_t current = 0;
+                if (found != _values.end ()) {
+                    try {
+                        current = parse_counter (found->second);
+                    }
+                    catch (...) {
+                        return done (store_write_result_t{store_write_corrupt_t{now}});
+                    }
+                }
+                if ((add->delta > 0
+                     && current > std::numeric_limits<std::int64_t>::max () - add->delta)
+                    || (add->delta < 0
+                        && current < std::numeric_limits<std::int64_t>::min () - add->delta))
+                    return done (store_write_result_t{store_write_corrupt_t{now}});
+                counter_updates[add->key.value] = current + add->delta;
+            }
         }
         store_write_applied_t applied{{}, now};
         for (auto &mutation : request.mutations) {
@@ -76,8 +135,11 @@ class store_t final : public zlink::framework::location_store_t
                 applied.put_versions.push_back ({put->key, version});
             } else if (const auto *erase = std::get_if<store_delete_t> (&mutation)) {
                 _values.erase (erase->key.value);
-            } else {
-                throw std::logic_error ("Counter mutations are outside the metrics fixture");
+            } else if (const auto *add = std::get_if<store_add_t> (&mutation)) {
+                store_version_t version{std::to_string (++_version)};
+                _values[add->key.value] = {encode_counter (counter_updates.at (add->key.value)),
+                                           version, std::nullopt, now};
+                applied.put_versions.push_back ({add->key, version});
             }
         }
         return done (store_write_result_t{std::move (applied)});

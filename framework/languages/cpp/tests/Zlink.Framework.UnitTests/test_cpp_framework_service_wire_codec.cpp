@@ -675,8 +675,10 @@ int main (int argc, char **argv)
       7,
       {'s', 'p', 'o', 't'},
       "room",
-      {"reservation-1", "store-1", 9, 11, {'t', 'a', 'r', 'g', 'e', 't'}, 13, "owner-1", 15, 1},
-      1700000000000ULL};
+      1700000000000ULL,
+      {'t', 'a', 'r', 'g', 'e', 't'},
+      13,
+      {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
     assert (protocol::read_user_spot_create (
               read_ingress_head (protocol::encode_user_spot_create_header (user_spot_create), true)
                 .user_spot_create ())

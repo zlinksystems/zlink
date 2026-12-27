@@ -401,14 +401,14 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
 
     auto &admission_callbacks = *join_snapshot.admission;
     auto &serializers = *join_snapshot.serializers;
-    const auto response =
+    auto response =
       context._state->is_entry_spot ()
         ? spot_actor_join_result_t::accept ()
         : admission_callbacks.join (join_snapshot.spot_instance.get (),
                                     actor_ref.actor_id ().value (), request, serializers);
-    if (has_reply)
-        *has_reply = response.reply.has_value ();
     if (!response.accepted) {
+        if (has_reply)
+            *has_reply = response.reply.has_value ();
         co_return result_t<actor_join_reply_t>::success (
           actor_join_reply_t{1, actor_ref, framework_reply_or_empty (response.reply, serializers)});
     }
@@ -462,8 +462,13 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
             ? std::string{}
             : std::to_string (operation_id_high) + ":" + std::to_string (operation_id_low),
           authority_committed, deadline, std::nullopt, std::nullopt,
-          brings_known_actor ? std::string_view{} : std::string_view (create_content_type));
-        if (source_leave)
+          brings_known_actor ? std::string_view{} : std::string_view (create_content_type),
+          &response);
+        if (has_reply)
+            *has_reply = response.reply.has_value ();
+        if (!response.accepted)
+            fail_local_commit ();
+        else if (source_leave)
             *source_leave = std::move (leave);
         else if (leave)
             leave ({});
@@ -473,7 +478,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
         co_return detail::current_exception_result<actor_join_reply_t> ();
     }
     co_return result_t<actor_join_reply_t>::success (
-      actor_join_reply_t{0, committed, framework_reply_or_empty (response.reply, serializers)});
+      actor_join_reply_t{response.accepted ? 0 : 1, response.accepted ? committed : actor_ref,
+                         framework_reply_or_empty (response.reply, serializers)});
 }
 
 task_t<actor_join_reply_t> spot_node_runtime_t::join_remote_actor_to_spot_erased (
@@ -639,7 +645,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_entry_spot_erased 
   actor_context_t actor_context,
   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
   std::optional<std::chrono::steady_clock::time_point> deadline,
-  std::string create_content_type)
+  std::string create_content_type,
+  bool *has_reply)
 {
     /* graceful-drain-handoff §4-2/§5.2: a draining node rejects new actor
     * admission and joins; already-admitted transfer commits stay accepted. */
@@ -697,7 +704,7 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_entry_spot_erased 
     }
     co_return co_await join_actor_to_spot_erased (
       actor_ref, *entry.entry_id, request, actor_snapshot, std::move (actor_context), 0, 0,
-      source_leave, deadline, std::move (create_content_type));
+      source_leave, deadline, std::move (create_content_type), has_reply);
 }
 
 void spot_node_runtime_t::record_core_actor_transfer_activation (std::string actor_id,
@@ -931,7 +938,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
               "Actor gateway Context has no serializer registry");
         co_return co_await owner.join_actor_to_entry_spot_erased (
           actor, node_rid_t::from_string (local_node_rid), request, std::nullopt,
-          std::move (actor_context), source_leave, deadline, std::move (create_content_type));
+          std::move (actor_context), source_leave, deadline, std::move (create_content_type),
+          has_reply);
     }
     co_return co_await owner.join_actor_to_spot_erased (actor, spot_id_t (join_spot_id), request,
                                                         std::nullopt, {}, 0, 0, source_leave,

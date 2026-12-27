@@ -775,12 +775,15 @@ in_memory_location_repository_t::complete_creation_core (object_complete_creatio
     return _lane
       .run ([&] {
           const auto now = clock_t::now ();
-          if (expires_at <= now)
-              throw std::invalid_argument ("creation terminal expiry is not in the future");
+          // Location Runtime §7: omit terminal record when retention already elapsed,
+          // and still commit the authority/capacity change.
+          const bool write_terminal = expires_at > now;
+          // Location Runtime §7: read authority FIRST, THEN creation-terminal.
+          const auto key = object_key (request.key);
+          auto authority = _authorities.find (key);
           const auto terminal_key = creation_operation_key (publication.operation);
           if (const auto existing = _creation_terminals.find (terminal_key);
               existing != _creation_terminals.end () && existing->second.expires_at > now) {
-              const auto authority = _authorities.find (object_key (request.key));
               const authority_read_result_t read =
                 authority == _authorities.end () ? authority_read_result_t{authority_missing_t{now}}
                                                  : authority_read_result_t{authority->second};
@@ -789,13 +792,11 @@ in_memory_location_repository_t::complete_creation_core (object_complete_creatio
                   existing->second, creation_replay_ready (request, read)}});
           }
 
-          const auto key = object_key (request.key);
           const auto reservation = _reservations.find (key);
           if (reservation == _reservations.end ()
               || !same_fence (reservation->second.fence, request.fence))
               return completed (
                 object_complete_creation_result_t{object_creation_completion_stale_t{}});
-          auto authority = _authorities.find (key);
           if (authority == _authorities.end ()
               || authority->second.store_version != request.fence.expected_store_version)
               return completed (
@@ -804,10 +805,8 @@ in_memory_location_repository_t::complete_creation_core (object_complete_creatio
                     ? authority_read_result_t{authority_missing_t{now}}
                     : authority_read_result_t{authority->second}}});
 
-          if (publication.operation_deadline != clock_t::time_point{}
-              && now >= publication.operation_deadline)
-              throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
-                                           "Object creation deadline expired");
+          // Location Runtime §7: settlement writes have no deadline; if retention already
+          // elapsed, omit the terminal record (write_terminal == false) and still commit.
           creation_terminal_record_t terminal{publication.operation, publication.terminal_envelope,
                                               expires_at};
           std::optional<authority_snapshot_t> ready;
@@ -843,7 +842,8 @@ in_memory_location_repository_t::complete_creation_core (object_complete_creatio
               _authorities.erase (authority);
               reservation->second.status = reservation_status_t::aborted;
           }
-          _creation_terminals.insert_or_assign (terminal_key, terminal);
+          if (write_terminal)
+              _creation_terminals.insert_or_assign (terminal_key, terminal);
           return completed (object_complete_creation_result_t{
             object_creation_completed_result_t{std::move (terminal), std::move (ready)}});
       })
@@ -905,6 +905,15 @@ in_memory_location_repository_t::reserve_core (object_reserve_request_t request,
                       object_reserve_result_t{object_reserve_conflict_t{authority->second}});
                 return completed (
                   object_reserve_result_t{object_already_exists_t{authority->second}});
+            }
+            // Location Runtime §7: when operation identity is set, Reserve requires
+            // creation-terminal Missing atomically (omitted for Instance Spot).
+            if (request.operation) {
+                const auto terminal_key = creation_operation_key (*request.operation);
+                if (const auto existing = _creation_terminals.find (terminal_key);
+                    existing != _creation_terminals.end () && existing->second.expires_at > now)
+                    return completed (
+                      object_reserve_result_t{object_already_completed_t{existing->second}});
             }
             const auto target_descriptor = live_target_descriptor (
               request.target, request.key.kind, request.intent.stable_type, now, true);

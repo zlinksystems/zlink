@@ -491,13 +491,14 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
       first_descriptor.lifecycle_generation,
       "actor-remote",
       "player",
-      {"reservation-remote", "store-remote", 1, 1, second_descriptor.node_routing_id,
-       second_descriptor.lifecycle_generation, "owner-remote", 1, 1},
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
                                     std::chrono::system_clock::now ().time_since_epoch () + 2s)
-                                    .count ())};
+                                    .count ()),
+      second_descriptor.node_routing_id,
+      second_descriptor.lifecycle_generation,
+      {std::string (protocol::kCreationRequestPacketName), "application/octet-stream"}};
     assert (await_task (
-      first.request_actor_create (second_descriptor.node_routing_id, actor_create, 2s,
+      first.request_actor_create (second_descriptor.node_routing_id, actor_create, {}, 2s,
                                   actor_create_completion (std::move (actor_create_promise)))));
     mesh::raw_mesh_pump_result_t actor_create_pump = mesh::raw_mesh_pump_result_t::no_data;
     while (actor_create_pump != mesh::raw_mesh_pump_result_t::infrastructure
@@ -547,7 +548,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
         burst_request.operation.low = 100 + index;
         burst_request.actor_id = "actor-burst-" + std::to_string (index);
         assert (await_task (
-          first.request_actor_create (second_descriptor.node_routing_id, burst_request, 2s,
+          first.request_actor_create (second_descriptor.node_routing_id, burst_request, {}, 2s,
                                       actor_create_completion (std::move (promise)))));
     }
 

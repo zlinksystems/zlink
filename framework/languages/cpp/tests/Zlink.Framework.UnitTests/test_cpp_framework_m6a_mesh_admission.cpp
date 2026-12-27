@@ -437,7 +437,7 @@ void verify_durable_attempt_waits_for_admit (protocol::service_command_t kind)
           unadmitted_timeout, callback)));
     else if (kind == protocol::service_command_t::kActorCreate)
         assert (await_task (source.request_actor_create (
-          remote.node_routing_id, actor_create_request (local, remote, "preadmit-actor"),
+          remote.node_routing_id, actor_create_request (local, remote, "preadmit-actor"), {},
           unadmitted_timeout, callback)));
     else {
         assert (kind == protocol::service_command_t::kActorJoin);

@@ -375,17 +375,13 @@ TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
     EXPECT_EQ (snapshot->allocation.state, placement_allocation_state_t::reserved);
     ASSERT_TRUE (snapshot->pending_creation);
     EXPECT_EQ (snapshot->pending_creation->reservation_id, reservation->fence.reservation_id);
-    EXPECT_EQ (snapshot->pending_creation->request_encoded_size, request_size);
-    EXPECT_EQ (snapshot->pending_creation->request_sha256, fwruntime::sha256 (creation_request));
-    EXPECT_EQ (snapshot->pending_creation->request_content_reference, "record-v1");
+    // Target-owned creation (§7): creation request bytes travel on cmd 47/49 frame 2
+    // and are not persisted in Location Store.
+    EXPECT_EQ (snapshot->pending_creation->request_encoded_size, 0u);
+    EXPECT_TRUE (snapshot->pending_creation->request_content_reference.empty ());
     const store_key_t request_key{std::string ("creation-request") + '\0'
                                   + reservation->fence.reservation_id};
-    const auto stored = read (request_key);
-    const auto *found = std::get_if<store_found_t> (&stored);
-    ASSERT_NE (found, nullptr);
-    EXPECT_EQ (found->value.bytes, creation_request);
-    EXPECT_EQ (found->value.bytes.size (), snapshot->pending_creation->request_encoded_size);
-    EXPECT_EQ (fwruntime::sha256 (found->value.bytes), snapshot->pending_creation->request_sha256);
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (request_key)));
 
     const auto committed =
       repository.commit ({request.key, reservation->fence, bytes ("ready")}).result ().value ();

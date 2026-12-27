@@ -1169,6 +1169,10 @@ bool service_record_has_payload (const service::v1::ServiceRecord &record)
             return record.reply ().has_payload_descriptor ();
         case service_command_t::kActorJoin:
             return record.actor_join ().has_payload_descriptor ();
+        case service_command_t::kActorCreate:
+            return record.actor_create ().has_payload_descriptor ();
+        case service_command_t::kUserSpotCreate:
+            return record.user_spot_create ().has_payload_descriptor ();
         case service_command_t::kRelocationData:
             return saved_application_descriptor (record.relocation_data ().record ()) != nullptr;
         case service_command_t::kReplyRelay:
@@ -1506,43 +1510,37 @@ template <class Value, class Wire> Value read_durable_request (const Wire &wire)
     return value;
 }
 
-void write_reservation (const object_reservation_fence_t &value, pb::ObjectReservationFence &wire)
+void write_creation_payload_descriptor (const creation_payload_descriptor_t &value,
+                                        pb::PayloadDescriptor &wire)
 {
-    wire.set_reservation_id (value.reservation_id);
-    wire.set_expected_store_version (value.expected_store_version);
-    wire.set_object_generation (value.object_generation);
-    wire.set_authority_owner_generation (value.authority_owner_generation);
-    wire.set_target_node_rid (value.target_node_routing_id.data (),
-                              value.target_node_routing_id.size ());
-    wire.set_target_node_generation (value.target_node_generation);
-    wire.set_target_owner_id (value.target_owner_id);
-    wire.set_target_owner_lease_generation (value.target_owner_lease_generation);
-    wire.set_pending_capacity_delta (value.pending_capacity_delta);
+    wire.set_packet_name (value.packet_name);
+    wire.set_content_type (value.content_type);
 }
 
-object_reservation_fence_t read_reservation (const pb::ObjectReservationFence &wire)
+creation_payload_descriptor_t read_creation_payload_descriptor (const pb::PayloadDescriptor &wire)
 {
-    return {wire.reservation_id (),
-            wire.expected_store_version (),
-            wire.object_generation (),
-            wire.authority_owner_generation (),
-            {wire.target_node_rid ().begin (), wire.target_node_rid ().end ()},
-            wire.target_node_generation (),
-            wire.target_owner_id (),
-            wire.target_owner_lease_generation (),
-            wire.pending_capacity_delta ()};
+    return {wire.packet_name (), wire.content_type ()};
 }
 } // namespace
 
-std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &value)
+std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &value,
+                                                      std::size_t payload_bytes)
 {
     pb::ServiceRecord record;
     auto &create = *record.mutable_actor_create ();
     write_durable_request (value, create);
     create.set_actor_id (value.actor_id);
     create.set_stable_type (value.stable_type);
-    write_reservation (value.reservation, *create.mutable_reservation ());
-    return serialize_service_record (record);
+    create.set_target_node_rid (value.target_node_routing_id.data (),
+                                value.target_node_routing_id.size ());
+    create.set_target_node_generation (value.target_node_generation);
+    write_creation_payload_descriptor (value.payload_descriptor,
+                                       *create.mutable_payload_descriptor ());
+    validate_service_record (record, payload_bytes);
+    std::vector<std::uint8_t> head (record.ByteSizeLong ());
+    if (!record.SerializeToArray (head.data (), static_cast<int> (head.size ())))
+        throw service_wire_error_t ("cannot serialize ServiceRecord");
+    return head;
 }
 
 actor_create_header_t read_actor_create (const pb::ActorCreate &create)
@@ -1550,19 +1548,31 @@ actor_create_header_t read_actor_create (const pb::ActorCreate &create)
     auto value = read_durable_request<actor_create_header_t> (create);
     value.actor_id = create.actor_id ();
     value.stable_type = create.stable_type ();
-    value.reservation = read_reservation (create.reservation ());
+    value.target_node_routing_id.assign (create.target_node_rid ().begin (),
+                                         create.target_node_rid ().end ());
+    value.target_node_generation = create.target_node_generation ();
+    value.payload_descriptor = read_creation_payload_descriptor (create.payload_descriptor ());
     return value;
 }
 
-std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &value)
+std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &value,
+                                                          std::size_t payload_bytes)
 {
     pb::ServiceRecord record;
     auto &create = *record.mutable_user_spot_create ();
     write_durable_request (value, create);
     create.set_spot_id (value.spot_id);
     create.set_stable_type (value.stable_type);
-    write_reservation (value.reservation, *create.mutable_reservation ());
-    return serialize_service_record (record);
+    create.set_target_node_rid (value.target_node_routing_id.data (),
+                                value.target_node_routing_id.size ());
+    create.set_target_node_generation (value.target_node_generation);
+    write_creation_payload_descriptor (value.payload_descriptor,
+                                       *create.mutable_payload_descriptor ());
+    validate_service_record (record, payload_bytes);
+    std::vector<std::uint8_t> head (record.ByteSizeLong ());
+    if (!record.SerializeToArray (head.data (), static_cast<int> (head.size ())))
+        throw service_wire_error_t ("cannot serialize ServiceRecord");
+    return head;
 }
 
 user_spot_create_header_t read_user_spot_create (const pb::UserSpotCreate &create)
@@ -1570,7 +1580,10 @@ user_spot_create_header_t read_user_spot_create (const pb::UserSpotCreate &creat
     auto value = read_durable_request<user_spot_create_header_t> (create);
     value.spot_id = create.spot_id ();
     value.stable_type = create.stable_type ();
-    value.reservation = read_reservation (create.reservation ());
+    value.target_node_routing_id.assign (create.target_node_rid ().begin (),
+                                         create.target_node_rid ().end ());
+    value.target_node_generation = create.target_node_generation ();
+    value.payload_descriptor = read_creation_payload_descriptor (create.payload_descriptor ());
     return value;
 }
 
@@ -1994,7 +2007,8 @@ encode_service_infrastructure_reply (const actor_create_reply_t &reply,
                 creation.mutable_case_2 ()->set_actor_object_generation (reply.object_generation);
                 break;
             case actor_create_result_t::rejected:
-                (void) creation.mutable_case_3 ();
+                creation.mutable_case_3 ()->set_actor_id (reply.actor_id);
+                creation.mutable_case_3 ()->set_actor_object_generation (reply.object_generation);
                 break;
         }
     }
@@ -2098,10 +2112,12 @@ complete_service_infrastructure_reply (service_command_t request,
                 created.result = actor_create_result_t::created;
                 created.actor_id = tail.case_2 ().actor_id ();
                 created.object_generation = tail.case_2 ().actor_object_generation ();
+            } else if (tail.has_case_3 ()) {
+                created.result = actor_create_result_t::rejected;
+                created.actor_id = tail.case_3 ().actor_id ();
+                created.object_generation = tail.case_3 ().actor_object_generation ();
             }
-            if (created.result != actor_create_result_t::rejected)
-                created.node_routing_id.assign (actor_create_node.begin (),
-                                                actor_create_node.end ());
+            created.node_routing_id.assign (actor_create_node.begin (), actor_create_node.end ());
             projected = std::move (created);
             break;
         }

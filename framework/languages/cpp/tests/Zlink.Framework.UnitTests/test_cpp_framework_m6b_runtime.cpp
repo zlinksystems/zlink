@@ -26,6 +26,10 @@ int main (int argc, char **argv)
         verify_message_follow_unsubscribe_waits_for_capture_destruction ();
         return 0;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-creation") {
+        verify_creation_terminal_operation_isolation ();
+        return 0;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--telemetry-create-close")
         return verify_remote_user_spot_create_close_terminal_once () ? 0 : 1;
     if (argc == 2 && std::string_view (argv[1]) == "--telemetry-returned-request") {

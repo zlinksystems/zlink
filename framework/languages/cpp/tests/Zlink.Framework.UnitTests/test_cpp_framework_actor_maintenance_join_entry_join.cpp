@@ -70,7 +70,10 @@ TEST_P (ActorCreationHandoff, TerminalReleasesMoveWithoutJoinLifecycle)
                            .get_or_create (fw::actor_id_t (actor_id), actor_type)
                            .async ()
                            .result ();
-    if (GetParam () == creation_case_t::accepted) {
+    if (GetParam () == creation_case_t::accepted
+        || GetParam () == creation_case_t::publication_failed) {
+        // Location Runtime §7: settlement retries transient Store write failures without
+        // a deadline, so publication_failed completes once the retry succeeds.
         ASSERT_TRUE (created);
         const auto first = services.get_required<fw::actor_client_t> ()
                              .request (fw::actor_id_t (actor_id), probe_t{17})
@@ -78,6 +81,9 @@ TEST_P (ActorCreationHandoff, TerminalReleasesMoveWithoutJoinLifecycle)
                              .result ();
         ASSERT_TRUE (first);
         EXPECT_EQ (first.value ().value, 17);
+    } else if (GetParam () == creation_case_t::rejected) {
+        ASSERT_TRUE (created);
+        EXPECT_TRUE (std::holds_alternative<fw::actor_create_rejected_t> (created.value ()));
     } else {
         EXPECT_FALSE (created);
     }
