@@ -537,9 +537,9 @@ the four languages. The four languages use the same proto copy kept once in the 
     doesn't restart when one call ends and the next begins. If a call starts on a connection whose 10
     seconds have already passed, the PING is sent right away. Each connection has at most one PING
     waiting for an answer. While it waits, calls that start or end don't cause another PING and don't
-    change the 3-second limit of the PING already sent. If the measurement restarted with each call, a connection
-    that doesn't respond wouldn't be found while short calls follow one another. If the keepalive
-    setting of a gRPC library doesn't work this way, the provider enforces it itself.
+    change the 3-second limit of the PING already sent. If the measurement restarted with each call, a
+    connection that doesn't respond wouldn't be found while short calls follow one another. If the
+    keepalive setting of a gRPC library doesn't work this way, the provider enforces it itself.
   - No PING is sent while no call is in progress. etcd closes the connection when PINGs keep arriving on
     a connection without calls, or more often than `--grpc-keepalive-min-time` (5 seconds by default).
   - If the TLS handshake and the HTTP/2 connection setup haven't finished within 13 seconds of the TCP
