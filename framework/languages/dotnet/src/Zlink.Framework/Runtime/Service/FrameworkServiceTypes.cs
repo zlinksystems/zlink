@@ -394,7 +394,7 @@ internal sealed record EarlyActorIngressAdmission(
     Action Reject,
     Action? OnAccepted,
     CancellationToken CancellationToken,
-    Func<ZLinkRelocationOrigin?, bool> TryReceive
+    Func<ZLinkRelocationOrigin?, DeliveryDecision> TryReceive
 );
 
 internal interface IActorMessageFollowIngressTarget
@@ -523,7 +523,10 @@ internal readonly record struct ObservedAuthority(
     ulong OwnerLeaseGeneration,
     RoutingId SourceNodeRid = default,
     ulong SourceNodeGeneration = 0,
-    MeshOperationId OperationId = default
+    MeshOperationId OperationId = default,
+    bool Request = false,
+    ulong? ObjectGeneration = null,
+    bool Follow = false
 );
 
 internal sealed record SpotRelocationIngress(
@@ -544,7 +547,7 @@ internal sealed record SpotRelocationIngress(
 /// Refuses the record in its own way. Null when it fails as a record without this admission does.
 /// </param>
 internal sealed record SpotTargetAdmission(
-    Func<Task<bool>> Confirm,
+    Func<Task<DeliveryDecision>> Confirm,
     Action<Exception?>? Reject,
     ZLinkRequestAdmission? Admission = null,
     Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null

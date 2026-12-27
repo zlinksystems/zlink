@@ -1756,8 +1756,9 @@ public sealed partial class StatefulServiceRuntimeTests
         await WaitUntilAsync(() =>
             caller.Status().AdmittedPeerCount == 1 && owner.Status().AdmittedPeerCount == 1
         );
+        DrainAndDispose(caller);
 
-        var actor = owner.CreateActor("relocated-actor");
+        var actor = owner.CreateReservedActor("relocated-actor", 7, 31);
         // Actor creation posts its control record asynchronously on the application lane.
         await WaitUntilAsync(() => owner.Status().PendingApplicationMessages > 0);
         Assert.Contains(DrainRecords(owner), record => record.Kind == MeshRecordKind.SpotControl);
@@ -1778,19 +1779,28 @@ public sealed partial class StatefulServiceRuntimeTests
             "other-move" => origin.PreviousOwner - 4,
             _ => origin.PreviousOwner,
         };
-        MeshOperationId operation;
+        await SendAsync(new MeshOperationId(189, 191), 31, actor, 0);
+        await WaitUntilAsync(() => owner.Status().PendingApplicationMessages > 0);
+        Assert.Equal(191UL, Assert.Single(DrainRecords(owner)).OperationId.Low);
+        var operation = caller.AllocateOperationId();
+        var duplicateReply = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var markerReply = new TaskCompletionSource<byte[]?>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var bytes = checked((long)queue.JobMemoryLimitBytes);
         queue.AddReplyMemory(bytes);
         try
         {
-            await SendAsync(192, observed);
+            await SendAsync(operation, observed);
             // One socket waiter holds every following record until the next receive grant.
             await WaitUntilAsync(() => queue.GetStatus().CapacityWaiters > 0);
             caller.ObserveActorAuthority(actor, owner.Status().LifecycleGeneration, observed, 241);
             using var request = Message.From("request");
             Assert.Equal(
                 SubmitResult.Ok,
-                caller.RequestToActor(actor, [request], out operation, TimeSpan.FromSeconds(5))
+                caller.RequestToActor(actor, [request], operation, TimeSpan.FromSeconds(5))
             );
             Assert.True(queue.GetStatus().CapacityWaiters > 0);
             Assert.True(queue.JobMemoryBytes >= queue.JobMemoryLimitBytes);
@@ -1808,7 +1818,63 @@ public sealed partial class StatefulServiceRuntimeTests
             return;
         }
         await WaitUntilAsync(() => owner.Status().PendingApplicationMessages >= 2);
+        using var duplicate = Message.From("request");
+        var wire = ZLinkServiceWireCodec.CreateActorRecord(
+            true,
+            operation.Low,
+            operation,
+            actor,
+            owner.Status().LifecycleGeneration,
+            origin.CommittedOwner,
+            241,
+            ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength([duplicate])
+        );
+        await caller.SubmitActorPacketAsync(
+            owner.RoutingId,
+            owner.Status().LifecycleGeneration,
+            wire,
+            [duplicate],
+            operation.Low,
+            TimeSpan.FromSeconds(5),
+            (_, _) =>
+            {
+                duplicateReply.TrySetResult();
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None
+        );
+        var markerOperation = new MeshOperationId(189, 193);
+        using var markerRequest = Message.From("marker-request");
+        var markerWire = ZLinkServiceWireCodec.CreateActorRecord(
+            true,
+            markerOperation.Low,
+            markerOperation,
+            actor,
+            owner.Status().LifecycleGeneration,
+            origin.CommittedOwner,
+            241,
+            ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength([markerRequest])
+        );
+        await caller.SubmitActorPacketAsync(
+            owner.RoutingId,
+            owner.Status().LifecycleGeneration,
+            markerWire,
+            [markerRequest],
+            markerOperation.Low,
+            TimeSpan.FromSeconds(5),
+            (result, _) =>
+            {
+                markerReply.TrySetResult(result);
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None
+        );
+        await SendAsync(operation, origin.CommittedOwner);
+        await SendAsync(new MeshOperationId(189, 193), origin.CommittedOwner);
+        await WaitUntilAsync(() => owner.Status().PendingApplicationMessages >= 4);
+        Assert.False(duplicateReply.Task.IsCompleted);
         var kinds = new List<MeshRecordKind>();
+        var targetReplyCount = 0;
         using var ready = new MeshReadyBatch();
         owner.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
         using var claim = ready.TakeClaim(0);
@@ -1821,25 +1887,57 @@ public sealed partial class StatefulServiceRuntimeTests
                 kinds.Add(item.Kind);
                 if (item.Kind == MeshRecordKind.ActorRequest)
                 {
-                    Assert.Equal(operation, item.OperationId);
                     using var reply = Message.From("reply");
                     Assert.Equal(SubmitResult.Ok, item.Reply([reply]));
+                    targetReplyCount++;
+                    Assert.Contains(item.OperationId, new[] { operation, markerOperation });
                 }
                 else
-                    Assert.Equal(192UL, item.OperationId.Low);
+                    Assert.Contains(
+                        item.OperationId.Low,
+                        new[] { operation.Low, markerOperation.Low }
+                    );
             }
             received.Reset();
         }
-        Assert.Equal(new[] { MeshRecordKind.ActorSend, MeshRecordKind.ActorRequest }, kinds);
-        await WaitUntilAsync(() => caller.Status().PendingInfrastructureMessages > 0);
-        var completion = Assert.Single(
-            DrainRecords(caller)
-                .Where(item =>
-                    item.Kind == MeshRecordKind.Completion && item.OperationId == operation
-                )
+        Assert.Equal(
+            new[]
+            {
+                MeshRecordKind.ActorSend,
+                MeshRecordKind.ActorRequest,
+                MeshRecordKind.ActorRequest,
+                MeshRecordKind.ActorSend,
+            },
+            kinds
         );
-        Assert.Equal((int)RequestResult.Ok, completion.TerminalResult);
-
+        Assert.Equal(2, targetReplyCount);
+        Assert.Equal(0UL, owner.Status().PendingApplicationMessages);
+        Assert.Equal(
+            "reply"u8.ToArray(),
+            await markerReply.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        );
+        var completions = new List<MeshReceiveRecord>();
+        await WaitUntilAsync(() =>
+        {
+            completions.AddRange(
+                DrainRecords(caller).Where(item => item.Kind == MeshRecordKind.Completion)
+            );
+            return completions.Any(item => item.OperationId == operation);
+        });
+        var requestCompletion = Assert.Single(completions.Where(item => item.OperationId == operation));
+        Assert.Equal(operation, requestCompletion.OperationId);
+        Assert.Equal((int)RequestResult.Ok, requestCompletion.TerminalResult);
+        Assert.False(duplicateReply.Task.IsCompleted);
+        var earlier = new ActorRef(
+            actor.ActorId,
+            actor.ObjectGeneration - 1,
+            actor.MeshName,
+            actor.NodeRid
+        );
+        await SendAsync(new MeshOperationId(189, 195), observed - 1, earlier);
+        await SendAsync(new MeshOperationId(189, 194), observed - 1, earlier, 0);
+        await WaitUntilAsync(() => owner.Status().PendingApplicationMessages > 0);
+        Assert.Equal(194UL, Assert.Single(DrainRecords(owner)).OperationId.Low);
         owner.SetActorAuthority(
             actor,
             origin.CommittedOwner,
@@ -1848,48 +1946,45 @@ public sealed partial class StatefulServiceRuntimeTests
                 FollowUntil = Stopwatch.GetElapsedTime(0),
             }
         );
-        await SendAsync(192, origin.CommittedOwner);
-        caller.ObserveActorAuthority(
-            actor,
-            owner.Status().LifecycleGeneration,
-            origin.CommittedOwner,
-            241
-        );
-        using var retry = Message.From("request");
-        Assert.Equal(
-            SubmitResult.Ok,
-            caller.RequestToActor(actor, [retry], operation, TimeSpan.FromSeconds(5))
-        );
-        await WaitForConflictAsync();
-        Assert.Equal(0UL, owner.Status().PendingApplicationMessages);
+        await SendAsync(operation, origin.CommittedOwner);
+        await SendAsync(new MeshOperationId(189, 196), origin.CommittedOwner);
+        await WaitUntilAsync(() => owner.Status().PendingApplicationMessages > 0);
+        Assert.Equal(196UL, Assert.Single(DrainRecords(owner)).OperationId.Low);
 
         async Task WaitForConflictAsync()
         {
-            await WaitUntilAsync(() => caller.Status().PendingInfrastructureMessages > 0);
-            var failure = Assert.Single(
-                DrainRecords(caller)
-                    .Where(item =>
-                        item.Kind == MeshRecordKind.Completion && item.OperationId == operation
-                    )
-            );
+            var completions = new List<MeshReceiveRecord>();
+            await WaitUntilAsync(() =>
+            {
+                completions.AddRange(
+                    DrainRecords(caller).Where(item => item.Kind == MeshRecordKind.Completion)
+                );
+                return completions.Any(item => item.OperationId == operation);
+            });
+            var failure = Assert.Single(completions.Where(item => item.OperationId == operation));
             Assert.Equal((int)RequestResult.Conflict, failure.TerminalResult);
             Assert.Equal((int)Pb.FrameworkErrorCode.ActorLocationStale, failure.FailureErrno);
         }
 
-        async Task SendAsync(ulong id, ulong authority)
+        async Task SendAsync(
+            MeshOperationId operationId,
+            ulong authority,
+            ActorRef? address = null,
+            byte hop = 1
+        )
         {
             using var payload = Message.From("send");
             var parts = new[] { payload };
             var wire = ZLinkServiceWireCodec.CreateActorRecord(
                 false,
                 0,
-                new MeshOperationId(189, id),
-                actor,
+                operationId,
+                address ?? actor,
                 owner.Status().LifecycleGeneration,
                 authority,
                 241,
                 ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts),
-                (byte)1
+                hop
             );
             await caller.SubmitActorPacketAsync(
                 owner.RoutingId,

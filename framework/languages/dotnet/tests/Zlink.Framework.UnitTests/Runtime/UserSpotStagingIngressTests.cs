@@ -111,12 +111,120 @@ public sealed class UserSpotStagingIngressTests
         Assert.False(Receive(current with { OperationId = new MeshOperationId(45, 102) }));
 
         bool Receive(ObservedAuthority authority) =>
-            ZLinkRelocationOrigin.Matches(
+            ZLinkRelocationOrigin.Decide(
                 ref origin,
                 authority,
                 CommittedAuthorityGeneration,
-                receive: true
-            );
+                generation: SpotGeneration
+            ) == DeliveryDecision.Accepted;
+    }
+
+    [Fact]
+    public async Task Store_confirmation_and_publication_share_one_spot_delivery()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = new ZLinkManagedMeshNode(context, MeshName);
+        await using var target = new ZLinkManagedMeshNode(context, MeshName);
+        var (sourceRid, targetRid, spot, staging) = await StartPairWithStagedUserSpotAsync(
+            source,
+            target
+        );
+        await using var harness = await SpotDispatchHarness.CreateAsync(target, spot);
+        var committed = new ZLinkRelocationOrigin(
+            sourceRid,
+            source.Status().LifecycleGeneration,
+            StagedAuthorityGeneration,
+            CommittedAuthorityGeneration,
+            Stopwatch.GetElapsedTime(0) + TimeSpan.FromMinutes(1)
+        );
+        spot.InstallAuthority(committed with { CommittedOwner = StagedAuthorityGeneration });
+        staging.OnConfirmLookup = ingress =>
+            async () =>
+            {
+                if (
+                    committed.Accepts(
+                        ingress.SourceNodeRid,
+                        ingress.SourceNodeGeneration,
+                        ingress.AuthorityOwnerGeneration
+                    )
+                )
+                    ingress.ConfirmedOrigin = committed;
+                using var stopReader = new CancellationTokenSource();
+                using var readerStarted = new ManualResetEventSlim();
+                var tornAuthorityObserved = 0;
+                var authorityReadCount = 0;
+                var authorityTransitionCount = 0;
+                long observedOwner = 0;
+                var authorityReader = Task.Run(() =>
+                {
+                    readerStarted.Set();
+                    while (!stopReader.IsCancellationRequested)
+                    {
+                        var authority = spot.Authority;
+                        Interlocked.Increment(ref authorityReadCount);
+                        if (
+                            Interlocked.Exchange(ref observedOwner, (long)authority.Owner)
+                            != (long)authority.Owner
+                        )
+                            Interlocked.Increment(ref authorityTransitionCount);
+                        if (authority.Origin?.CommittedOwner != authority.Owner)
+                            Interlocked.Exchange(ref tornAuthorityObserved, 1);
+                    }
+                });
+                readerStarted.Wait();
+                await WaitUntilAsync(() => Volatile.Read(ref authorityReadCount) > 0);
+                var stagedAuthority = spot.Authority;
+                for (var index = 0; index < 256; index++)
+                {
+                    var nextOwner =
+                        index % 2 == 0 ? CommittedAuthorityGeneration : StagedAuthorityGeneration;
+                    spot.InstallAuthority(committed with { CommittedOwner = nextOwner });
+                    await WaitUntilAsync(() => Volatile.Read(ref observedOwner) == (long)nextOwner);
+                }
+                spot.InstallAuthority(committed);
+                await WaitUntilAsync(() =>
+                    Volatile.Read(ref observedOwner) == (long)committed.CommittedOwner
+                );
+                var committedAuthority = spot.Authority;
+                stopReader.Cancel();
+                await authorityReader;
+                Assert.True(Volatile.Read(ref authorityReadCount) > 0);
+                Assert.True(Volatile.Read(ref authorityTransitionCount) > 0);
+                Assert.NotSame(stagedAuthority, committedAuthority);
+                Assert.Equal(stagedAuthority.Owner, stagedAuthority.Origin?.CommittedOwner);
+                Assert.Equal(committedAuthority.Owner, committedAuthority.Origin?.CommittedOwner);
+                Assert.Equal(0, Volatile.Read(ref tornAuthorityObserved));
+                return ingress.ConfirmedOrigin is not null;
+            };
+
+        using var request = Message.From("old-request");
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.MessageFollowRequestToSpot(
+                sourceRid.ToHex(),
+                targetRid,
+                spot.SpotId,
+                SpotGeneration,
+                new MeshOperationId(45, 201),
+                target.Status().LifecycleGeneration,
+                StagedAuthorityGeneration,
+                OwnerLeaseGeneration,
+                messageFollowHopCount: 1,
+                deadlineUnixMs: FutureDeadlineUnixMs(),
+                [request],
+                out var operation,
+                TimeSpan.FromSeconds(5),
+                SendFlags.None,
+                metadata: default
+            )
+        );
+        await WaitUntilAsync(() => staging.Requests.Count == 1);
+        Assert.Equal(sourceRid, Assert.Single(staging.Requests).SourceNodeRid);
+        await harness.OpenTargetAdmissionAsync();
+        var completion = await WaitForCompletionAsync(source, operation);
+        Assert.Equal((int)RequestResult.Ok, completion.TerminalResult);
+        Assert.Equal("reply:old-request", completion.Payload);
+        Assert.Equal(CommittedAuthorityGeneration, spot.AuthorityOwnerGeneration);
     }
 
     [Theory]
@@ -191,7 +299,6 @@ public sealed class UserSpotStagingIngressTests
             _ => StagedAuthorityGeneration,
         };
         using var send = Message.From("old-send");
-        using var request = Message.From("old-request");
         MeshOperationId operation;
         // Relocation flow §4.4. Release the records after commit, before or after publication.
         using (queue.CountHeld(ZLinkApplicationJobOrigin.Remote, 65536))
@@ -227,6 +334,7 @@ public sealed class UserSpotStagingIngressTests
             Assert.Equal((int)RequestResult.Conflict, rejected.TerminalResult);
             Assert.Equal((int)Pb.FrameworkErrorCode.SpotGenerationStale, rejected.FailureErrno);
         }
+        MeshOperationId duplicate = default;
         if (staged)
         {
             await WaitUntilAsync(() => staging.Requests.Count == 2);
@@ -238,14 +346,55 @@ public sealed class UserSpotStagingIngressTests
                     Assert.Equal(sourceGeneration, item.SourceNodeGeneration);
                 }
             );
+            if (accepted)
+            {
+                Assert.Equal(0, harness.ExecutedCount);
+                duplicate = Request(observedOwner);
+                await WaitUntilAsync(() => staging.Requests.Count == 3);
+            }
             spot.InstallAuthority(origin);
+        }
+        MeshOperationId marker = default;
+        if (accepted)
+        {
+            if (!staged)
+                duplicate = Request(CommittedAuthorityGeneration);
+            marker = Request(CommittedAuthorityGeneration, 103);
+            await WaitUntilAsync(() => harness.QueuedCount >= 3);
         }
         await harness.OpenTargetAdmissionAsync();
         if (accepted)
         {
-            var completion = await WaitForCompletionAsync(source, operation);
-            Assert.Equal((int)RequestResult.Ok, completion.TerminalResult);
-            Assert.Equal("reply:old-request", completion.Payload);
+            var first = false;
+            var barrier = false;
+            var completionCounts = new Dictionary<MeshOperationId, int>();
+            await WaitForCompletionAsync(
+                source,
+                operation,
+                (record, payload) =>
+                {
+                    completionCounts.TryGetValue(record.OperationId, out var count);
+                    completionCounts[record.OperationId] = count + 1;
+                    if (record.OperationId == operation)
+                    {
+                        Assert.False(first);
+                        Assert.Equal((int)RequestResult.Ok, record.TerminalResult);
+                        Assert.Equal("reply:old-request", payload);
+                        first = true;
+                    }
+                    if (record.OperationId == marker)
+                    {
+                        Assert.Equal((int)RequestResult.Ok, record.TerminalResult);
+                        Assert.Equal("reply:marker", payload);
+                        barrier = true;
+                    }
+                    return first && barrier;
+                }
+            );
+            await WaitUntilAsync(() => source.Status().PendingInfrastructureMessages == 0);
+            Assert.Equal(1, completionCounts[operation]);
+            Assert.Equal(1, completionCounts[marker]);
+            Assert.Equal(0, completionCounts.GetValueOrDefault(duplicate));
             using var repeated = Message.From("old-send");
             await source.MessageFollowSendToSpotAsync(
                 sourceRid.ToHex(),
@@ -261,11 +410,37 @@ public sealed class UserSpotStagingIngressTests
                 metadata: default,
                 CancellationToken.None
             );
+            source.ObserveSpotAuthority(
+                targetRid,
+                spot.SpotId,
+                SpotGeneration - 1,
+                targetGeneration,
+                StagedAuthorityGeneration - 1,
+                OwnerLeaseGeneration
+            );
+            using var direct = Message.From("earlier");
+            Assert.Equal(
+                SubmitResult.Ok,
+                source.SendToSpot(
+                    sourceRid.ToHex(),
+                    targetRid,
+                    spot.SpotId,
+                    SpotGeneration - 1,
+                    [direct],
+                    SendFlags.None,
+                    metadata: default
+                )
+            );
+            await WaitUntilAsync(() => harness.Executed.Contains("earlier"));
+            source.ObserveSpotAuthority(
+                targetRid,
+                spot.SpotId,
+                SpotGeneration,
+                targetGeneration,
+                CommittedAuthorityGeneration,
+                OwnerLeaseGeneration
+            );
             spot.InstallAuthority(origin with { FollowUntil = Stopwatch.GetElapsedTime(0) });
-            var retry = Request(CommittedAuthorityGeneration);
-            var duplicate = await WaitForCompletionAsync(source, retry);
-            Assert.Equal((int)RequestResult.Conflict, duplicate.TerminalResult);
-            Assert.Equal((int)Pb.FrameworkErrorCode.SpotGenerationStale, duplicate.FailureErrno);
         }
         using var probe = Message.From("current");
         Assert.Equal(
@@ -282,7 +457,7 @@ public sealed class UserSpotStagingIngressTests
         );
         await WaitUntilAsync(() => harness.Executed.Contains("current"));
         var expected = accepted
-            ? new[] { "saved-work", "old-send", "old-request", "current" }
+            ? new[] { "saved-work", "old-send", "old-request", "marker", "earlier", "current" }
             : new[] { "saved-work", "current" };
         Assert.Equal(expected, harness.Executed);
         if (accepted)
@@ -290,8 +465,9 @@ public sealed class UserSpotStagingIngressTests
         spot.Dispose();
         Assert.Null(spot.RelocationOrigin);
 
-        MeshOperationId Request(ulong owner)
+        MeshOperationId Request(ulong owner, ulong idLow = 101)
         {
+            using var payload = Message.From(idLow == 101 ? "old-request" : "marker");
             Assert.Equal(
                 SubmitResult.Ok,
                 source.MessageFollowRequestToSpot(
@@ -299,13 +475,13 @@ public sealed class UserSpotStagingIngressTests
                     targetRid,
                     spot.SpotId,
                     SpotGeneration,
-                    new MeshOperationId(45, 102),
+                    new MeshOperationId(45, idLow),
                     targetGeneration,
                     owner,
                     OwnerLeaseGeneration,
                     messageFollowHopCount: 1,
                     deadlineUnixMs: FutureDeadlineUnixMs(),
-                    [request],
+                    [payload],
                     out var id,
                     TimeSpan.FromSeconds(5),
                     SendFlags.None,
@@ -2513,7 +2689,7 @@ public sealed class UserSpotStagingIngressTests
             0,
             0,
             0,
-            new SpotTargetAdmission(() => Task.FromResult(true), null),
+            new SpotTargetAdmission(() => Task.FromResult(DeliveryDecision.Accepted), null),
             targetSpot: spot,
             reply: request ? _ => SubmitResult.Ok : null,
             terminalReply: (result, code) =>
@@ -2577,7 +2753,7 @@ public sealed class UserSpotStagingIngressTests
         var state = pump.RegisterSpot(spot.SpotId, spot);
 
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var decision = new TaskCompletionSource<bool>(
+        var decision = new TaskCompletionSource<DeliveryDecision>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var rejectCount = 0;
@@ -2628,7 +2804,7 @@ public sealed class UserSpotStagingIngressTests
 
         spot.Dispose();
         await pump.UnregisterSpotAsync(spot.SpotId, state);
-        decision.TrySetResult(confirmed);
+        decision.TrySetResult(confirmed ? DeliveryDecision.Accepted : DeliveryDecision.Rejected);
 
         await WaitUntilAsync(() => Volatile.Read(ref payloadDisposed) > 0);
         Assert.Equal(confirmed ? 0 : 1, Volatile.Read(ref rejectCount));
@@ -2704,7 +2880,7 @@ public sealed class UserSpotStagingIngressTests
                 0,
                 0,
                 0,
-                new SpotTargetAdmission(() => Task.FromResult(true), null),
+                new SpotTargetAdmission(() => Task.FromResult(DeliveryDecision.Accepted), null),
                 targetSpot: spot,
                 reply: _ => SubmitResult.Ok,
                 terminalReply: (result, failure) =>
@@ -2751,7 +2927,7 @@ public sealed class UserSpotStagingIngressTests
         });
 
         var enteredA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var decisionA = new TaskCompletionSource<bool>(
+        var decisionA = new TaskCompletionSource<DeliveryDecision>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var repliesA = new ConcurrentQueue<(RequestResult, uint)>();
@@ -2846,7 +3022,7 @@ public sealed class UserSpotStagingIngressTests
         if (!bindHandlerBeforeUnregister)
             AttachHandlerB();
 
-        decisionA.TrySetResult(true);
+        decisionA.TrySetResult(DeliveryDecision.Accepted);
         await WaitUntilAsync(() => Volatile.Read(ref disposedA) > 0);
         Assert.Equal(
             (RequestResult.InternalError, (uint)Pb.FrameworkErrorCode.RouteNotConnected),
@@ -2907,7 +3083,7 @@ public sealed class UserSpotStagingIngressTests
                 0,
                 0,
                 new SpotTargetAdmission(
-                    () => Task.FromResult(true),
+                    () => Task.FromResult(DeliveryDecision.Accepted),
                     _ => Interlocked.Increment(ref rejectB),
                     admissionB
                 ),
@@ -3230,12 +3406,17 @@ public sealed class UserSpotStagingIngressTests
         int TerminalResult,
         int FailureErrno,
         string Payload
-    )> WaitForCompletionAsync(ZLinkManagedMeshNode node, MeshOperationId operationId)
+    )> WaitForCompletionAsync(
+        ZLinkManagedMeshNode node,
+        MeshOperationId operationId,
+        Func<MeshReceiveRecord, string, bool>? completed = null
+    )
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         using var ready = new MeshReadyBatch();
         while (true)
         {
+            (int TerminalResult, int FailureErrno, string Payload)? completedResult = null;
             ready.Reset();
             node.DrainReady(MeshReadyDomains.Infrastructure, ready, RecvFlags.DontWait);
             for (var i = 0; i < ready.Count; i++)
@@ -3247,17 +3428,21 @@ public sealed class UserSpotStagingIngressTests
                     for (var index = 0; index < batch.Count; index++)
                     {
                         var record = batch[index];
-                        if (
-                            record.Kind != MeshRecordKind.Completion
-                            || record.OperationId != operationId
-                        )
+                        if (record.Kind != MeshRecordKind.Completion)
                             continue;
-                        var parts = batch.RetainMessage(index);
-                        return (record.TerminalResult, record.FailureErrno, ReadPartsText(parts));
+                        if (completed is null && record.OperationId != operationId)
+                            continue;
+                        var payload = ReadPartsText(batch.RetainMessage(index));
+                        if (completed is null)
+                            return (record.TerminalResult, record.FailureErrno, payload);
+                        if (completed(record, payload))
+                            completedResult = (record.TerminalResult, record.FailureErrno, payload);
                     }
                     batch.Reset();
                 }
             }
+            if (completedResult is { } result)
+                return result;
             await Task.Delay(10, deadline.Token);
         }
     }

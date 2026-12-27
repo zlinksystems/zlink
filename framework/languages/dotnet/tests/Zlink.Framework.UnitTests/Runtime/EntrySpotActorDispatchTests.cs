@@ -2904,7 +2904,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     static () => { },
                     null,
                     CancellationToken.None,
-                    static _ => true
+                    static _ => DeliveryDecision.Accepted
                 ),
             };
 
@@ -2989,14 +2989,26 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     frame.RouteContext.OwnerLeaseGeneration,
                     source.NodeRid,
                     source.NodeGeneration,
-                    frame.RouteContext.OperationId
+                    frame.RouteContext.OperationId,
+                    Request: true
                 );
-                Assert.True(
-                    ZLinkRelocationOrigin.Matches(
+                Assert.Equal(
+                    DeliveryDecision.Accepted,
+                    ZLinkRelocationOrigin.Decide(
                         ref origin,
                         authority,
                         previous,
-                        receive: true,
+                        generation: 1,
+                        confirmed: committed
+                    )
+                );
+                Assert.Equal(
+                    DeliveryDecision.Duplicate,
+                    ZLinkRelocationOrigin.Decide(
+                        ref origin,
+                        authority,
+                        previous,
+                        generation: 1,
                         confirmed: committed
                     )
                 );
@@ -3008,17 +3020,21 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     null,
                     CancellationToken.None,
                     confirmed =>
-                        ZLinkRelocationOrigin.Matches(
+                        ZLinkRelocationOrigin.Decide(
                             ref origin,
                             authority,
                             current,
-                            receive: true,
+                            generation: 1,
                             confirmed: confirmed
                         )
                 );
                 Assert.True(admission.IsCurrent());
+                Assert.False(ZLinkActorHandoffIngress.Admit(admission, true, committed));
+                Assert.False(rejected);
+                authority = authority with { Request = false };
+                Assert.True(ZLinkActorHandoffIngress.TryAdmitPublishedIngress(admission));
                 Assert.False(ZLinkActorHandoffIngress.TryAdmitPublishedIngress(admission));
-                Assert.True(rejected);
+                Assert.False(rejected);
             }
             finally
             {

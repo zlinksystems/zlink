@@ -797,24 +797,26 @@ public sealed partial class HostRelocationSealStageTests
                         generation,
                         new MeshOperationId(45, 103)
                     );
-                    Assert.False(
-                        ZLinkRelocationOrigin.Matches(
+                    Assert.Equal(
+                        DeliveryDecision.Rejected,
+                        ZLinkRelocationOrigin.Decide(
                             ref prepared,
                             observed,
                             prior,
-                            receive: true,
+                            generation: 1,
                             confirmed: confirmed with
                             {
                                 FollowUntil = TimeSpan.Zero,
                             }
                         )
                     );
-                    Assert.True(
-                        ZLinkRelocationOrigin.Matches(
+                    Assert.Equal(
+                        DeliveryDecision.Accepted,
+                        ZLinkRelocationOrigin.Decide(
                             ref prepared,
                             observed,
                             prior,
-                            receive: true,
+                            generation: 1,
                             confirmed: confirmed
                         )
                     );

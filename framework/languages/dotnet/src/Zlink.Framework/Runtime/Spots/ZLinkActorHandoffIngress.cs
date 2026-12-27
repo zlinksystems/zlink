@@ -213,10 +213,19 @@ internal static class ZLinkActorHandoffIngress
 
     internal static bool TryAdmitPublishedIngress(EarlyActorIngressAdmission admission)
     {
-        if (admission.IsCurrent() && admission.TryReceive(null))
-            return true;
-        admission.Reject();
-        return false;
+        return Admit(admission, admission.IsCurrent(), null);
+    }
+
+    internal static bool Admit(
+        EarlyActorIngressAdmission admission,
+        bool authorized,
+        ZLinkRelocationOrigin? confirmed
+    )
+    {
+        var decision = authorized ? admission.TryReceive(confirmed) : DeliveryDecision.Rejected;
+        if (decision == DeliveryDecision.Rejected)
+            admission.Reject();
+        return decision == DeliveryDecision.Accepted;
     }
 
     private static bool TryDispatch(
@@ -271,12 +280,9 @@ internal static class ZLinkActorHandoffIngress
                             admission.CancellationToken
                         )
                         .ConfigureAwait(false) == source;
-            if (accepted)
-                accepted = admission.TryReceive(confirmed);
+            accepted = Admit(admission, accepted, confirmed);
             if (accepted)
                 admission.OnAccepted?.Invoke();
-            else
-                admission.Reject();
         }
         catch (OperationCanceledException)
             when (admission.CancellationToken.IsCancellationRequested)

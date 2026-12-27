@@ -2,6 +2,33 @@ using System.Diagnostics;
 
 namespace Zlink.Framework.Runtime;
 
+internal enum DeliveryDecision
+{
+    Accepted,
+    Rejected,
+    Duplicate,
+}
+
+internal sealed class RelocationAuthority(ulong owner, ZLinkRelocationOrigin? origin = null)
+{
+    private ZLinkRelocationOrigin? _origin = origin;
+
+    internal ulong Owner { get; } = owner;
+    internal ZLinkRelocationOrigin? Origin => Volatile.Read(ref _origin);
+
+    internal RelocationAuthority Publish(ulong value, ZLinkRelocationOrigin? next) =>
+        new(value, ZLinkRelocationOrigin.Publish(Origin, next));
+
+    internal bool Matches(ObservedAuthority authority) =>
+        ZLinkRelocationOrigin.Matches(ref _origin, authority, Owner);
+
+    internal DeliveryDecision Receive(
+        ObservedAuthority authority,
+        ulong generation,
+        ZLinkRelocationOrigin? confirmed = null
+    ) => ZLinkRelocationOrigin.Decide(ref _origin, authority, Owner, generation, confirmed);
+}
+
 // Each Spot or Actor keeps its source for one object generation (§10).
 internal sealed record ZLinkRelocationOrigin(
     RoutingId SourceNodeRid,
@@ -13,7 +40,9 @@ internal sealed record ZLinkRelocationOrigin(
 {
     // A record copy shares the operation IDs across publication. Replacing the
     // origin or retiring its object releases the set.
-    private readonly Lazy<HashSet<MeshOperationId>> _received = new(static () => new());
+    private readonly Lazy<HashSet<(bool Request, MeshOperationId Id)>> _received = new(static () =>
+        new()
+    );
 
     internal static ZLinkRelocationOrigin? Publish(
         ZLinkRelocationOrigin? prepared,
@@ -34,8 +63,14 @@ internal sealed record ZLinkRelocationOrigin(
     internal static bool Matches(
         ref ZLinkRelocationOrigin? origin,
         ObservedAuthority authority,
+        ulong current
+    ) => Decide(ref origin, authority, current, null) == DeliveryDecision.Accepted;
+
+    internal static DeliveryDecision Decide(
+        ref ZLinkRelocationOrigin? origin,
+        ObservedAuthority authority,
         ulong current,
-        bool receive = false,
+        ulong? generation,
         ZLinkRelocationOrigin? confirmed = null
     )
     {
@@ -43,14 +78,18 @@ internal sealed record ZLinkRelocationOrigin(
         // Direct admission already fenced the addressed incarnation. A Store-confirmed
         // delivery still requires its relocation origin to be installed.
         if (moved is null)
-            return (receive && confirmed is null) || authority.AuthorityOwnerGeneration == current;
+            return
+                confirmed is null
+                && (generation.HasValue || authority.AuthorityOwnerGeneration == current)
+                ? DeliveryDecision.Accepted
+                : DeliveryDecision.Rejected;
 
         // Route probes never claim an operation. At delivery, sample the deadline
         // and claim the ID under the same lock shared across publication.
         lock (moved._received)
         {
             if (current != moved.CommittedOwner)
-                return false;
+                return DeliveryDecision.Rejected;
 
             var now = Stopwatch.GetElapsedTime(0);
             if (current == moved.PreviousOwner)
@@ -61,7 +100,7 @@ internal sealed record ZLinkRelocationOrigin(
                     || confirmed.SourceNodeRid != moved.SourceNodeRid
                     || confirmed.SourceNodeGeneration != moved.SourceNodeGeneration
                 )
-                    return false;
+                    return DeliveryDecision.Rejected;
                 moved = confirmed;
             }
             else
@@ -71,27 +110,35 @@ internal sealed record ZLinkRelocationOrigin(
                     Interlocked.CompareExchange(ref origin, null, moved);
             }
             if (
-                !moved.Accepts(
+                (
+                    generation is null
+                    || authority.ObjectGeneration is null
+                    || authority.ObjectGeneration == generation
+                    || authority.Follow
+                )
+                && !moved.Accepts(
                     authority.SourceNodeRid,
                     authority.SourceNodeGeneration,
                     authority.AuthorityOwnerGeneration,
                     now
                 )
             )
-                return false;
+                return DeliveryDecision.Rejected;
 
             if (
-                !receive
+                generation is null
                 || authority.OperationId == default
                 || authority.SourceNodeRid != moved.SourceNodeRid
                 || authority.SourceNodeGeneration != moved.SourceNodeGeneration
             )
-                return true;
+                return DeliveryDecision.Accepted;
 
-            if (now >= moved.FollowUntil)
-                return !moved._received.IsValueCreated
-                    || !moved._received.Value.Contains(authority.OperationId);
-            return moved._received.Value.Add(authority.OperationId);
+            var key = (authority.Request, authority.OperationId);
+            var duplicate =
+                now >= moved.FollowUntil
+                    ? moved._received.IsValueCreated && moved._received.Value.Contains(key)
+                    : !moved._received.Value.Add(key);
+            return duplicate ? DeliveryDecision.Duplicate : DeliveryDecision.Accepted;
         }
     }
 
