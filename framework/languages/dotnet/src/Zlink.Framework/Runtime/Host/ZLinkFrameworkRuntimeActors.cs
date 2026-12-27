@@ -4660,9 +4660,9 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         var delivery = await _actorBoundSessionCoordinator
-            .AdmitRemoteSessionFrameAsync(identity, frame, cancellationToken)
+            .AdmitRemoteSessionFrameAsync(identity, frame, sourceNodeRid, cancellationToken)
             .ConfigureAwait(false);
-        TraceRejectedSessionPush(identity, delivery);
+        TraceRejectedSessionPush(identity, sourceNodeRid, delivery);
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"session_push_delivery_result actor={identity.ActorId} result={delivery} source_node={sourceNodeRid}"
         );
@@ -4675,9 +4675,14 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         var delivery = await _actorBoundSessionCoordinator
-            .AdmitRemoteSessionFrameAsync(identity, identity.Frame, cancellationToken)
+            .AdmitRemoteSessionFrameAsync(
+                identity,
+                identity.Frame,
+                sourceNodeRid,
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        TraceRejectedSessionPush(identity, delivery);
+        TraceRejectedSessionPush(identity, sourceNodeRid, delivery);
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"session_push_one_way_admission actor={identity.ActorId} result={delivery} source_node={sourceNodeRid}"
         );
@@ -4687,17 +4692,29 @@ internal sealed partial class ZLinkFrameworkRuntime
     // does not admit is recorded with the closed flow vocabulary.
     private void TraceRejectedSessionPush(
         ZLinkRemoteSessionPushRelay identity,
+        RoutingId sourceNodeRid,
         ZLinkActorBoundSessionCoordinator.RemotePushDelivery delivery
     )
     {
         if (
             delivery
-                is not (
-                    ZLinkActorBoundSessionCoordinator.RemotePushDelivery.NoBinding
-                    or ZLinkActorBoundSessionCoordinator.RemotePushDelivery.WrongSession
-                )
-            || !Flow.CaptureEnabled
+            is not (
+                ZLinkActorBoundSessionCoordinator.RemotePushDelivery.NoBinding
+                or ZLinkActorBoundSessionCoordinator.RemotePushDelivery.WrongSession
+            )
         )
+            return;
+        TraceRejectedSessionPush(identity.ActorId, identity.SessionRid, sourceNodeRid);
+    }
+
+    internal void TraceRejectedSessionPush(
+        string actorId,
+        string? sessionRid,
+        RoutingId? sourceNodeRid,
+        Exception? failure = null
+    )
+    {
+        if (!Flow.DispatchErrorsEnabled)
             return;
         Flow.TraceDispatchError(
             new ZLinkDispatchFailure(
@@ -4706,8 +4723,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkDispatchErrorReason.StaleTarget,
                 ZLinkDispatchErrorAction.Drop,
                 null,
-                ActorId: identity.ActorId,
-                StreamSessionId: identity.SessionRid
+                ActorId: actorId,
+                SourceRid: sourceNodeRid?.ToHex(),
+                Exception: failure,
+                StreamSessionId: sessionRid
             )
         );
     }

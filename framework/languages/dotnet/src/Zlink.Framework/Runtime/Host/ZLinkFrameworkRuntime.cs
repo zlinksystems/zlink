@@ -518,6 +518,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         //  Relocation fence and shutdown therefore use the same drain-gate ->
         //  operation-gate order without allowing rollback to reopen shutdown.
         _drainAdmission.ClaimShutdown();
+        AwaitStateLane(_actorBoundSessionCoordinator._sessionBindings.FailPendingEgressAsync());
         var streamNodes = AwaitStateLane(
             _stateLane.RunAsync(() =>
                 _state?.StreamNodes.Values.ToArray() ?? Array.Empty<ZLinkStreamNodeRuntime>()
@@ -1388,6 +1389,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             key,
             limits
         );
+
+    internal bool IsBoundSessionShutdownRequested => _drainAdmission.IsSealedForShutdown;
 
     internal CancellationToken ShutdownToken =>
         _state?.StopTokenSource.Token ?? new CancellationToken(canceled: true);

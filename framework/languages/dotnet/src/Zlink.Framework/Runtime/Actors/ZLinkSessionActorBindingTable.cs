@@ -237,6 +237,12 @@ internal readonly record struct ZLinkSessionBindingKey(ZLinkActorId ActorId, str
         new(ZLinkActorId.FromBoundary(actorId, nameof(actorId)), bindingToken);
 }
 
+internal readonly record struct ZLinkSessionPushIdentity(
+    string ActorId,
+    ulong ObjectGeneration,
+    ulong ExpectedBindingGeneration
+);
+
 internal readonly record struct ZLinkSessionOutboundTenure(
     string ActorId,
     ulong ObjectGeneration,
@@ -574,6 +580,251 @@ internal sealed class ZLinkSessionActorBindingTable
             _entries.Remove(key.ActorId);
     }
 
+    private readonly Dictionary<
+        string,
+        Dictionary<ZLinkSessionPushIdentity, PendingBinding>
+    > _pending = new(StringComparer.Ordinal);
+
+    private sealed record RetiredAttempt(
+        ZLinkSessionPushIdentity Key,
+        ZLinkServiceWireCodec.RequestSourceFence Owner,
+        ZLinkSessionContext Context
+    );
+
+    private readonly Dictionary<ZLinkSessionPushIdentity, RetiredAttempt> _retiredAttempts = [];
+    private readonly Dictionary<RoutingId, HashSet<ZLinkSessionPushIdentity>> _retiredByRid = [];
+
+    private void AddRetiredAttempt(PendingBinding attempt)
+    {
+        var key = attempt.Key;
+        var rid = attempt.Context.RoutingId.GetValueOrDefault();
+        _retiredAttempts.Add(key, new(key, attempt.Owner, attempt.Context));
+        if (!_retiredByRid.TryGetValue(rid, out var keys))
+        {
+            keys = [];
+            _retiredByRid.Add(rid, keys);
+        }
+        keys.Add(key);
+    }
+
+    private void RemoveRetiredAttempt(ZLinkSessionPushIdentity key)
+    {
+        var rid = _retiredAttempts[key].Context.RoutingId.GetValueOrDefault();
+        _retiredAttempts.Remove(key);
+        var keys = _retiredByRid[rid];
+        keys.Remove(key);
+        if (keys.Count == 0)
+            _retiredByRid.Remove(rid);
+    }
+
+    private void RemoveRetiredAttempts(RoutingId rid, Func<RetiredAttempt, bool> matches)
+    {
+        if (!_retiredByRid.TryGetValue(rid, out var keys))
+            return;
+        foreach (var key in keys.ToArray())
+            if (matches(_retiredAttempts[key]))
+                RemoveRetiredAttempt(key);
+    }
+
+    private PendingBinding? FindPending(ZLinkSessionPushIdentity key) =>
+        _pending.GetValueOrDefault(key.ActorId)?.GetValueOrDefault(key);
+
+    internal sealed class PendingBinding(
+        ZLinkSessionContext context,
+        ZLinkSessionPushIdentity key,
+        CancellationToken cancellationToken
+    )
+    {
+        private readonly ZLinkSessionActorBindingTable _table = context
+            .Runtime
+            ._actorBoundSessionCoordinator
+            ._sessionBindings;
+        private readonly List<Held> _items = [];
+        private CancellationTokenRegistration _registration;
+        private ZLinkServiceWireCodec.RequestSourceFence _owner;
+        internal ZLinkSessionContext Context => context;
+        internal ZLinkSessionPushIdentity Key => key;
+        internal ZLinkServiceWireCodec.RequestSourceFence Owner => _owner;
+        internal int Count => _items.Count;
+
+        private sealed record Held(
+            Func<ZLinkSessionBindingEntry, Task> Submit,
+            RoutingId? Source,
+            TaskCompletionSource? Close
+        );
+
+        internal ValueTask BeginAsync(RoutingId rid, ulong generation, string owner, ulong lease) =>
+            _table._lane.RunAsync(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                CheckLive();
+                var actorId = ZLinkActorId.FromBoundary(key.ActorId, nameof(key));
+                if (
+                    _table.TryGetCurrentEntry(actorId, out var current)
+                    && current.BindingGeneration >= key.ExpectedBindingGeneration
+                )
+                    throw BindingEgressFailure(ZLinkMessageFlowReason.StaleTarget);
+                _owner = new(owner, lease, rid, generation);
+                if (!_table._pending.TryGetValue(key.ActorId, out var attempts))
+                {
+                    attempts = [];
+                    _table._pending.Add(key.ActorId, attempts);
+                }
+                attempts.Add(key, this);
+                _registration = cancellationToken.Register(() => _table._lane.TryPost(Abort));
+            });
+
+        private void CheckLive()
+        {
+            if (context.Runtime.IsBoundSessionShutdownRequested)
+                throw BindingEgressFailure(ZLinkMessageFlowReason.Shutdown);
+            if (context.SessionRuntime?.IsTransportTerminating == true)
+                throw BindingEgressFailure(ZLinkMessageFlowReason.StaleTarget);
+        }
+
+        internal void Validate(
+            ulong generation,
+            ZLinkServiceWireCodec.RequestSourceFence owner,
+            RoutingId sessionRid
+        )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CheckLive();
+            if (
+                generation != key.ExpectedBindingGeneration
+                || !Matches(owner, sessionRid)
+                || !ReferenceEquals(_table.FindPending(key), this)
+            )
+                throw BindingEgressFailure(ZLinkMessageFlowReason.StaleTarget);
+        }
+
+        internal bool Matches(
+            ZLinkServiceWireCodec.RequestSourceFence owner,
+            RoutingId sessionRid
+        ) => owner == _owner && context.RoutingId == sessionRid;
+
+        internal bool MatchesToken(string token)
+        {
+            if (context.RoutingId is not { } sessionRid)
+                return false;
+            var expected = ZLinkActorBoundSessionBindingToken.Canonical(
+                _owner.NodeRid,
+                _owner.NodeGeneration,
+                _owner.OwnerId,
+                _owner.LeaseGeneration,
+                sessionRid,
+                key.ExpectedBindingGeneration
+            );
+            return string.Equals(token, expected, StringComparison.Ordinal);
+        }
+
+        internal void Hold(
+            Func<ZLinkSessionBindingEntry, Task> submit,
+            RoutingId? source = null,
+            TaskCompletionSource? close = null
+        ) => _items.Add(new(submit, source, close));
+
+        private void Remove()
+        {
+            var attempts = _table._pending[key.ActorId];
+            attempts.Remove(key);
+            if (attempts.Count == 0)
+                _table._pending.Remove(key.ActorId);
+        }
+
+        internal void Publish(ZLinkSessionBindingEntry entry)
+        {
+            Remove();
+            foreach (var item in _items)
+                ZLinkUnawaitedSubmit.Observe(
+                    SubmitAsync(item, entry),
+                    "Session-Actor binding §5",
+                    context.Runtime.ErrorSink
+                );
+            _items.Clear();
+        }
+
+        private async ValueTask SubmitAsync(Held item, ZLinkSessionBindingEntry entry)
+        {
+            try
+            {
+                await item.Submit(entry).ConfigureAwait(false);
+                item.Close?.TrySetResult();
+            }
+            catch (Exception error)
+            {
+                if (item.Close is { } completion)
+                    completion.TrySetException(error);
+                else
+                    TraceDrop(item.Source, error);
+            }
+        }
+
+        private void TraceDrop(RoutingId? source, Exception? failure = null) =>
+            context.Runtime.TraceRejectedSessionPush(
+                key.ActorId,
+                context.RoutingId?.ToHex(),
+                source,
+                failure
+            );
+
+        internal void Abort()
+        {
+            if (!ReferenceEquals(_table.FindPending(key), this))
+                return;
+            Remove();
+            foreach (var item in _items)
+            {
+                if (item.Close is { } completion)
+                    completion.TrySetException(
+                        BindingEgressFailure(ZLinkMessageFlowReason.StaleTarget)
+                    );
+                else
+                    TraceDrop(item.Source);
+            }
+            _items.Clear();
+        }
+
+        internal ValueTask EndAsync()
+        {
+            _registration.Unregister();
+            return _table._lane.RunAsync(Abort);
+        }
+    }
+
+    private void AbortPending(Func<PendingBinding, bool> matches)
+    {
+        foreach (var attempts in _pending.Values)
+        {
+            foreach (var attempt in attempts.Values)
+                if (matches(attempt))
+                    attempt.Abort();
+        }
+    }
+
+    private static ZLinkFrameworkException BindingEgressFailure(ZLinkMessageFlowReason reason) =>
+        new(
+            ZLinkFrameworkErrorKind.Unavailable,
+            $"Session binding is unavailable ({reason}).",
+            ZLinkRetryAdvice.DoNotRetry
+        );
+
+    internal ValueTask FailPendingEgressAsync() =>
+        _lane.RunAsync(() =>
+        {
+            AbortPending(static _ => true);
+            _retiredAttempts.Clear();
+            _retiredByRid.Clear();
+        });
+
+    internal void StopSessionEgress(ZLinkSessionContext context) =>
+        _lane.TryPost(() =>
+        {
+            AbortPending(attempt => ReferenceEquals(attempt.Context, context));
+            if (context.RoutingId is { } rid)
+                RemoveRetiredAttempts(rid, item => ReferenceEquals(item.Context, context));
+        });
+
     internal async Task SubmitStreamReplyAsync(
         ZLinkSessionContext context,
         ZlinkStreamHeader header,
@@ -617,7 +868,8 @@ internal sealed class ZLinkSessionActorBindingTable
     internal async ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
         ZLinkSessionOutboundTenure tenure,
         byte[] frame,
-        byte? unreliableChannel = null
+        byte? unreliableChannel = null,
+        RoutingId? sourceNodeRid = null
     )
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -627,48 +879,69 @@ internal sealed class ZLinkSessionActorBindingTable
             .RunAsync(() =>
             {
                 var actorId = ZLinkActorId.FromBoundary(tenure.ActorId, nameof(tenure.ActorId));
-                if (!TryGetCurrentEntry(actorId, out var entry))
+                if (
+                    TryGetCurrentEntry(actorId, out var entry)
+                    && MatchesPhysicalSession(entry, tenure)
+                )
                 {
-                    result = new ZLinkSessionOutboundAdmission(
-                        ZLinkSessionOutboundAdmissionKind.NoBinding
-                    );
-                    return;
-                }
-                if (!MatchesPhysicalSession(entry, tenure))
-                {
-                    result = new ZLinkSessionOutboundAdmission(
-                        ZLinkSessionOutboundAdmissionKind.WrongSession
-                    );
+                    queuedSubmission = Submit(entry);
                     return;
                 }
 
-                var frameWithActorSlot = ZLinkStreamActorFrames.WithActorSlot(
-                    frame,
-                    entry.ActorRef.Slot
+                var key = new ZLinkSessionPushIdentity(
+                    tenure.ActorId,
+                    tenure.ObjectGeneration,
+                    tenure.BindingGeneration
                 );
-                queuedSubmission = QueueBindingEgress(
-                    entry,
-                    async () =>
-                    {
-                        var delivery = await ZLinkSessionOutboundSubmission
-                            .SubmitAsync(
-                                entry.Context,
-                                frameWithActorSlot,
-                                unreliableChannel,
-                                entry.WireBindingGeneration
-                            )
-                            .ConfigureAwait(false);
-                        result = new ZLinkSessionOutboundAdmission(
-                            ZLinkSessionOutboundAdmissionKind.Immediate,
-                            delivery
-                        );
-                    }
+                if (
+                    FindPending(key) is { } attempt
+                    && attempt.Context.RoutingId == tenure.SessionRid
+                    && attempt.Owner.NodeGeneration == tenure.SessionOwnerNodeGeneration
+                )
+                {
+                    attempt.Hold(Submit, sourceNodeRid);
+                    result = new ZLinkSessionOutboundAdmission(
+                        ZLinkSessionOutboundAdmissionKind.Immediate,
+                        ZLinkSessionOutboundDelivery.Delivered
+                    );
+                    return;
+                }
+                result = new ZLinkSessionOutboundAdmission(
+                    entry is null
+                        ? ZLinkSessionOutboundAdmissionKind.NoBinding
+                        : ZLinkSessionOutboundAdmissionKind.WrongSession
                 );
             })
             .ConfigureAwait(false);
         if (queuedSubmission is not null)
             await queuedSubmission.ConfigureAwait(false);
         return result;
+
+        Task Submit(ZLinkSessionBindingEntry entry)
+        {
+            var frameWithActorSlot = ZLinkStreamActorFrames.WithActorSlot(
+                frame,
+                entry.ActorRef.Slot
+            );
+            return QueueBindingEgress(
+                entry,
+                async () =>
+                {
+                    var delivery = await ZLinkSessionOutboundSubmission
+                        .SubmitAsync(
+                            entry.Context,
+                            frameWithActorSlot,
+                            unreliableChannel,
+                            entry.WireBindingGeneration
+                        )
+                        .ConfigureAwait(false);
+                    result = new ZLinkSessionOutboundAdmission(
+                        ZLinkSessionOutboundAdmissionKind.Immediate,
+                        delivery
+                    );
+                }
+            );
+        }
     }
 
     internal async ValueTask<ZLinkSessionOutboundAdmission> DeliverReplyAsync(
@@ -829,6 +1102,22 @@ internal sealed class ZLinkSessionActorBindingTable
             if (bindings.Current is { } retired && !SamePhysicalBinding(retired, boundEntry))
                 bindings.Retired.Add(retired);
             bindings.Retired.RemoveAll(entry => SamePhysicalBinding(entry, boundEntry));
+            if (_pending.TryGetValue(actorId.Value, out var attempts))
+            {
+                foreach (var attempt in attempts.Values)
+                    if (attempt.Key.ExpectedBindingGeneration < bindingGeneration)
+                    {
+                        AddRetiredAttempt(attempt);
+                        attempt.Abort();
+                    }
+            }
+            RemoveRetiredAttempts(
+                actorRef.SessionRid,
+                item =>
+                    item.Key.ActorId == actorId.Value
+                    && item.Context.RoutingId == actorRef.SessionRid
+                    && item.Owner.NodeGeneration == sessionOwnerNodeGeneration
+            );
             bindings.Current = boundEntry;
             context.PublishActorSlot(boundEntry);
             afterPublish?.Invoke(boundEntry, replaced);
@@ -895,6 +1184,13 @@ internal sealed class ZLinkSessionActorBindingTable
                     "Session binding tombstone capacity is exhausted.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
+            if (
+                FindPending(new(actorId, actorRoute.Ref.ObjectGeneration, bindingGeneration))
+                    is { } attempt
+                && attempt.Context.RoutingId == sessionRid
+                && attempt.MatchesToken(bindingToken)
+            )
+                attempt.Abort();
             _tombstones[key] = new ZLinkSessionBindingTombstone(
                 sessionRid,
                 bindingGeneration,
@@ -1863,6 +2159,15 @@ internal sealed class ZLinkSessionActorBindingTable
         _lane.RunAsync<ZLinkSessionBindingEntry?>(() =>
         {
             var key = ZLinkSessionBindingKey.FromBoundary(actorId, bindingToken);
+            if (_pending.TryGetValue(actorId, out var attempts))
+            {
+                foreach (var attempt in attempts.Values)
+                    if (
+                        ReferenceEquals(attempt.Context, context)
+                        && attempt.MatchesToken(bindingToken)
+                    )
+                        attempt.Abort();
+            }
             var existing = FindEntryForSession(key.ActorId, context);
             if (
                 existing is not null
@@ -1950,31 +2255,62 @@ internal sealed class ZLinkSessionActorBindingTable
                         session.SessionOwnerId.Value,
                         session.SessionOwnerLeaseGeneration.Value
                     )
-                    || !TryGetCurrentEntry(
-                        ZLinkActorId.FromBoundary(request.Actor.ActorId.Value, nameof(request)),
-                        out var entry
-                    )
-                    || entry.ObjectGeneration != request.Actor.ObjectGeneration.Value
-                    || entry.BindingGeneration != session.RetiredBindingGeneration.Value
-                    || entry.SessionOwnerNodeRid != sessionOwnerNodeRid
-                    || entry.SessionOwnerNodeGeneration != session.SessionOwnerNodeGeneration.Value
-                    || entry.ActorRef.SessionRid != RoutingId.From(session.SessionRid.Value)
                 )
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        "The requested session binding is no longer current."
-                    );
-                queuedClose = QueueBindingEgress(
-                    entry,
-                    async () =>
-                    {
-                        if (!cancellationToken.IsCancellationRequested)
-                            await entry.Context.CloseAsync().ConfigureAwait(false);
-                    }
+                    throw BindingEgressFailure(ZLinkMessageFlowReason.StaleTarget);
+
+                var actorId = ZLinkActorId.FromBoundary(
+                    request.Actor.ActorId.Value,
+                    nameof(request)
                 );
+                var sessionRid = RoutingId.From(session.SessionRid.Value);
+                if (
+                    TryGetCurrentEntry(actorId, out var entry)
+                    && entry.ObjectGeneration == request.Actor.ObjectGeneration.Value
+                    && entry.BindingGeneration == session.RetiredBindingGeneration.Value
+                    && entry.SessionOwnerNodeRid == sessionOwnerNodeRid
+                    && entry.SessionOwnerNodeGeneration == session.SessionOwnerNodeGeneration.Value
+                    && entry.ActorRef.SessionRid == sessionRid
+                )
+                {
+                    queuedClose = Submit(entry);
+                    return;
+                }
+                var key = new ZLinkSessionPushIdentity(
+                    request.Actor.ActorId.Value,
+                    request.Actor.ObjectGeneration.Value,
+                    session.RetiredBindingGeneration.Value
+                );
+                if (
+                    FindPending(key) is not { } attempt
+                    || !attempt.Matches(
+                        new(
+                            session.SessionOwnerId.Value,
+                            session.SessionOwnerLeaseGeneration.Value,
+                            sessionOwnerNodeRid,
+                            session.SessionOwnerNodeGeneration.Value
+                        ),
+                        sessionRid
+                    )
+                )
+                    throw BindingEgressFailure(ZLinkMessageFlowReason.StaleTarget);
+                var completion = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                attempt.Hold(Submit, close: completion);
+                queuedClose = completion.Task;
             })
             .ConfigureAwait(false);
         await queuedClose!.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        Task Submit(ZLinkSessionBindingEntry entry) =>
+            QueueBindingEgress(
+                entry,
+                async () =>
+                {
+                    if (!cancellationToken.IsCancellationRequested)
+                        await entry.Context.CloseAsync().ConfigureAwait(false);
+                }
+            );
     }
 
     public ValueTask<ZLinkSessionBindingEntry?> GetExactRetiredBindingAsync(
@@ -2018,6 +2354,84 @@ internal sealed class ZLinkSessionActorBindingTable
                 bindingGeneration
             )
         );
+
+    internal ValueTask<(
+        ZLinkSessionContext? Context,
+        ZLinkSessionPushIdentity? Pending
+    )> RetireSessionAsync(ZLinkServiceWireCodec.BoundSessionReplacedRecord record) =>
+        _lane.RunAsync(() =>
+        {
+            var actor = record.ActorAuthority;
+            var session = record.RetiredSession;
+            var key = new ZLinkSessionPushIdentity(
+                actor.ActorId,
+                actor.ObjectGeneration,
+                session.RetiredBindingGeneration
+            );
+            var owner = new ZLinkServiceWireCodec.RequestSourceFence(
+                session.SessionOwnerId,
+                session.SessionOwnerLeaseGeneration,
+                session.SessionOwnerNodeRid,
+                session.SessionOwnerNodeGeneration
+            );
+            if (FindPending(key) is { } attempt && attempt.Matches(owner, session.SessionRid))
+            {
+                attempt.Abort();
+                return (attempt.Context, (ZLinkSessionPushIdentity?)key);
+            }
+            if (
+                _retiredAttempts.TryGetValue(key, out var retired)
+                && retired.Owner == owner
+                && retired.Context.RoutingId == session.SessionRid
+            )
+            {
+                RemoveRetiredAttempt(key);
+                return (retired.Context, (ZLinkSessionPushIdentity?)key);
+            }
+            var entry = GetExactRetiredBinding(
+                ZLinkActorId.FromBoundary(actor.ActorId, nameof(actor.ActorId)),
+                session.SessionOwnerNodeRid,
+                session.SessionRid,
+                session.SessionOwnerNodeGeneration,
+                session.SessionOwnerId,
+                session.SessionOwnerLeaseGeneration,
+                session.RetiredBindingGeneration
+            );
+            return (entry?.Context, (ZLinkSessionPushIdentity?)null);
+        });
+
+    internal ValueTask<bool> IsRetiredSessionAsync(
+        ZLinkActorId actorId,
+        ZLinkServiceWireCodec.BoundSessionReplacedRetiredSession session,
+        ZLinkSessionContext context,
+        ZLinkSessionPushIdentity? pending
+    ) =>
+        _lane.RunAsync(() =>
+        {
+            if (pending is { } key)
+            {
+                // Only publication on the same physical session supersedes its close.
+                return key.ActorId == actorId.Value
+                    && key.ExpectedBindingGeneration == session.RetiredBindingGeneration
+                    && context.RoutingId == session.SessionRid
+                    && !HasPublishedSuccessor(actorId, session.SessionRid);
+            }
+
+            var binding = GetExactRetiredBinding(
+                actorId,
+                session.SessionOwnerNodeRid,
+                session.SessionRid,
+                session.SessionOwnerNodeGeneration,
+                session.SessionOwnerId,
+                session.SessionOwnerLeaseGeneration,
+                session.RetiredBindingGeneration
+            );
+            return ReferenceEquals(binding?.Context, context);
+        });
+
+    private bool HasPublishedSuccessor(ZLinkActorId actorId, RoutingId sessionRid) =>
+        _entries.TryGetValue(actorId, out var bindings)
+        && bindings.Entries.Any(entry => entry.ActorRef.SessionRid == sessionRid);
 
     private ZLinkSessionBindingEntry? GetExactRetiredBinding(
         ZLinkActorId actorId,
@@ -2077,6 +2491,9 @@ internal sealed class ZLinkSessionActorBindingTable
                 timeout.Cancellation.Cancel();
             _canonicalSealTimeouts.Clear();
             _canonicalSealResults.Clear();
+            AbortPending(static _ => true);
+            _retiredAttempts.Clear();
+            _retiredByRid.Clear();
             foreach (var entry in Entries)
             {
                 entry.Context.RetireActorSlot(entry);

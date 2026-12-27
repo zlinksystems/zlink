@@ -58,22 +58,17 @@ internal sealed partial class ZLinkFrameworkRuntime
             return false;
         }
 
-        // The Actor authority fence is deliberately not consulted to find an
-        // Actor here. It only authenticates the transport source above; the
-        // retired session identity is the sole lookup key on this node.
-        if (
-            GetExactRetiredSessionBinding(
-                ZLinkActorId.FromBoundary(authority.ActorId, nameof(authority.ActorId)),
-                retired.SessionOwnerNodeRid,
-                retired.SessionRid,
-                retired.SessionOwnerNodeGeneration,
-                retired.SessionOwnerId,
-                retired.SessionOwnerLeaseGeneration,
-                retired.RetiredBindingGeneration
-            )
-                is not { } binding
-            || binding.Context.SessionRuntime is not { } session
-        )
+        return HandleSessionReplacement(record);
+    }
+
+    internal bool HandleSessionReplacement(ZLinkServiceWireCodec.BoundSessionReplacedRecord record)
+    {
+        var authority = record.ActorAuthority;
+        var retired = record.RetiredSession;
+        var (context, pending) = AwaitStateLane(
+            _actorBoundSessionCoordinator._sessionBindings.RetireSessionAsync(record)
+        );
+        if (context?.SessionRuntime is not { } session)
             return false;
 
         return session.TryEnqueueActorBindingReplaced(
@@ -83,7 +78,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             retired.SessionOwnerId,
             retired.SessionOwnerLeaseGeneration,
             retired.SessionRid,
-            retired.RetiredBindingGeneration
+            retired.RetiredBindingGeneration,
+            pending
         );
     }
 
