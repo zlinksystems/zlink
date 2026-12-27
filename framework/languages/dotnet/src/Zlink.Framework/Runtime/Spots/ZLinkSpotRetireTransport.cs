@@ -919,36 +919,17 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
-        if (
-            stage.Spot.Existing
-            || Volatile.Read(ref stage.RelocatedInitializationCompleted) != 0
-            || stage.Spot.Activation is not ZLinkUserSpotActivation userSpot
-        )
+        if (stage.Spot.Existing)
             return;
-        try
-        {
-            await userSpot
-                .InitializeRelocatedUserSpotAsync(stage.TargetAdmissionSeal, cancellationToken)
-                .ConfigureAwait(false);
-            Volatile.Write(ref stage.RelocatedInitializationCompleted, 1);
-        }
-        catch (Exception initializationFailure)
-        {
-            var failures = new ZLinkFailureCollector(initializationFailure);
-            await failures
-                .CaptureAsync(async () =>
-                    _ = await AbortLocalTargetStageAsync(
-                            new ZLinkAggregateFence(
-                                stage.Envelope.AggregateId,
-                                stage.Envelope.AggregateGeneration
-                            ),
-                            stage
-                        )
-                        .ConfigureAwait(false)
-                )
-                .ConfigureAwait(false);
-            failures.ThrowIfAny();
-        }
+
+        // PublishGate serializes publication attempts. Only the wait belongs to the caller.
+        stage.RelocatedInitialization ??= stage
+            .Spot.Activation.InitializeRelocatedSpotAsync(
+                stage.TargetAdmissionSeal,
+                runtime.ForceStopToken
+            )
+            .AsTask();
+        await stage.RelocatedInitialization.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     internal async ValueTask DrainTargetAttemptsAsync(CancellationToken forceStopToken)
@@ -2868,7 +2849,7 @@ internal sealed record TargetStage(
     public int AdmittedSpotJobCount;
     public int LocalCatalogPublished;
     public int RelocationReadyDelivered;
-    public int RelocatedInitializationCompleted;
+    internal Task? RelocatedInitialization { get; set; }
     private readonly ZLinkStateLane _lane = new();
     private Lazy<Task>? _canonicalCutoverWarning;
     private int _sessionRouteConvergenceRunning;

@@ -427,6 +427,7 @@ final class ZLinkFanoutLocationRuntimeTest {
                                         parts,
                                         operations,
                                         operationId,
+                                        replyDecoder,
                                         requestAdmission) ->
                                         CompletableFuture.completedFuture(List.of()));
                 try {

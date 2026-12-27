@@ -200,7 +200,7 @@ internal sealed class ZLinkSpotActivationFactory(
             var spot = (IZLinkInstanceSpot)
                 ActivatorUtilities.CreateInstance(spotScope.ServiceProvider, spotType, activation);
             activation.AttachInstanceSpot(spot);
-            async ValueTask Initialize(CancellationToken ct)
+            async ValueTask Configure(CancellationToken ct)
             {
                 await activation
                     .ConfigureAsync(
@@ -211,23 +211,28 @@ internal sealed class ZLinkSpotActivationFactory(
                     )
                     .ConfigureAwait(false);
                 await activation.BindDescriptorsAsync(ct).ConfigureAwait(false);
-                await activation.InitializeAsync(ct).ConfigureAwait(false);
             }
             if (relocationTarget)
             {
                 await activation._serial.BeginTargetPreparationAsync().ConfigureAwait(false);
-                // The staging seal owns the target's lifecycle; initialization
-                // executes under that owner instead of a second lane item.
+                // OnInitialize runs under the publication seal after the authority commit.
                 await activation
                     ._serial.ExecuteTargetPreparationAsync(
-                        (_, ct) => Initialize(ct),
+                        (_, ct) => Configure(ct),
                         cancellationToken
                     )
                     .ConfigureAwait(false);
             }
             else
                 await activation
-                    ._serial.PrepareActivationAsync(Initialize, cancellationToken)
+                    ._serial.PrepareActivationAsync(
+                        async ct =>
+                        {
+                            await Configure(ct).ConfigureAwait(false);
+                            await activation.InitializeAsync(ct).ConfigureAwait(false);
+                        },
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
             return activation;
         }

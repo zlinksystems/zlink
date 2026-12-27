@@ -3256,6 +3256,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             List<Message> parts,
             ZLinkServiceOperationRegistry operationOwner,
             ZLinkServiceOperationRegistry.Operation<?> operation,
+            Function<ZLinkBackendReceived, ?> replyDecoder,
             CompletableFuture<Void> requestAdmission) {
         UUID operationId = operation.id();
         ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) spotNode();
@@ -3303,16 +3304,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     };
             runAdmissionTurn(
                             () -> {
-                                registerRelocationReply(
+                                registerSpotRelocationReply(
                                         operationOwner,
-                                        castSpotRequestOperation(operation),
+                                        operation,
                                         correlation,
-                                        reply ->
-                                                relocatedSpotReply(
-                                                        targetNodeRid,
-                                                        targetSpotId,
-                                                        correlation,
-                                                        reply));
+                                        targetNodeRid,
+                                        targetSpotId,
+                                        replyDecoder);
                                 admitRequest(
                                         targetNodeRid,
                                         operationOwner,
@@ -7351,9 +7349,29 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @SuppressWarnings("unchecked")
-    static ZLinkServiceOperationRegistry.Operation<ZLinkBackendReceived> castSpotRequestOperation(
-            ZLinkServiceOperationRegistry.Operation<?> operation) {
-        return (ZLinkServiceOperationRegistry.Operation<ZLinkBackendReceived>) operation;
+    void registerSpotRelocationReply(
+            ZLinkServiceOperationRegistry operationOwner,
+            ZLinkServiceOperationRegistry.Operation<?> sourceOperation,
+            long correlation,
+            RoutingId targetNodeRid,
+            String targetSpotId,
+            Function<ZLinkBackendReceived, ?> replyDecoder) {
+        var operation = (ZLinkServiceOperationRegistry.Operation<Object>) sourceOperation;
+        registerRelocationReply(
+                operationOwner,
+                operation,
+                correlation,
+                reply -> {
+                    var received =
+                            new ZLinkBackendReceived(
+                                    backendResult(reply.relay().terminalResult()),
+                                    reply.relay().failureCode(),
+                                    Optional.of(targetNodeRid),
+                                    Optional.of(targetSpotId),
+                                    Optional.of(correlation),
+                                    reply.parts());
+                    return replyDecoder.apply(received);
+                });
     }
 
     <T> void registerActorRelocationReply(
@@ -7378,20 +7396,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         throw new CompletionException(mapped);
                     }
                 });
-    }
-
-    ZLinkBackendReceived relocatedSpotReply(
-            RoutingId targetNodeRid,
-            String targetSpotId,
-            long correlation,
-            ZLinkServiceRelocationWireCodec.StoredReply reply) {
-        return new ZLinkBackendReceived(
-                backendResult(reply.relay().terminalResult()),
-                reply.relay().failureCode(),
-                Optional.of(targetNodeRid),
-                Optional.of(targetSpotId),
-                Optional.of(correlation),
-                reply.parts());
     }
 
     private ZLinkServiceRelocationWireCodec.RequestSourceFence requestSourceFence() {

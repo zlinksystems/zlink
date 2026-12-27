@@ -216,6 +216,7 @@ class stream_runtime_t
                                          const nlohmann::json &payload,
                                          const stream_header_t *request = nullptr) const;
     std::stop_token session_closed (const stream_t &stream) const noexcept;
+    task_t<void> connection_closed (const stream_t &stream) const;
     void mark_connection_open (stream_t &stream) const;
     void mark_connection_closed (stream_t &stream) const;
 

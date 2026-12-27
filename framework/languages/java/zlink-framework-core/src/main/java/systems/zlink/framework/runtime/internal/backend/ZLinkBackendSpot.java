@@ -11,6 +11,7 @@ import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 
 public interface ZLinkBackendSpot extends ZLinkBackendObject {
     String spotId();
@@ -123,5 +124,6 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
             List<Message> parts,
             ZLinkServiceOperationRegistry operations,
             ZLinkServiceOperationRegistry.Operation<?> operation,
+            Function<ZLinkBackendReceived, ?> replyDecoder,
             CompletableFuture<Void> requestAdmission);
 }

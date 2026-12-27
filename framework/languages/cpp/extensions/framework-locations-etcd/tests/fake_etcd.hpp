@@ -215,8 +215,10 @@ class fake_etcd_t final : public KV::Service, public Auth::Service
         bool writing = false;
         for (const auto &op : operations)
             writing = writing || op.has_request_put () || op.has_request_delete_range ();
-        if (writing)
+        if (writing) {
+            ++write_calls;
             ++revision;
+        }
         response->set_succeeded (succeeded);
         for (const auto &op : operations) {
             auto *result = response->add_responses ();
@@ -252,7 +254,7 @@ class fake_etcd_t final : public KV::Service, public Auth::Service
         return _deadlines;
     }
 
-    std::atomic<int> txn_calls{0}, range_calls{0}, auth_calls{0};
+    std::atomic<int> txn_calls{0}, write_calls{0}, range_calls{0}, auth_calls{0};
     std::atomic<std::int64_t> compacted{0};
     std::int64_t revision = 1;
     std::atomic<std::uint64_t> cluster{42};

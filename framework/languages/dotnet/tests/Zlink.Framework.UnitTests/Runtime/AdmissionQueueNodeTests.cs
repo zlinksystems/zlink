@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
@@ -13,6 +14,517 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class AdmissionQueueNodeTests
 {
+    [Fact]
+    public async Task NodesSubmitEnqueuesInOrderWithIndependentCapacity()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var spot = new ScriptedSpotClient(42, "granted");
+        using var first = CreateNodeHost(spot);
+        using var second = CreateNodeHost(spot);
+        await first.StartAsync(token);
+        try
+        {
+            await second.StartAsync(token);
+            try
+            {
+                var left = await QueueAsync(first, token);
+                var right = await QueueAsync(second, token);
+                var leftRequests = Submit(left, "left", token);
+                await left.ReportAsync(default, token).AsTask().WaitAsync(token);
+                var rightRequests = Submit(right, "right", token);
+                await right.ReportAsync(default, token).AsTask().WaitAsync(token);
+                Assert.Equal(32, spot.Enqueues.Reader.Count);
+
+                var active = new List<PendingReply>();
+                for (var i = 0; i < 16; i++)
+                    active.Add(await NextAsync(left, $"left-{i}"));
+                for (var i = 0; i < 16; i++)
+                    active.Add(await NextAsync(right, $"right-{i}"));
+
+                var permit = await left.AdmitAsync("login", RoutingId.From("permit"), 42, token)
+                    .AsTask()
+                    .WaitAsync(token);
+                Assert.True(permit.Granted);
+                Assert.Equal(1, spot.AdmitRequests);
+                Assert.Equal(2, spot.Reports.Reader.Count);
+                Assert.Equal(0, spot.Enqueues.Reader.Count);
+
+                for (var i = 16; i < leftRequests.Length; i++)
+                {
+                    active[0].Reply.SetResult();
+                    await leftRequests[i - 16].WaitAsync(token);
+                    active.RemoveAt(0);
+                    active.Add(await NextAsync(left, $"left-{i}"));
+                    Assert.Equal(0, spot.Enqueues.Reader.Count);
+                }
+                foreach (var request in active)
+                    request.Reply.SetResult();
+                for (var i = 16; i < rightRequests.Length; i++)
+                {
+                    var next = await NextAsync(right, $"right-{i}");
+                    next.Reply.SetResult();
+                    await rightRequests[i].WaitAsync(token);
+                }
+                await Task.WhenAll(leftRequests.Concat(rightRequests)).WaitAsync(token);
+                Assert.Equal(0, spot.Enqueues.Reader.Count);
+            }
+            finally
+            {
+                await second.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            await first.StopAsync(CancellationToken.None);
+        }
+
+        async Task<PendingReply> NextAsync(ZLinkAdmissionQueueNode node, string id)
+        {
+            var next = await spot.Enqueues.Reader.ReadAsync(token);
+            Assert.Equal(node.Connection("login", RoutingId.From(id)), next.Connection);
+            return next;
+        }
+    }
+
+    [Fact]
+    public async Task WaitingEnqueuesObserveCancellationAndSessionEnd()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var spot = new ScriptedSpotClient(42, null);
+        using var host = CreateNodeHost(spot);
+        await host.StartAsync(token);
+        try
+        {
+            var node = await QueueAsync(host, token);
+            var requests = Submit(node, "session", token);
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var canceled = node.EnqueueAsync("login", RoutingId.From("cancel"), cancel.Token)
+                .AsTask();
+            var ended = node.EnqueueAsync("login", RoutingId.From("end"), token).AsTask();
+            var repeat = node.EnqueueAsync("login", RoutingId.From("session-0"), token).AsTask();
+            await node.EndedAsync("login", RoutingId.From("end"));
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                canceled.WaitAsync(token)
+            );
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ended.WaitAsync(token));
+            Assert.False(token.IsCancellationRequested);
+            Assert.Equal(16, spot.Enqueues.Reader.Count);
+
+            var initial = await spot.Enqueues.Reader.ReadAsync(token);
+            initial.Reply.SetResult();
+            var delivery = await requests[0].WaitAsync(token);
+            for (var i = 1; i < requests.Length; i++)
+            {
+                var next = await spot.Enqueues.Reader.ReadAsync(token);
+                Assert.Equal(
+                    node.Connection("login", RoutingId.From($"session-{i}")),
+                    next.Connection
+                );
+                if (i == 1)
+                {
+                    next.Reply.SetException(new TimeoutException());
+                    await Assert.ThrowsAsync<TimeoutException>(() => requests[i].WaitAsync(token));
+                    continue;
+                }
+                next.Reply.SetResult();
+                await requests[i].WaitAsync(token);
+            }
+            Assert.Equal(delivery, await repeat.WaitAsync(token));
+            Assert.Equal(0, spot.Enqueues.Reader.Count);
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task FailedEnqueueImmediatelyRestoresAllSubmissionSlots()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var spot = new ScriptedSpotClient(42, null);
+        using var host = CreateNodeHost(spot);
+        await host.StartAsync(token);
+        try
+        {
+            var node = await QueueAsync(host, token);
+            var requests = Enumerable
+                .Range(0, 32)
+                .Select(i =>
+                    node.EnqueueAsync("login", RoutingId.From($"failure-{i}"), token).AsTask()
+                )
+                .ToArray();
+            var active = new List<PendingReply>();
+            for (var i = 0; i < 16; i++)
+                active.Add(await spot.Enqueues.Reader.ReadAsync(token));
+
+            active[0].Reply.SetException(new InvalidOperationException("request failed"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => requests[0].WaitAsync(token));
+            var replacement = await spot.Enqueues.Reader.ReadAsync(token);
+            Assert.Equal(
+                node.Connection("login", RoutingId.From("failure-16")),
+                replacement.Connection
+            );
+            active.RemoveAt(0);
+            active.Add(replacement);
+            Assert.Equal(0, spot.Enqueues.Reader.Count);
+
+            for (var i = 1; i < 16; i++)
+            {
+                active[0].Reply.SetResult();
+                await requests[i].WaitAsync(token);
+                active.RemoveAt(0);
+                var next = await spot.Enqueues.Reader.ReadAsync(token);
+                Assert.Equal(
+                    node.Connection("login", RoutingId.From($"failure-{16 + i}")),
+                    next.Connection
+                );
+                active.Add(next);
+            }
+
+            foreach (var pending in active)
+                pending.Reply.SetResult();
+            await Task.WhenAll(requests.Skip(1)).WaitAsync(token);
+            Assert.Equal(0, spot.Enqueues.Reader.Count);
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task EnqueueWithPreCanceledSessionStopDoesNotReachSpot()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var spot = new ScriptedSpotClient(42, null);
+        using var host = CreateNodeHost(spot);
+        await host.StartAsync(token);
+        try
+        {
+            var node = await QueueAsync(host, token);
+            using var sessionStop = new CancellationTokenSource();
+            sessionStop.Cancel();
+
+            var enqueue = node.EnqueueAsync(
+                    "login",
+                    RoutingId.From("stopped"),
+                    token,
+                    sessionStop.Token
+                )
+                .AsTask();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => enqueue.WaitAsync(token));
+            Assert.False(token.IsCancellationRequested);
+            Assert.True(enqueue.IsCanceled);
+            Assert.Equal(0, spot.Enqueues.Reader.Count);
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task QueuedSessionsKeepTheirOrderAndUseTheLatestRemainingTimeout()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var clock = new ControllableTimeProvider();
+        var spot = new ScriptedSpotClient(42, null);
+        using var host = CreateNodeHost(spot, clock);
+        await host.StartAsync(token);
+        try
+        {
+            var node = await QueueAsync(host, token);
+            var active = Enumerable.Range(0, 16).Select(i => Join($"active-{i}")).ToArray();
+            var first = Join("first");
+            var second = Join("second");
+            await node.ReportAsync(default, token);
+            var slot = await spot.Enqueues.Reader.ReadAsync(token);
+            Assert.Equal(TimeSpan.FromSeconds(30), slot.Timeout);
+            clock.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(5));
+            var repeat = Join("first");
+            await node.ReportAsync(default, token);
+            clock.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(7));
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var withdrawn = node.EnqueueAsync("login", RoutingId.From("first"), cancel.Token)
+                .AsTask();
+            await node.ReportAsync(default, token);
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                withdrawn.WaitAsync(token)
+            );
+            Assert.False(token.IsCancellationRequested);
+            slot.Reply.SetResult();
+            await active[0].WaitAsync(token);
+            for (var i = 1; i < 16; i++)
+                await spot.Enqueues.Reader.ReadAsync(token);
+            var shared = await spot.Enqueues.Reader.ReadAsync(token);
+            Assert.Equal(node.Connection("login", RoutingId.From("first")), shared.Connection);
+            Assert.Equal(TimeSpan.FromSeconds(23), shared.Timeout);
+            shared.Reply.SetResult();
+            Assert.Same(await first.WaitAsync(token), await repeat.WaitAsync(token));
+            var next = await spot.Enqueues.Reader.ReadAsync(token);
+            Assert.Equal(TimeSpan.FromSeconds(18), next.Timeout);
+            next.Reply.SetResult();
+            await second.WaitAsync(token);
+            var again = Join("first");
+            var fresh = await spot.Enqueues.Reader.ReadAsync(token);
+            Assert.Equal(shared.Connection, fresh.Connection);
+            fresh.Reply.SetResult();
+            await again.WaitAsync(token);
+            Assert.Equal(0, spot.Enqueues.Reader.Count);
+
+            Task<AdmissionDelivery> Join(string id) =>
+                node.EnqueueAsync("login", RoutingId.From(id), token).AsTask();
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task LaterCallerKeepsItsDeadlineAcrossSpotRequests()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var clock = new ControllableTimeProvider();
+        var spot = new ScriptedSpotClient(42, null);
+        using var host = CreateNodeHost(spot, clock);
+        await host.StartAsync(token);
+        try
+        {
+            var node = await QueueAsync(host, token);
+            var id = RoutingId.From("shared");
+            var first = node.EnqueueAsync("login", id, token).AsTask();
+            var original = await spot.Enqueues.Reader.ReadAsync(token);
+            clock.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(25));
+            var later = node.EnqueueAsync("login", id, token).AsTask();
+            await node.ReportAsync(default, token);
+            Assert.Equal(0, spot.Enqueues.Reader.Count);
+            clock.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(5));
+            original.Reply.SetException(
+                new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    "Spot request timed out."
+                )
+            );
+            await AssertExpiredAsync(first, token);
+            var next = await spot.Enqueues.Reader.ReadAsync(token);
+            Assert.Equal(original.Connection, next.Connection);
+            Assert.Equal(TimeSpan.FromSeconds(25), next.Timeout);
+            next.Reply.SetResult();
+            await later.WaitAsync(token);
+            Assert.Equal(0, spot.Enqueues.Reader.Count);
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task TimedOutSharedEnqueueRetainsItsQueuePositionWhenRetried()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var clock = new ControllableTimeProvider();
+        var spot = new ScriptedSpotClient(42, null);
+        using var host = CreateNodeHost(spot, clock);
+        await host.StartAsync(token);
+        try
+        {
+            var node = await QueueAsync(host, token);
+            var baselineTimers = clock.ActiveTimerCount;
+            var first = Join(15);
+            var original = await spot.Enqueues.Reader.ReadAsync(token);
+            clock.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(25));
+            var survivor = Join(15);
+            var active = Enumerable.Range(0, 15).Select(Join).ToArray();
+            var activeRequests = new List<PendingReply>();
+            for (var i = 0; i < active.Length; i++)
+                activeRequests.Add(await spot.Enqueues.Reader.ReadAsync(token));
+            var waiting = Join(16);
+            await node.ReportAsync(default, token);
+            clock.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(5));
+
+            original.Reply.SetException(new TimeoutException());
+            await AssertExpiredAsync(first, token);
+            var retry = await spot.Enqueues.Reader.ReadAsync(token);
+            Assert.Equal(original.Connection, retry.Connection);
+            retry.Reply.SetResult();
+            await survivor.WaitAsync(token);
+
+            var next = await spot.Enqueues.Reader.ReadAsync(token);
+            Assert.Equal(node.Connection("login", RoutingId.From("id-16")), next.Connection);
+            next.Reply.SetResult();
+            await waiting.WaitAsync(token);
+
+            foreach (var request in activeRequests)
+                request.Reply.SetResult();
+            await Task.WhenAll(active.Concat(new[] { survivor, waiting })).WaitAsync(token);
+            Assert.Equal(baselineTimers, clock.ActiveTimerCount);
+            await host.StopAsync(CancellationToken.None);
+            Assert.Equal(0, clock.ActiveTimerCount);
+
+            Task<AdmissionDelivery> Join(int i) =>
+                node.EnqueueAsync("login", RoutingId.From($"id-{i}"), token).AsTask();
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task CallersExpireIndependentlyWhileSessionsRetainTheirPlace()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var clock = new ControllableTimeProvider();
+        var spot = new ScriptedSpotClient(42, null);
+        using var host = CreateNodeHost(spot, clock);
+        await host.StartAsync(token);
+        try
+        {
+            var node = await QueueAsync(host, token);
+            var budget = TimeSpan.FromSeconds(30);
+            var created = clock.WaitForNextTimerAsync(budget);
+            var extra = clock.WaitForNextTimerAsync(budget, occurrences: 2);
+            var initial = Enumerable.Range(0, 1000).Select(Join).ToArray();
+            await node.ReportAsync(default, token);
+            await created.WaitAsync(token);
+            Assert.False(extra.IsCompleted);
+            var active = new List<PendingReply>();
+            for (var i = 0; i < 16; i++)
+                active.Add(await spot.Enqueues.Reader.ReadAsync(token));
+
+            clock.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(10));
+            var survivors = Enumerable.Range(0, 16).Select(Join).ToArray();
+            var shared = Join(16);
+            var ended = Join(500);
+            await node.EndedAsync("login", RoutingId.From("id-500"));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ended.WaitAsync(token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                initial[500].WaitAsync(token)
+            );
+            var remaining = TimeSpan.FromSeconds(20);
+            await clock.AdvanceMonotonicAndFireTimerAsync(remaining, remaining).WaitAsync(token);
+            var expired = initial.Where((_, i) => i != 500);
+            var checks = expired.Select(task => AssertExpiredAsync(task, token));
+            await Task.WhenAll(checks).WaitAsync(token);
+            Assert.Equal(0, spot.Enqueues.Reader.Count);
+            active[0].Reply.SetResult();
+            await survivors[0].WaitAsync(token);
+            var next = await spot.Enqueues.Reader.ReadAsync(token);
+            Assert.Equal(node.Connection("login", RoutingId.From("id-16")), next.Connection);
+            Assert.Equal(TimeSpan.FromSeconds(10), next.Timeout);
+            next.Reply.SetResult();
+            await shared.WaitAsync(token);
+            for (var i = 1; i < 16; i++)
+            {
+                await node.EndedAsync("login", RoutingId.From($"id-{i}"));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    survivors[i].WaitAsync(token)
+                );
+                Assert.True(active[i].Token.IsCancellationRequested);
+            }
+            Assert.False(extra.IsCompleted);
+            var fresh = Join(0);
+            await extra.WaitAsync(token);
+            var request = await spot.Enqueues.Reader.ReadAsync(token);
+            request.Reply.SetResult();
+            await fresh.WaitAsync(token);
+            Assert.Equal(0, spot.Enqueues.Reader.Count);
+
+            Task<AdmissionDelivery> Join(int i) =>
+                node.EnqueueAsync("login", RoutingId.From($"id-{i}"), token).AsTask();
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task AssertExpiredAsync(
+        Task<AdmissionDelivery> task,
+        CancellationToken token
+    )
+    {
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => task.WaitAsync(token));
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+    }
+
+    [Fact]
+    public async Task HostStopCancelsWaitingEnqueues()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var clock = new ControllableTimeProvider();
+        var spot = new ScriptedSpotClient(42, null);
+        using var host = CreateNodeHost(spot, clock);
+        await host.StartAsync(token);
+        var node = await QueueAsync(host, token);
+        var requests = Submit(node, "session", CancellationToken.None);
+        await node.ReportAsync(default, token);
+        await host.StopAsync(token);
+        foreach (var request in requests)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request.WaitAsync(token));
+        Assert.False(token.IsCancellationRequested);
+        Assert.Equal(16, spot.Enqueues.Reader.Count);
+        Assert.Equal(0, clock.ActiveTimerCount);
+    }
+
+    private static IHost CreateNodeHost(ScriptedSpotClient spot, TimeProvider? clock = null) =>
+        CreateHost(
+            new ZLinkInMemoryProviderLocationStore(),
+            new InMemoryRelocationStore(),
+            new HandlerProbe(),
+            isServer: false,
+            spotClient: spot,
+            timeProvider: clock ?? new ControllableTimeProvider()
+        );
+
+    private static async Task<ZLinkAdmissionQueueNode> QueueAsync(
+        IHost host,
+        CancellationToken token
+    )
+    {
+        var state = await host
+            .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+            .GetStartedStateForRoutingAsync(token);
+        return AdmissionQueue(state.StreamNodes.Values.Single());
+    }
+
+    private static Task<AdmissionDelivery>[] Submit(
+        ZLinkAdmissionQueueNode node,
+        string prefix,
+        CancellationToken token
+    ) =>
+        Enumerable
+            .Range(0, 24)
+            .Select(i =>
+                node.EnqueueAsync("login", RoutingId.From($"{prefix}-{i}"), token).AsTask()
+            )
+            .ToArray();
+
+    private sealed record PendingReply(
+        AdmissionConnection Connection,
+        TimeSpan Timeout,
+        CancellationToken Token
+    )
+    {
+        internal TaskCompletionSource Reply { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     [Fact]
     public async Task UsedReturnsWhileNodeStateLaneIsBusy()
     {
@@ -234,6 +746,7 @@ public sealed class AdmissionQueueNodeTests
 
     private sealed class ScriptedSpotClient(ulong? epoch, string? permit) : IZLinkSpotClient
     {
+        internal readonly Channel<PendingReply> Enqueues = Channel.CreateUnbounded<PendingReply>();
         internal readonly Channel<AdmissionReport> Reports =
             Channel.CreateUnbounded<AdmissionReport>();
         internal readonly TaskCompletionSource Released = new(
@@ -272,8 +785,13 @@ public sealed class AdmissionQueueNodeTests
                 return this;
             }
 
-            public IZLinkSpotRequestCall Timeout(TimeSpan timeout) =>
-                throw new InvalidOperationException();
+            private TimeSpan _timeout;
+
+            public IZLinkSpotRequestCall Timeout(TimeSpan timeout)
+            {
+                _timeout = timeout;
+                return this;
+            }
 
             public IZLinkSpotRequestCall Metadata(string key, string value) =>
                 throw new InvalidOperationException();
@@ -283,13 +801,28 @@ public sealed class AdmissionQueueNodeTests
 
             public ZLinkRequest<TReply> Async<TReply>(
                 CancellationToken cancellationToken = default
-            ) => new(ValueTask.CompletedTask, ReplyAsync<TReply>());
+            ) => new(ValueTask.CompletedTask, ReplyAsync<TReply>(cancellationToken));
 
             public ValueTask<TReply> Yield<TReply>(CancellationToken cancellationToken = default) =>
                 throw new InvalidOperationException();
 
-            private async ValueTask<TReply> ReplyAsync<TReply>()
+            private async ValueTask<TReply> ReplyAsync<TReply>(CancellationToken cancellationToken)
             {
+                if (request is AdmissionEnqueue enqueue)
+                {
+                    var connection = enqueue.Connection;
+                    var pending = new PendingReply(connection, _timeout, cancellationToken);
+                    Assert.True(spot.Enqueues.Writer.TryWrite(pending));
+                    await pending.Reply.Task.WaitAsync(cancellationToken);
+                    var delivery = new AdmissionDelivery(
+                        connection.StreamName,
+                        connection.SessionRid,
+                        "position",
+                        1,
+                        0
+                    );
+                    return (TReply)(object)new AdmissionEnqueued(spot.Epoch!.Value, delivery);
+                }
                 if (request is AdmissionReport report)
                 {
                     Assert.True(spot.Reports.Writer.TryWrite(report));

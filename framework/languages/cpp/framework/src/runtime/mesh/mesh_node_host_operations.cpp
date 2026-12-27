@@ -348,7 +348,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
             }
             co_return co_await create_reserved_local_actor (
               target_runtime, target, actor_id, stable_type, *winner->creating.pending_creation,
-              timeout, reserve.key, winner->fence, operation, operation_deadline, attempt);
+              deadline, reserve.key, winner->fence, operation, operation_deadline, attempt);
         }
         if (const auto terminal = co_await _location_store->read_creation_terminal (operation))
             co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (

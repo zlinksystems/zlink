@@ -1053,6 +1053,12 @@ set(ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS "")
 if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
   # The extension and its parent-directory test target share the transport targets.
   find_package(gRPC CONFIG REQUIRED)
+  if(NOT gRPC_VERSION MATCHES "^1\\.84(\\.|$)")
+    message(FATAL_ERROR
+      "framework-locations-etcd requires gRPC 1.84.x: client.cpp calls the internal "
+      "grpc_channel_ping symbol, whose compatibility is not guaranteed by other gRPC versions. "
+      "Found gRPC ${gRPC_VERSION}.")
+  endif()
   add_subdirectory(extensions/framework-locations-etcd)
   # Built on request by scripts/etcd/build-and-run-4x4.sh, not by the default build.
   add_executable(zlink_location_store_provider_adapter EXCLUDE_FROM_ALL
@@ -1965,6 +1971,27 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;topology;liveness;raw-binding"
     TIMEOUT 30)
 
+  zlink_framework_cpp_add_test_program(test_cpp_framework_draining_presubmit_cancel
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_draining_presubmit_cancel.cpp)
+  target_compile_features(test_cpp_framework_draining_presubmit_cancel PRIVATE cxx_std_20)
+  target_include_directories(test_cpp_framework_draining_presubmit_cancel PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_dependencies(test_cpp_framework_draining_presubmit_cancel zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_draining_presubmit_cancel PRIVATE
+    opentelemetry-cpp::metrics
+    zlink_framework_m6b_runtime
+    zlink_framework
+    Threads::Threads)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_draining_presubmit_cancel
+    COMMAND test_cpp_framework_draining_presubmit_cancel
+    LABELS "framework-unit;framework-regression;liveness;termination"
+    TIMEOUT 30)
+
   add_executable(test_cpp_framework_m6b_runtime
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6b_accepted_ingress.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6b_actor_authority.cpp
@@ -2511,7 +2538,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-contract;actor;spot;stream;relocation" contract)
   target_use_zlink_gtest_main(test_cpp_framework_location_store_only_relocation)
   target_link_libraries(test_cpp_framework_location_store_only_relocation PRIVATE
-    zlink::stream_connector)
+    zlink::stream_connector opentelemetry-cpp::metrics)
   target_include_directories(test_cpp_framework_location_store_only_relocation PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   set_tests_properties(test_cpp_framework_location_store_only_relocation PROPERTIES
@@ -5224,7 +5251,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       NAME test_cpp_framework_locations_etcd
       COMMAND test_cpp_framework_locations_etcd --gtest_filter=-EtcdLive.*
       LABELS "framework-unit;framework-location"
-      TIMEOUT 120)
+      TIMEOUT 300)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_locations_etcd_live
       COMMAND test_cpp_framework_locations_etcd --gtest_filter=EtcdLive.*

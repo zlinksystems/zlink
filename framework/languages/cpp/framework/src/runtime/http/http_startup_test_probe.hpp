@@ -14,6 +14,7 @@ enum class http_startup_event_t
     listener_destroyed,
     rollback_complete,
     accept_started,
+    waiting_for_shutdown,
     shutdown_worker_joined
 };
 

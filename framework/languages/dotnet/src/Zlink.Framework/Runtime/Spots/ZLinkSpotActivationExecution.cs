@@ -227,8 +227,10 @@ internal abstract partial class ZLinkSpotActivation
                 await publication.ConfigureAwait(false);
             })
             .ConfigureAwait(false);
-        await CaptureAsync(() => DrainFinalizingNativeRoutesAsync(generationShutdown))
-            .ConfigureAwait(false);
+        // Until dispatch attaches, the pump owns the queue through unregistration.
+        if (Volatile.Read(ref _nativeDispatchAttached) != 0)
+            await CaptureAsync(() => DrainFinalizingNativeRoutesAsync(generationShutdown))
+                .ConfigureAwait(false);
         // Closing callbacks have finished with membership intact. Actor terminal
         // barriers still need this parent's gate before its executor can end.
         await CaptureAsync(() =>
@@ -467,16 +469,13 @@ internal abstract partial class ZLinkSpotActivation
             .ConfigureAwait(false);
     }
 
-    internal ValueTask InitializeRelocatedUserSpotAsync(
+    internal ValueTask InitializeRelocatedSpotAsync(
         ZLinkSpotRelocationSeal admissionSeal,
         CancellationToken cancellationToken
     )
     {
         ArgumentNullException.ThrowIfNull(admissionSeal);
-        // A relocation target is constructed with invokeCreate:false, so its
-        // normal creation path never reaches OnInitializeAsync. Run that
-        // lifecycle hook while the target admission seal still excludes
-        // external ingress.
+        // The committed target owns the restored state and the accepted work (§4.6).
         return _serial.ExecuteSealedRelocationAsync(
             admissionSeal.QueueSeal,
             static async (activation, ct) =>
@@ -484,7 +483,17 @@ internal abstract partial class ZLinkSpotActivation
                 activation._timers.BeginRelocatedInitialization();
                 try
                 {
-                    await activation.UserSpot.OnInitializeAsync(ct).ConfigureAwait(false);
+                    if (activation is ZLinkInstanceSpotActivation)
+                        await activation.InstanceSpot.OnInitializeAsync(ct).ConfigureAwait(false);
+                    else
+                        await activation.UserSpot.OnInitializeAsync(ct).ConfigureAwait(false);
+                }
+                catch (Exception error)
+                    when (error is not OperationCanceledException
+                        || !activation._runtime.ForceStopToken.IsCancellationRequested
+                    )
+                {
+                    activation.ErrorSink.ReportRuntimeTaskException("spot-on-initialize", error);
                 }
                 finally
                 {

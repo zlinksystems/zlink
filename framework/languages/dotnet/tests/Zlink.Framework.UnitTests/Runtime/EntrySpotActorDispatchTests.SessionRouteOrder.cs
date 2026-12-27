@@ -3,10 +3,13 @@ using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -22,6 +25,37 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("spot-wide-app-signaled")]
     public async Task Spot_aggregate_publish_sends_command44_after_prefix_merge_and_continues_on_failure(
         string mode
+    ) => await PublishRelocationProbeAsync(mode, null);
+
+    [Theory]
+    [InlineData("spot-wide-app-signaled", false)]
+    [InlineData("instance", false)]
+    [InlineData("spot-wide", true)]
+    [InlineData("instance", true)]
+    public async Task Relocation_opens_admission_after_initialization_exception(
+        string mode,
+        bool applicationCancellation
+    ) =>
+        await PublishRelocationProbeAsync(
+            mode,
+            applicationCancellation
+                ? new OperationCanceledException()
+                : new InvalidOperationException()
+        );
+
+    [Fact]
+    public async Task Relocation_drain_waits_for_initialization_until_force_stop() =>
+        await PublishRelocationProbeAsync("spot-wide", null, forceStop: true);
+
+    [Fact]
+    public async Task Relocation_publication_shares_initialization_across_callers() =>
+        await PublishRelocationProbeAsync("spot-wide", null, cancelCaller: true);
+
+    private static async Task PublishRelocationProbeAsync(
+        string mode,
+        Exception? failure,
+        bool forceStop = false,
+        bool cancelCaller = false
     )
     {
         var isInstance = string.Equals(mode, "instance", StringComparison.Ordinal);
@@ -48,20 +82,30 @@ public sealed partial class EntrySpotActorDispatchTests
                 if (isInstance)
                     objects.AddInstanceSpotFactory<RouteOrderProbeInstanceSpot>(
                         stableType,
-                        static factory => factory.RecreateOnRelocation()
+                        static factory =>
+                            factory.PreserveStateWith<
+                                ProbeStateAdapter<RouteOrderProbeInstanceSpot>
+                            >()
                     );
                 else
                     objects.AddSpotFactory<RouteOrderProbeUserSpot>(
                         stableType,
                         factory =>
+                        {
                             factory
                                 .ExecutionMode(executionMode)
-                                .RecreateOnRelocation()
                                 .RelocationCoordinationMode(
                                     isAppSignaled
                                         ? ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
                                         : ZLinkSpotRelocationCoordinationMode.FrameworkManaged
-                                )
+                                );
+                            if (executionMode == ZLinkUserSpotExecutionMode.PerActor)
+                                factory.RecreateOnRelocation();
+                            else
+                                factory.PreserveStateWith<
+                                    ProbeStateAdapter<RouteOrderProbeUserSpot>
+                                >();
+                        }
                     );
             }
         );
@@ -152,11 +196,18 @@ public sealed partial class EntrySpotActorDispatchTests
                 ct,
                 invokeCreate: false
             );
-        if (prepared.Activation.Spot is RouteOrderProbeUserSpot userSpot)
-            userSpot.Events = callbackEvents;
-        else if (prepared.Activation.Spot is RouteOrderProbeInstanceSpot instanceSpot)
-            instanceSpot.Events = callbackEvents;
-
+        var probe = Assert.IsAssignableFrom<RelocationInitializationProbe>(
+            prepared.Activation.Spot
+        );
+        Assert.Equal(0, probe.Calls);
+        ReadOnlyMemory<byte> snapshot =
+            executionMode == ZLinkUserSpotExecutionMode.PerActor
+                ? ReadOnlyMemory<byte>.Empty
+                : new byte[] { 42 };
+        await prepared.Activation.RestoreSpotRelocationStateAsync(snapshot, ct);
+        probe.Events = callbackEvents;
+        if (failure is not null)
+            probe.Initialize = () => ValueTask.FromException(failure);
         var seal = Assert.IsType<ZLinkSpotRelocationSeal>(
             await prepared.Activation.TrySealRelocationAsync()
         );
@@ -325,38 +376,21 @@ public sealed partial class EntrySpotActorDispatchTests
             );
         }
 
+        ZLinkServiceWireCodec.FrozenRecord SpotRecord(string marker) =>
+            CreateRouteOrderInstanceSpotRecord(
+                spotId,
+                node.RoutingId,
+                nodeGeneration,
+                owner.OwnerId,
+                ownerLease,
+                storedSpotSnapshot.StoreVersion,
+                spotObjectGeneration,
+                targetSpotAuthorityGeneration,
+                marker
+            );
+
         var spotAcceptedJobs = isInstance
-            ? new[]
-            {
-                new ZLinkRelocationQueuedJob(
-                    1,
-                    CreateRouteOrderInstanceSpotRecord(
-                        spotId,
-                        node.RoutingId,
-                        nodeGeneration,
-                        owner.OwnerId,
-                        ownerLease,
-                        storedSpotSnapshot.StoreVersion,
-                        spotObjectGeneration,
-                        targetSpotAuthorityGeneration,
-                        "spot-1"
-                    )
-                ),
-                new ZLinkRelocationQueuedJob(
-                    2,
-                    CreateRouteOrderInstanceSpotRecord(
-                        spotId,
-                        node.RoutingId,
-                        nodeGeneration,
-                        owner.OwnerId,
-                        ownerLease,
-                        storedSpotSnapshot.StoreVersion,
-                        spotObjectGeneration,
-                        targetSpotAuthorityGeneration,
-                        "spot-2"
-                    )
-                ),
-            }
+            ? new[] { new ZLinkRelocationQueuedJob(1, SpotRecord("saved")) }
             : [];
         participants.Add(
             new ZLinkRelocationParticipantEnvelope(
@@ -364,7 +398,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 spotKind,
                 spotObjectGeneration,
                 spotAuthorityGeneration,
-                ReadOnlyMemory<byte>.Empty,
+                snapshot,
                 spotAcceptedJobs,
                 []
             )
@@ -514,7 +548,43 @@ public sealed partial class EntrySpotActorDispatchTests
                 : [],
         };
         if (isInstance)
+        {
+            var relay = new ZLinkServiceWireCodec.RelocationDataRecord(
+                new(2, 3),
+                1,
+                new(
+                    owner.OwnerId,
+                    ownerLease,
+                    node.RoutingId,
+                    nodeGeneration,
+                    storedSpotSnapshot.StoreVersion
+                ),
+                ZLinkRelocationRole.Source,
+                new((byte)spotKind, stableType, spotId, spotObjectGeneration, 0),
+                SpotRecord("relay")
+            );
+            var checksum = ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum([relay]);
+            Assert.True(
+                ServiceWireIngressTestDecoders.TryDecodeRelocationData(
+                    ZLinkServiceWireCodec.EncodeRelocationData(relay),
+                    out var decoded,
+                    out _
+                )
+            );
+            await stage.AppendCanonicalInboundDataAsync(decoded);
+            stage.ValidateBoundary(
+                new(
+                    relay.RelocationId,
+                    1,
+                    relay.Coordinator,
+                    ZLinkRelocationRole.Source,
+                    relay.Object,
+                    1,
+                    checksum
+                )
+            );
             Assert.Equal(2, stage.SnapshotSpotReplays().Length);
+        }
         Assert.True(envelope.IsCanonicalStream);
 
         var retireTarget = host.Services.GetRequiredService<ZLinkSpotRetireTargetRuntime>();
@@ -570,9 +640,106 @@ public sealed partial class EntrySpotActorDispatchTests
                 return ValueTask.FromException(injected);
             return ValueTask.CompletedTask;
         };
-
         // Route through the real Spot retire target opening path (ZLinkSpotRetireTransport).
-        Assert.True(await retireTarget.PublishInboundAsync(fence, sourceNodeRid, ct));
+        Assert.Equal(0, probe.Calls);
+        if (forceStop)
+        {
+            var state = await runtime.GetStartedStateForRoutingAsync(ct);
+            var stopping = runtime.ForceStopToken;
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            probe.Initialize = async () =>
+            {
+                entered.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, stopping).ConfigureAwait(false);
+            };
+            var publish = retireTarget.PublishInboundAsync(fence, sourceNodeRid, stopping).AsTask();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            runtime.SealApplicationAdmissionsForDrain(ct);
+            var drain = retireTarget.DrainTargetAttemptsAsync(stopping).AsTask();
+            Assert.False(drain.IsCompleted);
+            Assert.False(stopping.IsCancellationRequested);
+            Assert.Equal(0, stage.AdmissionOpened);
+            state.ForceStopTokenSource.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publish);
+            await drain.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, stage.Published);
+            Assert.Equal(0, stage.AdmissionOpened);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                stage.RelocatedInitialization!.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.Equal(1, probe.Calls);
+            Assert.DoesNotContain(
+                callbackEvents,
+                item => item.StartsWith("work:", StringComparison.Ordinal)
+            );
+            return;
+        }
+        async Task SendInstanceAsync(string marker) =>
+            await new ZLinkSpotClient(runtime)
+                .SendToSpot(spotId, new RouteOrderSpotPacket(marker))
+                .InstanceSpot(stableType)
+                .Async();
+
+        if (cancelCaller || isInstance)
+        {
+            using var caller = new CancellationTokenSource();
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var release = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            probe.Initialize = async () =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+                if (failure is not null)
+                    throw failure;
+            };
+            var publish = retireTarget
+                .PublishInboundAsync(fence, sourceNodeRid, caller.Token)
+                .AsTask();
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                if (cancelCaller)
+                {
+                    caller.Cancel();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publish);
+                    Assert.False(runtime.ForceStopToken.IsCancellationRequested);
+                    Assert.Equal(0, stage.AdmissionOpened);
+                    var initialization = stage.RelocatedInitialization;
+                    publish = retireTarget.PublishInboundAsync(fence, sourceNodeRid, ct).AsTask();
+                    Assert.Same(initialization, stage.RelocatedInitialization);
+                    Assert.False(publish.IsCompleted);
+                }
+                else
+                {
+                    var ingress = ((ProbedBackendSpotNode)(object)node).Pump.RegisterSpot(spotId);
+                    await SendInstanceAsync("staged");
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    while (ingress.Routes.Count == 0)
+                        await Task.Delay(1, deadline.Token);
+                    Assert.Equal(1, ingress.Routes.Count);
+                    Assert.Equal(0, stage.AdmissionOpened);
+                    Assert.DoesNotContain(
+                        callbackEvents,
+                        item => item.StartsWith("work:", StringComparison.Ordinal)
+                    );
+                }
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
+            Assert.True(await publish.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        else
+            Assert.True(await retireTarget.PublishInboundAsync(fence, sourceNodeRid, ct));
+        Assert.Equal(snapshot.ToArray(), probe.InitializedState);
+        Assert.True(stage.RelocatedInitialization!.IsCompletedSuccessfully);
         // A second invocation must not resend any failed or succeeded route.
         await runtime.SendRelocationSessionRoutesBeforeCallbacksAsync(stage, ct);
 
@@ -608,12 +775,24 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.False(actorStates[1].TryGetCommittedRelocationSessionRoute(handoffId, out _));
 
         await stage.AdmissionDrainTask!.WaitAsync(TimeSpan.FromSeconds(5));
+        if (isInstance)
+        {
+            await SendInstanceAsync("post-open");
+            await probe.PostOpen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Equal(1, probe.Calls);
+        if (failure is not null)
+            Assert.Single(reportedFailures, error => ReferenceEquals(error, failure));
         var executed = callbackEvents
             .Where(static e => e.StartsWith("work:", StringComparison.Ordinal))
             .ToArray();
         if (isInstance)
         {
-            Assert.Equal<string>(["work:spot:spot-1", "work:spot:spot-2"], executed);
+            Assert.All(probe.ObservedState, state => Assert.Equal(snapshot.ToArray(), state));
+            Assert.Equal<string>(
+                ["work:spot:saved", "work:spot:relay", "work:spot:staged", "work:spot:post-open"],
+                executed
+            );
         }
         else
         {
@@ -646,9 +825,7 @@ public sealed partial class EntrySpotActorDispatchTests
         var events = callbackEvents
             .Where(static e => !e.StartsWith("work:", StringComparison.Ordinal))
             .ToArray();
-        if (isInstance)
-            Assert.Equal<string>(["command44:actor-fail", "command44:actor-ok"], events);
-        else if (isAppSignaled)
+        if (isAppSignaled)
             Assert.Equal<string>(
                 ["command44:actor-fail", "command44:actor-ok", "ready", "initialize"],
                 events
@@ -2053,11 +2230,48 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
+    private sealed class ProbeStateAdapter<TSpot> : IZLinkSpotRelocationAdapter<TSpot>
+        where TSpot : RelocationInitializationProbe
+    {
+        public ValueTask<byte[]> CaptureAsync(TSpot spot, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(spot.State);
+
+        public ValueTask RestoreAsync(
+            TSpot spot,
+            ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken
+        )
+        {
+            spot.State = payload.ToArray();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private abstract class RelocationInitializationProbe
+    {
+        internal ConcurrentQueue<string>? Events { get; set; }
+        internal byte[] State { get; set; } = [];
+        internal byte[]? InitializedState { get; private set; }
+        internal ConcurrentQueue<byte[]> ObservedState { get; } = new();
+        internal TaskCompletionSource PostOpen { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Calls { get; private set; }
+        internal Func<ValueTask>? Initialize { get; set; }
+
+        public ValueTask OnInitializeAsync(CancellationToken cancellationToken)
+        {
+            Calls++;
+            InitializedState = State;
+            Events?.Enqueue("initialize");
+            return Initialize?.Invoke() ?? ValueTask.CompletedTask;
+        }
+    }
+
     private sealed class RouteOrderProbeUserSpot(IZLinkSpotContext context)
-        : IZLinkSpot<BehaviorActor>
+        : RelocationInitializationProbe,
+            IZLinkSpot<BehaviorActor>
     {
         public IZLinkSpotContext Context { get; } = context;
-        internal ConcurrentQueue<string>? Events { get; set; }
 
         public void Configure() =>
             Context.Handlers.AddActorPacket<RouteOrderProbeUserSpotSendHandler, BehaviorActor>(
@@ -2072,13 +2286,6 @@ public sealed partial class EntrySpotActorDispatchTests
             _ = completion;
             _ = cancellationToken;
             Events?.Enqueue("ready");
-            return ValueTask.CompletedTask;
-        }
-
-        public ValueTask OnInitializeAsync(CancellationToken cancellationToken)
-        {
-            _ = cancellationToken;
-            Events?.Enqueue("initialize");
             return ValueTask.CompletedTask;
         }
 
@@ -2197,10 +2404,10 @@ public sealed partial class EntrySpotActorDispatchTests
     private sealed record RouteOrderSpotPacket(string Value);
 
     private sealed class RouteOrderProbeInstanceSpot(IZLinkInstanceSpotContext context)
-        : IZLinkInstanceSpot
+        : RelocationInitializationProbe,
+            IZLinkInstanceSpot
     {
         public IZLinkInstanceSpotContext Context { get; } = context;
-        internal ConcurrentQueue<string>? Events { get; set; }
 
         public void Configure() { }
 
@@ -2212,13 +2419,6 @@ public sealed partial class EntrySpotActorDispatchTests
             _ = completion;
             _ = cancellationToken;
             Events?.Enqueue("ready");
-            return ValueTask.CompletedTask;
-        }
-
-        public ValueTask OnInitializeAsync(CancellationToken cancellationToken)
-        {
-            _ = cancellationToken;
-            Events?.Enqueue("initialize");
             return ValueTask.CompletedTask;
         }
     }
@@ -2235,7 +2435,10 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             _ = context;
             _ = cancellationToken;
+            spot.ObservedState.Enqueue(spot.State);
             spot.Events?.Enqueue($"work:spot:{message.Value}");
+            if (message.Value == "post-open")
+                spot.PostOpen.TrySetResult();
             return ValueTask.CompletedTask;
         }
     }

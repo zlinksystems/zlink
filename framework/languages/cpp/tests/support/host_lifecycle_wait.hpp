@@ -11,8 +11,11 @@ namespace zlink::framework::test::host_lifecycle
 inline bool wait_until (const std::function<bool ()> &condition, std::chrono::milliseconds timeout)
 {
     const auto deadline = std::chrono::steady_clock::now () + timeout;
-    while (!condition () && std::chrono::steady_clock::now () < deadline)
+    bool satisfied = condition ();
+    while (!satisfied && std::chrono::steady_clock::now () < deadline) {
         std::this_thread::sleep_for (std::chrono::milliseconds (1));
-    return condition ();
+        satisfied = condition ();
+    }
+    return satisfied;
 }
 }

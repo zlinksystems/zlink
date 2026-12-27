@@ -2154,6 +2154,11 @@ std::stop_token stream_runtime_t::session_closed (const stream_t &stream) const 
     return stream._state->closed.get_token ();
 }
 
+task_t<void> stream_runtime_t::connection_closed (const stream_t &stream) const
+{
+    return stream._state->connection_closed.task ();
+}
+
 void stream_runtime_t::mark_connection_closed (stream_t &stream) const
 {
     stream._state->connection_closed.complete (result_t<void>::success ());

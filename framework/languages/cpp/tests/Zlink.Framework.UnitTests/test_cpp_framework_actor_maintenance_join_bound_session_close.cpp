@@ -3,6 +3,7 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
+#include "../support/route_mesh_runtime_service_test_access.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "metric_test_reader.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -28,6 +29,25 @@
 #include <thread>
 #include <utility>
 #include <variant>
+
+namespace zlink::framework::detail
+{
+struct mesh_node_runtime_actor_join_test_access_t
+{
+    static void before_session_seal (mesh_node_runtime_t &mesh, std::function<void ()> before)
+    {
+        auto resolve = std::move (mesh._bound_session_relocation_resolver);
+        mesh._bound_session_relocation_resolver =
+          [resolve = std::move (resolve), before = std::move (before)] (
+            const auto &source) -> task_t<std::optional<bound_session_relocation_route_t>> {
+            auto route = co_await resolve (source);
+            if (route)
+                before ();
+            co_return route;
+        };
+    }
+};
+} // namespace zlink::framework::detail
 
 namespace zlink::framework::test::actor_maintenance_join
 {
@@ -350,6 +370,59 @@ TEST (BoundSessionDisconnect, HostShutdownDeliversEntryActorNotification)
     EXPECT_EQ (evidence->disconnect_callbacks, 1);
 }
 
+TEST (BoundSessionDisconnect, SessionHostShutdownNotifiesAndRetiresRemoteActorRoute)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t owner, session;
+    configure (owner, evidence, first_rid, store, relocations);
+    owner.start ();
+    ASSERT_TRUE (ready (owner));
+    auto services = owner.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .async ()
+                   .result ());
+    configure_session (session, evidence, store, relocations);
+    session.start ();
+    ASSERT_TRUE (ready (session));
+    auto gateway = session.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), session_rid));
+    ASSERT_TRUE (peer_ready (gateway.get_required<fw::route_mesh_runtime_t> (), first_rid));
+    view_client_t client (gateway.get_required<fw::framework_runtime_t> ()
+                            .listener_status (fw::listener_kind_t::stream, stream_name)
+                            .endpoint);
+    ASSERT_TRUE (client.connect ());
+    ASSERT_TRUE (client.view ().has_value ());
+    auto &actors = services.get_required<fw::detail::actor_gateway_runtime_t> ();
+    const auto state = actors.weak_state ().lock ();
+    ASSERT_TRUE (state);
+    const auto has_route = [&] {
+        return state->sync (
+          [&] { return state->actors_by_id.at (actor_id).bound_session_route.has_value (); });
+    };
+    ASSERT_TRUE (actors.actor_bound (actor_id));
+    ASSERT_TRUE (has_route ());
+
+    const auto stopped = session.app.shutdown (wait_budget).result ();
+    ASSERT_TRUE (stopped);
+    EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::stopped);
+    EXPECT_TRUE (client.wait_closed ());
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (evidence->changed.wait_for (
+          lock, wait_budget, [&] { return evidence->disconnect_callbacks != 0; }));
+    }
+    const auto deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (has_route () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    EXPECT_FALSE (has_route ());
+    EXPECT_FALSE (actors.actor_bound (actor_id));
+    std::lock_guard lock (evidence->mutex);
+    EXPECT_EQ (evidence->disconnect_callbacks, 1);
+}
+
 void actor_handler_closes_physical_session (bool remote, bool join)
 {
     auto evidence_owner = std::make_shared<observations_t> ();
@@ -575,5 +648,74 @@ TEST (ActorMaintenanceJoin, JoinedActorSendCanDeferNextJoin)
 TEST (ActorMaintenanceJoin, AssignmentAfterMoveClosesReachesSession)
 {
     joined_actor_chain (true);
+}
+
+TEST (ActorMaintenanceJoin, DrainAfterSessionLookupFailsRemoteJoinWithShuttingDown)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t owner, session, target;
+    configure (owner, evidence, first_rid, store, relocations);
+    owner.start ();
+    ASSERT_TRUE (ready (owner));
+    auto services = owner.app.advanced ().services ().build_provider ();
+    auto &sender = services.get_required<fw::actor_client_t> ();
+    ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .async ()
+                   .result ());
+
+    configure_session (session, evidence, store, relocations);
+    session.start ();
+    ASSERT_TRUE (ready (session));
+    auto session_services = session.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
+    ASSERT_TRUE (
+      peer_ready (session_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+    view_client_t client (session_services.get_required<fw::framework_runtime_t> ()
+                            .listener_status (fw::listener_kind_t::stream, stream_name)
+                            .endpoint);
+    ASSERT_TRUE (client.connect ());
+    ASSERT_TRUE (client.view ().has_value ());
+    ASSERT_TRUE (
+      services.get_required<fw::detail::actor_gateway_runtime_t> ().actor_bound (actor_id));
+
+    configure (target, evidence, second_rid, store, relocations);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+    ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (set_published_placement_weight (services, 0, &target_services));
+    const auto created = target_services.get_required<fw::spot_manager_t> ()
+                           .get_or_create (fw::spot_id_t (local_spot), room_type)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (created);
+    ASSERT_EQ (created.value ().spot.node_rid ().value (), second_rid);
+
+    auto &route_mesh = dynamic_cast<fw::runtime::route_mesh_runtime_service_t &> (
+      services.get_required<fw::route_mesh_runtime_t> ());
+    auto mesh = fw::runtime::route_mesh_runtime_service_test_access_t::node (route_mesh, mesh_name);
+    ASSERT_TRUE (mesh);
+    std::optional<fw::task_t<fw::termination_result_t>> shutdown;
+    fw::detail::mesh_node_runtime_actor_join_test_access_t::before_session_seal (
+      *mesh, [&] { shutdown.emplace (owner.app.shutdown (wait_budget)); });
+
+    ASSERT_TRUE (sender.send (fw::actor_id_t (actor_id), move_t{local_spot}).async ().result ());
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget,
+                                                 [&] { return !evidence->completions.empty (); }));
+        ASSERT_EQ (evidence->completions.size (), 1u);
+        ASSERT_TRUE (
+          std::holds_alternative<fw::actor_join_failed_t> (evidence->completions.front ()));
+        EXPECT_EQ (std::get<fw::actor_join_failed_t> (evidence->completions.front ()).error_kind,
+                   fw::framework_error_kind_t::shutting_down);
+    }
+    ASSERT_TRUE (shutdown);
+    const auto stopped = shutdown->result ();
+    ASSERT_TRUE (stopped);
+    EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::stopped);
 }
 } // namespace zlink::framework::test::actor_maintenance_join

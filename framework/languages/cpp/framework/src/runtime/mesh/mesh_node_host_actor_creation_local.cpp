@@ -15,7 +15,6 @@
 #include "runtime/spots/activation_admission.hpp"
 
 
-#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <set>
@@ -34,7 +33,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
   actor_id_t &actor_id,
   std::string &stable_type,
   const pending_object_creation_t &pending,
-  std::chrono::milliseconds timeout,
+  std::chrono::steady_clock::time_point deadline,
   const object_creation_key_t &reserve_key,
   const object_reservation_fence_t &fence,
   const creation_operation_identity_t &operation,
@@ -122,13 +121,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     auto joining =
       std::make_shared<task_completion_source_t<zlink::framework::detail::actor_join_reply_t>> ();
     host::pending_operation_t join_operation;
-    // Never negative: the deadline can pass between the check above and this line.
-    const auto remaining = std::max (std::chrono::milliseconds::zero (),
-                                     std::chrono::ceil<std::chrono::milliseconds> (
-                                       operation_deadline - std::chrono::system_clock::now ()));
     auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
       created.value (), node_rid_t::from_string (target.rid.to_string ()),
-      zlink::message_t::from (request->body), std::min (timeout, remaining), join_operation,
+      zlink::message_t::from (request->body), deadline, join_operation,
       [joining] (result_t<zlink::framework::detail::actor_join_reply_t> reply) {
           joining->complete (std::move (reply));
       },

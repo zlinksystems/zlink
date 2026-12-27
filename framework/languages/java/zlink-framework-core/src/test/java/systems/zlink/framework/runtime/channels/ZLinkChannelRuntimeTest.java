@@ -83,6 +83,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 
 final class ZLinkChannelRuntimeTest {
@@ -3307,6 +3308,7 @@ final class ZLinkChannelRuntimeTest {
                 List<Message> parts,
                 ZLinkServiceOperationRegistry operations,
                 ZLinkServiceOperationRegistry.Operation<?> operation,
+                Function<ZLinkBackendReceived, ?> replyDecoder,
                 CompletableFuture<Void> requestAdmission) {
             lastSpotGeneration = spotGeneration;
             requestAttempts++;

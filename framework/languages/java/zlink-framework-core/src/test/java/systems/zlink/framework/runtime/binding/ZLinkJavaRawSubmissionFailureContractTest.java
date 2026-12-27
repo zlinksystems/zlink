@@ -25,6 +25,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 final class ZLinkJavaRawSubmissionFailureContractTest {
     @ParameterizedTest
@@ -184,6 +185,7 @@ final class ZLinkJavaRawSubmissionFailureContractTest {
                                                                         List.of(payload),
                                                                         source.operationRegistry(),
                                                                         operation,
+                                                                        Function.identity(),
                                                                         admission))
                                                 : source.spotNode()
                                                         .requestToNode(

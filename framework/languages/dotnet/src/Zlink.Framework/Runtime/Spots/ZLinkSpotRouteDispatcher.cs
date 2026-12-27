@@ -174,17 +174,18 @@ internal sealed class ZLinkSpotRouteDispatcher(
             IReadOnlyList<Message> replyParts;
             try
             {
-                var reply = await handlerInvoker()
-                    .InvokeMessageAsync(descriptor, message, header, received, cancellationToken)
-                    .ConfigureAwait(false);
-                replyParts = ZLinkSpotReplyEnvelope.EncodeResponseParts(
-                    channelName,
-                    descriptor.MessageName,
-                    header.CorrelationId,
-                    reply,
-                    descriptor.ReplyType,
-                    codecs
-                );
+                replyParts =
+                    await handlerInvoker()
+                        .InvokeMessageAsync(
+                            descriptor,
+                            message,
+                            header,
+                            received,
+                            cancellationToken,
+                            channelName
+                        )
+                        .ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("Missing Spot reply parts.");
 
                 scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Replied);
             }

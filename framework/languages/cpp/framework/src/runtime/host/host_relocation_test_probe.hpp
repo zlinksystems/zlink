@@ -12,5 +12,6 @@ inline std::function<void (stateful::relocation_result_t &)> actor_settlement_pr
 inline std::function<void ()> source_retirement_probe;
 inline std::function<bool ()> reject_boundary_probe;
 inline std::function<bool ()> source_authority_lost_probe;
+inline void (*before_shutdown_worker_start) () = nullptr;
 } // namespace zlink::framework::runtime
 #endif

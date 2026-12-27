@@ -1,3 +1,4 @@
+import { EtcdChannel } from './channel';
 import * as grpc from '@grpc/grpc-js';
 import * as loader from '@grpc/proto-loader';
 import { existsSync } from 'node:fs';
@@ -33,14 +34,7 @@ export function classifyError(code: number, description: string): ErrorKind {
   return 'storeFailure';
 }
 
-export const CHANNEL_OPTIONS: grpc.ChannelOptions = {
-  'grpc.enable_retries': 0,
-  'grpc.service_config_disable_resolution': 1,
-  'grpc.initial_reconnect_backoff_ms': 1000,
-  'grpc.max_reconnect_backoff_ms': 1000,
-  'grpc.max_send_message_length': 16 * 1024 * 1024,
-  'grpc.max_receive_message_length': 8 * 1024 * 1024
-};
+export { CHANNEL_OPTIONS } from './channel';
 
 export function protoDefinition(): loader.PackageDefinition {
   const packed = resolve(__dirname, '../proto/v3.6.16');
@@ -84,7 +78,7 @@ export interface ReadTxnResponse extends TxnResponse {
 type Services = Record<'KV' | 'Auth', grpc.ServiceClientConstructor>;
 
 export class EtcdClient {
-  private readonly channels: grpc.Channel[];
+  private readonly channels: grpc.ChannelInterface[];
   private readonly clients: Record<'KV' | 'Auth', grpc.Client>[];
   private readonly services: Services;
   private endpoint = 0;
@@ -97,21 +91,18 @@ export class EtcdClient {
     ).etcdserverpb;
     const tls = options.tls;
     const identity = tls?.clientIdentity;
-    const credentials =
+    const credentials = grpc.credentials.createInsecure();
+    const ca =
       endpoints[0].protocol === 'https:'
-        ? grpc.credentials.createSsl(
-            Buffer.from(tls?.trustedCaPem ?? getCACertificates('system').join('\n')),
-            identity === undefined ? undefined : Buffer.from(identity.keyPem),
-            identity === undefined ? undefined : Buffer.from(identity.certificatePem)
-          )
-        : grpc.credentials.createInsecure();
+        ? (tls?.trustedCaPem ?? getCACertificates('system'))
+        : undefined;
     this.channels = endpoints.map(
       (endpoint) =>
-        new grpc.Channel(
-          `${endpoint.hostname}:${endpoint.port === '' ? (endpoint.protocol === 'https:' ? '443' : '80') : endpoint.port}`,
-          credentials,
-          CHANNEL_OPTIONS
-        )
+        new EtcdChannel(endpoint, {
+          ca,
+          key: identity?.keyPem,
+          cert: identity?.certificatePem
+        })
     );
     this.clients = this.channels.map((channel) => ({
       KV: new this.services.KV('', credentials, { channelOverride: channel }),

@@ -2863,7 +2863,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             // (location runtime §10), so the target Join terminal above does
             // not order the source relocation terminal. The source releases
             // its Deferred Join barrier only after that terminal's finally.
-            await WaitUntilAsync(() => sourceState._deferredJoinPending == 0);
+            await WaitUntilAsync(() => sourceState._membershipTransitionPending == 0);
             var node = (
                 (ZLinkBackendSpotNodeWrapper)
                     source.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName).Node
@@ -6094,6 +6094,7 @@ internal class ProbedBackendSpotNode : DispatchProxy
     private RouteChangeProxy? _routeProxy;
 
     internal ZLinkManagedMeshNode NativeNode => ((ZLinkBackendSpotNodeWrapper)_target).NativeNode;
+    internal ZLinkMeshDispatchPump Pump => ((ZLinkBackendSpotNodeWrapper)_target).Pump;
 
     internal static IZLinkBackendSpotNode Create(
         IZLinkBackendSpotNode target,
