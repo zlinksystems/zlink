@@ -912,6 +912,7 @@ export class ZLinkFrameworkRuntimeHost
         this.spotNodeRuntime?.requestPeerReconcile(meshName, peerRid) ?? Promise.resolve(),
       sourceQuiescenceChanged: () => this.publishCurrentRuntimeStatus(),
       providerResolver: options.providerResolver,
+      ownerLeaseRenewTimeoutMs: options.registration.locations.options.ownerLeaseRenewTimeoutMs,
       locationStore: () => this.locationOwner.currentStores?.locationStore,
       shutdownSignal: () => this.executionState?.abortController.signal,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
@@ -1746,7 +1747,8 @@ export class ZLinkFrameworkRuntimeHost
 
   private setRuntimeState(state: ZLinkFrameworkRuntimeState): void {
     if (this.runtimeState === state) return;
-    if (state === ZLinkFrameworkRuntimeState.Draining) this.serviceRelocation.stopCommittedCleanup();
+    if (state === ZLinkFrameworkRuntimeState.Draining)
+      this.serviceRelocation.stopCommittedCleanup();
     this.runtimeState = state;
     this.notifyTopologyHostStateChanged();
     this.publishCurrentRuntimeStatus();

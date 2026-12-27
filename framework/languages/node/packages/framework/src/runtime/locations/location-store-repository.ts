@@ -4466,10 +4466,38 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       },
       signal
     );
-    if (result.kind !== 'applied') {
+    if (result.kind === 'applied') return true;
+    if (result.kind === 'corrupt') {
       throw new Error('Committed aggregate participant normalization CAS failed.');
     }
-    return true;
+
+    signal?.throwIfAborted();
+    const latest = await this.provider.read(rowKey, signal);
+    if (latest.kind === 'missing') return false;
+    const latestRecord = await this.decodeAuthorityRecord(rowKey, latest.value, signal);
+    const latestMarker = latestRecord.aggregate;
+    if (latestMarker === undefined) return true;
+    if (
+      latestMarker.aggregateId !== fence.aggregateId.value ||
+      latestMarker.aggregateGeneration !== fence.aggregateGeneration
+    ) {
+      return false;
+    }
+    if (
+      initial !== undefined &&
+      !sameAggregateMarkerEntry(latestMarker, fence, initial.index, initial.entry)
+    ) {
+      return false;
+    }
+    if (
+      latestRecord.snapshot.objectGeneration !== record.snapshot.objectGeneration ||
+      latestRecord.snapshot.authorityOwnerGeneration !== record.snapshot.authorityOwnerGeneration ||
+      latestRecord.snapshot.ownerId !== record.snapshot.ownerId ||
+      latestRecord.snapshot.ownerLeaseGeneration !== record.snapshot.ownerLeaseGeneration
+    ) {
+      return false;
+    }
+    throw new Error('Committed aggregate participant normalization CAS failed.');
   }
 
   private async abortAggregateStaging(

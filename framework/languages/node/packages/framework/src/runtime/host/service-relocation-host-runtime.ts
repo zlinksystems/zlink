@@ -23,7 +23,8 @@ import {
 import { encodeMultipartPayload, decodeMultipartParts } from '../foundation/service-wire-m6a-codec';
 import {
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+  ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS
 } from '../foundation/service-wire-constants';
 import { OperationTimeoutError } from '../foundation/operation-registry';
 import { durableRequestCanReplay } from '../foundation/durable-service-request';
@@ -340,6 +341,7 @@ interface ZLinkHostRelocationOptions {
   readonly registration: ZLinkFrameworkRegistration;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly shutdownSignal?: () => AbortSignal | undefined;
+  readonly ownerLeaseRenewTimeoutMs?: number;
   readonly locationStore: () => ZLinkLocationStore | undefined;
   readonly currentOwner: () => ZLinkLocationOwnerToken | undefined;
   /** The lease before the current one that a Session fence may still carry. */
@@ -3030,7 +3032,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 
   async awaitPreviousActorRelocation(actorId: string, signal?: AbortSignal): Promise<void> {
-    // Store progress can outlive the local target after a restart.
+    if (this.targetStages.size === 0) return;
     const store = this.options.locationStore();
     if (store === undefined) return;
     const key = encodeAuthorityKey('actor', actorId);
@@ -3245,14 +3247,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 
   private cleanupStopped(stage: LocalStage, signal?: AbortSignal): boolean {
-    const target = stage.offer.prepare.target;
     return (
       this.relocationStopping() ||
       this.cleanupStop.signal.aborted ||
       this.options.cleanupLeaseUsable?.() === false ||
       this.targetPublicationStop.signal.aborted ||
       signal?.aborted === true ||
-      !this.isTargetOwnerStillActive(target)
+      (typeof this.options.currentOwner === 'function' &&
+        !this.isTargetOwnerStillActive(stage.offer.prepare.target))
     );
   }
 
@@ -3267,6 +3269,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const store = this.requireLocationStore();
     if (this.cleanupStopped(stage, signal)) return undefined;
     let current = await store.readAuthority(key, signal);
+    signal?.throwIfAborted();
     if (current.kind !== 'snapshot') return undefined;
     if (expected !== undefined) {
       if (!sameAuthorityOwner(current, expected, expected)) return undefined;
@@ -3275,7 +3278,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       if (
         current.ownerId !== target.ownerId ||
         current.ownerLeaseGeneration !== target.ownerLeaseGeneration
-      ) return undefined;
+      )
+        return undefined;
     }
     if (current.relocation?.relocationId !== stage.staging.envelope.aggregateId) return undefined;
     // A failed marker write can leave this participant several phases behind dispatch.
@@ -4807,14 +4811,32 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         cancelReplay = reject;
       });
       void dispatchOpened.catch(() => undefined);
+      let firstCleanupAttempted!: () => void;
+      const firstAttempt = new Promise<void>((resolve) => {
+        firstCleanupAttempted = resolve;
+      });
       const normalizePublication = async () => {
         const cleanup = this.publicationCleanupSignal();
         try {
           if (stage.committedRows === undefined) {
             publication = await this.targetProgress(stage, publication, 'cleaning', cleanup.signal);
-            publication = await this.targetProgress(stage, publication, 'completed', cleanup.signal);
+            publication = await this.targetProgress(
+              stage,
+              publication,
+              'completed',
+              cleanup.signal
+            );
           }
-          publication = await this.clearTargetRelocationPublication(stage, publication, cleanup.signal);
+          publication = await this.clearTargetRelocationPublication(
+            stage,
+            publication,
+            cleanup.signal,
+            {
+              firstCleanupAttempted,
+              dispatchOpened,
+              beforeJoinCompletion
+            }
+          );
         } catch (error) {
           this.diagnostic('warn', '[zlink.runtime.relocation.publication_clear_failed]', {
             detail: { stagingId },
@@ -4824,6 +4846,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             mesh_name: meshName
           });
         } finally {
+          firstCleanupAttempted();
           cleanup.dispose();
         }
       };
@@ -4846,9 +4869,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         };
         stage.phase = 'committed';
         stage.outcome?.settle(true);
-        if (stage.committedRows === undefined) {
-          publication = await this.targetProgress(stage, publication, 'activating', signal);
+        // Aggregate markers block phase writes. Members need the committed Spot route before publish.
+        if (!beforeJoinCompletion && stage.committedRows !== undefined) {
+          normalization = normalizePublication();
+          await firstAttempt;
         }
+        publication = await this.targetProgress(stage, publication, 'activating', signal);
         const spotReplayAuthority = publication;
         for (const [index, participant] of stage.staging.envelope.participants.entries()) {
           const hidden = stage.staging.hidden.get(participant.key);
@@ -4896,9 +4922,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         } finally {
           publishSignal.dispose();
         }
-        if (stage.committedRows === undefined) {
-          publication = await this.targetProgress(stage, publication, 'activated', signal);
-        }
+        publication = await this.targetProgress(stage, publication, 'activated', signal);
         const replayAuthority = publication;
         for (const [index, participant] of stage.staging.envelope.participants.entries()) {
           const hidden = stage.staging.hidden.get(participant.key);
@@ -4928,8 +4952,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           signal,
           beforeJoinCompletion
             ? async () => {
-                await openDispatch();
-                await (normalization ??= normalizePublication());
+                normalization = normalizePublication();
+                await firstAttempt;
               }
             : undefined
         );
@@ -5203,7 +5227,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   async clearTargetRelocationPublication(
     stage: LocalStage,
     primary: ZLinkAuthoritySnapshot,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    activation?: {
+      firstCleanupAttempted(): void;
+      dispatchOpened: Promise<void>;
+      beforeJoinCompletion: boolean;
+    }
   ): Promise<ZLinkAuthoritySnapshot> {
     const store = this.requireLocationStore();
     const { envelope, primaryAuthorityKey } = stage.staging;
@@ -5214,9 +5243,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const pending = stage.pendingCleanup ?? new Map<string, CleanupParticipant>();
     stage.pendingCleanup = pending;
     let cleared = primary;
+    let reported = false;
+    const reportFailure = (error: unknown): void => {
+      if (reported) return;
+      reported = true;
+      this.diagnostic('warn', '[zlink.runtime.relocation.publication_clear_failed]', {
+        detail: { aggregateId: envelope.aggregateId },
+        error
+      });
+    };
     const release = async (
       participant: CleanupParticipant,
-      attemptSignal: AbortSignal
+      attemptSignal: AbortSignal,
+      attemptDone?: () => void
     ): Promise<void> => {
       const key = { value: participant.key } as ZLinkAuthorityKey;
       const expected = stage.committedRows?.get(participant.key);
@@ -5229,9 +5268,20 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             expected,
             attemptSignal
           );
+          attemptSignal.throwIfAborted();
           if (normalized === false) {
             pending.delete(participant.key);
             return;
+          }
+        }
+        if (activation !== undefined && !activation.beforeJoinCompletion) {
+          // Activation can write phases after marker removal. The in-flight release still owns cleanup.
+          pending.delete(participant.key);
+          attemptDone?.();
+          try {
+            await activation.dispatchOpened;
+          } finally {
+            pending.set(participant.key, participant);
           }
           attemptSignal.throwIfAborted();
         }
@@ -5243,8 +5293,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             const observed = await store.readAuthority(key, attemptSignal);
             if (
               observed.kind === 'missing' ||
-              (!sameAuthorityOwner(observed, expected, expected) ||
-                observed.relocation?.relocationId !== envelope.aggregateId)
+              !sameAuthorityOwner(observed, expected, expected) ||
+              observed.relocation?.relocationId !== envelope.aggregateId
             ) {
               pending.delete(participant.key);
             }
@@ -5285,8 +5335,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         pending.delete(participant.key);
       } catch (error) {
         if (expected === undefined) throw error;
+        reportFailure(error);
         // Retry on owner renewal with the original fence.
       } finally {
+        attemptDone?.();
         if (!pending.has(participant.key)) stage.committedRows?.delete(participant.key);
       }
     };
@@ -5303,17 +5355,32 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       finish = resolve;
       fail = reject;
     });
-    const start = (item: CleanupParticipant): void => {
+    const start = (
+      item: CleanupParticipant,
+      attemptDone?: () => void,
+      firstSignal?: AbortSignal
+    ): void => {
       if (inFlight.has(item.key)) return;
       inFlight.add(item.key);
-      void release(item, attemptSignal)
+      const operation = release(item, firstSignal ?? attemptSignal, attemptDone);
+      void (firstSignal === undefined ? operation : raceAbort(operation, firstSignal))
         .then(() => {
           inFlight.delete(item.key);
-          if (pending.size === 0 || this.cleanupStopped(stage, attemptSignal)) {
+          if (
+            (pending.size === 0 && inFlight.size === 0) ||
+            this.cleanupStopped(stage, attemptSignal)
+          ) {
             finish();
           }
         })
-        .catch(fail);
+        .catch((error: unknown) => {
+          inFlight.delete(item.key);
+          if (firstSignal?.aborted === true) {
+            attemptDone?.();
+            return;
+          }
+          fail(error);
+        });
     };
     const retry = (): void => {
       if (this.cleanupStopped(stage, attemptSignal)) {
@@ -5322,11 +5389,33 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       for (const item of pending.values()) start(item);
     };
-    this.pendingCleanup.add(retry);
     attemptSignal.addEventListener('abort', finish, { once: true });
     try {
-      retry();
+      if (activation !== undefined && stage.committedRows !== undefined) {
+        const deadline = new AbortController();
+        const firstSignal = AbortSignal.any([attemptSignal, deadline.signal]);
+        const timer = setTimeout(
+          () => deadline.abort(),
+          this.options.ownerLeaseRenewTimeoutMs ?? ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS
+        );
+        const attempts = [...pending.values()].map(
+          (item) => new Promise<void>((resolve) => start(item, resolve, firstSignal))
+        );
+        try {
+          await Promise.all(attempts);
+        } finally {
+          clearTimeout(timer);
+        }
+        activation.firstCleanupAttempted();
+        await activation.dispatchOpened;
+      } else {
+        retry();
+      }
+      this.pendingCleanup.add(retry);
+      if (this.cleanupStopped(stage, attemptSignal)) finish();
       await completion;
+      if (pending.size > 0)
+        reportFailure(new Error('Participant cleanup stopped before completion.'));
       if (!this.cleanupStopped(stage, signal)) {
         // Inventory reclamation does not hold the participant completion signal.
         const inventory = this.publicationCleanupSignal();
@@ -6280,13 +6369,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         const owner = this.options.currentOwner();
         const sameStage =
           relocation !== undefined &&
-          (relocation.phase === 'activating' || isFinishingTargetRelocation(relocation)) &&
+          isFinishingTargetRelocation(relocation) &&
           relocation.relocationId === stage.staging.envelope.aggregateId &&
           relocation.target?.attemptGeneration === prepare.targetAttemptGeneration &&
           relocation.sourceInventorySha256 === participant.relocation?.sourceInventorySha256;
         // Authority publication can be cleared while the original Store read is pending.
         // After opening, confirm the exact current target fence for the reserved request.
-        const publicationCleared = stage.phase === 'open' && relocation === undefined;
+        const publicationCleared =
+          (stage.phase === 'committed' || stage.phase === 'open') && relocation === undefined;
         // The source names its own owner; every other sender names the committed one.
         const sameOwner =
           fromSource ||
@@ -8035,6 +8125,7 @@ function isFinishingTargetRelocation(
 ): relocation is NonNullable<ZLinkAuthoritySnapshot['relocation']> {
   return (
     relocation?.phase === 'committed' ||
+    relocation?.phase === 'activating' ||
     relocation?.phase === 'activated' ||
     relocation?.phase === 'cleaning' ||
     relocation?.phase === 'completed'

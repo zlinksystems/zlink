@@ -147,6 +147,18 @@ function createHostCluster(t, mesh, provider, options = {}) {
       packetName: 'Ping'
     })(EntryPingHandler);
     if (withRoom) {
+      class RoomJoinHandler {
+        handle(spot, actor, context, request) {
+          return new JoinHandler().handle(spot, actor, context, request);
+        }
+      }
+      Injectable()(RoomJoinHandler);
+      providers.push(RoomJoinHandler);
+      nest.zlinkSpotActorRequestHandler({
+        spot: () => Room,
+        actor: () => Player,
+        packetName: 'Join'
+      })(RoomJoinHandler);
       nest.zlinkSpotActorRequestHandler({
         spot: () => Room,
         actor: () => Player,
@@ -282,7 +294,7 @@ test(
 );
 
 test(
-  'Join completion waits for recovery pointer release across lease renewals',
+  'Deferred Join completes while the next Join waits for recovery pointer release',
   { timeout: 60_000 },
   async (t) => {
     const nonce = randomUUID().slice(0, 8);
@@ -366,11 +378,24 @@ test(
     assert.deepEqual(reply, { started: true });
 
     await until(() => failures === 11, 'Expected repeated recovery pointer conflicts');
-    assert.equal(cluster.joinCompletions.some((c) => c.actorId === actorId), false);
-    resume();
     await until(
       () => cluster.joinCompletions.some((c) => c.actorId === actorId && c.status === 'accepted'),
-      'Expected Join completion after authority cleanup'
+      'Expected the first Join to complete during cleanup'
+    );
+    try {
+      const next = await target.app
+        .get(nest.ZLINK_ACTOR_CLIENT)
+        .requestToActor(actorId, new Join(spotId))
+        .timeout(5_000)
+        .submit();
+      assert.deepEqual(next, { started: true });
+      assert.equal(cluster.joinCompletions.filter((c) => c.actorId === actorId).length, 1);
+    } finally {
+      resume();
+    }
+    await until(
+      () => cluster.joinCompletions.filter((c) => c.actorId === actorId && c.status === 'accepted').length === 2,
+      'Expected the next Join to complete after pointer release'
     );
     const ping = await actorClient.requestToActor(actorId, new Ping()).timeout(5_000).submit();
     assert.deepEqual(ping, { host: 'target', spot: spotId });

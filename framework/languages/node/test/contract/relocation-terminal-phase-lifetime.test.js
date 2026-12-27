@@ -413,7 +413,8 @@ for (const outcome of ['accepted', 'publication', 'deadline', 'unavailable', 'or
           assert.equal(current.relocation.phase, 'completed');
         }
         if (outcome === 'orphaned') {
-          await assert.rejects(runtime.awaitPreviousActorRelocation(actorId), {
+          runtime.targetStages.set('orphaned-target', {});
+          await assert.rejects(runtime.awaitPreviousActorRelocation('terminal'), {
             kind: ZLinkFrameworkErrorKind.Unavailable
           });
         }

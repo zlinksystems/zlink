@@ -682,15 +682,17 @@ async function markedAuthorities(provider) {
 }
 
 /** Two hosts over one Store, with a User Spot and two member Actors on the source. */
-async function twoHosts(t, beforeWrite) {
+async function twoHosts(t, beforeWrite, members = ['member-0', 'member-1']) {
   const clock = fixedRidHostClock(t);
   const meshName = 'mesh';
   const provider = new ZLinkInMemoryProviderLocationStore();
   const joins = [];
   const apps = [];
+  let closeResult;
   class Count {}
   class Join {}
   class Leave {}
+  class CloseRoom {}
   class Player {
     value = 0;
     constructor(context) {
@@ -730,11 +732,18 @@ async function twoHosts(t, beforeWrite) {
       return {};
     }
   }
+  class CloseRoomHandler {
+    handle(spot) {
+      closeResult = spot.context.close();
+      return { requested: true };
+    }
+  }
   const actor = () => Player;
   const spot = () => Room;
   const entrySpot = () => Entry;
   nest.zlinkSpotActorRequestHandler({ spot, actor, packetName: 'Count' })(RoomCount);
   nest.zlinkSpotActorRequestHandler({ spot, actor, packetName: 'Leave' })(RoomLeave);
+  nest.zlinkSpotPacketHandler({ spot, packetName: 'CloseRoom' })(CloseRoomHandler);
   nest.zlinkEntrySpotActorRequestHandler({ entrySpot, actor, packetName: 'Count' })(EntryCount);
   nest.zlinkEntrySpotActorSendHandler({ entrySpot, actor, packetName: 'Join' })(EntryJoin);
   t.after(async () => {
@@ -770,7 +779,7 @@ async function twoHosts(t, beforeWrite) {
     class App {}
     Module({
       imports: [nest.ZLinkModule.forRoot(builder.build())],
-      providers: [Room, RoomCount, EntryCount, RoomLeave, EntryJoin]
+      providers: [Room, RoomCount, EntryCount, RoomLeave, EntryJoin, CloseRoomHandler]
     })(App);
     const app = await NestFactory.createApplicationContext(App, {
       logger: false,
@@ -788,7 +797,10 @@ async function twoHosts(t, beforeWrite) {
     await app.get(nest.ZLINK_ACTOR_CLIENT).sendToActor(id, new Join()).submit();
     assert.equal(await joined.promise, 'accepted');
   };
-  const members = ['member-0', 'member-1'];
+  const closeRoom = async ({ app }) => {
+    await app.get(nest.ZLINK_SPOT_OUTBOUND).requestToSpot('room', new CloseRoom()).submit();
+    return closeResult;
+  };
   const source = await start('source');
   await source.app
     .get(nest.ZLINK_SPOT_MANAGER)
@@ -809,6 +821,7 @@ async function twoHosts(t, beforeWrite) {
     clock,
     provider,
     members,
+    closeRoom,
     start,
     source,
     target,
@@ -824,33 +837,55 @@ async function twoHosts(t, beforeWrite) {
 test('publication cleanup settles missing participants without a renewal', { timeout: 30_000 }, async (t) => {
   const { target } = await twoHosts(t, async () => {});
   const runtime = target.host.serviceRelocation;
-  const store = runtime.requireLocationStore();
-  t.mock.method(runtime, 'cleanupStopped', () => false);
-  t.mock.method(runtime, 'clearAggregateInventory', async () => {});
-  t.mock.method(runtime, 'advanceParticipant', async () => undefined);
-  t.mock.method(store, 'normalizeCommittedParticipant', async () => true);
-  const reads = [];
-  t.mock.method(store, 'readAuthority', async (key) => {
-    reads.push(key.value);
-    return { kind: 'missing' };
-  });
+  const owner = target.host.locationOwner.currentRuntime.currentOwnerToken;
+  assert.ok(owner);
+  const store = runtime.options.locationStore();
+  assert.ok(store);
+  const memberId = `missing-member-${randomUUID()}`;
+  const roomId = `missing-room-${randomUUID()}`;
+  const memberKey = `zla1:a:${Buffer.byteLength(memberId)}:${memberId}`;
+  const roomKey = `zla1:s:${Buffer.byteLength(roomId)}:${roomId}`;
+  const participants = [memberKey, roomKey];
+  for (const participantKey of participants) {
+    assert.equal(
+      (await store.readAuthority({ value: participantKey })).kind,
+      'missing'
+    );
+  }
   const stage = {
+    offer: {
+      prepare: {
+        target: {
+          ownerId: owner.ownerId,
+          ownerLeaseGeneration: owner.leaseGeneration
+        }
+      }
+    },
     staging: {
-      primaryAuthorityKey: { value: 'room' },
+      primaryAuthorityKey: { value: roomKey },
       envelope: {
         aggregateId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         aggregateGeneration: 1n,
-        participants: [{ key: 'member' }, { key: 'room' }]
+        participants: participants.map((key) => ({ key }))
       }
     },
-    committedRows: new Map([['member', {}]])
+    committedRows: new Map([[memberKey, {}]])
   };
   await runtime.clearTargetRelocationPublication(stage, {}, t.signal);
-  assert.deepEqual([...reads].sort(), ['member', 'room']);
   assert.equal(stage.pendingCleanup.size, 0);
 });
 
-test('a committed Spot opens dispatch before marker recovery and accepts later membership changes', {
+test('the first handler on a relocated empty User Spot can close it', { timeout: 30_000 }, async (t) => {
+  const hosts = await twoHosts(t, async () => {}, []);
+  const result = await hosts.source.host.relocate({
+    mode: framework.ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 60_000
+  });
+  assert.equal(result.outcome, framework.ZLinkFrameworkRelocationOutcome.Relocated);
+  assert.equal(await hosts.closeRoom(hosts.target), true);
+});
+
+test('a committed Spot opens dispatch after marker failure and before recovery and accepts later membership changes', {
   timeout: 30_000
 }, async (t) => {
   let blocked = true;
@@ -892,6 +927,8 @@ test('a committed Spot opens dispatch before marker recovery and accepts later m
   const relocation = target.host.serviceRelocation;
   const owner = target.host.locationOwner.currentRuntime;
   await entered.promise;
+  resume.resolve();
+  await failed.promise;
   assert.deepEqual(await hosts.count(target, members[1]), { value: 1 });
   assert.equal((await moving).outcome, framework.ZLinkFrameworkRelocationOutcome.Relocated);
   assert.equal(interruptions, 1);
@@ -912,8 +949,6 @@ test('a committed Spot opens dispatch before marker recovery and accepts later m
   });
   assert.equal(denied.outcome, framework.ZLinkFrameworkRelocationOutcome.Blocked);
   assert.equal(denied.reason, framework.ZLinkFrameworkRelocationReason.OperationInProgress);
-  resume.resolve();
-  await failed.promise;
   const marked = await markedAuthorities(provider);
   assert.ok(marked.recorded.includes(members[0]));
   assert.equal(marked.recorded.includes('room'), false);

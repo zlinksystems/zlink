@@ -1,7 +1,7 @@
 const { createFakeRelocationHost } = require('./helpers/fake-relocation-host');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ZLinkFrameworkErrorKind, ZLinkFrameworkRuntimeState } = require('../../packages/framework/dist');
+const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
 const {
   encodeAuthorityKey
@@ -375,7 +375,7 @@ for (const [field, value] of Object.entries({
   });
 }
 
-function dispatchWhilePending(fixture) {
+function dispatchWhilePending(fixture, events = []) {
   const { runtime, stage, key } = fixture;
   let opened = false;
   Object.assign(stage, {
@@ -384,18 +384,30 @@ function dispatchWhilePending(fixture) {
     releaseActivation() {},
     releaseJoinAdmission() {},
     owner: {
-      async normalize() {},
+      async normalize() {
+        const hidden = stage.staging.hidden.get(key.value);
+        await hidden.replayStart;
+        for (const packet of hidden.replayPackets) packet.handle();
+      },
       async publish() {},
       async openAdmission() {
         opened = true;
       }
     }
   });
-  stage.staging.hidden = new Map([[key.value, { actor: {}, replayPackets: [] }]]);
+  const message = {
+    returnResponse: false,
+    handle() {
+      events.push('message');
+    }
+  };
+  stage.staging.hidden = new Map([[key.value, { actor: {}, replayPackets: [message] }]]);
   runtime.commitTargetReservation = async () => fixture.current;
   runtime.publishSessionRoutes = async () => {};
   runtime.finalizeActorJoinProfiles = async (_mesh, _stage, _authority, _signal, beforeCompletion) => {
     await beforeCompletion();
+    await Promise.resolve();
+    events.push('OnJoinCompleted');
   };
   const half = BigInt('0x1111111111111111');
   const stagingId = `${half}:${half}:1`;
@@ -404,9 +416,57 @@ function dispatchWhilePending(fixture) {
   return {
     completion,
     opened: () => opened,
-    join: () => runtime.waitForPreviousTarget(key, fixture.current, undefined)
+    join: async () => {
+      await runtime.awaitPreviousActorRelocation('actor');
+      return runtime.options.locationStore().readAuthority(key);
+    }
   };
 }
+
+test('one renewal timeout bounds a stalled Deferred Join cleanup', { timeout: 2000 }, async () => {
+  const fixture = committedTarget();
+  fixture.runtime.options.ownerLeaseRenewTimeoutMs = 25;
+  const events = [];
+  let resume;
+  const blocked = new Promise((resolve) => {
+    resume = resolve;
+  });
+  fixture.store.normalizeCommittedParticipant = async (_fence, _key, _expected, signal) => {
+    events.push('marker');
+    await blocked;
+    signal.throwIfAborted();
+    return true;
+  };
+  const flow = dispatchWhilePending(fixture, events);
+  try {
+    await Promise.race([
+      flow.completion,
+      new Promise((resolve) => setTimeout(resolve, 100))
+    ]);
+    assert.deepEqual(events, ['marker', 'OnJoinCompleted', 'message']);
+  } finally {
+    resume();
+    delete fixture.store.normalizeCommittedParticipant;
+    fixture.runtime.retryCommittedCleanup();
+    await flow.completion;
+  }
+});
+
+test('Deferred Join completes before the first message despite a failed marker write', async () => {
+  const fixture = committedTarget();
+  const events = [];
+  fixture.store.normalizeCommittedParticipant = async () => {
+    events.push('failed');
+    throw new Error('marker unavailable');
+  };
+  const flow = dispatchWhilePending(fixture, events);
+  await Promise.race([nextTurn(), flow.completion]);
+  assert.equal(flow.opened(), true);
+  assert.deepEqual(events, ['failed', 'OnJoinCompleted', 'message']);
+  delete fixture.store.normalizeCommittedParticipant;
+  fixture.runtime.retryCommittedCleanup();
+  await flow.completion;
+});
 
 test('dispatch opens while a subsequent Join waits for the last participant', async () => {
   const fixture = committedTarget();
@@ -464,7 +524,7 @@ for (const stop of ['lease expiry', 'drain', 'shutdown']) {
         }
       }
     });
-    t.after(() => host.stop());
+    if (stop === 'lease expiry') t.after(() => host.stop());
     const location = host.locationOwner.currentRuntime;
     const fixture = committedTarget(host);
     fixture.store.compareExchangeAuthority = async () => {
@@ -473,7 +533,6 @@ for (const stop of ['lease expiry', 'drain', 'shutdown']) {
     const flow = dispatchWhilePending(fixture);
     await nextTurn();
     assert.equal(flow.opened(), true);
-    const reads = fixture.calls.length;
     const join = assert.rejects(flow.join(), (error) => {
       const expected = stop === 'lease expiry'
         ? ZLinkFrameworkErrorKind.Unavailable
@@ -481,16 +540,19 @@ for (const stop of ['lease expiry', 'drain', 'shutdown']) {
       assert.equal(error.kind, expected);
       return true;
     });
+    await nextTurn();
+    const reads = fixture.calls.length;
     if (stop === 'lease expiry') {
-      t.mock.method(location.stores.ownerLeaseStore, 'renewOwnerLease', async () => ({
-        kind: 'stale'
+      const { ownerLeaseStore } = host.locationOwner.currentStores;
+      t.mock.method(ownerLeaseStore, 'renewOwnerLease', async () => ({ kind: 'stale' }));
+      t.mock.method(ownerLeaseStore, 'claimOwnerLease', async () => ({
+        kind: 'generationExhausted'
       }));
-      t.mock.method(location, 'claimFreshOwnerLease', async () => false);
       assert.equal(await location.renewOwnerLeaseOnce(), false);
       assert.equal(location.ownerLeaseUsable, false);
     }
-    if (stop === 'drain') host.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
-    if (stop === 'shutdown') host.shutdownRequested.abort();
+    if (stop === 'drain') await host.stop();
+    if (stop === 'shutdown') await host.shutdown();
     await nextTurn();
     assert.equal(fixture.runtime.targetStages.size, 0);
     await Promise.all([flow.completion, join]);
