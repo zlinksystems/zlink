@@ -271,8 +271,6 @@ void configure (host_t &host,
     options.configure_locations ().owner_lease_fencing_margin =
       zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (scenario.store);
-    const bool relocates = static_cast<bool> (relocations);
-    if (relocates)
     auto mesh = options.add_route_mesh (mesh_name);
     mesh.set_object_role (fw::object_role_t::server)
       .set_routing_id (zlink::routing_id_t::from (rid))
@@ -282,12 +280,7 @@ void configure (host_t &host,
         [&scenario] (fw::instance_spot_context_t context) {
             return std::make_shared<room_t> (std::move (context), scenario);
         },
-        [relocates] (auto &factory) {
-            if (relocates)
-                factory.recreate_on_relocation ();
-            else
-                factory.disable_relocation ();
-        });
+        [] (auto &factory) { factory.recreate_on_relocation (); });
 }
 
 // The application side of one started host.
