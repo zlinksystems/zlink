@@ -106,6 +106,7 @@ import {
 } from '../foundation/actor-join-recovery-codec';
 import { OPERATION_IDENTITY_BYTES } from '../foundation/operation-identity';
 import { projectRelocationAuthorityPayload } from '../locations/authority-payload-projection';
+import { LOCATION_STORE_WRITE_CONCURRENCY } from '../locations/parallel-for-each';
 import {
   ServiceMaintenanceRuntime,
   type ServiceRelocationUnit
@@ -666,6 +667,18 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     entry?: Parameters<typeof logDiagnostic>[4]
   ): void {
     logDiagnostic(this.options.diagnosticLease?.(), level, 'relocation', marker, entry);
+  }
+
+  private reportPublicationClearFailure(
+    meshName: string | undefined,
+    entry: Parameters<typeof logDiagnostic>[4]
+  ): void {
+    this.diagnostic('warn', '[zlink.runtime.relocation.publication_clear_failed]', entry);
+    this.options.metrics?.count(
+      'zlink.relocation.publication_clear_failed',
+      1,
+      meshName === undefined ? undefined : { mesh_name: meshName }
+    );
   }
 
   async hasUnfinishedRelocation(signal?: AbortSignal): Promise<boolean> {
@@ -4815,6 +4828,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       const firstAttempt = new Promise<void>((resolve) => {
         firstCleanupAttempted = resolve;
       });
+      const reportFailure = this.publicationFailureReporter(meshName, { stagingId });
       const normalizePublication = async () => {
         const cleanup = this.publicationCleanupSignal();
         try {
@@ -4834,17 +4848,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             {
               firstCleanupAttempted,
               dispatchOpened,
-              beforeJoinCompletion
-            }
+              beforeJoinCompletion,
+              reportFailure
+            },
+            meshName
           );
         } catch (error) {
-          this.diagnostic('warn', '[zlink.runtime.relocation.publication_clear_failed]', {
-            detail: { stagingId },
-            error
-          });
-          this.options.metrics?.count('zlink.relocation.publication_clear_failed', 1, {
-            mesh_name: meshName
-          });
+          reportFailure(error, cleanup.signal);
         } finally {
           firstCleanupAttempted();
           cleanup.dispose();
@@ -5224,6 +5234,22 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
   }
 
+  private publicationFailureReporter(meshName: string | undefined, detail: Record<string, string>) {
+    let reported = false;
+    return (error: unknown, signal?: AbortSignal, deadlineSignal?: AbortSignal): void => {
+      const deadlineExpired = deadlineSignal?.aborted === true;
+      if (
+        reported ||
+        this.options.cleanupLeaseUsable?.() === false ||
+        (signal?.aborted === true && !deadlineExpired) ||
+        (isAbortError(error) && !deadlineExpired)
+      )
+        return;
+      reported = true;
+      this.reportPublicationClearFailure(meshName, { detail, error });
+    };
+  }
+
   async clearTargetRelocationPublication(
     stage: LocalStage,
     primary: ZLinkAuthoritySnapshot,
@@ -5232,7 +5258,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       firstCleanupAttempted(): void;
       dispatchOpened: Promise<void>;
       beforeJoinCompletion: boolean;
-    }
+      reportFailure?(error: unknown, signal?: AbortSignal, deadlineSignal?: AbortSignal): void;
+    },
+    meshName?: string
   ): Promise<ZLinkAuthoritySnapshot> {
     const store = this.requireLocationStore();
     const { envelope, primaryAuthorityKey } = stage.staging;
@@ -5243,25 +5271,24 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const pending = stage.pendingCleanup ?? new Map<string, CleanupParticipant>();
     stage.pendingCleanup = pending;
     let cleared = primary;
-    let reported = false;
-    const reportFailure = (error: unknown): void => {
-      if (reported) return;
-      reported = true;
-      this.diagnostic('warn', '[zlink.runtime.relocation.publication_clear_failed]', {
-        detail: { aggregateId: envelope.aggregateId },
-        error
-      });
-    };
+    const reportFailure =
+      activation?.reportFailure ??
+      this.publicationFailureReporter(meshName, { aggregateId: envelope.aggregateId });
+    const deferred = new Map<string, CleanupParticipant>();
+    const cleanupSignal = signal ?? this.cleanupStop.signal;
+    let batchSignal = cleanupSignal;
+    let firstAttemptDeadlineSignal: AbortSignal | undefined;
+    let firstAttemptSignal: AbortSignal | undefined;
     const release = async (
       participant: CleanupParticipant,
       attemptSignal: AbortSignal,
-      attemptDone?: () => void
+      normalizedAlready: boolean
     ): Promise<void> => {
       const key = { value: participant.key } as ZLinkAuthorityKey;
       const expected = stage.committedRows?.get(participant.key);
       try {
         if (this.cleanupStopped(stage, attemptSignal)) return;
-        if (expected !== undefined) {
+        if (expected !== undefined && !normalizedAlready) {
           const normalized = await store.normalizeCommittedParticipant?.(
             fence,
             key,
@@ -5273,17 +5300,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             pending.delete(participant.key);
             return;
           }
-        }
-        if (activation !== undefined && !activation.beforeJoinCompletion) {
-          // Activation can write phases after marker removal. The in-flight release still owns cleanup.
-          pending.delete(participant.key);
-          attemptDone?.();
-          try {
-            await activation.dispatchOpened;
-          } finally {
-            pending.set(participant.key, participant);
+          if (attemptSignal !== cleanupSignal && activation?.beforeJoinCompletion === false) {
+            // Activation can advance the normalized row before dispatch opens.
+            pending.delete(participant.key);
+            deferred.set(participant.key, participant);
+            return;
           }
-          attemptSignal.throwIfAborted();
         }
         let current: ZLinkAuthorityReadResult | undefined;
         if (expected !== undefined) {
@@ -5335,11 +5357,16 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         pending.delete(participant.key);
       } catch (error) {
         if (expected === undefined) throw error;
-        reportFailure(error);
+        reportFailure(
+          error,
+          attemptSignal,
+          attemptSignal === firstAttemptSignal ? firstAttemptDeadlineSignal : undefined
+        );
         // Retry on owner renewal with the original fence.
       } finally {
-        attemptDone?.();
-        if (!pending.has(participant.key)) stage.committedRows?.delete(participant.key);
+        if (!pending.has(participant.key) && !deferred.has(participant.key)) {
+          stage.committedRows?.delete(participant.key);
+        }
       }
     };
     const participants: readonly CleanupParticipant[] =
@@ -5347,82 +5374,85 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         ? [{ key: primaryAuthorityKey.value, objectKind: primary.allocation.objectKind }]
         : envelope.participants;
     for (const participant of participants) pending.set(participant.key, participant);
-    const inFlight = new Set<string>();
-    const attemptSignal = signal ?? this.cleanupStop.signal;
     let finish!: () => void;
     let fail!: (error: unknown) => void;
     const completion = new Promise<void>((resolve, reject) => {
       finish = resolve;
       fail = reject;
     });
-    const start = (
-      item: CleanupParticipant,
-      attemptDone?: () => void,
-      firstSignal?: AbortSignal
-    ): void => {
-      if (inFlight.has(item.key)) return;
-      inFlight.add(item.key);
-      const operation = release(item, firstSignal ?? attemptSignal, attemptDone);
-      void (firstSignal === undefined ? operation : raceAbort(operation, firstSignal))
-        .then(() => {
-          inFlight.delete(item.key);
-          if (
-            (pending.size === 0 && inFlight.size === 0) ||
-            this.cleanupStopped(stage, attemptSignal)
-          ) {
-            finish();
-          }
-        })
-        .catch((error: unknown) => {
-          inFlight.delete(item.key);
-          if (firstSignal?.aborted === true) {
-            attemptDone?.();
-            return;
-          }
-          fail(error);
-        });
+    const inFlight = new Set<string>();
+    const queued = new Set<CleanupParticipant>();
+    let firstDrained: (() => void) | undefined;
+    const pump = (): void => {
+      const stopped = this.cleanupStopped(stage, batchSignal);
+      if (batchSignal === cleanupSignal && (stopped || pending.size === 0)) finish();
+      if (!stopped) {
+        for (const item of queued) {
+          if (inFlight.size >= LOCATION_STORE_WRITE_CONCURRENCY) break;
+          if (inFlight.has(item.key)) continue;
+          queued.delete(item);
+          inFlight.add(item.key);
+          void release(item, batchSignal, deferred.delete(item.key))
+            .catch(fail)
+            .finally(() => {
+              inFlight.delete(item.key);
+              pump();
+            });
+        }
+      }
+      if (inFlight.size === 0) firstDrained?.();
     };
     const retry = (): void => {
-      if (this.cleanupStopped(stage, attemptSignal)) {
-        finish();
-        return;
+      for (const item of pending.values()) {
+        if (!inFlight.has(item.key)) queued.add(item);
       }
-      for (const item of pending.values()) start(item);
+      pump();
     };
-    attemptSignal.addEventListener('abort', finish, { once: true });
+    cleanupSignal.addEventListener('abort', finish, { once: true });
     try {
       if (activation !== undefined && stage.committedRows !== undefined) {
         const deadline = new AbortController();
-        const firstSignal = AbortSignal.any([attemptSignal, deadline.signal]);
-        const timer = setTimeout(
-          () => deadline.abort(),
-          this.options.ownerLeaseRenewTimeoutMs ?? ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS
-        );
-        const attempts = [...pending.values()].map(
-          (item) => new Promise<void>((resolve) => start(item, resolve, firstSignal))
-        );
+        const firstSignal = AbortSignal.any([cleanupSignal, deadline.signal]);
+        firstAttemptSignal = firstSignal;
+        firstAttemptDeadlineSignal = deadline.signal;
+        const timer = setTimeout(() => {
+          if (!cleanupSignal.aborted) deadline.abort();
+        }, this.options.ownerLeaseRenewTimeoutMs ?? ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS);
+        const attempts = new Promise<void>((resolve) => {
+          firstDrained = resolve;
+        });
+        batchSignal = firstSignal;
+        retry();
         try {
-          await Promise.all(attempts);
+          await raceAbort(attempts, firstSignal);
+        } catch (error) {
+          if (!firstSignal.aborted) throw error;
         } finally {
           clearTimeout(timer);
+          firstDrained = undefined;
+          queued.clear();
         }
         activation.firstCleanupAttempted();
         await activation.dispatchOpened;
+        for (const item of deferred.values()) pending.set(item.key, item);
+        batchSignal = cleanupSignal;
+        // Keep timed-out participants queued until their original Store calls return.
+        const items = firstSignal.aborted ? pending.values() : deferred.values();
+        for (const item of items) queued.add(item);
+        pump();
       } else {
         retry();
       }
       this.pendingCleanup.add(retry);
-      if (this.cleanupStopped(stage, attemptSignal)) finish();
+      if (this.cleanupStopped(stage, cleanupSignal)) finish();
       await completion;
-      if (pending.size > 0)
-        reportFailure(new Error('Participant cleanup stopped before completion.'));
       if (!this.cleanupStopped(stage, signal)) {
         // Inventory reclamation does not hold the participant completion signal.
         const inventory = this.publicationCleanupSignal();
         void this.clearAggregateInventory(fence, inventory.signal).finally(inventory.dispose);
       }
     } finally {
-      attemptSignal.removeEventListener('abort', finish);
+      cleanupSignal.removeEventListener('abort', finish);
       this.pendingCleanup.delete(retry);
     }
     return cleared;
