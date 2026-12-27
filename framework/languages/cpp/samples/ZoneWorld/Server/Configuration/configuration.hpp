@@ -12,6 +12,8 @@ namespace zlink::samples::zoneworld
 
 struct configuration_t
 {
+    std::string location_endpoint;
+    std::string location_namespace;
     std::string redis_endpoint;
     std::string redis_key_prefix;
     std::string node_id;
@@ -28,7 +30,9 @@ struct configuration_t
 
     static configuration_t bind (const zlink::framework::configuration_section_t &section)
     {
-        return {section.require ("redisEndpoint"),
+        return {section.require ("locationEndpoint"),
+                section.require ("locationNamespace"),
+                section.require ("redisEndpoint"),
                 section.require ("redisKeyPrefix"),
                 section.require ("nodeId"),
                 section.require ("meshEndpoint"),

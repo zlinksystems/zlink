@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 . "$PSScriptRoot/../redis-common.ps1"
+. "$PSScriptRoot/../location-common.ps1"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CppRoot = Get-ZlinkCppSampleTreeRoot
@@ -10,7 +11,6 @@ $BuildConfiguration = if ($env:ZLINK_CPP_BUILD_CONFIGURATION) { $env:ZLINK_CPP_B
 $WaitAttempts = 300
 $WaitMilliseconds = 100
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
-$RedisContainer = $null
 $RunDir = Join-Path ([System.IO.Path]::GetTempPath()) "supportchat-cpp-$PID-$([Guid]::NewGuid().ToString('N'))"
 $LogDir = Join-Path $RunDir "logs"
 $FlowLogDir = Join-Path $RunDir "flow-logs"
@@ -81,7 +81,9 @@ function Start-Role([string]$Name, [string]$Binary, [string[]]$Arguments) {
 function Remove-TrackedProcess([System.Diagnostics.Process]$Process) { [void]$Processes.Remove($Process) }
 function Write-RoleConfig([string]$RoleName) {
     $configuration = @{ sample = @{ role = @{ name = $RoleName; logDir = $FlowLogDir }; topology = @{
-        redisEndpoint = $RedisEndpoint; redisKeyPrefix = $RedisKeyPrefix; apiRouteEndpoint = $ApiRoute; apiSpotRouteEndpoint = $ApiSpotRoute
+                locationEndpoint = $Location.Endpoint
+                locationNamespace = $Location.Namespace
+        apiRouteEndpoint = $ApiRoute; apiSpotRouteEndpoint = $ApiSpotRoute
         supportRouteEndpoint = $SupportRoute; supportSpotRouterEndpoint = $SupportSpotRouter; supportSpotEndpoint = $SupportSpot
         supportHttpUrl = $SupportHttpUrl; supportActorRouteEndpoint = $SupportActorRoute; sessionStreamEndpoint = $SessionStream
         sessionSpotRouterEndpoint = $SessionSpotRouter; sessionSpotEndpoint = $SessionSpot; sessionActorRouteEndpoint = $SessionActorRoute
@@ -92,11 +94,14 @@ function Cleanup([int]$Status) {
     foreach ($process in @($Processes)) {
         try { if (-not $process.HasExited) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue }; [void]$process.WaitForExit(1000) } catch {}
     }
-    if ($RedisContainer) { Remove-ZlinkSampleRedis $RedisContainer }
+    if ($Location) {
+        try { Remove-ZlinkSampleLocation $Location.ContainerId } catch {}
+    }
     Close-ZlinkSampleRunDir -RunDir $RunDir -Status $Status -Label "SupportChat"
 }
 
 $Succeeded = $false
+$Location = $null
 try {
     & cmake --build $BuildDir --config $BuildConfiguration --parallel 2 --target sample_cpp_framework_supportchat_api sample_cpp_framework_supportchat_session sample_cpp_framework_supportchat_support sample_cpp_framework_supportchat_client
     if ($LASTEXITCODE -ne 0) { throw "SupportChat sample build failed." }
@@ -105,9 +110,7 @@ try {
     $SupportSpot = "tcp://127.0.0.1:$($ports[4])"; $SessionStream = "tcp://127.0.0.1:$($ports[5])"; $SessionSpotRouter = "tcp://127.0.0.1:$($ports[6])"
     $SessionSpot = "tcp://127.0.0.1:$($ports[7])"; $SupportHttpUrl = "http://127.0.0.1:$($ports[8])"; $SessionActorRoute = "tcp://127.0.0.1:$($ports[9])"
     $SupportActorRoute = "tcp://127.0.0.1:$($ports[10])"; $ApiSpotRoute = "tcp://127.0.0.1:$($ports[11])"
-    $redis = Start-ZlinkSampleRedis "zlink-redis-cpp-sample-supportchat" "redis:7-alpine"
-    $RedisContainer = $redis.ContainerId; $RedisEndpoint = "tcp://$($redis.Endpoint)"; $RedisKeyPrefix = "supportchat:cpp:${PID}:$([Guid]::NewGuid().ToString('N')):"
-    Wait-Endpoint "redis" $RedisEndpoint
+    $Location = Start-ZlinkSampleLocation -Scope "zlink-location-cpp-supportchat"
     Write-RoleConfig "api"; Write-RoleConfig "session"; Write-RoleConfig "support"
     $api = Start-Role "api" (Find-Binary "sample_cpp_framework_supportchat_api") @("--config=$(Join-Path $ConfigDir 'api.json')")
     $session = Start-Role "session" (Find-Binary "sample_cpp_framework_supportchat_session") @("--config=$(Join-Path $ConfigDir 'session.json')")
@@ -137,6 +140,5 @@ try {
     if ($client.ExitCode -ne 0) { throw "SupportChat client failed with status $($client.ExitCode)." }
     $Succeeded = $true
 } finally { Cleanup $(if ($Succeeded) { 0 } else { 1 }) }
-
 if (-not $Succeeded) { exit 1 }
 Write-Host "supportchat-placement=completed"

@@ -6,7 +6,7 @@
 
 #include <zlink/framework.hpp>
 #include <zlink/http_client.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 #include <format>
 #include <filesystem>
@@ -409,12 +409,9 @@ int main (int argc, char **argv)
     options.services ()
       .add_singleton<redis_state_store_t, sample_topology_t> ()
       .add_singleton<commerce_api_handlers_t, route_client_t, redis_state_store_t> ();
-    options.add_location_store<redis::redis_location_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix + "location:");
-    options.add_relocation_store<redis::redis_relocation_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix + "relocation:");
+    options.add_location_store (std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+      zlink::framework::etcd::etcd_location_options_t{
+        .endpoints = {topology.location_endpoint}, .key_namespace = topology.location_namespace}));
     options.configure_dispatch ().message_flow (message_flow_log_mode_t::normal);
     /* 공통 sample spec §16: 서버 발견은 registry 프로세스 없이 공유 location store가 맡는다.
          * endpoint를 코드에 박지 않는다. */

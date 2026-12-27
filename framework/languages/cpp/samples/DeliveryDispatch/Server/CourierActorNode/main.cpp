@@ -5,8 +5,9 @@
 #include "../Configuration/sample_timings.hpp"
 #include "../Configuration/sample_configuration.hpp"
 
+#include <memory>
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 #include <chrono>
 #include <format>
@@ -160,9 +161,9 @@ int main (int argc, char **argv)
     app.logging ().use_file (configuration.flow_log_path ());
     auto &options = app.add_zlink_framework ();
     options.configure_dispatch ().message_flow (message_flow_log_mode_t::normal);
-    options.add_location_store<redis::redis_location_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix);
+    options.add_location_store (std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+      zlink::framework::etcd::etcd_location_options_t{
+        .endpoints = {topology.location_endpoint}, .key_namespace = topology.location_namespace}));
     // --8<-- [start:doc-dd-node-register]
     /* 배송원의 결정을 배차 쪽으로 돌려보내는 통로. */
     options.add_client_server_channel (sample_names_t::dispatch_route_channel).client ();

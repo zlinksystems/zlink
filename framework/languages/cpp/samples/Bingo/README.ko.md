@@ -84,7 +84,7 @@ script 는 CTest sample parity와 actor lifecycle runtime gate를 먼저 실행�
 API, Play, Session 서버 실행 파일을 계속 실행 모드로 시작하고 public client
 실행 파일로 full client/server self-check 를 수행한다.
 
-script 는 전용 Redis Docker container를 Docker가 배정한 loopback port로 시작하고 self-check 가
+runner는 etcd Location server와 match queue용 전용 Redis Docker container를 시작하고 self-check가
 끝나면 정상/실패와 관계없이 그 container를 정리한다. 따라서 room 할당 상태는 격리되어 개발자의
 로컬 Redis를 건드리지 않는다. script 는 실행마다 고유한 `BINGO_REDIS_KEY_PREFIX`도 전달하므로
 같은 Redis를 쓰는 다른 테스트의 match queue key와 섞이지 않는다.

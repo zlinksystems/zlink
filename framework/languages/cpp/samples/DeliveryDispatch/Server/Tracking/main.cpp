@@ -6,8 +6,9 @@
 #include "../Configuration/sample_configuration.hpp"
 #include "Handlers/tracking_handlers.hpp"
 
+#include <memory>
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 int main (int argc, char **argv)
 {
@@ -22,9 +23,9 @@ int main (int argc, char **argv)
     options.configure_dispatch ().message_flow (message_flow_log_mode_t::normal);
     options.services ().add_singleton<evidence_store_t> (
       std::make_unique<evidence_store_t> (configuration.evidence_path ()));
-    options.add_location_store<redis::redis_location_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix);
+    options.add_location_store (std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+      zlink::framework::etcd::etcd_location_options_t{
+        .endpoints = {topology.location_endpoint}, .key_namespace = topology.location_namespace}));
     options.add_client_server_channel (sample_names_t::tracking_route_channel)
       .server ()
       .set_bind_host (host_from_tcp_endpoint (topology.tracking_route_endpoint))

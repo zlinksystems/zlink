@@ -1,5 +1,6 @@
 $ErrorActionPreference = "Stop"
 . "$PSScriptRoot/../redis-common.ps1"
+. "$PSScriptRoot/../location-common.ps1"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CppRoot = Get-ZlinkCppSampleTreeRoot
@@ -72,6 +73,9 @@ function Cleanup([int]$Status) {
             Write-Host "cleanup process $($process.Id) wait failed: $($_.Exception.Message)"
             $Status = 1
         }
+    }
+    if ($Location) {
+        try { Remove-ZlinkSampleLocation $Location.ContainerId } catch { $Status = 1 }
     }
     if ($RedisContainer) {
         Remove-ZlinkSampleRedis $RedisContainer
@@ -169,6 +173,8 @@ function Write-RoleConfig(
     [string]$SessionRouterEndpoint,
     [string]$StreamEndpoint) {
     $topology = @{
+        locationEndpoint = $Location.Endpoint
+        locationNamespace = $Location.Namespace
         apiChannelEndpoint = $apiAChannelEndpoint
         apiAChannelEndpoint = $apiAChannelEndpoint
         apiBChannelEndpoint = $apiBChannelEndpoint
@@ -224,6 +230,7 @@ function Invoke-Checked([string]$FilePath, [string[]]$Arguments) {
 }
 
 $Status = 1
+$Location = $null
 try {
     Invoke-ZlinkSampleFrameworkTests -BuildDir $BuildDir -Configuration $BuildConfiguration `
         -Regex "test_cpp_framework_sample_parity|zlink_cpp_framework_mesh_node_vertical_test|test_cpp_framework_actor_gateway"
@@ -253,6 +260,7 @@ try {
     $sessionAPlayRouteEndpoint = if ($env:BINGO_SESSION_A_PLAY_ROUTE_ENDPOINT) { $env:BINGO_SESSION_A_PLAY_ROUTE_ENDPOINT } else { "tcp://$($ports[21])" }
     $sessionBPlayRouteEndpoint = if ($env:BINGO_SESSION_B_PLAY_ROUTE_ENDPOINT) { $env:BINGO_SESSION_B_PLAY_ROUTE_ENDPOINT } else { "tcp://$($ports[22])" }
 
+    $Location = Start-ZlinkSampleLocation -Scope "zlink-location-cpp-bingo"
     $redis = Start-ZlinkSampleRedis "zlink-redis-cpp-sample-bingo"
     $RedisContainer = $redis.ContainerId
     $redisEndpoint = $redis.Endpoint

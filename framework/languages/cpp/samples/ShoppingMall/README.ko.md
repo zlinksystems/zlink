@@ -2,7 +2,7 @@
 
 `ShoppingMall`은 주문 생성, 멱등성, 실패 보상, projection rebuild, scale-out owner
 선택을 C++ framework 표면으로 보여주는 샘플이다. 서버는 구 registry 프로세스를 쓰지
-않고 Redis location store에 현재 프로세스 위치를 등록한다. 주문 이벤트 스트림, 조회 모델,
+않고 etcd Location server에 현재 프로세스 위치를 등록한다. 주문 이벤트 스트림, 조회 모델,
 재고, 결제, 멱등 상태도 같은 Redis 안에서 실행별 key prefix로 격리한다.
 
 ## 실행

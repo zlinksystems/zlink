@@ -516,9 +516,9 @@ class HarnessTests(unittest.TestCase):
                 patch("socket.socket") as socket_factory:
             socket_factory.return_value.__enter__.return_value.connect_ex.return_value = 0
             info = RunStore("store-cpp", Path(output), "cpp").config("d" * 64)
-            self.assertEqual(info["provider"], "redis")
-            self.assertEqual(info["image"], "redis:7-alpine")
-            self.assertEqual(info["endpoint"], "127.0.0.1:54321")
+            self.assertEqual(info["provider"], "etcd")
+            self.assertTrue(info["image"].startswith("ghcr.io/zlinksystems/zlink-location:"))
+            self.assertEqual(info["endpoint"], "http://127.0.0.1:54321")
 
     def test_cli_rejects_missing_consumer_and_nonfinite_values(self):
         bad = [

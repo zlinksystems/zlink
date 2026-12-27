@@ -5,8 +5,9 @@
 #include "../Configuration/sample_readiness.hpp"
 #include "../../Shared/Contracts/messages.hpp"
 
+#include <memory>
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -466,12 +467,9 @@ int main (int argc, char **argv)
     options.services ().add_singleton<sample_topology_t> (
       std::make_unique<sample_topology_t> (topology));
     options.services ().add_singleton<game_api_store_t> ();
-    options.add_location_store<redis::redis_location_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix);
-    options.add_relocation_store<redis::redis_relocation_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix + "relocation:");
+    options.add_location_store (std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+      zlink::framework::etcd::etcd_location_options_t{
+        .endpoints = {topology.location_endpoint}, .key_namespace = topology.location_namespace}));
     /* GameApi는 player entry Spot을 제공하는 Object Server다. API와 QuestMission은
          * 같은 RouteMesh에서 global Spot routing을 사용한다. */
     // --8<-- [start:doc-gq-api-register]

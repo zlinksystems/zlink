@@ -58,7 +58,7 @@ class Scenario:
     roles: tuple[RoleUse, ...]
     payload: int  # representative payload; 1024 and 4096 both run in a matrix
     modes: tuple[str, ...]
-    store: bool  # needs the run's Docker Redis (§20)
+    store: bool  # needs the run's Location server (§20)
     discovery: str  # none | manual | automatic
     execution: str
     terminals: tuple[str, ...] = ("ordinary",)  # first = default; more than one = matrix axis

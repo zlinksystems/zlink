@@ -6,7 +6,7 @@
 #include "../../Shared/Contracts/messages.hpp"
 
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 
 #include <chrono>
@@ -447,12 +447,9 @@ int main (int argc, char **argv)
     options.services ().add_singleton<quest_event_store_t> ();
     options.services ().add_singleton<sample_topology_t> (
       std::make_unique<sample_topology_t> (topology));
-    options.add_location_store<redis::redis_location_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix);
-    options.add_relocation_store<redis::redis_relocation_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix + "relocation:");
+    options.add_location_store (std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+      zlink::framework::etcd::etcd_location_options_t{
+        .endpoints = {topology.location_endpoint}, .key_namespace = topology.location_namespace}));
     /* QuestMission은 PlayerQuestSpot factory를 제공하는 Object Server다. API와
          * 같은 RouteMesh를 사용하므로 별도 spot router와 ChannelName을 만들지 않는다. */
     // --8<-- [start:doc-gq-mission-register]

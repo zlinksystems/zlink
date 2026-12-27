@@ -38,11 +38,11 @@ endif()
 
 add_executable(sample_cpp_framework_shoppingmall_commerce_api Server/CommerceApi/main.cpp)
 target_link_libraries(sample_cpp_framework_shoppingmall_commerce_api PRIVATE
-  zlink::framework zlink::framework_locations_redis zlink::http_client)
+  zlink::framework zlink::framework_locations_etcd zlink::http_client)
 
 add_executable(sample_cpp_framework_shoppingmall_order_workflow Server/OrderWorkflow/main.cpp)
 target_link_libraries(sample_cpp_framework_shoppingmall_order_workflow PRIVATE
-  zlink::framework zlink::framework_locations_redis)
+  zlink::framework zlink::framework_locations_etcd)
 
 add_executable(sample_cpp_framework_shoppingmall_client Client/main.cpp)
 target_link_libraries(sample_cpp_framework_shoppingmall_client PRIVATE

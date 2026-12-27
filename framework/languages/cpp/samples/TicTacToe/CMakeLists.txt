@@ -38,11 +38,11 @@ endif()
 
 add_executable(sample_cpp_framework_tictactoe_api Server/Api/main.cpp)
 target_link_libraries(sample_cpp_framework_tictactoe_api PRIVATE
-  zlink::framework_locations_redis zlink::framework zlink::stream_connector)
+  zlink::framework_locations_etcd zlink::framework zlink::stream_connector)
 
 add_executable(sample_cpp_framework_tictactoe_play Server/Play/main.cpp)
 target_link_libraries(sample_cpp_framework_tictactoe_play PRIVATE
-  zlink::framework_locations_redis zlink::framework zlink::stream_connector)
+  zlink::framework_locations_etcd zlink::framework zlink::stream_connector)
 
 add_executable(sample_cpp_framework_tictactoe_client Client/main.cpp)
 target_link_libraries(sample_cpp_framework_tictactoe_client PRIVATE
