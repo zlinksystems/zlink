@@ -41,8 +41,7 @@ void local_join_backlog (backlog_case_t scenario)
     host_t host;
     release_callbacks_t release{evidence};
     configure (host, evidence_owner, first_rid,
-               std::make_shared<fw::runtime::in_memory_location_store_t> (),
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+               std::make_shared<fw::runtime::in_memory_location_store_t> ());
     auto late_send_dropped = std::make_shared<fw::task_completion_source_t<void>> ();
     if (evidence.fail_completion) {
         fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (

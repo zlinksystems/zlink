@@ -299,20 +299,16 @@ void configure_host_relocation_app (
   const std::shared_ptr<
     zlink::framework::runtime::in_memory_location_store_t>
     &location_store,
-  const std::shared_ptr<
-    zlink::framework::runtime::in_memory_relocation_store_t>
-    &relocation_store,
   std::string routing_id)
 {
     app.add_zlink_framework (
-      [location_store, relocation_store,
+      [location_store,
        routing_id = std::move (routing_id)] (
         zlink::framework::zlink_framework_options_t &options) {
           options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
           options.configure_locations ().owner_lease_fencing_margin =
             zlink::framework::test::short_owner_lease_fencing_margin;
           options.add_location_store (location_store);
-          options.add_relocation_store (relocation_store);
           options.configure_locations ().polling_interval =
             std::chrono::milliseconds (10);
           auto mesh =
@@ -354,13 +350,11 @@ void test_app_relocate_waits_for_application_boundary (
 
     auto location_store = std::make_shared<
       zlink::framework::runtime::in_memory_location_store_t> ();
-    auto relocation_store = std::make_shared<
-      zlink::framework::runtime::in_memory_relocation_store_t> ();
     auto send_ready = std::make_shared<std::atomic_bool> (false);
 
     auto source = zlink::framework::app_t::create ();
     configure_host_relocation_app (
-      source, location_store, relocation_store,
+      source, location_store,
       "host-relocation-source");
     auto source_service = std::make_unique<
       host_relocation_source_service_t> (
@@ -396,7 +390,7 @@ void test_app_relocate_waits_for_application_boundary (
 
     auto target = zlink::framework::app_t::create ();
     configure_host_relocation_app (
-      target, location_store, relocation_store,
+      target, location_store,
       "host-relocation-target");
     char target_program[] = "host-relocation-target";
     char *target_arguments[] = {target_program, nullptr};

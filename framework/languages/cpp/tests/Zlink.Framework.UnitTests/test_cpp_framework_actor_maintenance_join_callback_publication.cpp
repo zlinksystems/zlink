@@ -94,7 +94,6 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     evidence->fail_completion = fail_completion;
     auto store = std::make_shared<observed_location_store_t> ();
     auto repository = std::make_shared<fw::runtime::provider_location_repository_t> (*store);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto publication = std::make_shared<publication_observation_t> ();
     host_t source, target;
     release_callbacks_t release_callbacks{*evidence};
@@ -102,7 +101,7 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
         publication->release_handler.complete (fw::result_t<void>::success ());
         publication->release_normalization.complete (fw::result_t<void>::success ());
     });
-    configure (source, evidence, first_rid, store, relocations);
+    configure (source, evidence, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -113,7 +112,7 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     auto target_services = services;
     if (remote) {
         ASSERT_TRUE (set_published_placement_weight (services, 0));
-        configure (target, evidence, second_rid, store, relocations);
+        configure (target, evidence, second_rid, store);
         target.start ();
         ASSERT_TRUE (ready (target));
         target_services = target.app.advanced ().services ().build_provider ();
@@ -287,7 +286,6 @@ TEST (ActorMaintenanceJoin, RestoredRequestStartsWhenItsActorOpens)
     evidence->hold_join_admission = true;
     auto store = std::make_shared<observed_location_store_t> ();
     auto repository = std::make_shared<fw::runtime::provider_location_repository_t> (*store);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto publication = std::make_shared<publication_observation_t> ();
     auto completed_first = std::make_shared<std::atomic<bool>> (false);
     host_t source, target;
@@ -295,7 +293,7 @@ TEST (ActorMaintenanceJoin, RestoredRequestStartsWhenItsActorOpens)
     const auto release_publication = std::shared_ptr<void> (nullptr, [publication] (void *) {
         publication->release_normalization.complete (fw::result_t<void>::success ());
     });
-    configure (source, evidence, first_rid, store, relocations);
+    configure (source, evidence, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -304,7 +302,7 @@ TEST (ActorMaintenanceJoin, RestoredRequestStartsWhenItsActorOpens)
                    .async ()
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (services, 0));
-    configure (target, evidence, second_rid, store, relocations);
+    configure (target, evidence, second_rid, store);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();

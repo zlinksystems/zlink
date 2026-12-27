@@ -2,7 +2,7 @@
 
 #include "service-wire-v1.pb.h"
 
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/raw_stateful_dispatch_test_access.hpp"
 #include "../support/relocation_seal_execution_fixture.hpp"
@@ -133,11 +133,9 @@ stateful::relocation_result_t run_missing_authority (
       [] (const stateful::frozen_object_state_t &, const stateful::object_ref_t &,
           std::stop_token) -> task_t<bool> { co_return true; });
     const auto actor = m6c_test::create_actor (objects, "missing-actor");
-    auto roots = std::make_shared<m6c_test::memory_relocation_repository_t> ();
-
     std::mutex delay_mutex;
     detail::delay_owner_t delays (delay_mutex);
-    stateful::maintenance_runtime_t relocation (objects, authority, roots);
+    stateful::maintenance_runtime_t relocation (objects, authority);
     relocation.bind_delay_owner (delays);
 
     stateful::eligible_relocation_unit_t::canonical_wire_context_t wire{
@@ -242,14 +240,13 @@ TEST (RelocationMissingAuthority, PostLostSettlementRejectsFollowupRequestsImmed
           [] (const stateful::frozen_object_state_t &, const stateful::object_ref_t &,
               std::stop_token) -> task_t<bool> { co_return true; });
         const auto actor = m6c_test::create_actor (objects, "lost-actor");
-        auto roots = std::make_shared<m6c_test::memory_relocation_repository_t> ();
         auto authority = std::make_shared<m6c_test::settlement_authority_t> ();
         authority->observed_authority = outcome;
         authority->settle_after_observes = 1;
 
         std::mutex delay_mutex;
         detail::delay_owner_t delays (delay_mutex);
-        stateful::maintenance_runtime_t relocation (objects, authority, roots);
+        stateful::maintenance_runtime_t relocation (objects, authority);
         relocation.bind_delay_owner (delays);
 
         std::vector<stateful::object_ref_t> unavailable_owners;

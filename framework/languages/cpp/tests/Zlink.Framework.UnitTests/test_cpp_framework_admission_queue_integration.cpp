@@ -89,14 +89,12 @@ class host_t
     host_t (const char *rid,
             fw::object_role_t role,
             std::shared_ptr<fw::location_store_t> store,
-            std::shared_ptr<fw::relocation_store_t> relocations,
             bool queue_enabled,
             std::int32_t node_limit = 3,
             std::int32_t global_limit = 1)
     {
         auto &options = app.add_zlink_framework ();
         options.add_location_store (std::move (store));
-        options.add_relocation_store (std::move (relocations));
         auto &locations = options.configure_locations ();
         locations.polling_interval = 10ms;
         locations.owner_lease_renew_interval = 10ms;
@@ -303,9 +301,8 @@ void deliveries_reach_their_own_sessions ()
     constexpr std::size_t permit_count = 32;
     constexpr std::size_t closed_stride = 3;
     host_t server ("delivery-server", fw::object_role_t::server,
-                   std::make_shared<fw::runtime::in_memory_location_store_t> (),
-                   std::make_shared<fw::runtime::in_memory_relocation_store_t> (), true,
-                   permit_count, permit_count);
+                   std::make_shared<fw::runtime::in_memory_location_store_t> (), true, permit_count,
+                   permit_count);
     await_serving (server, "delivery server did not reach Serving");
     await ([&] { return fw::detail::app_test_access_t::admission_queue_epoch (server.app) != 0; },
            "delivery server did not establish a queue epoch");
@@ -352,12 +349,9 @@ int main (int argc, char **argv)
     const bool phase_one_only = argc == 2 && std::string_view (argv[1]) == "--phase-one-control";
     try {
         auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-        auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
-        host_t server ("queue-server", fw::object_role_t::server, store, relocations,
-                       !phase_one_only);
+        host_t server ("queue-server", fw::object_role_t::server, store, !phase_one_only);
         await_serving (server, "Object Server did not reach Serving");
-        host_t client ("queue-client", fw::object_role_t::client, store, relocations,
-                       !phase_one_only);
+        host_t client ("queue-client", fw::object_role_t::client, store, !phase_one_only);
         await_serving (client, "Object Client did not reach Serving");
         auto client_services = client.app.advanced ().services ().build_provider ();
         auto &mesh = client_services.get_required<fw::route_mesh_runtime_t> ();

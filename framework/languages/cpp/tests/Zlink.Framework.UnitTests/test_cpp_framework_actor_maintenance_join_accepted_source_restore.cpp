@@ -154,8 +154,7 @@ TEST (ActorMaintenanceJoin, WarmLocalAcceptedRequestDoesNotReadStore)
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<observed_location_store_t> ();
     host_t host;
-    configure (host, evidence_owner, first_rid, store,
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    configure (host, evidence_owner, first_rid, store);
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();

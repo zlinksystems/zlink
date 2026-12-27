@@ -45,8 +45,7 @@ class database_t
                 .key_namespace = "suite"},
         connection (PQconnectdb (conninfo), PQfinish),
         clock (options.schema + ".zlink_store_clock"),
-        records (options.schema + ".zlink_location_record"),
-        blobs (options.schema + ".zlink_relocation_blob")
+        records (options.schema + ".zlink_location_record")
     {
         if (PQstatus (connection.get ()) != CONNECTION_OK)
             throw std::runtime_error ("PostgreSQL test connection failed");
@@ -58,12 +57,9 @@ class database_t
           + " (namespace text NOT NULL,key bytea NOT NULL,value bytea NOT NULL,version bigint NOT "
             "NULL,expires_ms bigint NULL,PRIMARY KEY(namespace,key))"
           + "; CREATE INDEX ON " + records + " (namespace,expires_ms) WHERE expires_ms IS NOT NULL"
-          + "; CREATE TABLE " + blobs
-          + " (namespace text NOT NULL,reference bytea NOT NULL,payload bytea NOT NULL,expires_ms "
-            "bigint NOT NULL,PRIMARY KEY(namespace,reference))"
-          + "; CREATE INDEX ON " + blobs + " (namespace,expires_ms)" + "; CREATE SEQUENCE "
-          + options.schema + ".zlink_location_version AS bigint MINVALUE 1 NO CYCLE"
-          + "; INSERT INTO " + clock + " VALUES ('suite',1000,1)");
+          + "; CREATE SEQUENCE " + options.schema
+          + ".zlink_location_version AS bigint MINVALUE 1 NO CYCLE" + "; INSERT INTO " + clock
+          + " VALUES ('suite',1000,1)");
     }
 
     ~database_t ()
@@ -115,7 +111,6 @@ class database_t
     sql_connection_t connection;
     std::string clock;
     std::string records;
-    std::string blobs;
 };
 
 inline std::string proxy_conninfo (PGconn *connection, unsigned short port)

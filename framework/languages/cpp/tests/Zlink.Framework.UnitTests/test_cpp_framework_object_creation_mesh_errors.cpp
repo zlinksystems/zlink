@@ -251,7 +251,6 @@ void verify_missing_placement (const std::vector<mesh_spec_t> &meshes,
       zlink::framework::test::short_owner_lease_fencing_margin;
     options.configure_locations ().polling_interval = 10ms;
     options.add_location_store (std::make_shared<runtime::in_memory_location_store_t> ());
-    options.add_relocation_store (std::make_shared<runtime::in_memory_relocation_store_t> ());
     auto store = std::make_shared<placement_store_t> ();
     app.advanced ().services ().add_factory<location_repository_t> (
       [store] (service_provider_t &) {

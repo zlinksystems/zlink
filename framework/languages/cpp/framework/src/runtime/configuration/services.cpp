@@ -199,12 +199,9 @@ class service_registry_t
     {
         registry_lane.run_sync_result ([&] {
             const auto location = std::type_index (typeid (location_store_t));
-            const auto relocation = std::type_index (typeid (relocation_store_t));
             auto snapshot = snapshot_for_update ();
             snapshot->erase (location);
-            snapshot->erase (relocation);
-            auto released =
-              std::array{release_singleton (location), release_singleton (relocation)};
+            auto released = std::array{release_singleton (location)};
             publish_snapshot (std::move (snapshot));
             return released;
         });

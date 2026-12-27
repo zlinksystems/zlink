@@ -25,9 +25,8 @@
 #include <utility>
 #include <vector>
 
-// This header is the official Redis Location/Relocation Store provider
-// (21-location-runtime.md#2.4, 22-location-store-redis.md#7,
-// 23-relocation-store-redis.md#8). The Location Store's opaque record is a
+// This header is the official Redis Location Store provider
+// (21-location-runtime.md#2.4, 22-location-store-redis.md#7). The Location Store's opaque record is a
 // cross-language public contract: the Redis key derivation
 // (SHA-256(logical-key preimage), Cluster-hashtagged namespace) and the
 // stored value's cmsgpack wire shape must match dotnet/java byte-for-byte so
@@ -42,13 +41,6 @@ namespace zlink::framework::redis
 inline constexpr std::chrono::milliseconds default_operation_timeout{5000};
 
 struct redis_location_options_t
-{
-    std::string connection_string;
-    std::string key_prefix;
-    std::chrono::milliseconds operation_timeout{default_operation_timeout};
-};
-
-struct redis_relocation_options_t
 {
     std::string connection_string;
     std::string key_prefix;
@@ -83,37 +75,6 @@ class redis_location_options_builder_t
 
   private:
     std::shared_ptr<redis_location_options_t> _options;
-};
-
-class redis_relocation_options_builder_t
-{
-  public:
-    explicit redis_relocation_options_builder_t (
-      std::shared_ptr<redis_relocation_options_t> options) :
-        _options (std::move (options))
-    {
-    }
-
-    redis_relocation_options_builder_t &set_connection_string (std::string value)
-    {
-        _options->connection_string = std::move (value);
-        return *this;
-    }
-
-    redis_relocation_options_builder_t &set_key_prefix (std::string value)
-    {
-        _options->key_prefix = std::move (value);
-        return *this;
-    }
-
-    redis_relocation_options_builder_t &set_operation_timeout (std::chrono::milliseconds value)
-    {
-        _options->operation_timeout = value;
-        return *this;
-    }
-
-  private:
-    std::shared_ptr<redis_relocation_options_t> _options;
 };
 
 namespace detail
@@ -266,27 +227,6 @@ class redis_location_store_t final : public location_store_t
     task_t<store_scan_result_t> scan (store_scan_request_t request) override;
 
     std::unique_ptr<location_store_t> _store;
-};
-
-class redis_relocation_store_t final : public relocation_store_t
-{
-  public:
-    using options_type = redis_relocation_options_t;
-    using options_builder_type = redis_relocation_options_builder_t;
-
-    explicit redis_relocation_store_t (redis_relocation_options_t options);
-    ~redis_relocation_store_t () override;
-
-  private:
-    task_t<blob_put_result_t> put (blob_reference_t reference,
-                                   std::span<const std::byte> payload,
-                                   std::chrono::milliseconds retention) override;
-    task_t<blob_read_result_t> read (blob_reference_t reference) override;
-    task_t<blob_renew_result_t> renew (blob_reference_t reference,
-                                       std::chrono::milliseconds retention) override;
-    task_t<void> erase (blob_reference_t reference) override;
-
-    std::unique_ptr<relocation_store_t> _store;
 };
 
 } // namespace zlink::framework::redis

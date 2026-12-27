@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/m6c_public_authority_fixture.hpp"
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
@@ -57,7 +57,6 @@ void test_source_relocation_metric_outcomes (test_context_t &test)
         store.owner_lease_read = fw::owner_lease_found_t{
           {"source-owner", 1}, store_now + std::chrono::seconds{1}, store_now};
         auto authority = std::make_shared<public_authority_store_adapter_t> (store);
-        auto roots = std::make_shared<memory_relocation_repository_t> ();
         fw::test::telemetry_observations_t<fw::message_flow_event_t> flow_events;
         fw::dispatch_options_t flow_dispatch;
         flow_dispatch.message_flow (fw::message_flow_log_mode_t::normal);
@@ -65,7 +64,7 @@ void test_source_relocation_metric_outcomes (test_context_t &test)
           flow_dispatch, [&] (const auto &event) { flow_events.record (event); });
         std::mutex delay_mutex;
         fw::detail::delay_owner_t delays (delay_mutex);
-        maintenance_runtime_t relocation (objects, authority, roots);
+        maintenance_runtime_t relocation (objects, authority);
         relocation.bind_delay_owner (delays);
         std::string captured_version;
         if (scenario == "cleanup-error")
@@ -243,8 +242,7 @@ void test_relocation_metric_starts_only_after_unit_admission (test_context_t &te
         const auto other = create_actor (objects, "metric-admission-b");
         auto authority = std::make_shared<memory_authority_store_t> ();
         maintenance_runtime_t relocation (
-          objects, authority, std::make_shared<memory_relocation_repository_t> (),
-          relocation_limits_t{.outbound_units = 1}, {},
+          objects, authority, relocation_limits_t{.outbound_units = 1}, {},
           std::make_shared<memory_aggregate_authority_t> (authority));
         fw::task_completion_source_t<relocation_prepare_result_t> prepared;
         eligible_relocation_unit_t::canonical_wire_context_t first_wire{
@@ -302,11 +300,10 @@ void test_source_relocation_failure_stops_state_chunks_and_unseals (test_context
       [] (const frozen_object_state_t &, const object_ref_t &,
           std::stop_token) -> zlink::framework::task_t<bool> { co_return true; });
     const auto actor = create_actor (objects, "live-failure-actor");
-    auto roots = std::make_shared<memory_relocation_repository_t> ();
     auto authority = std::make_shared<memory_authority_store_t> ();
     std::mutex delay_mutex;
     zlink::framework::detail::delay_owner_t delays (delay_mutex);
-    maintenance_runtime_t relocation (objects, authority, roots);
+    maintenance_runtime_t relocation (objects, authority);
     relocation.bind_delay_owner (delays);
     relocation.configure_metrics (
       std::make_shared<framework::runtime::relocation_metrics_t> (metric_provider.api ()));

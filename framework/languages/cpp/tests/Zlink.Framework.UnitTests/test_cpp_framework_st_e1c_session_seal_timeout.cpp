@@ -56,12 +56,11 @@ TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
     auto late_updates =
       std::make_shared<fw::test::telemetry_observations_t<fw::message_dispatch_error_event_t>> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t owner, session;
-    configure (owner, evidence, first_rid, store, relocations);
+    configure (owner, evidence, first_rid, store);
     owner.start ();
     ASSERT_TRUE (ready (owner));
-    configure_session (session, evidence, store, relocations, heartbeat_limit);
+    configure_session (session, evidence, store, heartbeat_limit);
     auto &session_options = session.app.add_zlink_framework ();
     // The time runs from the installation of the seal, so it leaves room for a slow seal reply.
     session_options.configure_locations ().session_relocation_seal_timeout = 1s;

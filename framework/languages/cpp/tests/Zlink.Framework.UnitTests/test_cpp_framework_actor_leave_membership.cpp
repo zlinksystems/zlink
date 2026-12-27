@@ -337,7 +337,6 @@ class ActorLeaveMembership : public testing::Test
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
-        options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
         auto mesh = options.add_route_mesh (mesh_name);
         mesh.set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (node_rid))
@@ -1018,7 +1017,6 @@ TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
     evidence->actor_capture = std::make_shared<actor_relocation_gate_t> ();
     auto locations = std::make_shared<observed_location_store_t> ();
     auto repository = std::make_shared<rt::provider_location_repository_t> (*locations);
-    auto relocations = std::make_shared<rt::in_memory_relocation_store_t> ();
     signal_t normalization_reached;
     signal_t normalization_release;
     std::string authority_store_key;
@@ -1034,7 +1032,7 @@ TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
         }
     } release_gates{evidence->actor_capture, normalization_release};
     release_callbacks_t release_callbacks{*evidence};
-    actor_maintenance_join::configure (source, evidence, first_rid, locations, relocations);
+    actor_maintenance_join::configure (source, evidence, first_rid, locations);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -1043,7 +1041,7 @@ TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
                    .async ()
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (source_services, 0));
-    actor_maintenance_join::configure (target, evidence, second_rid, locations, relocations);
+    actor_maintenance_join::configure (target, evidence, second_rid, locations);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -1476,7 +1474,6 @@ class TwoMemberActorLeave : public testing::Test
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
-        options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
         auto mesh = options.add_route_mesh (mesh_name);
         mesh.set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (node_rid))

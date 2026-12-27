@@ -30,7 +30,6 @@ template <typename Store> struct provider_spi_fixture_t
     std::function<held_response_store_t<Store> (response_loss_t)> hold_response;
 };
 using location_spi_fixture_t = provider_spi_fixture_t<location_store_t>;
-using relocation_spi_fixture_t = provider_spi_fixture_t<relocation_store_t>;
 
 template <typename Observe>
 void visit_scan_pages (location_store_t &store, store_scan_request_t request, Observe observe)
@@ -403,118 +402,5 @@ TEST_P (LocationUnknownCommitContract, UnknownCommitReconstruction)
     EXPECT_EQ (after.bytes, spi_bytes ("committed"));
 }
 
-
-class RelocationSpiContract : public testing::TestWithParam<relocation_spi_fixture_t (*) ()>
-{
-  protected:
-    void SetUp () override
-    {
-        fixture = GetParam () ();
-        if (!fixture.open_store)
-            FAIL () << "Relocation Store server is unavailable";
-        store = fixture.open_store ();
-    }
-
-    relocation_spi_fixture_t fixture;
-    std::unique_ptr<relocation_store_t> store;
-    const blob_reference_t reference{"payload"};
-};
-
-// relocation.put-identity — Relocation SPI §9:290-309.
-TEST_P (RelocationSpiContract, PutIdentity)
-{
-    const auto payload = spi_bytes ("first");
-    const auto stored =
-      std::get<blob_stored_t> (store->put (reference, payload, 30s).result ().value ());
-    EXPECT_GT (stored.expires_at, stored.store_now);
-    const auto duplicate = store->put (reference, payload, 60s).result ().value ();
-    ASSERT_TRUE (std::holds_alternative<blob_already_stored_t> (duplicate));
-    const auto read = std::get<blob_found_t> (store->read (reference).result ().value ());
-    EXPECT_EQ (read.bytes, payload);
-    EXPECT_TRUE (std::holds_alternative<blob_conflict_t> (
-      store->put (reference, spi_bytes ("different"), 30s).result ().value ()));
-    EXPECT_EQ (std::get<blob_found_t> (store->read (reference).result ().value ()).bytes, payload);
-}
-
-// relocation.maximum-blob — Relocation SPI §9:290-309.
-// At load <= 16 with direct connections, 64 MiB put/read peaked at 556 ms (4 combinations x 30 runs). The default 5 s gives about 9x headroom. Overloaded-host results reflect host load. NAS logs/start/mbm1/ws1-20261210T081243Z-*
-TEST_P (RelocationSpiContract, MaximumBlob)
-{
-    const std::vector<std::byte> payload (relocation_blob_bytes, std::byte{0xa5});
-    ASSERT_TRUE (std::holds_alternative<blob_stored_t> (
-      store->put (reference, payload, 30s).result ().value ()));
-    EXPECT_EQ (std::get<blob_found_t> (store->read (reference).result ().value ()).bytes, payload);
-}
-
-// relocation.unknown-put-reconstruction — Relocation SPI §9:290-309.
-TEST_P (RelocationSpiContract, UnknownPutReconstruction)
-{
-    const auto payload = spi_bytes ("committed");
-    auto affected = fixture.hold_response (response_loss_t::disconnect);
-    expect_store_failure (affected.store->put (reference, payload, 30s).result ());
-    ASSERT_TRUE (affected.proxy->held ());
-    EXPECT_EQ (std::get<blob_found_t> (store->read (reference).result ().value ()).bytes, payload);
-}
-
-// relocation.timeout-reconstruction — Relocation SPI §9:290-309.
-TEST_P (RelocationSpiContract, TimeoutReconstruction)
-{
-    const auto payload = spi_bytes ("committed");
-    auto affected = fixture.hold_response (response_loss_t::timeout);
-    expect_store_failure (affected.store->put (reference, payload, 30s).result ());
-    ASSERT_TRUE (affected.proxy->held ());
-    EXPECT_TRUE (std::holds_alternative<blob_already_stored_t> (
-      store->put (reference, payload, 30s).result ().value ()));
-}
-
-// relocation.stable-read-bytes — Relocation SPI §9:290-309.
-TEST_P (RelocationSpiContract, StableReadBytes)
-{
-    const auto payload = spi_bytes ("first");
-    store->put (reference, payload, 30s).result ().value ();
-    const auto read = std::get<blob_found_t> (store->read (reference).result ().value ());
-    store->erase (reference).result ().value ();
-    store->put (reference, spi_bytes ("second"), 30s).result ().value ();
-    EXPECT_EQ (read.bytes, payload);
-}
-
-// relocation.renew-delete-expiry — Relocation SPI §9:290-309.
-TEST_P (RelocationSpiContract, RenewDeleteExpiry)
-{
-    const auto payload = spi_bytes ("first");
-    const auto initial =
-      std::get<blob_stored_t> (store->put (reference, payload, 500ms).result ().value ());
-    EXPECT_TRUE (
-      std::holds_alternative<blob_renewed_t> (store->renew (reference, 2s).result ().value ()));
-    const auto renewed = std::get<blob_renewed_t> (store->renew (reference, 2s).result ().value ());
-    fixture.advance_clock (initial.expires_at + 1ms);
-    EXPECT_EQ (std::get<blob_found_t> (store->read (reference).result ().value ()).bytes, payload);
-    fixture.advance_clock (renewed.expires_at + 1ms);
-    const auto read = store->read (reference).result ().value ();
-    ASSERT_TRUE (std::holds_alternative<blob_missing_t> (read));
-    EXPECT_GE (std::get<blob_missing_t> (read).store_now, renewed.expires_at);
-    const auto renew = store->renew (reference, 2s).result ().value ();
-    ASSERT_TRUE (std::holds_alternative<blob_missing_t> (renew));
-    EXPECT_GE (std::get<blob_missing_t> (renew).store_now, renewed.expires_at);
-    EXPECT_TRUE (
-      std::holds_alternative<blob_missing_t> (store->read (reference).result ().value ()));
-    const auto put = store->put (reference, payload, 2s).result ().value ();
-    ASSERT_TRUE (std::holds_alternative<blob_stored_t> (put));
-    EXPECT_GE (std::get<blob_stored_t> (put).store_now, renewed.expires_at);
-    store->erase (reference).result ().value ();
-    store->erase (reference).result ().value ();
-    EXPECT_TRUE (
-      std::holds_alternative<blob_missing_t> (store->read (reference).result ().value ()));
-}
-
-// relocation.orphan-expiry — Relocation SPI §9:290-309.
-TEST_P (RelocationSpiContract, OrphanExpiry)
-{
-    const auto stored = std::get<blob_stored_t> (
-      store->put (reference, spi_bytes ("orphan"), 5ms).result ().value ());
-    fixture.advance_clock (stored.expires_at + 1ms);
-    EXPECT_TRUE (
-      std::holds_alternative<blob_missing_t> (store->read (reference).result ().value ()));
-}
 
 } // namespace zlink::framework::test

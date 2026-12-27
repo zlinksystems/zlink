@@ -191,7 +191,6 @@ class mesh_node_runtime_t
       host::instance_spot_activation_materializer_t materializer);
     void configure_relocation_runtime (
       std::shared_ptr<runtime::stateful::authority_relocation_port_t> authority,
-      std::shared_ptr<runtime::stateful::relocation_store_port_t> relocations = {},
       std::shared_ptr<runtime::stateful::aggregate_authority_port_t> aggregate_authority = {},
       runtime::stateful::relocation_limits_t relocation_limits = {});
     task_t<runtime::stateful::relocation_result_t>
@@ -755,7 +754,6 @@ class mesh_node_runtime_t
     std::map<std::string, std::uint32_t> _negotiated_receive_chunk_limits;
     host::instance_spot_activation_materializer_t _instance_spot_materializer;
     std::shared_ptr<runtime::stateful::authority_relocation_port_t> _relocation_authority;
-    std::shared_ptr<runtime::stateful::relocation_store_port_t> _relocation_store;
     std::shared_ptr<runtime::stateful::aggregate_authority_port_t> _aggregate_relocation_authority;
     runtime::stateful::relocation_limits_t _relocation_limits;
     std::function<std::optional<location_owner_token_t> ()> _instance_spot_owner;

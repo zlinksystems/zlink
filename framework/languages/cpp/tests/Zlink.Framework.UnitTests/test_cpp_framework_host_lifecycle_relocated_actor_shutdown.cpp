@@ -96,7 +96,6 @@ bool verify_relocated_actor_follow_and_shutdown (bool aggregate, bool missing_so
     using namespace zlink::framework;
     auto locations = std::make_shared<observing_actor_creation_store_t> (
       std::make_shared<runtime::in_memory_location_store_t> ());
-    auto relocations = std::make_shared<runtime::in_memory_relocation_store_t> ();
     auto configure = [&] (app_t &app, std::string rid) {
         app.add_zlink_framework ([&, rid, host = &app] (zlink_framework_options_t &options) {
             options.configure_dispatch ().message_flow (message_flow_log_mode_t::normal);
@@ -108,7 +107,6 @@ bool verify_relocated_actor_follow_and_shutdown (bool aggregate, bool missing_so
             options.configure_locations ().owner_lease_fencing_margin =
               zlink::framework::test::short_owner_lease_fencing_margin;
             options.add_location_store (locations);
-            options.add_relocation_store (relocations);
             options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
             auto mesh = options.add_route_mesh ("relocated-actor-shutdown");
             mesh.set_object_role (object_role_t::server)

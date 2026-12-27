@@ -10,7 +10,6 @@
 #include "../support/telemetry_observation.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -398,7 +397,6 @@ TEST (ActorMaintenanceJoin, TargetNormalizationPending)
     namespace host = fw::runtime::host;
     namespace stateful = fw::runtime::stateful;
     fw::runtime::in_memory_location_repository_t store;
-    fw::runtime::in_memory_relocation_store_t payloads;
     auto authority = std::make_shared<join_settlement_authority_t> (store, nullptr);
     authority->fail_lease_read = true;
     const std::string rid = second_rid;
@@ -411,9 +409,7 @@ TEST (ActorMaintenanceJoin, TargetNormalizationPending)
                        "tcp://127.0.0.1:0",
                        {},
                        fw::runtime::mesh::service_node_state_t::preparing}})});
-    node->configure_relocation (
-      authority, std::make_shared<stateful::public_relocation_store_adapter_t> (
-                   std::make_shared<fw::runtime::provider_relocation_repository_t> (payloads)));
+    node->configure_relocation (authority);
     const stateful::object_ref_t actor{
       stateful::object_kind_t::actor, actor_id, 1, 2, mesh_name, rid};
     const auto finished = host::public_host_runtime_test_access_t::finish_relocation_target (
@@ -474,7 +470,6 @@ void settlement_after_target_destroy (bool drain)
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<observed_location_store_t> ();
     auto source_store = std::make_shared<join_settlement_store_t> (store, drain);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
     struct release_store_t
     {
@@ -482,9 +477,8 @@ void settlement_after_target_destroy (bool drain)
         ~release_store_t () { store->release.complete (fw::result_t<void>::success ()); }
     } release_store{source_store};
     release_callbacks_t release{evidence};
-    configure (source, evidence_owner, first_rid, source_store, relocations,
-               default_follow_duration, 0, true, entry_kind_t::member, std::nullopt,
-               drain ? 30s : 10ms);
+    configure (source, evidence_owner, first_rid, source_store, default_follow_duration, 0, true,
+               entry_kind_t::member, std::nullopt, drain ? 30s : 10ms);
     source.app.advanced ()
       .services ()
       .add_factory<fw::runtime::stateful::authority_relocation_port_t> (
@@ -532,8 +526,7 @@ void settlement_after_target_destroy (bool drain)
             source_store->authority_key = item.key;
     ASSERT_FALSE (source_store->authority_key.value.empty ());
     ASSERT_TRUE (set_published_placement_weight (services, 0));
-    configure (target, evidence_owner, second_rid, store, relocations, default_follow_duration, 0,
-               true);
+    configure (target, evidence_owner, second_rid, store, default_follow_duration, 0, true);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();

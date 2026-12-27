@@ -97,11 +97,8 @@ bool verify_degraded_host_blocks_and_resumes_relocation ()
 {
     auto app = zlink::framework::app_t::create ();
     auto location_store = std::make_shared<recovering_location_store_t> ();
-    auto relocation_store =
-      std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
     auto &options = app.add_zlink_framework ();
     options.add_location_store (location_store);
-    options.add_relocation_store (relocation_store);
     auto &locations = options.configure_locations ();
     locations.owner_lease_renew_interval = std::chrono::milliseconds (10);
     locations.owner_lease_renew_timeout = std::chrono::milliseconds (50);
@@ -192,18 +189,16 @@ bool verify_degraded_host_blocks_and_resumes_relocation ()
 void configure_retry_relocation_app (
   zlink::framework::app_t &app,
   const std::shared_ptr<zlink::framework::runtime::in_memory_location_store_t> &location_store,
-  const std::shared_ptr<zlink::framework::runtime::in_memory_relocation_store_t> &relocation_store,
   std::string routing_id,
   bool per_actor_shell)
 {
-    app.add_zlink_framework ([location_store, relocation_store, per_actor_shell,
+    app.add_zlink_framework ([location_store, per_actor_shell,
                               routing_id = std::move (routing_id)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (location_store);
-        options.add_relocation_store (relocation_store);
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
         auto mesh = options.add_route_mesh ("host-relocation-retry-mesh");
         mesh.channel_name ("host-relocation-retry-channel").server ();
@@ -251,8 +246,6 @@ lone_host_relocation_t relocate_lone_host (std::string routing_id,
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (
           std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
-        options.add_relocation_store (
-          std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ());
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
         auto mesh = options.add_route_mesh (mesh_name);
         mesh.channel_name ("lone-host-relocation-channel").server ();
@@ -429,12 +422,10 @@ bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
 {
     auto location_store =
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
-    auto relocation_store =
-      std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
 
     auto source = zlink::framework::app_t::create ();
-    configure_retry_relocation_app (source, location_store, relocation_store,
-                                    "host-relocation-retry-source", per_actor_shell);
+    configure_retry_relocation_app (source, location_store, "host-relocation-retry-source",
+                                    per_actor_shell);
     auto source_probe = std::make_unique<ready_host_probe_t> ();
     auto *source_ready = source_probe.get ();
     source.add_hosted_service (std::move (source_probe));
@@ -485,8 +476,8 @@ bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
     }
 
     auto target = zlink::framework::app_t::create ();
-    configure_retry_relocation_app (target, location_store, relocation_store,
-                                    "host-relocation-retry-target", per_actor_shell);
+    configure_retry_relocation_app (target, location_store, "host-relocation-retry-target",
+                                    per_actor_shell);
     auto target_probe = std::make_unique<ready_host_probe_t> ();
     auto *target_ready = target_probe.get ();
     target.add_hosted_service (std::move (target_probe));

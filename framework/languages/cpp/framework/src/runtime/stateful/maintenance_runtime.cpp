@@ -235,7 +235,6 @@ struct maintenance_runtime_t::relocation_terminal_state_t
 maintenance_runtime_t::maintenance_runtime_t (
   stateful_object_runtime_t &objects,
   std::shared_ptr<authority_relocation_port_t> authority,
-  std::shared_ptr<relocation_store_port_t>,
   relocation_limits_t limits,
   observer_t observer,
   std::shared_ptr<aggregate_authority_port_t> aggregate_authority) :
@@ -257,7 +256,6 @@ maintenance_runtime_t::maintenance_runtime_t (stateful_object_runtime_t &objects
                                               observer_t observer) :
     maintenance_runtime_t (objects,
                            std::move (providers.authority),
-                           std::move (providers.relocations),
                            limits,
                            std::move (observer),
                            std::move (providers.aggregate_authority))
@@ -1925,7 +1923,6 @@ void public_host_runtime_t::attach_relocation_terminals (
 
 void public_host_runtime_t::configure_relocation (
   std::shared_ptr<stateful::authority_relocation_port_t> authority,
-  std::shared_ptr<stateful::relocation_store_port_t> relocations,
   std::shared_ptr<stateful::aggregate_authority_port_t> aggregate_authority,
   stateful::relocation_limits_t limits,
   stateful::maintenance_runtime_t::observer_t relocation_observer)
@@ -1940,8 +1937,8 @@ void public_host_runtime_t::configure_relocation (
     _aggregate_relocation_authority = aggregate_authority;
     _relocation_cutover_wait = limits.cutover_wait_timeout;
     auto maintenance = std::make_unique<stateful::maintenance_runtime_t> (
-      _objects, std::move (authority), std::move (relocations), limits,
-      std::move (relocation_observer), std::move (aggregate_authority));
+      _objects, std::move (authority), limits, std::move (relocation_observer),
+      std::move (aggregate_authority));
     maintenance->configure_metrics (_relocation_metrics);
     attach_relocation_terminals (*maintenance);
     _maintenance = std::move (maintenance);

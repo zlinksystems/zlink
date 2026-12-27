@@ -7,7 +7,6 @@
 #include "../support/location_reclaim_clock.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/execution/infrastructure_wait_guard.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"

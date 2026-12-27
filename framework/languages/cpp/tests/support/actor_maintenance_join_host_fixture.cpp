@@ -132,7 +132,6 @@ void configure (host_t &host,
                 const std::shared_ptr<observations_t> &observations,
                 const std::string &rid,
                 std::shared_ptr<fw::location_store_t> store,
-                std::shared_ptr<fw::relocation_store_t> relocations,
                 std::chrono::milliseconds follow_duration,
                 int spot_limit,
                 bool application_signaled,
@@ -187,7 +186,6 @@ void configure (host_t &host,
     options.configure_locations ().owner_lease_fencing_margin =
       std::max (zlink::framework::test::short_owner_lease_fencing_margin, required_margin);
     options.add_location_store (store);
-    options.add_relocation_store (relocations);
     auto mesh = options.add_route_mesh (mesh_name);
     mesh.set_object_role (fw::object_role_t::server)
       .set_routing_id (zlink::routing_id_t::from (rid))

@@ -216,7 +216,7 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
                 relocation_limits.message_follow_duration =
                   location_options.message_follow_duration;
                 mesh_node->configure_relocation_runtime (
-                  relocation_authority, {}, aggregate_relocation_authority, relocation_limits);
+                  relocation_authority, aggregate_relocation_authority, relocation_limits);
             }
             mesh_node->configure_bound_session_relocation_resolver (
               [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (

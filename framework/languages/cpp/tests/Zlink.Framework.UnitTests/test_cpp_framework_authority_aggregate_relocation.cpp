@@ -7,7 +7,6 @@
 #include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/stateful/relocation_transfer.hpp"
 #include "../support/opaque_store_record_fixture.hpp"
@@ -676,13 +675,10 @@ class ActorAuthorityRelocation : public ::testing::Test
     const authority_key_t key = actor_authority_key (actor_id);
     in_memory_location_store_t provider;
     provider_location_repository_t repository{provider};
-    in_memory_relocation_store_t blob_provider;
-    provider_relocation_repository_t blobs{blob_provider};
     std::shared_ptr<public_authority_store_adapter_t> authority =
       std::make_shared<public_authority_store_adapter_t> (repository);
     stateful_object_runtime_t objects;
-    maintenance_runtime_t runtime{objects, authority,
-                                  std::make_shared<public_relocation_store_adapter_t> (blobs)};
+    maintenance_runtime_t runtime{objects, authority};
     object_creation_target_t source;
     object_creation_target_t target;
     authority_snapshot_t original;

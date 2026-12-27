@@ -710,7 +710,6 @@ static void verify_ended_user_recreation (bool provider, unsigned policy)
         // The Store clock advances by the release wait; the running host's lease must outlive it.
         options.configure_locations ().owner_lease_ttl = 600s;
         options.add_location_store (opaque);
-        options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
         auto request = options.add_route_mesh ("request-mesh");
         request.set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from ("request-node"))

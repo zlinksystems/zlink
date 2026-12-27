@@ -13,7 +13,6 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
@@ -580,8 +579,6 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     runtime::in_memory_location_store_t store;
     runtime::provider_location_repository_t locations (store);
     runtime::live_location_reader_t reader (locations);
-    runtime::in_memory_relocation_store_t blob_store;
-    runtime::provider_relocation_repository_t blobs (blob_store);
     locations.ensure_store_format ({}).result ().value ();
     const auto claim = [&] (std::string owner) {
         return std::get<fw::owner_lease_claimed_t> (
@@ -593,8 +590,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     auto target =
       std::make_shared<host::public_host_runtime_t> (host::host_options_t{options ("target", 13)});
     auto authority = std::make_shared<stateful::public_authority_store_adapter_t> (locations);
-    target->configure_relocation (
-      authority, std::make_shared<stateful::public_relocation_store_adapter_t> (blobs));
+    target->configure_relocation (authority);
     const auto source_lease = claim ("source-owner");
     const auto target_lease = claim ("target-owner");
     const auto requester_lease =

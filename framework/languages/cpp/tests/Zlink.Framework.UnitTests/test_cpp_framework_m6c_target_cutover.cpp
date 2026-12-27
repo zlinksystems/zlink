@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/frozen_record_fixture.hpp"
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -57,10 +57,9 @@ void test_relocation_target_cutover_and_authority_settlement (test_context_t &te
     detail::dispatch_options_access_t::set_logger (state->spot_state->dispatch,
                                                    logging.create_logger ("target-cutover"));
     state->spot_state->snapshot.actor_types.push_back ("production.actor");
-    auto roots = std::make_shared<memory_relocation_repository_t> ();
     auto authority = std::make_shared<memory_authority_store_t> ();
     detail::mesh_node_runtime_t target (state);
-    target.configure_relocation_runtime (authority, roots, {}, {.cutover_wait_timeout = 100ms});
+    target.configure_relocation_runtime (authority, {}, {.cutover_wait_timeout = 100ms});
     target.configure_stateful_dispatch (
       [] (accepted_record_authority_query_t query)
         -> zlink::framework::task_t<std::optional<accepted_record_authority_t>> {

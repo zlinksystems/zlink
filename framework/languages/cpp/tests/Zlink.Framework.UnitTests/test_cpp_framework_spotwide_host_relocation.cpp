@@ -221,7 +221,6 @@ class room_capture_adapter_t final : public fw::spot_relocation_adapter_t<room_t
 TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     std::atomic<unsigned> requests = 0;
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
@@ -229,7 +228,6 @@ TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
-        options.add_relocation_store (relocations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         host.app.logging ().use_file (std::string (rid) + "-first-request.flow");
         options.add_route_mesh ("request-admission")
@@ -285,7 +283,6 @@ TEST (SpotWideHostRelocation, TargetRejectsChangedCoordinatorFenceBeforeAggregat
         joins_t joins;
         fw::runtime::in_memory_location_store_t store;
         auto locations = std::make_shared<fw::test::paused_aggregate_commit_store_t> (store);
-        auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
         const auto configure = [&] (host_t &host, const char *rid) {
             auto &options = host.app.add_zlink_framework ();
             options.configure_locations ().owner_lease_renew_interval =
@@ -293,7 +290,6 @@ TEST (SpotWideHostRelocation, TargetRejectsChangedCoordinatorFenceBeforeAggregat
             options.configure_locations ().owner_lease_fencing_margin =
               zlink::framework::test::short_owner_lease_fencing_margin;
             options.add_location_store (locations);
-            options.add_relocation_store (relocations);
             options.add_route_mesh (mesh_name)
               .set_object_role (fw::object_role_t::server)
               .set_routing_id (zlink::routing_id_t::from (rid))
@@ -488,7 +484,6 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
 {
     joins_t joins;
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     std::atomic<bool> actor_committed_before_spot_capture = false;
     fw::location_repository_t *repository = nullptr;
     const auto configure = [&] (host_t &host, const char *rid) {
@@ -497,7 +492,6 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
-        options.add_relocation_store (relocations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         host.app.logging ().use_file (std::string (rid) + ".flow");
         auto mesh = options.add_route_mesh (mesh_name);
@@ -607,7 +601,6 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
 TEST (SpotWideHostRelocation, GetOrCreateReturnsExistingRelocationTarget)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     std::atomic<unsigned> factory_calls = 0;
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
@@ -615,7 +608,6 @@ TEST (SpotWideHostRelocation, GetOrCreateReturnsExistingRelocationTarget)
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
-        options.add_relocation_store (relocations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         host.app.logging ().use_file (std::string (rid) + "-existing.flow");
         options.add_route_mesh (mesh_name)
@@ -692,14 +684,12 @@ TEST (SpotWideHostRelocation, RestoreDeadlinePreservesSourceWhileAggregateCommit
     joins_t joins;
     in_memory_location_store_t store;
     auto locations = std::make_shared<fw::test::paused_aggregate_commit_store_t> (store);
-    auto relocations = std::make_shared<in_memory_relocation_store_t> ();
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
-        options.add_relocation_store (relocations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         host.app.logging ().use_file (std::string (rid) + "-preserve.flow");
         options.add_route_mesh (mesh_name)
@@ -845,7 +835,6 @@ TEST (SpotWideHostRelocation, RestoreDeadlinePreservesSourceWhileAggregateCommit
 TEST (SpotWideHostRelocation, AbortRunsAcceptedSpotPrefixWithoutNewIngress)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     fw::task_completion_source_t<void> capturing, release;
     std::mutex mutex;
     std::condition_variable changed;
@@ -862,7 +851,6 @@ TEST (SpotWideHostRelocation, AbortRunsAcceptedSpotPrefixWithoutNewIngress)
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
-        options.add_relocation_store (relocations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::detailed);
         host.app.logging ().use_file (std::string (rid) + "-abort.flow");
         options.add_route_mesh (mesh_name)
@@ -947,7 +935,6 @@ TEST (SpotWideHostRelocation, AbortRunsAcceptedSpotPrefixWithoutNewIngress)
 TEST (SpotWideHostRelocation, SourceNodeReachesUserSpotRightAfterRelocation)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     std::atomic<unsigned> source_requests = 0;
     std::atomic<unsigned> target_requests = 0;
     const auto configure = [&] (host_t &host, const char *rid) {
@@ -958,7 +945,6 @@ TEST (SpotWideHostRelocation, SourceNodeReachesUserSpotRightAfterRelocation)
         options.configure_locations ().route_cache_max_age = 15s;
         options.configure_locations ().message_follow_duration = 30s;
         options.add_location_store (locations);
-        options.add_relocation_store (relocations);
         options.add_route_mesh (mesh_name)
           .set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))
@@ -1042,7 +1028,6 @@ TEST (SpotWideHostRelocation, SourceNodeReachesUserSpotRightAfterRelocation)
 TEST (SpotWideHostRelocation, ObserverFollowsRelocatedUserSpotAndInvalidatesRouteCache)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     std::atomic<unsigned> source_requests = 0;
     std::atomic<unsigned> target_requests = 0;
     const auto configure = [&] (host_t &host, const char *rid) {
@@ -1053,7 +1038,6 @@ TEST (SpotWideHostRelocation, ObserverFollowsRelocatedUserSpotAndInvalidatesRout
         options.configure_locations ().route_cache_max_age = 15s;
         options.configure_locations ().message_follow_duration = 30s;
         options.add_location_store (locations);
-        options.add_relocation_store (relocations);
         if (std::string_view (rid) == "spotwide-observer") {
             options.add_route_mesh (mesh_name)
               .set_object_role (fw::object_role_t::client)

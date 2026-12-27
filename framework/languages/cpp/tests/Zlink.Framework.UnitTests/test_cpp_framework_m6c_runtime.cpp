@@ -225,7 +225,6 @@ int main (int argc, char **argv)
     test_restore_validates_generation_before_spot_publication (test);
     test_return_relocation_replaces_departed_remnant (test);
     test_pending_restore_holds_ingress_before_rollback (test);
-    test_public_relocation_store_adapter (test);
     test_public_authority_store_adapter (test);
     test_source_relocation_metric_outcomes (test);
     test_relocation_metric_starts_only_after_unit_admission (test);

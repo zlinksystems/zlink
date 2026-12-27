@@ -61,14 +61,13 @@ void verify_entry_return (previous_source_t previous_source)
     auto wire = std::make_shared<wire_observation_t> ();
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t first, second;
     release_callbacks_t release{*evidence};
     auto leave_pending = std::make_shared<fw::task_completion_source_t<void>> ();
     auto resume_leave = std::make_shared<fw::task_completion_source_t<void>> ();
     scope_exit_t release_leave ([&] { resume_leave->complete (fw::result_t<void>::success ()); });
 
-    configure (first, evidence, first_rid, store, relocations);
+    configure (first, evidence, first_rid, store);
     first.start ();
     ASSERT_TRUE (ready (first));
     auto first_services = first.app.advanced ().services ().build_provider ();
@@ -117,7 +116,7 @@ void verify_entry_return (previous_source_t previous_source)
                    .timeout (wait_budget)
                    .async ()
                    .result ());
-    configure (second, evidence, second_rid, store, relocations, default_follow_duration, 0, false,
+    configure (second, evidence, second_rid, store, default_follow_duration, 0, false,
                entry_kind_t::none);
     second.start ();
     ASSERT_TRUE (ready (second));

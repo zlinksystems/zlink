@@ -152,11 +152,9 @@ class relocation_ready_adapter_t final
 void configure_relocation_app (
   zlink::framework::app_t &app,
   const std::shared_ptr<zlink::framework::runtime::in_memory_location_store_t> &location_store,
-  const std::shared_ptr<zlink::framework::runtime::in_memory_relocation_store_t> &relocation_store,
   std::string routing_id)
 {
-    app.add_zlink_framework ([location_store, relocation_store,
-                              routing_id = std::move (routing_id)] (
+    app.add_zlink_framework ([location_store, routing_id = std::move (routing_id)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_dispatch ().message_flow (
           zlink::framework::message_flow_log_mode_t::normal);
@@ -164,7 +162,6 @@ void configure_relocation_app (
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (location_store);
-        options.add_relocation_store (relocation_store);
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
         auto mesh = options.add_route_mesh (host_relocation_mesh_name);
         mesh.channel_name ("host-relocation-channel").server ();
@@ -190,13 +187,10 @@ bool verify_relocating_status_closes_admission ()
 {
     auto location_store =
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
-    auto relocation_store =
-      std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
     auto submit_ready = std::make_shared<std::atomic_bool> (false);
 
     auto source = zlink::framework::app_t::create ();
-    configure_relocation_app (source, location_store, relocation_store,
-                              "host-status-relocation-source");
+    configure_relocation_app (source, location_store, "host-status-relocation-source");
     auto source_service = std::make_unique<relocation_source_service_t> (source, submit_ready);
     auto *source_service_view = source_service.get ();
     source.add_hosted_service (std::move (source_service));
@@ -217,8 +211,7 @@ bool verify_relocating_status_closes_admission ()
     }
 
     auto target = zlink::framework::app_t::create ();
-    configure_relocation_app (target, location_store, relocation_store,
-                              "host-status-relocation-target");
+    configure_relocation_app (target, location_store, "host-status-relocation-target");
     char target_program[] = "host-status-relocation-target";
     char *target_arguments[] = {target_program, nullptr};
     int target_exit_code = -1;
@@ -295,13 +288,10 @@ bool verify_relocation_join_ignores_deadline ()
 {
     auto location_store =
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
-    auto relocation_store =
-      std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
     auto submit_ready = std::make_shared<std::atomic_bool> (false);
 
     auto source = zlink::framework::app_t::create ();
-    configure_relocation_app (source, location_store, relocation_store,
-                              "host-join-relocation-source");
+    configure_relocation_app (source, location_store, "host-join-relocation-source");
     auto source_service = std::make_unique<relocation_source_service_t> (source, submit_ready);
     auto *source_service_view = source_service.get ();
     source.add_hosted_service (std::move (source_service));
@@ -322,8 +312,7 @@ bool verify_relocation_join_ignores_deadline ()
     }
 
     auto target = zlink::framework::app_t::create ();
-    configure_relocation_app (target, location_store, relocation_store,
-                              "host-join-relocation-target");
+    configure_relocation_app (target, location_store, "host-join-relocation-target");
     char target_program[] = "host-join-relocation-target";
     char *target_arguments[] = {target_program, nullptr};
     int target_exit_code = -1;
@@ -402,13 +391,10 @@ bool verify_relocation_reject_reports_requested_target ()
 {
     auto location_store =
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
-    auto relocation_store =
-      std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
     auto submit_ready = std::make_shared<std::atomic_bool> (false);
 
     auto source = zlink::framework::app_t::create ();
-    configure_relocation_app (source, location_store, relocation_store,
-                              "host-reject-relocation-source");
+    configure_relocation_app (source, location_store, "host-reject-relocation-source");
     auto source_service = std::make_unique<relocation_source_service_t> (source, submit_ready);
     auto *source_service_view = source_service.get ();
     source.add_hosted_service (std::move (source_service));
@@ -429,8 +415,7 @@ bool verify_relocation_reject_reports_requested_target ()
     }
 
     auto target = zlink::framework::app_t::create ();
-    configure_relocation_app (target, location_store, relocation_store,
-                              "host-reject-relocation-target");
+    configure_relocation_app (target, location_store, "host-reject-relocation-target");
     char target_program[] = "host-reject-relocation-target";
     char *target_arguments[] = {target_program, nullptr};
     int target_exit_code = -1;
@@ -530,13 +515,10 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
 
     auto location_store =
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
-    auto relocation_store =
-      std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
     auto submit_ready = std::make_shared<std::atomic_bool> (false);
 
     auto source = zlink::framework::app_t::create ();
-    configure_relocation_app (source, location_store, relocation_store,
-                              "zz-host-relocation-source");
+    configure_relocation_app (source, location_store, "zz-host-relocation-source");
     if (shutdown_during_move) {
         source.set_message_flow_mode (zlink::framework::message_flow_log_mode_t::normal);
         source.logging ()
@@ -579,8 +561,7 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
     }
 
     auto target = zlink::framework::app_t::create ();
-    configure_relocation_app (target, location_store, relocation_store,
-                              "aa-host-relocation-target");
+    configure_relocation_app (target, location_store, "aa-host-relocation-target");
     if (shutdown_during_move) {
         target.set_message_flow_mode (zlink::framework::message_flow_log_mode_t::normal);
         target.logging ()
@@ -710,13 +691,10 @@ bool verify_relocation_closed_admission_is_store_unavailable ()
 
     auto location_store =
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
-    auto relocation_store =
-      std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
     auto submit_ready = std::make_shared<std::atomic_bool> (false);
 
     auto source = zlink::framework::app_t::create ();
-    configure_relocation_app (source, location_store, relocation_store,
-                              "zz-closed-admission-source");
+    configure_relocation_app (source, location_store, "zz-closed-admission-source");
     auto source_service = std::make_unique<relocation_source_service_t> (source, submit_ready);
     auto *source_service_view = source_service.get ();
     source.add_hosted_service (std::move (source_service));
@@ -742,8 +720,7 @@ bool verify_relocation_closed_admission_is_store_unavailable ()
     }
 
     auto target = zlink::framework::app_t::create ();
-    configure_relocation_app (target, location_store, relocation_store,
-                              "aa-closed-admission-target");
+    configure_relocation_app (target, location_store, "aa-closed-admission-target");
     char target_program[] = "relocation-closed-admission-target";
     char *target_arguments[] = {target_program, nullptr};
     int target_exit_code = -1;

@@ -77,25 +77,6 @@ location_spi_fixture_t redis_location ()
             }};
 }
 
-relocation_spi_fixture_t redis_relocation ()
-{
-    const auto server = redis_server ();
-    if (!server)
-        return {};
-    const redis::redis_relocation_options_t options{.connection_string =
-                                                      server->options.connection_string,
-                                                    .key_prefix = server->options.key_prefix};
-    return {
-      [server] (auto target) { wait_for_store_clock (*server, target); },
-      [server, options] { return std::make_unique<redis::redis_relocation_store_t> (options); },
-      [server, options] (response_loss_t loss) -> held_response_store_t<relocation_store_t> {
-          auto proxy = hold (*server, loss, "$6\r\nstored\r\n");
-          auto proxied = options;
-          proxied.connection_string = proxy_uri (*proxy);
-          proxied.operation_timeout = response_deadline;
-          return {std::move (proxy), std::make_unique<redis::redis_relocation_store_t> (proxied)};
-      }};
-}
 }
 
 INSTANTIATE_TEST_SUITE_P (Redis, LocationSpiContract, testing::Values (&redis_location));
@@ -104,5 +85,4 @@ INSTANTIATE_TEST_SUITE_P (Redis,
                           testing::Values (&redis_location));
 INSTANTIATE_TEST_SUITE_P (Redis, LocationSnapshotClockContract, testing::Values (&redis_location));
 INSTANTIATE_TEST_SUITE_P (Redis, LocationUnknownCommitContract, testing::Values (&redis_location));
-INSTANTIATE_TEST_SUITE_P (Redis, RelocationSpiContract, testing::Values (&redis_relocation));
 } // namespace zlink::framework::test

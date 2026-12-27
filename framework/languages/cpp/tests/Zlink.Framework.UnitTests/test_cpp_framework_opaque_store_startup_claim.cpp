@@ -6,7 +6,6 @@
 #include "../support/location_reclaim_clock.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/execution/infrastructure_wait_guard.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -199,7 +198,6 @@ void configure_review_host (app_t &app,
 {
     auto &options = app.add_zlink_framework ();
     options.add_location_store (store);
-    options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
     configure_waiting_leases (options.configure_locations ());
     for (unsigned index = 0; index < meshes; ++index) {
         const auto name = "startup-review-" + std::to_string (index);
@@ -649,7 +647,6 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidStartupStaysPreparingWithoutClaim
         auto app = app_t::create ();
         auto &options = app.add_zlink_framework ();
         options.add_location_store (store);
-        options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
         configure_waiting_leases (options.configure_locations ());
         auto mesh = options.add_route_mesh ("fixed-restart");
         mesh.channel_name ("fixed-restart-channel").server ();
@@ -715,7 +712,6 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidNormalRestartServesWithoutRelease
             auto app = app_t::create ();
             auto &options = app.add_zlink_framework ();
             options.add_location_store (store);
-            options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
             configure_waiting_leases (options.configure_locations ());
             auto mesh = options.add_route_mesh ("normal-restart");
             mesh.channel_name ("normal-restart-channel").server ();
@@ -819,7 +815,6 @@ TEST (CppFrameworkOpaqueLocationStore, AutomaticRidHostServesWithoutReclaimWait)
         auto app = app_t::create ();
         auto &options = app.add_zlink_framework ();
         options.add_location_store (store);
-        options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
         auto mesh = options.add_route_mesh (mesh_name);
         mesh.channel_name ("automatic-channel").server ();
         mesh.set_object_role (object_role_t::none).listen ("inproc://automatic-startup");
@@ -875,7 +870,6 @@ TEST (CppFrameworkOpaqueLocationStore, PreparingHostStopsBeforeFixedRidClaim)
         auto app = app_t::create ();
         auto &options = app.add_zlink_framework ();
         options.add_location_store (store);
-        options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
         auto mesh = options.add_route_mesh ("preparing-stop");
         mesh.channel_name ("preparing-stop-channel").server ();
         mesh.set_object_role (object_role_t::none)

@@ -2,7 +2,7 @@
 
 #include "service-wire-v1.pb.h"
 
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
@@ -62,8 +62,7 @@ void test_relocation_request_source_registration (test_context_t &test,
     auto authority = std::make_shared<settlement_authority_t> ();
     authority->observed_authority = relocation_authority_t::source_preserved;
     authority->preserved_authority = relocation_authority_t::source_preserved;
-    auto roots = std::make_shared<memory_relocation_repository_t> ();
-    maintenance_runtime_t relocation (objects, authority, roots, {}, {},
+    maintenance_runtime_t relocation (objects, authority, {}, {},
                                       std::make_shared<memory_aggregate_authority_t> (
                                         std::make_shared<memory_authority_store_t> ()));
     protocol::frozen_application_record_t request;

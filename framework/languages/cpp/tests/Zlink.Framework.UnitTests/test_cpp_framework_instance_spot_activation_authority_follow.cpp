@@ -17,7 +17,6 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -388,7 +387,6 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestCountsWithoutWaitingForP
       .set_max_queued_application_jobs (1)
       .set_core_hwm_memory_limit_bytes (std::uint64_t{1} << 30);
     options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
-    options.add_relocation_store (std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
     options.add_route_mesh ("counted-first")
       .set_object_role (fw::object_role_t::server)
       .set_routing_id (zlink::routing_id_t::from ("counted-first-node"))
@@ -567,8 +565,6 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.configure_locations ().polling_interval = 5ms;
         options.add_location_store (store);
-        options.add_relocation_store (
-          std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
         auto mesh = options.add_route_mesh ("creating-follow");
         mesh.set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (routing_id))

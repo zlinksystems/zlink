@@ -224,11 +224,10 @@ TEST (RelayAdmission, FirstBoundSessionRequest)
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t entry, session;
     release_callbacks_t release{evidence};
     constexpr auto target_rid = "tableA-relay-admission";
-    configure (entry, evidence_owner, target_rid, store, relocations);
+    configure (entry, evidence_owner, target_rid, store);
     entry.start ();
     ASSERT_TRUE (ready (entry));
     auto services = entry.app.advanced ().services ().build_provider ();
@@ -236,7 +235,7 @@ TEST (RelayAdmission, FirstBoundSessionRequest)
                    .get_or_create (fw::actor_id_t (actor_id), actor_type)
                    .async ()
                    .result ());
-    configure_session (session, evidence_owner, store, relocations);
+    configure_session (session, evidence_owner, store);
     session.start ();
     ASSERT_TRUE (ready (session));
     auto session_services = session.app.advanced ().services ().build_provider ();

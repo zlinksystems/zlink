@@ -652,8 +652,6 @@ class ActorProtobufContentType : public testing::Test
     std::shared_ptr<lobby_counts_t> caller_lobby = std::make_shared<lobby_counts_t> ();
     std::shared_ptr<fw::runtime::in_memory_location_store_t> locations =
       std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    std::shared_ptr<fw::relocation_store_t> relocations =
-      std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t owner, caller;
     fw::service_provider_t owner_services, caller_services;
 
@@ -670,7 +668,6 @@ class ActorProtobufContentType : public testing::Test
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
-        options.add_relocation_store (relocations);
         options.add_route_mesh (mesh_name)
           .set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))

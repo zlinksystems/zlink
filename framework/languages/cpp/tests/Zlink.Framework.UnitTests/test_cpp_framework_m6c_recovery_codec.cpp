@@ -3,7 +3,7 @@
 #include "service-wire-v1.pb.h"
 #include "runtime/protocol/relocation_stream_record.hpp"
 
-#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
@@ -514,8 +514,7 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
     const auto source = create_actor (objects, "invalid-join-recovery");
     auto authority = std::make_shared<settlement_authority_t> ();
     authority->preserved_authority = relocation_authority_t::source_preserved;
-    const auto store = std::make_shared<memory_relocation_repository_t> ();
-    maintenance_runtime_t maintenance (objects, authority, store);
+    maintenance_runtime_t maintenance (objects, authority);
     auto invalid_recovery = recovery;
     invalid_recovery.payload.clear_metadata ();
     const auto invalid_work =
@@ -558,8 +557,8 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
                   "invalid Join saved work must end as an encoding failure");
     test.require (reported.size () == 1 && reported.front ().find (source.key) != std::string::npos,
                   "an encoding failure must be reported once with its object");
-    test.require (target_prepares == 0 && store->log.empty (),
-                  "invalid Join saved work must fail before target preparation or a Store write");
+    test.require (target_prepares == 0,
+                  "invalid Join saved work must fail before target preparation");
 
     const auto bounded = create_actor (objects, "bounded-payload");
     wire.augment_frozen = {};

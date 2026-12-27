@@ -15,7 +15,6 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
@@ -184,15 +183,12 @@ TEST (FrameworkRelocationSealContract, unavailable_source_read_keeps_unavailable
 TEST (FrameworkRelocationSealContract, closed_admission_leaves_committed_target_to_next_poll)
 {
     runtime::in_memory_location_repository_t store;
-    runtime::in_memory_relocation_store_t blobs;
     auto host = std::make_shared<host::public_host_runtime_t> (
       host::host_options_t{mesh::raw_mesh_node_options_t{
         .descriptor = test_descriptor ("closed-target-finish"),
         .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
     host->configure_relocation (
-      std::make_shared<stateful::public_authority_store_adapter_t> (store),
-      std::make_shared<stateful::public_relocation_store_adapter_t> (
-        std::make_shared<runtime::provider_relocation_repository_t> (blobs)));
+      std::make_shared<stateful::public_authority_store_adapter_t> (store));
     const auto claimed =
       store.claim_owner_lease ("closed-target-owner", std::chrono::seconds (30)).result ();
     ASSERT_TRUE (claimed);

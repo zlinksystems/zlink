@@ -27,8 +27,7 @@ TEST (ActorMaintenanceJoin, CanonicalReplayMaterializesBodyWithoutInvocationCach
     host_t host;
     release_callbacks_t release{evidence};
     configure (host, evidence_owner, first_rid,
-               std::make_shared<fw::runtime::in_memory_location_store_t> (),
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+               std::make_shared<fw::runtime::in_memory_location_store_t> ());
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -93,8 +92,7 @@ TEST (ActorMaintenanceJoin, MalformedCanonicalReplaySettlesNativeTerminal)
     host_t host;
     release_callbacks_t release{evidence};
     configure (host, evidence_owner, first_rid,
-               std::make_shared<fw::runtime::in_memory_location_store_t> (),
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+               std::make_shared<fw::runtime::in_memory_location_store_t> ());
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();

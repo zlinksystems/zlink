@@ -150,6 +150,5 @@ std::optional<int> view_client_t::probe (int value, std::chrono::milliseconds li
 template void configure_session<relay_session_t> (host_t &,
                                                   const std::shared_ptr<observations_t> &,
                                                   std::shared_ptr<fw::location_store_t>,
-                                                  std::shared_ptr<fw::relocation_store_t>,
                                                   std::optional<std::chrono::milliseconds>);
 } // namespace zlink::framework::test::actor_maintenance_join

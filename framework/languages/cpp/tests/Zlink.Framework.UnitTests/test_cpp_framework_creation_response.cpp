@@ -203,14 +203,10 @@ struct creation_host_t
     app_t app = app_t::create ();
     std::thread runner;
 
-    creation_host_t (std::shared_ptr<creation_store_t> store,
-                     std::shared_ptr<in_memory_relocation_store_t> relocations,
-                     std::string rid)
+    creation_host_t (std::shared_ptr<creation_store_t> store, std::string rid)
     {
-        app.add_zlink_framework (
-          [this, store, relocations, rid] (zlink_framework_options_t &options) {
+        app.add_zlink_framework ([this, store, rid] (zlink_framework_options_t &options) {
               options.add_location_store (store);
-              options.add_relocation_store (relocations);
               options.configure_locations ().owner_lease_renew_interval = 10ms;
               options.configure_locations ().owner_lease_fencing_margin =
                 zlink::framework::test::short_owner_lease_fencing_margin;
@@ -252,7 +248,7 @@ struct creation_host_t
 void check_creation_replies (reply_case_t accept, reply_case_t reject)
 {
     auto store = std::make_shared<creation_store_t> ();
-    creation_host_t host (store, std::make_shared<in_memory_relocation_store_t> (), "creator");
+    creation_host_t host (store, "creator");
     ASSERT_TRUE (host.ready ());
     auto services = host.app.advanced ().services ().build_provider ();
     auto &actors = services.get_required<actor_manager_t> ();
@@ -345,7 +341,7 @@ TEST (CreationTerminalSizeTest, UnencodableAcceptAndRejectBecomeTypedFailedOnceA
 TEST (CreationTerminalSizeTest, EntrySpotReturnsApprovalAndRejectionPayloads)
 {
     auto store = std::make_shared<creation_store_t> ();
-    creation_host_t host (store, std::make_shared<in_memory_relocation_store_t> (), "creator");
+    creation_host_t host (store, "creator");
     ASSERT_TRUE (host.ready ());
     auto services = host.app.advanced ().services ().build_provider ();
     auto &actors = services.get_required<actor_manager_t> ();
@@ -377,7 +373,7 @@ TEST (CreationTerminalSizeTest, EntrySpotReturnsApprovalAndRejectionPayloads)
 TEST (LocalCreationAdmissionTest, EvaluatesAfterArgValidationAndBeforeStoreRead)
 {
     auto store = std::make_shared<creation_store_t> ();
-    creation_host_t host (store, std::make_shared<in_memory_relocation_store_t> (), "local");
+    creation_host_t host (store, "local");
     ASSERT_TRUE (host.ready ());
     auto services = host.app.advanced ().services ().build_provider ();
     auto &actors = services.get_required<actor_manager_t> ();
@@ -426,14 +422,13 @@ TEST (LocalCreationAdmissionTest, EvaluatesAfterArgValidationAndBeforeStoreRead)
 TEST (ActorRelocationContractTest, RelocatedActorAcceptsMessagesWithoutPreReadyRejection)
 {
     auto store = std::make_shared<creation_store_t> ();
-    auto relocations = std::make_shared<in_memory_relocation_store_t> ();
-    creation_host_t source (store, relocations, "before");
+    creation_host_t source (store, "before");
     ASSERT_TRUE (source.ready ());
     auto services = source.app.advanced ().services ().build_provider ();
     auto &actors = services.get_required<actor_manager_t> ();
     const actor_id_t id ("relocated");
     ASSERT_TRUE (actors.get_or_create (id, "player").timeout (5s).async ().result ());
-    creation_host_t target (store, relocations, "after");
+    creation_host_t target (store, "after");
     ASSERT_TRUE (target.ready ());
     auto moved = source.app.relocate ({.mode = relocation_mode_t::planned_maintenance}).result ();
     ASSERT_TRUE (moved);
@@ -453,7 +448,7 @@ TEST (ActorRelocationContractTest, RelocatedActorAcceptsMessagesWithoutPreReadyR
 TEST (TargetReservationTest, LocalActorDeadlineBoundsOnlyTheCaller)
 {
     auto store = std::make_shared<creation_store_t> ();
-    creation_host_t host (store, std::make_shared<in_memory_relocation_store_t> (), "creator");
+    creation_host_t host (store, "creator");
     ASSERT_TRUE (host.ready ());
     auto services = host.app.advanced ().services ().build_provider ();
     auto &actors = services.get_required<actor_manager_t> ();

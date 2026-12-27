@@ -59,8 +59,7 @@ TEST_P (ActorCreationHandoff, TerminalReleasesMoveWithoutJoinLifecycle)
     auto store = std::make_shared<creation_store_t> ();
     host_t host;
     release_callbacks_t release{evidence};
-    configure (host, evidence_owner, first_rid, store,
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    configure (host, evidence_owner, first_rid, store);
     host.start ();
     ASSERT_TRUE (ready (host));
     if (GetParam () == creation_case_t::publication_failed)
@@ -115,8 +114,7 @@ TEST (ActorMaintenanceJoin, PublicEntryJoinCompletionPrecedesFirstCommand)
     host_t host;
     release_callbacks_t release{evidence};
     configure (host, evidence_owner, first_rid,
-               std::make_shared<fw::runtime::in_memory_location_store_t> (),
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+               std::make_shared<fw::runtime::in_memory_location_store_t> ());
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -149,10 +147,9 @@ TEST (ActorMaintenanceJoin, RemoteEntryJoinMovesExistingActorToCompatibleNode)
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
     release_callbacks_t release{evidence};
-    configure (source, evidence_owner, first_rid, store, relocations);
+    configure (source, evidence_owner, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -161,7 +158,7 @@ TEST (ActorMaintenanceJoin, RemoteEntryJoinMovesExistingActorToCompatibleNode)
                    .async ()
                    .result ());
     ASSERT_TRUE (set_published_placement_weight (services, 0));
-    configure (target, evidence_owner, second_rid, store, relocations);
+    configure (target, evidence_owner, second_rid, store);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), second_rid));

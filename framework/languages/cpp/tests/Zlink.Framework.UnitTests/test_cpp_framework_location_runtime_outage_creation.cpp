@@ -363,8 +363,6 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
   protected:
     std::shared_ptr<creation_gate_t> gate = std::make_shared<creation_gate_t> ();
     std::shared_ptr<reply_holding_store_t> store = std::make_shared<reply_holding_store_t> ();
-    std::shared_ptr<rt::in_memory_relocation_store_t> relocations =
-      std::make_shared<rt::in_memory_relocation_store_t> ();
     rt::provider_location_repository_t repository{*store};
     host_t owner, client;
     std::optional<fw::service_provider_t> owner_services, client_services;
@@ -398,7 +396,6 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
         locations.owner_lease_fencing_margin =
           std::max (short_owner_lease_fencing_margin, required_margin);
         options.add_location_store (store);
-        options.add_relocation_store (relocations);
         auto mesh = options.add_route_mesh (creation_mesh);
         mesh
           .set_object_role (creates_objects ? fw::object_role_t::server : fw::object_role_t::client)

@@ -129,7 +129,6 @@ void mesh_node_runtime_t::configure_instance_spot_operations (
 
 void mesh_node_runtime_t::configure_relocation_runtime (
   std::shared_ptr<runtime::stateful::authority_relocation_port_t> authority,
-  std::shared_ptr<runtime::stateful::relocation_store_port_t> relocations,
   std::shared_ptr<runtime::stateful::aggregate_authority_port_t> aggregate_authority,
   runtime::stateful::relocation_limits_t relocation_limits)
 {
@@ -143,7 +142,6 @@ void mesh_node_runtime_t::configure_relocation_runtime (
         || relocation_limits.cutover_wait_timeout <= std::chrono::milliseconds::zero ())
         throw configuration_error ("Relocation transfer options are out of range");
     _relocation_authority = std::move (authority);
-    _relocation_store = std::move (relocations);
     _aggregate_relocation_authority = std::move (aggregate_authority);
     _relocation_limits = relocation_limits;
 }

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "m6c_relocation_store_fixture.hpp"
+#include "m6c_aggregate_authority_fixture.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -15,49 +15,6 @@
 
 namespace m6c_test
 {
-
-relocation_stored_t memory_relocation_repository_t::put (const std::vector<std::uint8_t> &payload,
-                                                         std::chrono::hours retention,
-                                                         std::chrono::steady_clock::time_point)
-{
-    if (retention != std::chrono::hours (24))
-        throw std::runtime_error ("unexpected retention");
-    std::function<void ()> callback;
-    {
-        std::lock_guard lock (mutex);
-        callback = on_put;
-    }
-    if (callback)
-        callback ();
-    std::lock_guard lock (mutex);
-    const auto reference = "root-" + std::to_string (++next_reference);
-    roots[reference] = payload;
-    log.push_back ("put");
-    return {reference, maintenance_runtime_t::crc32c (payload)};
-}
-
-std::optional<std::vector<std::uint8_t>>
-memory_relocation_repository_t::get (const std::string &reference)
-{
-    std::lock_guard lock (mutex);
-    const auto found = roots.find (reference);
-    return found == roots.end () ? std::optional<std::vector<std::uint8_t>>{}
-                                 : std::make_optional (found->second);
-}
-
-void memory_relocation_repository_t::remove (const std::string &reference)
-{
-    std::lock_guard lock (mutex);
-    roots.erase (reference);
-    removed.push_back (reference);
-    log.push_back ("remove");
-}
-
-void memory_relocation_repository_t::erase_without_authority_change (const std::string &reference)
-{
-    std::lock_guard lock (mutex);
-    roots.erase (reference);
-}
 
 aggregate_publish_result_t
 memory_aggregate_authority_t::prepare (const std::vector<object_ref_t> &sources,

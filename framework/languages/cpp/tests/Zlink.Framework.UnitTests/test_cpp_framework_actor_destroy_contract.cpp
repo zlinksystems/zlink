@@ -197,8 +197,7 @@ class ActorDestroyContract : public testing::Test
   protected:
     void SetUp () override
     {
-        configure (owner, observations, first_rid, store,
-                   std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+        configure (owner, observations, first_rid, store);
         auto &dispatch = owner.app.add_zlink_framework ().configure_dispatch ();
         fw::detail::dispatch_options_access_t::set_observer_for_tests (
           dispatch, [relayed = disconnect_relayed] (const fw::message_flow_event_t &event) {
@@ -1152,8 +1151,7 @@ TEST_F (ActorDestroyContract, RemoteDestroyOfAReadyActorWithAnEndedOwnerLeaseIsU
 TEST_F (ActorDestroyContract, OwnerDescriptorRepublicationDoesNotHideAuthorityRemoval)
 {
     host_t caller;
-    configure (caller, std::make_shared<observations_t> (), second_rid, store,
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    configure (caller, std::make_shared<observations_t> (), second_rid, store);
     caller.start ();
     ASSERT_TRUE (ready (caller));
     auto caller_services = caller.app.advanced ().services ().build_provider ();

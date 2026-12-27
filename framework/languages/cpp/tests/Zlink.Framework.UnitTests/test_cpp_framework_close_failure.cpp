@@ -518,8 +518,6 @@ int main (int argc, char **argv)
     if (owner == "delay-preflight-host-teardown") {
         auto location_store =
           std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
-        auto relocation_store =
-          std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
         zlink::framework::app_t keeper;
         keeper.add_zlink_framework ([] (zlink::framework::zlink_framework_options_t &options) {
             options.handler_coroutine_workers (1);
@@ -540,29 +538,28 @@ int main (int argc, char **argv)
         }
 
         zlink::framework::app_t source;
-        source.add_zlink_framework ([location_store, relocation_store] (
-                                      zlink::framework::zlink_framework_options_t &options) {
-            options.handler_coroutine_workers (1);
-            options.configure_locations ().owner_lease_renew_interval =
-              std::chrono::milliseconds (10);
-            options.configure_locations ().owner_lease_fencing_margin =
-              zlink::framework::test::short_owner_lease_fencing_margin;
-            options.add_location_store (location_store);
-            options.add_relocation_store (relocation_store);
-            options.configure_locations ().polling_interval = std::chrono::hours (24);
-            auto mesh = options.add_route_mesh ("delay-preflight-mesh");
-            mesh.channel_name ("delay-preflight-channel").server ();
-            mesh.set_object_role (zlink::framework::object_role_t::server)
-              .set_routing_id (zlink::routing_id_t::from ("delay-preflight-source"))
-              .listen ("tcp://127.0.0.1:0")
-              .add_spot_factory<zlink::framework::test::relocation_unit_spot_t> (
-                "delay-preflight-unit",
-                [] (zlink::framework::spot_context_t context) {
-                    return std::make_shared<zlink::framework::test::relocation_unit_spot_t> (
-                      std::move (context));
-                },
-                [] (auto &factory) { factory.recreate_on_relocation (); });
-        });
+        source.add_zlink_framework (
+          [location_store] (zlink::framework::zlink_framework_options_t &options) {
+              options.handler_coroutine_workers (1);
+              options.configure_locations ().owner_lease_renew_interval =
+                std::chrono::milliseconds (10);
+              options.configure_locations ().owner_lease_fencing_margin =
+                zlink::framework::test::short_owner_lease_fencing_margin;
+              options.add_location_store (location_store);
+              options.configure_locations ().polling_interval = std::chrono::hours (24);
+              auto mesh = options.add_route_mesh ("delay-preflight-mesh");
+              mesh.channel_name ("delay-preflight-channel").server ();
+              mesh.set_object_role (zlink::framework::object_role_t::server)
+                .set_routing_id (zlink::routing_id_t::from ("delay-preflight-source"))
+                .listen ("tcp://127.0.0.1:0")
+                .add_spot_factory<zlink::framework::test::relocation_unit_spot_t> (
+                  "delay-preflight-unit",
+                  [] (zlink::framework::spot_context_t context) {
+                      return std::make_shared<zlink::framework::test::relocation_unit_spot_t> (
+                        std::move (context));
+                  },
+                  [] (auto &factory) { factory.recreate_on_relocation (); });
+          });
         char source_program[] = "delay-preflight-source";
         char *source_arguments[] = {source_program, nullptr};
         int source_exit = -1;

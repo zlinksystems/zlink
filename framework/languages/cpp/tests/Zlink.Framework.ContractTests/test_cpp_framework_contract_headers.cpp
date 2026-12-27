@@ -498,7 +498,6 @@ static_assert (std::is_polymorphic_v<zlink::http_client::coroutine_resume_schedu
 static_assert (std::is_base_of_v<zlink::http_client::coroutine_resume_scheduler_t,
                                  zlink::http_client::framework_resume_scheduler_t>);
 static_assert (std::is_polymorphic_v<zlink::framework::location_store_t>);
-static_assert (std::is_polymorphic_v<zlink::framework::relocation_store_t>);
 static_assert (std::is_same_v<decltype (std::declval<zlink::framework::store_value_t> ().version),
                               zlink::framework::store_version_t>);
 static_assert (std::is_same_v<decltype (std::declval<zlink::framework::location_options_t> ()

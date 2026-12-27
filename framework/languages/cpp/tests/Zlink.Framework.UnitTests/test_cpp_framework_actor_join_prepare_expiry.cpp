@@ -41,7 +41,6 @@ void exercise_preparation_expiry (expiry_case_t scenario)
     if (!sweep_first)
         evidence->join_timeout = 60s;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto capture = evidence->actor_capture = std::make_shared<actor_relocation_gate_t> ();
     auto restore = evidence->actor_restore = std::make_shared<actor_relocation_gate_t> ();
     auto prepare_paused = std::make_shared<fw::task_completion_source_t<clock_t::time_point>> ();
@@ -51,7 +50,7 @@ void exercise_preparation_expiry (expiry_case_t scenario)
     auto release_prepare = std::make_shared<fw::task_completion_source_t<void>> ();
     host_t source, target;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, store, relocations);
+    configure (source, evidence, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -61,7 +60,7 @@ void exercise_preparation_expiry (expiry_case_t scenario)
                    .async ()
                    .result ());
 
-    configure (target, evidence, second_rid, store, relocations);
+    configure (target, evidence, second_rid, store);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();

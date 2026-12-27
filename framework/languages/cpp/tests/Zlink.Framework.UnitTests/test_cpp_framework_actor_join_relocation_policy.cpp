@@ -52,7 +52,6 @@ void configure_policy_host (host_t &host,
                             std::string_view rid,
                             bool mixed,
                             const std::shared_ptr<fw::location_store_t> &locations,
-                            const std::shared_ptr<fw::relocation_store_t> &relocations,
                             const std::shared_ptr<observations_t> &observations,
                             const std::shared_ptr<std::atomic<int>> &callbacks)
 {
@@ -65,7 +64,6 @@ void configure_policy_host (host_t &host,
     options.configure_locations ().owner_lease_fencing_margin =
       zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (locations);
-    options.add_relocation_store (relocations);
     auto mesh = options.add_route_mesh (mesh_name);
     mesh.set_object_role (fw::object_role_t::server)
       .set_routing_id (zlink::routing_id_t::from (std::string (rid)))
@@ -132,13 +130,11 @@ TEST_P (ActorJoinRelocationPolicy, DisabledActorCanJoinLocallyAndFailsBeforeRemo
 {
     const auto mixed = GetParam ();
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto source_observations = std::make_shared<observations_t> ();
     auto target_observations = std::make_shared<observations_t> ();
     auto callbacks = std::make_shared<std::atomic<int>> (0);
     host_t source, target;
-    configure_policy_host (target, second_rid, mixed, locations, relocations, target_observations,
-                           callbacks);
+    configure_policy_host (target, second_rid, mixed, locations, target_observations, callbacks);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -160,8 +156,7 @@ TEST_P (ActorJoinRelocationPolicy, DisabledActorCanJoinLocallyAndFailsBeforeRemo
     ASSERT_TRUE (spot) << spot.error ()->what ();
     ASSERT_EQ (spot.value ().spot.node_rid ().value (), second_rid);
 
-    configure_policy_host (source, first_rid, mixed, locations, relocations, source_observations,
-                           callbacks);
+    configure_policy_host (source, first_rid, mixed, locations, source_observations, callbacks);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();

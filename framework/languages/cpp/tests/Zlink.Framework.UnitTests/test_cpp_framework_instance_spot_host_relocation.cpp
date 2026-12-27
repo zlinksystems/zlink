@@ -651,7 +651,6 @@ TEST_P (FollowRequest, ObserverFollowsRelocatedInstanceSpotAndInvalidatesRouteCa
         // Client-only role keeps relocation strictly targeting target_rid.
         auto &options = observer.app.add_zlink_framework ();
         options.add_location_store (locations);
-        options.add_relocation_store (relocations);
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;

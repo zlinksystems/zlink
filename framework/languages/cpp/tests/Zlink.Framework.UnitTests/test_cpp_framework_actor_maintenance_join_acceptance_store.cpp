@@ -27,10 +27,9 @@ TEST_P (NativeIntakePendingStore, ProductionResolverUsesNoStoreDuringAcceptance)
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<intake_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t host, peer;
     release_callbacks_t callbacks{evidence};
-    configure (host, evidence_owner, first_rid, store, relocations);
+    configure (host, evidence_owner, first_rid, store);
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -39,7 +38,7 @@ TEST_P (NativeIntakePendingStore, ProductionResolverUsesNoStoreDuringAcceptance)
     constexpr auto independent_actor = "intake-independent";
     ASSERT_TRUE (
       actors.get_or_create (fw::actor_id_t (independent_actor), actor_type).async ().result ());
-    configure (peer, evidence_owner, second_rid, store, relocations);
+    configure (peer, evidence_owner, second_rid, store);
     peer.start ();
     ASSERT_TRUE (ready (peer));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), second_rid));

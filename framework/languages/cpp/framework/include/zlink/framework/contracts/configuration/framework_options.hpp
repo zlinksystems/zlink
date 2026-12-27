@@ -1701,43 +1701,6 @@ class zlink_framework_options_t
         return typename TStore::options_builder_type (std::move (options));
     }
 
-    zlink_framework_options_t &add_relocation_store (std::shared_ptr<relocation_store_t> store)
-    {
-        if (!store) {
-            throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                         "relocation store instance must not be null");
-        }
-        if (_options->has_relocation_store_instance) {
-            throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                         "relocation store must be registered exactly once");
-        }
-        _options->has_relocation_store_instance = true;
-        _services->add_factory<relocation_store_t> (
-          [store] (service_provider_t &) { return store; }, service_lifetime_t::singleton);
-        return *this;
-    }
-
-    template <typename TStore>
-        requires std::derived_from<TStore, relocation_store_t> && requires {
-            typename TStore::options_type;
-            typename TStore::options_builder_type;
-        }
-    typename TStore::options_builder_type add_relocation_store ()
-    {
-        if (_options->has_relocation_store_instance) {
-            throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                         "relocation store must be registered exactly once");
-        }
-        _options->has_relocation_store_instance = true;
-        auto options = std::make_shared<typename TStore::options_type> ();
-        _services->add_factory<relocation_store_t> (
-          [options] (service_provider_t &) {
-              return std::static_pointer_cast<relocation_store_t> (
-                std::make_shared<TStore> (*options));
-          },
-          service_lifetime_t::singleton);
-        return typename TStore::options_builder_type (std::move (options));
-    }
 
     client_server_channel_builder_t add_client_server_channel (std::string channel_name)
     {

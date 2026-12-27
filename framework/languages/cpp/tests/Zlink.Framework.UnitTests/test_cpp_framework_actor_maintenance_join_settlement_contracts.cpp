@@ -244,7 +244,6 @@ void configure_holding_host (host_t &host,
                              const std::shared_ptr<spot_create_gate_t> &gate,
                              const std::string &rid,
                              std::shared_ptr<fw::location_store_t> store,
-                             std::shared_ptr<fw::relocation_store_t> relocations,
                              std::optional<int> placement_weight = std::nullopt)
 {
     auto &options = host.app.add_zlink_framework ();
@@ -252,7 +251,6 @@ void configure_holding_host (host_t &host,
     options.configure_locations ().owner_lease_fencing_margin =
       zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (std::move (store));
-    options.add_relocation_store (std::move (relocations));
     auto mesh = options.add_route_mesh (mesh_name);
     mesh.set_object_role (fw::object_role_t::server)
       .set_routing_id (zlink::routing_id_t::from (rid))
@@ -440,9 +438,8 @@ void start_cross_node_join_pair (host_t &source,
                                  const std::shared_ptr<fw::location_store_t> &target_store,
                                  const std::function<void ()> &before_send = {})
 {
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
-    configure (target, evidence, second_rid, target_store, relocations, default_follow_duration, 0,
-               false, entry_kind_t::none);
+    configure (target, evidence, second_rid, target_store, default_follow_duration, 0, false,
+               entry_kind_t::none);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -454,7 +451,7 @@ void start_cross_node_join_pair (host_t &source,
     ASSERT_TRUE (spot_created) << (spot_created.error () ? spot_created.error ()->what () : "");
     ASSERT_EQ (spot_created.value ().spot.node_rid ().value (), second_rid);
 
-    configure (source, evidence, first_rid, source_store, relocations, default_follow_duration);
+    configure (source, evidence, first_rid, source_store, default_follow_duration);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -1177,12 +1174,11 @@ TEST (ActorMaintenanceJoinSettlementContracts, HostRelocationRejectsCreateAndJoi
         hold_commit_store_t &s;
         ~release_guard_t () { s.release (); }
     };
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source, target;
     release_callbacks_t release{*evidence};
     release_guard_t release_commit{*target_store};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, false,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, false,
                entry_kind_t::member, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -1195,8 +1191,8 @@ TEST (ActorMaintenanceJoinSettlementContracts, HostRelocationRejectsCreateAndJoi
     ASSERT_TRUE (actor_created);
     const auto actor_ref = std::get<fw::actor_create_created_t> (actor_created.value ()).actor;
 
-    configure (target, evidence, second_rid, target_store, relocations, default_follow_duration, 0,
-               false, entry_kind_t::member, 10);
+    configure (target, evidence, second_rid, target_store, default_follow_duration, 0, false,
+               entry_kind_t::member, 10);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -1343,12 +1339,11 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto source_store = std::make_shared<fail_relocating_store_t> (shared);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, source_store, relocations, default_follow_duration, 0,
-               false, entry_kind_t::member, 1);
+    configure (source, evidence, first_rid, source_store, default_follow_duration, 0, false,
+               entry_kind_t::member, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -1487,11 +1482,10 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     auto evidence = std::make_shared<observations_t> ();
     evidence->hold_join_admission = true;
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source, target;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -1506,7 +1500,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
       std::get<fw::actor_create_created_t> (actor_created.value ()).actor.node_rid ().value (),
       first_rid);
 
-    configure (target, evidence, second_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (target, evidence, second_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 1);
     target.start ();
     ASSERT_TRUE (ready (target));
@@ -1597,12 +1591,11 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         hold_commit_store_t &s;
         ~release_guard_t () { s.release (); }
     };
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source, target;
     release_callbacks_t release{*evidence};
     release_guard_t release_commit{*target_store};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -1617,8 +1610,8 @@ TEST (ActorMaintenanceJoinSettlementContracts,
       std::get<fw::actor_create_created_t> (actor_created.value ()).actor.node_rid ().value (),
       first_rid);
 
-    configure (target, evidence, second_rid, target_store, relocations, default_follow_duration, 0,
-               true, entry_kind_t::member, 1);
+    configure (target, evidence, second_rid, target_store, default_follow_duration, 0, true,
+               entry_kind_t::member, 1);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -1739,12 +1732,11 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         hold_commit_store_t &s;
         ~release_guard_t () { s.release (); }
     };
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source, target;
     release_callbacks_t release{*evidence};
     release_guard_t release_commit{*target_store};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -1756,8 +1748,8 @@ TEST (ActorMaintenanceJoinSettlementContracts,
                            .result ();
     ASSERT_TRUE (actor_created);
 
-    configure (target, evidence, second_rid, target_store, relocations, default_follow_duration, 0,
-               true, entry_kind_t::member, 1);
+    configure (target, evidence, second_rid, target_store, default_follow_duration, 0, true,
+               entry_kind_t::member, 1);
     target.start ();
     ASSERT_TRUE (ready (target));
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -1897,11 +1889,10 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source, target;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -1921,7 +1912,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     ASSERT_TRUE (actor_created);
     const auto actor_ref = std::get<fw::actor_create_created_t> (actor_created.value ()).actor;
 
-    configure (target, evidence, second_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (target, evidence, second_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     target.start ();
     ASSERT_TRUE (ready (target));
@@ -1993,11 +1984,10 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, false,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, false,
                entry_kind_t::member, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -2072,12 +2062,11 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto source_store = std::make_shared<preflight_store_t> (shared);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source, target;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, source_store, relocations, default_follow_duration, 0,
-               true, entry_kind_t::member, 1);
+    configure (source, evidence, first_rid, source_store, default_follow_duration, 0, true,
+               entry_kind_t::member, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -2140,7 +2129,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
                   .result ();
     ASSERT_TRUE (left) << (left.error () ? left.error ()->what () : "");
 
-    configure (target, evidence, second_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (target, evidence, second_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     target.start ();
     ASSERT_TRUE (ready (target));
@@ -2175,7 +2164,6 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto source_store = std::make_shared<preflight_store_t> (shared);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto gate = std::make_shared<spot_create_gate_t> ();
     gate->hold_next.store (true, std::memory_order_release);
 
@@ -2186,7 +2174,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         ~gate_release_t () { g->release.complete (fw::result_t<void>::success ()); }
     } gate_release{gate};
     release_callbacks_t release{*evidence};
-    configure_holding_host (source, evidence, gate, first_rid, source_store, relocations, 1);
+    configure_holding_host (source, evidence, gate, first_rid, source_store, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -2227,11 +2215,10 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source, target, replacement;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 1);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -2251,7 +2238,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     ASSERT_TRUE (actor_created);
     const auto actor_ref = std::get<fw::actor_create_created_t> (actor_created.value ()).actor;
 
-    configure (target, evidence, second_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (target, evidence, second_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     target.start ();
     ASSERT_TRUE (ready (target));
@@ -2321,8 +2308,8 @@ TEST (ActorMaintenanceJoinSettlementContracts,
                            .result ();
     ASSERT_TRUE (reopened_spot) << (reopened_spot.error () ? reopened_spot.error ()->what () : "");
 
-    configure (replacement, evidence, third_rid, shared, relocations, default_follow_duration, 0,
-               true, entry_kind_t::member, 10);
+    configure (replacement, evidence, third_rid, shared, default_follow_duration, 0, true,
+               entry_kind_t::member, 10);
     replacement.start ();
     ASSERT_TRUE (ready (replacement));
 
@@ -2348,7 +2335,6 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto gate = std::make_shared<spot_create_gate_t> ();
     gate->hold_next.store (true, std::memory_order_release);
 
@@ -2359,10 +2345,10 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         ~gate_release_t () { g->release.complete (fw::result_t<void>::success ()); }
     } gate_release{gate};
     release_callbacks_t release{*evidence};
-    configure_holding_host (source, evidence, gate, first_rid, shared, relocations, 10);
+    configure_holding_host (source, evidence, gate, first_rid, shared, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
-    configure_holding_host (target, evidence, nullptr, second_rid, shared, relocations, 0);
+    configure_holding_host (target, evidence, nullptr, second_rid, shared, 0);
     target.start ();
     ASSERT_TRUE (ready (target));
 
@@ -2420,7 +2406,6 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto gate = std::make_shared<spot_create_gate_t> ();
     gate->hold_next.store (true, std::memory_order_release);
 
@@ -2431,10 +2416,10 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         ~gate_release_t () { g->release.complete (fw::result_t<void>::success ()); }
     } gate_release{gate};
     release_callbacks_t release{*evidence};
-    configure_holding_host (source, evidence, gate, first_rid, shared, relocations, 10);
+    configure_holding_host (source, evidence, gate, first_rid, shared, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
-    configure_holding_host (target, evidence, nullptr, second_rid, shared, relocations, 0);
+    configure_holding_host (target, evidence, nullptr, second_rid, shared, 0);
     target.start ();
     ASSERT_TRUE (ready (target));
 
@@ -2481,7 +2466,6 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto source_store = std::make_shared<preflight_store_t> (shared);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source, target;
     struct scan_release_t
@@ -2490,10 +2474,10 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         ~scan_release_t () { s->release_held_scan (); }
     } scan_release{source_store};
     release_callbacks_t release{*evidence};
-    configure_holding_host (source, evidence, nullptr, first_rid, source_store, relocations, 10);
+    configure_holding_host (source, evidence, nullptr, first_rid, source_store, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
-    configure_holding_host (target, evidence, nullptr, second_rid, shared, relocations, 0);
+    configure_holding_host (target, evidence, nullptr, second_rid, shared, 0);
     target.start ();
     ASSERT_TRUE (ready (target));
 
@@ -2545,11 +2529,10 @@ TEST (ActorMaintenanceJoinSettlementContracts, ReservedSpotCreationContinuesAfte
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
 
     host_t source;
     release_callbacks_t release{*evidence};
-    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+    configure (source, evidence, first_rid, shared, default_follow_duration, 0, true,
                entry_kind_t::member, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -2632,7 +2615,6 @@ TEST (ActorMaintenanceJoinSettlementContracts, SpotRestoreReservationRespectsDra
 {
     auto evidence = std::make_shared<observations_t> ();
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto gate = std::make_shared<spot_create_gate_t> ();
     gate->hold_next.store (true, std::memory_order_release);
 
@@ -2643,7 +2625,7 @@ TEST (ActorMaintenanceJoinSettlementContracts, SpotRestoreReservationRespectsDra
         ~gate_release_t () { g->release.complete (fw::result_t<void>::success ()); }
     } gate_release{gate};
     release_callbacks_t release{*evidence};
-    configure_holding_host (source, evidence, gate, first_rid, shared, relocations, 10);
+    configure_holding_host (source, evidence, gate, first_rid, shared, 10);
     source.start ();
     ASSERT_TRUE (ready (source));
 

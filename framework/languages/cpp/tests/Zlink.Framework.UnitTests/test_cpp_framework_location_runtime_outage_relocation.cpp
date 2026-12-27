@@ -39,15 +39,13 @@ class LocationOutageAfterRelocation : public testing::Test
     std::shared_ptr<observations_t> evidence = std::make_shared<observations_t> ();
     std::shared_ptr<rt::in_memory_location_store_t> store =
       std::make_shared<rt::in_memory_location_store_t> ();
-    std::shared_ptr<rt::in_memory_relocation_store_t> relocations =
-      std::make_shared<rt::in_memory_relocation_store_t> ();
     rt::provider_location_repository_t repository{*store};
     host_t source, target, observer;
 
     void start (host_t &host, const std::string &rid, std::shared_ptr<observations_t> observations)
     {
         // No scheduled renewal may run beside the renewals that the test drives.
-        configure (host, observations, rid, store, relocations, source_follow_duration, 0, true,
+        configure (host, observations, rid, store, source_follow_duration, 0, true,
                    entry_kind_t::member, std::nullopt, std::chrono::hours (1));
         host.start ();
         ASSERT_TRUE (ready_with_manual_lease_renewal (host));

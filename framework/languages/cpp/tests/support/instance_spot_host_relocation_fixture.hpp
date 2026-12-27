@@ -241,7 +241,6 @@ class InstanceSpotHostRelocation : public ::testing::Test
     {
         auto &options = host.app.add_zlink_framework ();
         options.add_location_store (locations);
-        options.add_relocation_store (relocations);
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
@@ -361,8 +360,6 @@ class InstanceSpotHostRelocation : public ::testing::Test
     std::shared_ptr<instance_t> target_spot;
     std::shared_ptr<counted_location_store_t> locations =
       std::make_shared<counted_location_store_t> ();
-    std::shared_ptr<fw::runtime::in_memory_relocation_store_t> relocations =
-      std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     temporary_flow_files_t flow_paths;
     host_t source;
     host_t target;

@@ -86,7 +86,6 @@ void test_concurrent_spot_restore_owns_one_reservation (test_context_t &test);
 void test_restore_validates_generation_before_spot_publication (test_context_t &test);
 void test_return_relocation_replaces_departed_remnant (test_context_t &test);
 void test_pending_restore_holds_ingress_before_rollback (test_context_t &test);
-void test_public_relocation_store_adapter (test_context_t &test);
 void test_boundary_preserve_restores_acceptance_order (test_context_t &test);
 void test_source_completion_wait_scope (test_context_t &test);
 void test_aggregate_seal_failure_preserves_earlier_application_work (test_context_t &test);
