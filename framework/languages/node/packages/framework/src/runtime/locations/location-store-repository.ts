@@ -1630,14 +1630,16 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     fence: ZLinkAggregateFence,
     signal?: AbortSignal,
     targetAttemptGeneration?: bigint,
-    representativeAuthorityKey?: ZLinkAuthorityKey
+    representativeAuthorityKey?: ZLinkAuthorityKey,
+    deferMarkerNormalization?: boolean
   ): Promise<ZLinkAggregateCommitResult> {
     return this.observeStore('compare_exchange', () =>
       this.commitAggregateRequest(
         fence,
         signal,
         targetAttemptGeneration,
-        representativeAuthorityKey
+        representativeAuthorityKey,
+        deferMarkerNormalization
       )
     );
   }
@@ -1646,14 +1648,16 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     fence: ZLinkAggregateFence,
     signal: AbortSignal | undefined,
     targetAttemptGeneration?: bigint,
-    representativeAuthorityKey?: ZLinkAuthorityKey
+    representativeAuthorityKey?: ZLinkAuthorityKey,
+    deferMarkerNormalization?: boolean
   ): Promise<ZLinkAggregateCommitResult> {
     validateAggregateFence(fence);
     return await this.commitAggregateCore(
       fence,
       signal,
       targetAttemptGeneration,
-      representativeAuthorityKey
+      representativeAuthorityKey,
+      deferMarkerNormalization
     );
   }
 
@@ -1661,7 +1665,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     fence: ZLinkAggregateFence,
     signal: AbortSignal | undefined,
     targetAttemptGeneration?: bigint,
-    representativeAuthorityKey?: ZLinkAuthorityKey
+    representativeAuthorityKey?: ZLinkAuthorityKey,
+    deferMarkerNormalization?: boolean
   ): Promise<ZLinkAggregateCommitResult> {
     for (;;) {
       signal?.throwIfAborted();
@@ -1670,7 +1675,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (aggregateRead.kind === 'missing') return { kind: 'stale' };
       let aggregate = decodeAggregateRecord(aggregateRead.value.bytes, fence);
       if (aggregate.state === 'committed') {
-        await this.normalizeCommittedAggregate(fence, aggregate, signal);
+        if (deferMarkerNormalization !== true) {
+          await this.normalizeCommittedAggregate(fence, aggregate, signal);
+        }
         return { kind: 'alreadyCommitted' };
       }
       if (aggregate.state !== 'prepared') return { kind: 'stale' };
@@ -1715,7 +1722,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           if (latest.kind === 'found') {
             const latestAggregate = decodeAggregateRecord(latest.value.bytes, fence);
             if (latestAggregate.state === 'committed') {
-              await this.normalizeCommittedAggregate(fence, latestAggregate, signal);
+              if (deferMarkerNormalization !== true) {
+                await this.normalizeCommittedAggregate(fence, latestAggregate, signal);
+              }
               return { kind: 'alreadyCommitted' };
             }
           }
@@ -1887,7 +1896,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       } else {
         aggregate = { ...aggregate, state: 'committed' };
       }
-      await this.normalizeCommittedAggregate(fence, aggregate, signal);
+      if (deferMarkerNormalization !== true) {
+        await this.normalizeCommittedAggregate(fence, aggregate, signal);
+      }
       return { kind: 'committed' };
     }
   }
@@ -4329,58 +4340,146 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
       signal
     );
+    let failure: unknown;
     await parallelForEach(entries, LOCATION_STORE_WRITE_CONCURRENCY, async (entry, index) => {
-      const rowKey = authorityKey(entry.authorityKey);
-      for (;;) {
-        const current = await this.provider.read(rowKey, signal);
-        if (current.kind === 'missing') {
-          throw new Error('Committed aggregate participant authority is missing.');
-        }
-        const record = await this.decodeAuthorityRecord(rowKey, current.value, signal);
-        const payload = projectRelocationAuthorityPayload(entry.authorityPayload, {
-          owner: aggregate.targetOwner,
-          descriptor: aggregate.targetDescriptor,
-          nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
-          objectGeneration: record.snapshot.objectGeneration,
-          ownerTransition: entry.ownerTransition
-        });
-        if (record.aggregate === undefined) {
-          if (!Buffer.from(record.snapshot.payload).equals(payload)) {
-            throw new Error('Normalized aggregate participant payload changed.');
-          }
-          return;
-        }
-        if (!sameAggregateMarkerEntry(record.aggregate, fence, index, entry)) {
-          throw new Error('Committed aggregate participant fence changed.');
-        }
-        const normalized: AuthorityRecord = {
-          ...record,
-          snapshot: committedParticipantSnapshot(record, record.aggregate, aggregate, payload),
-          aggregate: undefined,
-          visibleStoreVersion: undefined
-        };
-        const result = await this.provider.write(
-          {
-            conditions: [
-              {
-                kind: 'version',
-                key: rowKey,
-                expected: current.value.version
-              }
-            ],
-            mutations: [
-              {
-                kind: 'put',
-                key: rowKey,
-                bytes: encodeAuthorityRecord(normalized)
-              }
-            ]
-          },
-          signal
+      try {
+        await this.normalizeParticipantRow(
+          fence,
+          { value: entry.authorityKey } as ZLinkAuthorityKey,
+          undefined,
+          signal,
+          { aggregate, index, entry }
         );
-        if (result.kind === 'applied') return;
+      } catch (error) {
+        failure ??= error;
       }
     });
+    if (failure !== undefined) throw failure;
+  }
+
+  // False retires a missing or replaced row. Store failures reject for renewal retry.
+  async normalizeCommittedParticipant(
+    fence: ZLinkAggregateFence,
+    key: ZLinkAuthorityKey,
+    expected: ZLinkAuthoritySnapshot,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    return this.normalizeParticipantRow(fence, key, expected, signal);
+  }
+
+  private async normalizeParticipantRow(
+    fence: ZLinkAggregateFence,
+    key: ZLinkAuthorityKey,
+    expected: ZLinkAuthoritySnapshot | undefined,
+    signal?: AbortSignal,
+    initial?: {
+      aggregate: AggregateRecord;
+      index: number;
+      entry: StoredAggregateInventoryEntry;
+    }
+  ): Promise<boolean> {
+    const rowKey = authorityKey(key.value);
+    signal?.throwIfAborted();
+    const current = await this.provider.read(rowKey, signal);
+    if (current.kind === 'missing') return false;
+    const record = await this.decodeAuthorityRecord(rowKey, current.value, signal);
+    const marker = record.aggregate;
+    if (marker === undefined) return true;
+    if (
+      marker.aggregateId !== fence.aggregateId.value ||
+      marker.aggregateGeneration !== fence.aggregateGeneration
+    ) {
+      return false;
+    }
+    let snapshot: StoredAuthoritySnapshot;
+    if (initial !== undefined) {
+      const { aggregate, index, entry } = initial;
+      if (!sameAggregateMarkerEntry(marker, fence, index, entry)) {
+        throw new Error('Committed aggregate participant fence changed.');
+      }
+      const payload = projectRelocationAuthorityPayload(entry.authorityPayload, {
+        owner: aggregate.targetOwner,
+        descriptor: aggregate.targetDescriptor,
+        nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
+        objectGeneration: record.snapshot.objectGeneration,
+        ownerTransition: entry.ownerTransition
+      });
+      snapshot = committedParticipantSnapshot(record, marker, aggregate, payload);
+    } else {
+      signal?.throwIfAborted();
+      const { aggregate } = await this.readAuthorityAggregate(rowKey, current.value, signal);
+      if (aggregate?.state !== 'committed' || expected === undefined) {
+        throw new Error('Participant aggregate is not committed.');
+      }
+      signal?.throwIfAborted();
+      snapshot = await this.readCommittedParticipant(fence, record, marker, aggregate, signal);
+      if (
+        snapshot.objectGeneration !== expected.objectGeneration ||
+        snapshot.authorityOwnerGeneration !== expected.authorityOwnerGeneration ||
+        snapshot.ownerId !== expected.ownerId ||
+        snapshot.ownerLeaseGeneration !== expected.ownerLeaseGeneration
+      ) {
+        return false;
+      }
+    }
+    const normalized: AuthorityRecord = {
+      ...record,
+      snapshot,
+      aggregate: undefined,
+      visibleStoreVersion: undefined
+    };
+    signal?.throwIfAborted();
+    const result = await this.provider.write(
+      {
+        conditions: [
+          {
+            kind: 'version',
+            key: rowKey,
+            expected: current.value.version
+          }
+        ],
+        mutations: [
+          {
+            kind: 'put',
+            key: rowKey,
+            bytes: encodeAuthorityRecord(normalized)
+          }
+        ]
+      },
+      signal
+    );
+    if (result.kind === 'applied') return true;
+    if (result.kind === 'corrupt') {
+      throw new Error('Committed aggregate participant normalization CAS failed.');
+    }
+
+    signal?.throwIfAborted();
+    const latest = await this.provider.read(rowKey, signal);
+    if (latest.kind === 'missing') return false;
+    const latestRecord = await this.decodeAuthorityRecord(rowKey, latest.value, signal);
+    const latestMarker = latestRecord.aggregate;
+    if (latestMarker === undefined) return true;
+    if (
+      latestMarker.aggregateId !== fence.aggregateId.value ||
+      latestMarker.aggregateGeneration !== fence.aggregateGeneration
+    ) {
+      return false;
+    }
+    if (
+      initial !== undefined &&
+      !sameAggregateMarkerEntry(latestMarker, fence, initial.index, initial.entry)
+    ) {
+      return false;
+    }
+    if (
+      latestRecord.snapshot.objectGeneration !== record.snapshot.objectGeneration ||
+      latestRecord.snapshot.authorityOwnerGeneration !== record.snapshot.authorityOwnerGeneration ||
+      latestRecord.snapshot.ownerId !== record.snapshot.ownerId ||
+      latestRecord.snapshot.ownerLeaseGeneration !== record.snapshot.ownerLeaseGeneration
+    ) {
+      return false;
+    }
+    throw new Error('Committed aggregate participant normalization CAS failed.');
   }
 
   private async abortAggregateStaging(

@@ -101,14 +101,18 @@ namespace Zlink.Framework.UnitTests.Runtime
                 }
                 probe.ReleaseCutoverSend.TrySetResult();
                 await repository.Entered.Task.WaitAsync(ObservationLimit);
-                if (hold != SpotStopHold.Commit)
+                if (hold == SpotStopHold.Commit)
+                    Assert.Equal(0, stage.PublishGate.CurrentCount);
+                else
                 {
                     await handler.Entered.Task.WaitAsync(ObservationLimit);
                     Assert.False(
                         Assert.IsAssignableFrom<Task>(stage.AdmissionDrainTask).IsCompleted
                     );
+                    // Progress removal must release the gate even while its Store write is held.
+                    Assert.True(await stage.PublishGate.WaitAsync(ObservationLimit));
+                    stage.PublishGate.Release();
                 }
-                Assert.Equal(0, stage.PublishGate.CurrentCount);
                 Assert.Equal(1, retire.ActiveStageCount);
                 Assert.False(target.Runtime.ForceStopToken.IsCancellationRequested);
                 Assert.Equal(1, repository.ActiveCallbacks);

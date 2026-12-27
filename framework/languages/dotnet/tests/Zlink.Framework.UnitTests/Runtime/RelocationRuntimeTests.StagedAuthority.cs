@@ -140,7 +140,7 @@ public sealed partial class RelocationRuntimeTests
                 Node = node,
                 Envelope = stage.Envelope with { Participants = [spot, actor] },
                 TargetNodeLifecycleGeneration = node.Node.MeshStatus().LifecycleGeneration,
-                TargetOwnerLeaseGeneration = checked((ulong)lifecycle.OwnerToken.LeaseGeneration),
+                TargetOwner = lifecycle.OwnerToken,
                 TargetAttemptGeneration = 2,
             };
             var descriptor = new ZLinkMeshNodeDescriptorKey("mesh", node.Node.RoutingId);

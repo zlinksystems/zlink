@@ -53,6 +53,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDiscardedExecutionException;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
@@ -5360,18 +5361,23 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         ZLinkActor actor = entry.actor();
         DefaultActorContext context = entry.context();
         String actorId = actor.context().actorId();
-        return dispatches.beginTeardown(
-                actorId,
-                context,
-                () -> {
-                    context.state.endAuthority(AuthorityEnd.SHUTDOWN);
-                    return ZLinkHandlerStages.completeAll(
-                            List.of(
-                                    () -> locations.releaseActor(entry.actorType(), actorId),
-                                    () -> actorRegistry.removeAsync(actorId, actor),
-                                    () -> removeActorSessionRouteForContext(context),
-                                    context::clearRetiredState));
-                });
+        var teardown =
+                dispatches.beginTeardown(
+                        actorId,
+                        context,
+                        () -> {
+                            context.state.endAuthority(AuthorityEnd.SHUTDOWN);
+                            return ZLinkHandlerStages.completeAll(
+                                    List.of(
+                                            () ->
+                                                    locations.releaseActor(
+                                                            entry.actorType(), actorId),
+                                            () -> actorRegistry.removeAsync(actorId, actor),
+                                            () -> removeActorSessionRouteForContext(context),
+                                            context::clearRetiredState));
+                        });
+        // Disposal can join this teardown. Wait only after the registry retires the turn.
+        return teardown.exceptionallyCompose(ZLinkDiscardedExecutionException::awaitDisposal);
     }
 
     final class ActorRegistry {

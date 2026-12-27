@@ -77,9 +77,16 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
         var prepared = fixture.prepare(1, fixture.captured, fixture.target).join();
         var memberKey = ZLinkProviderAuthorityRepository.authorityKey(MEMBER);
         provider.failRow = memberKey;
+        assertEquals(
+                ZLinkAggregateCommitResult.COMMITTED, commit(store, fixture.primary, prepared));
+        store.normalizeCommittedMarker(FENCE, fixture.primary, OPEN).toCompletableFuture().join();
         var interrupted =
                 assertThrows(
-                        CompletionException.class, () -> commit(store, fixture.primary, prepared));
+                        CompletionException.class,
+                        () ->
+                                store.normalizeCommittedMarker(FENCE, MEMBER, OPEN)
+                                        .toCompletableFuture()
+                                        .join());
         assertEquals("normalization stopped", interrupted.getCause().getCause().getMessage());
 
         replaceRelocation(fixture, fixture.primary, null).toCompletableFuture().join();
@@ -96,6 +103,7 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
         assertEquals(
                 ZLinkAggregateCommitResult.ALREADY_COMMITTED,
                 commit(store, fixture.primary, prepared));
+        store.normalizeCommittedMarker(FENCE, MEMBER, OPEN).toCompletableFuture().join();
         var memberAfter =
                 assertInstanceOf(
                                 ZLinkStoreReadFound.class,
@@ -305,7 +313,8 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
     private static CompletionStage<Void> replaceRelocation(
             Fixture fixture, String key, ZLinkAuthorityRelocation relocation) {
         return fixture.store
-                .read(key, OPEN)
+                .normalizeCommittedMarker(FENCE, key, OPEN)
+                .thenCompose(ignored -> fixture.store.read(key, OPEN))
                 .thenCompose(
                         read -> {
                             var current = assertInstanceOf(ZLinkAuthoritySnapshot.class, read);
@@ -319,6 +328,7 @@ final class ZLinkAggregateRelocationCommitRecoveryTest {
     }
 
     private static void removeProgress(ZLinkLocationRepository store) {
+        store.normalizeCommittedMarker(FENCE, MEMBER, OPEN).toCompletableFuture().join();
         var progress = store.readAggregateProgress(FENCE, OPEN).toCompletableFuture().join();
         assertTrue(
                 store.removeAggregateProgress(FENCE, progress.orElseThrow().storeVersion(), OPEN)

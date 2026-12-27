@@ -39,6 +39,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreValue;
 import systems.zlink.framework.locationprovider.ZLinkStoreValueCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
@@ -5977,8 +5978,36 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 ZLinkPlacementObjectKind.ACTOR));
     }
 
+    @Test
+    void committedMarkerSurvivesStoreFailureAndRepeatedStoreVersionConflicts() {
+        assertCommittedAggregateReadProjectsSealedSourcePayload(
+                ZLinkPlacementObjectKind.USER_SPOT, true);
+    }
+
     private static void assertCommittedAggregateReadProjectsSealedSourcePayload(
             ZLinkPlacementObjectKind kind) {
+        assertCommittedAggregateReadProjectsSealedSourcePayload(kind, false);
+    }
+
+    @Test
+    void hostCommitReturnsBeforeTheFirstMarkerWrite() {
+        assertCommittedAggregateReadProjectsSealedSourcePayload(
+                ZLinkPlacementObjectKind.USER_SPOT, false, true);
+    }
+
+    @Test
+    void lostCommitReplyStillAllowsPhysicalMarkerRemoval() {
+        assertCommittedAggregateReadProjectsSealedSourcePayload(
+                ZLinkPlacementObjectKind.USER_SPOT, true, true);
+    }
+
+    private static void assertCommittedAggregateReadProjectsSealedSourcePayload(
+            ZLinkPlacementObjectKind kind, boolean injectFailure) {
+        assertCommittedAggregateReadProjectsSealedSourcePayload(kind, injectFailure, false);
+    }
+
+    private static void assertCommittedAggregateReadProjectsSealedSourcePayload(
+            ZLinkPlacementObjectKind kind, boolean injectFailure, boolean host) {
         var store = new ZLinkInMemoryProviderLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         var sourceOwner =
@@ -6106,9 +6135,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 repository.read(key, () -> false).toCompletableFuture().join())
                         .payload());
 
+        var conflicts = new AtomicLong();
         var normalizationEntered = new CompletableFuture<Void>();
         var releaseNormalization = new CompletableFuture<Void>();
         var rowKey = authorityKey(key);
+        var loseReply = new java.util.concurrent.atomic.AtomicBoolean(host && injectFailure);
         var heldStore =
                 new ZLinkLocationStore() {
                     @Override
@@ -6120,14 +6151,37 @@ final class ZLinkProviderAuthorityRepositoryTest {
                     @Override
                     public CompletionStage<ZLinkStoreWriteResult> write(
                             ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+                        if (loseReply.compareAndSet(true, false)) {
+                            return store.write(request, cancellation)
+                                    .thenApply(
+                                            result -> {
+                                                assertInstanceOf(
+                                                        ZLinkStoreWriteApplied.class, result);
+                                                throw new IllegalStateException(
+                                                        "Commit reply lost");
+                                            });
+                        }
                         if (request.mutations().stream()
                                 .anyMatch(
                                         mutation ->
                                                 mutation instanceof ZLinkStorePut put
                                                         && put.key().equals(rowKey))) {
                             normalizationEntered.complete(null);
-                            return releaseNormalization.thenCompose(
-                                    ignored -> store.write(request, cancellation));
+                            if (host || !injectFailure) {
+                                return releaseNormalization.thenCompose(
+                                        ignored -> store.write(request, cancellation));
+                            }
+                            if (conflicts.getAndIncrement() == 0) {
+                                return releaseNormalization.thenCompose(
+                                        ignored ->
+                                                CompletableFuture.failedFuture(
+                                                        new IllegalStateException(
+                                                                "Marker write unavailable")));
+                            }
+                            if (conflicts.get() <= 12) {
+                                return CompletableFuture.completedFuture(
+                                        new ZLinkStoreWriteConflict(Instant.now()));
+                            }
                         }
                         return store.write(request, cancellation);
                     }
@@ -6138,6 +6192,93 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         return store.scan(request, cancellation);
                     }
                 };
+        if (host) {
+            var targetStore = new ZLinkProviderLocationRepository(heldStore);
+            try {
+                CompletableFuture<Void> cleanup;
+                if (injectFailure) {
+                    var coordinator =
+                            new ZLinkAggregateRelocationCoordinator(targetStore, ignored -> true);
+                    var participant =
+                            new ZLinkAggregateRelocationCoordinator.Participant(
+                                    key,
+                                    kind,
+                                    current.objectGeneration(),
+                                    current.authorityOwnerGeneration(),
+                                    current.storeVersion(),
+                                    ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                                    payload,
+                                    new byte[] {'[', ']'});
+                    var move =
+                            new ZLinkAggregateRelocationCoordinator.Request(
+                                    request.aggregateId(),
+                                    request.aggregateGeneration(),
+                                    1,
+                                    List.of(participant),
+                                    ZLinkRelocationStreamFixture.receive(goldenRoot()),
+                                    targetDescriptor,
+                                    target.lifecycleGeneration(),
+                                    bundle,
+                                    targetOwner,
+                                    current.storeVersion());
+                    var attempt =
+                            new ZLinkAggregateRelocationCoordinator.Prepared(
+                                    prepared.fence(), move, request.inventoryDigest());
+                    var published =
+                            coordinator
+                                    .commit(attempt, List.of(), () -> false)
+                                    .toCompletableFuture()
+                                    .orTimeout(5, TimeUnit.SECONDS)
+                                    .join();
+                    assertEquals(prepared.fence(), published.fence());
+                    assertFalse(loseReply.get());
+                    var snapshot =
+                            assertInstanceOf(
+                                    ZLinkAuthoritySnapshot.class,
+                                    targetStore
+                                            .read(key, () -> false)
+                                            .toCompletableFuture()
+                                            .join());
+                    assertEquals(targetOwner.ownerId(), snapshot.ownerId());
+                    assertTargetPayload(actor, snapshot.payload(), target);
+                    assertNotNull(storedAuthority(store, rowKey).aggregate());
+                    cleanup =
+                            coordinator
+                                    .normalizePublished(attempt, () -> false)
+                                    .toCompletableFuture();
+                } else {
+                    var outcomes =
+                            List.of(
+                                    ZLinkAggregateCommitResult.COMMITTED,
+                                    ZLinkAggregateCommitResult.ALREADY_COMMITTED);
+                    for (var expected : outcomes) {
+                        var result =
+                                targetStore.commitAggregate(
+                                        prepared.fence(),
+                                        List.of(),
+                                        () -> false,
+                                        key,
+                                        1,
+                                        current.storeVersion());
+                        var committed = result.toCompletableFuture().orTimeout(5, TimeUnit.SECONDS);
+                        assertEquals(expected, committed.join());
+                        assertNotNull(storedAuthority(store, rowKey).aggregate());
+                    }
+                    cleanup =
+                            targetStore
+                                    .normalizeCommittedMarker(prepared.fence(), key, () -> false)
+                                    .toCompletableFuture();
+                }
+                normalizationEntered.orTimeout(5, TimeUnit.SECONDS).join();
+                assertFalse(cleanup.isDone());
+                releaseNormalization.complete(null);
+                cleanup.orTimeout(5, TimeUnit.SECONDS).join();
+                assertNull(storedAuthority(store, rowKey).aggregate());
+            } finally {
+                releaseNormalization.complete(null);
+            }
+            return;
+        }
         var committing = new ZLinkProviderAuthorityRepository(heldStore);
         var commit =
                 committing
@@ -6158,6 +6299,19 @@ final class ZLinkProviderAuthorityRepositoryTest {
                             committing.read(key, () -> false).toCompletableFuture().join());
             assertEquals(targetOwner.ownerId(), projected.ownerId());
             assertEquals(targetDescriptor, projected.allocation().descriptor());
+            if (injectFailure) {
+                releaseNormalization.complete(null);
+                assertEquals(
+                        ZLinkAggregateCommitResult.COMMITTED,
+                        commit.orTimeout(5, TimeUnit.SECONDS).join());
+                assertMarkerRecovery(committing, prepared, key, conflicts);
+                var clean =
+                        assertInstanceOf(
+                                ZLinkAuthoritySnapshot.class,
+                                committing.read(key, () -> false).toCompletableFuture().join());
+                assertTargetPayload(actor, clean.payload(), target);
+                return;
+            }
             assertAll(
                     () -> assertTargetPayload(actor, projected.payload(), target),
                     () -> {
@@ -6186,6 +6340,32 @@ final class ZLinkProviderAuthorityRepositoryTest {
         }
         assertEquals(
                 ZLinkAggregateCommitResult.COMMITTED, commit.orTimeout(5, TimeUnit.SECONDS).join());
+    }
+
+    private static void assertMarkerRecovery(
+            ZLinkProviderAuthorityRepository committing,
+            ZLinkAggregatePrepared prepared,
+            String key,
+            AtomicLong conflicts) {
+        for (int attempt = 0; attempt < 11; attempt++) {
+            assertThrows(
+                    java.util.concurrent.CompletionException.class,
+                    () ->
+                            committing
+                                    .normalizeCommittedMarker(prepared.fence(), key, () -> false)
+                                    .toCompletableFuture()
+                                    .join());
+        }
+        committing
+                .normalizeCommittedMarker(prepared.fence(), key, () -> false)
+                .toCompletableFuture()
+                .join();
+        assertEquals(13, conflicts.get());
+        committing
+                .normalizeCommittedMarker(prepared.fence(), key, () -> false)
+                .toCompletableFuture()
+                .join();
+        assertEquals(13, conflicts.get());
     }
 
     private static void assertTargetPayload(

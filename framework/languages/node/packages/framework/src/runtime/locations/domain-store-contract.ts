@@ -29,6 +29,7 @@ import type {
   ZLinkAuthorityKey,
   ZLinkAuthorityMutation,
   ZLinkAuthorityReadResult,
+  ZLinkAuthoritySnapshot,
   ZLinkAuthorityScanCursor,
   ZLinkAuthorityScanResult,
   ZLinkAuthorityStoreVersion,
@@ -243,11 +244,18 @@ export interface ZLinkDomainLocationStore {
     signal?: AbortSignal,
     deadlineUnixMs?: bigint
   ): Promise<ZLinkAggregatePrepareResult>;
+  normalizeCommittedParticipant?(
+    fence: ZLinkAggregateFence,
+    key: ZLinkAuthorityKey,
+    expected: ZLinkAuthoritySnapshot,
+    signal?: AbortSignal
+  ): Promise<boolean>;
   commitAggregate(
     fence: ZLinkAggregateFence,
     signal?: AbortSignal,
     targetAttemptGeneration?: bigint,
-    representativeAuthorityKey?: ZLinkAuthorityKey
+    representativeAuthorityKey?: ZLinkAuthorityKey,
+    deferMarkerNormalization?: boolean
   ): Promise<ZLinkAggregateCommitResult>;
   abortAggregate(
     fence: ZLinkAggregateFence,

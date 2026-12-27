@@ -238,7 +238,13 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                 ZLinkCanonicalActorRelocationEnvelope.encode(
                         relocationId, actorId, 4, 7, true, new byte[] {1}, List.of());
         AuthorityState authority = new AuthorityState();
-        ZLinkLocationRepository authorityStore = authority.proxy();
+        var normalization = new CompletableFuture<Void>();
+        ZLinkLocationRepository authorityStore =
+                authority.proxy(
+                        (key, value) ->
+                                authority.firstMarkerWrite.isDone()
+                                        ? normalization.thenApply(ignored -> value)
+                                        : CompletableFuture.completedFuture(value));
         var coordinator = new ZLinkAggregateRelocationCoordinator(authorityStore, ignored -> true);
         var storeRequest =
                 new ZLinkAggregateRelocationCoordinator.Request(
@@ -276,12 +282,14 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         authority.seed(storeRequest);
         var prepared = coordinator.prepare(storeRequest, OPEN).toCompletableFuture().join();
         List<String> operations = new CopyOnWriteArrayList<>();
+        var publicationReads =
+                authority.firstMarkerWrite.thenApply(ignored -> authority.reads.get());
+        authority.firstMarkerWrite.thenRun(() -> operations.add("marker"));
+        authority.firstCleanupRead.thenRun(() -> operations.add("normalize"));
         var actorBackend = new RestartActorBackend(operations);
         var actorStaging = new ZLinkStandaloneActorRelocationStagingOwner(actorBackend);
         CompletableFuture<Void> bindingRestore = new CompletableFuture<>();
         CompletableFuture<Void> bindingRestoreEntered = new CompletableFuture<>();
-        CompletableFuture<Void> normalization = new CompletableFuture<>();
-        CompletableFuture<Void> normalizationEntered = new CompletableFuture<>();
         var endpoint =
                 new ZLinkUserSpotRetireTargetEndpoint(
                         targetRid,
@@ -295,11 +303,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         new ZLinkSessionRelocationPeerClient(
                                 sessionRouteNode(new ZLinkServiceM6BWireCodec(), operations)),
                         Duration.ofSeconds(1),
-                        (ignored, cancellation) -> {
-                            operations.add("normalize");
-                            normalizationEntered.complete(null);
-                            return normalization;
-                        },
+                        coordinator::normalizePublished,
                         null,
                         null,
                         authorityStore,
@@ -362,9 +366,9 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         assertFalse(publishing.toCompletableFuture().isDone());
         assertFalse(
                 operations.contains("command44"), "route switch must await binding installation");
-        assertFalse(normalizationEntered.isDone());
+        assertFalse(authority.firstCleanupRead.isDone());
         bindingRestore.complete(null);
-        actorBackend.tasks.drainUntil(normalizationEntered);
+        actorBackend.tasks.drainUntil(authority.firstCleanupRead);
 
         var terminal = new CompletableFuture<Void>();
         try {
@@ -374,10 +378,10 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
             assertTrue(
                     operations.indexOf("install-target-binding") < operations.indexOf("command44"),
                     "binding must precede route switch: " + operations);
-            assertTrue(normalizationEntered.isDone());
+            assertTrue(authority.firstCleanupRead.isDone());
             assertEquals(
                     1,
-                    authority.reads.get(),
+                    publicationReads.join(),
                     "publication and command44 must share one committed owner read");
             assertFalse(publishing.toCompletableFuture().isDone());
             var source =
@@ -430,6 +434,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             "publish-actor",
                             "install-target-binding",
                             "command44",
+                            "marker",
                             "open",
                             "normalize"),
                     operations);
@@ -1103,6 +1108,8 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         recoveredBackend.drainActorOnComplete = eagerActorDrain;
         var handlerTerminal = new CompletableFuture<List<byte[]>>();
         if (failHandler) recoveredBackend.requestReplay = handlerTerminal;
+        var openAtCleanup =
+                authority.firstCleanupRead.thenApply(ignored -> recoveredBackend.lifecycleOpen);
         var recoveredStaging = new ZLinkUserSpotAggregateStagingOwner(recoveredBackend);
         ZLinkInternalMeshNode recoveryPeer =
                 ZLinkUserSpotRetireTargetFixture.recoveryNode(
@@ -1126,10 +1133,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                                         + " replayer")),
                         new ZLinkSessionRelocationPeerClient(recoveryPeer),
                         Duration.ofSeconds(1),
-                        (ignored, cancellation) -> {
-                            recoveredBackend.operations.add("normalize");
-                            return CompletableFuture.completedFuture(null);
-                        },
+                        coordinator::normalizePublished,
                         null,
                         ZLinkSpotRetireControl.client(recoveryPeer),
                         authorityStore,
@@ -1250,9 +1254,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                 + " relay");
             }
 
-            assertTrue(
-                    recoveredBackend.operations.indexOf("normalize")
-                            > recoveredBackend.operations.indexOf("replay-request:4"));
+            assertEquals(Boolean.TRUE, openAtCleanup.getNow(null));
             assertEquals(List.of(actorId, "spot"), recoveredBackend.live);
             assertEquals(
                     List.of(
@@ -1272,8 +1274,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                             .filter(
                                     operation ->
                                             !operation.equals("actor-push")
-                                                    && !operation.equals("complete-actor")
-                                                    && !operation.equals("normalize"))
+                                                    && !operation.equals("complete-actor"))
                             .toList(),
                     "saved, relay and temporary work must remain durable until the"
                             + " target is published and its lifecycle admission is open");
@@ -1480,9 +1481,9 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
 
         @Override
         public void openAdmission(Object actor) {
-            operations.add("open");
             actorRuntime.completePreparedTransferredActor(
                     (ZLinkActorRuntime.PreparedTransferredActor) actor);
+            operations.add("open");
         }
 
         @Override
@@ -1876,9 +1877,11 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                         new ZLinkServiceM6BWireCodec(),
                                         new CopyOnWriteArrayList<>())),
                         Duration.ofSeconds(1),
-                        (ignored, cancellation) ->
-                                CompletableFuture.failedFuture(
-                                        new IllegalStateException("post-open normalize failed")),
+                        (attempt, cancellation) -> {
+                            attempt.firstMarker().complete(null);
+                            return CompletableFuture.failedFuture(
+                                    new IllegalStateException("post-open normalize failed"));
+                        },
                         null,
                         null,
                         authorityStore,
@@ -2112,6 +2115,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         var prepared = coordinator.prepare(storeRequest, OPEN).toCompletableFuture().join();
 
         var events = new CopyOnWriteArrayList<String>();
+        authority.firstCleanupRead.thenRun(() -> events.add("normalize"));
         var route44Sent = new CompletableFuture<Void>();
         var openGate = new CompletableFuture<Void>();
         var backend =
@@ -2144,8 +2148,8 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
 
                     @Override
                     public void completeActor(Object value) {
-                        events.add("completeActor");
                         super.completeActor(value);
+                        events.add("completeActor");
                     }
                 };
         var routeNode =
@@ -2190,10 +2194,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         (lane, record) -> CompletableFuture.completedFuture(null),
                         new ZLinkSessionRelocationPeerClient(routeNode),
                         Duration.ofSeconds(1),
-                        (ignored, cancellation) -> {
-                            events.add("normalize");
-                            return CompletableFuture.completedFuture(null);
-                        },
+                        coordinator::normalizePublished,
                         null,
                         null,
                         authorityStore,
@@ -2247,6 +2248,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         // Command 44 must be sent before openAdmission completes.
         route44Sent.get(5, TimeUnit.SECONDS);
         assertFalse(publishing.isDone(), "openAdmission must wait on resumeIngress");
+        assertFalse(authority.firstCleanupRead.isDone());
 
         // An early arrival after command 44 must bypass the closed staging queue.
         var actorMessage =
@@ -2364,6 +2366,8 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         var prepared = coordinator.prepare(storeRequest, OPEN).toCompletableFuture().join();
 
         var events = new CopyOnWriteArrayList<String>();
+        authority.firstCleanupRead.thenRun(() -> events.add("normalize"));
+        authority.firstMarkerWrite.thenRun(() -> events.add("marker"));
         var actorBackend = new RestartActorBackend(events);
         var routeNode =
                 (ZLinkInternalMeshNode)
@@ -2406,10 +2410,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         (lane, queued) -> CompletableFuture.completedFuture(null),
                         new ZLinkSessionRelocationPeerClient(routeNode),
                         Duration.ofSeconds(1),
-                        (ignored, cancellation) -> {
-                            events.add("normalize");
-                            return CompletableFuture.completedFuture(null);
-                        },
+                        coordinator::normalizePublished,
                         null,
                         null,
                         authorityStore,
@@ -2471,8 +2472,10 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
             assertTrue(
                     events.indexOf("sessions.install") < events.indexOf("command44"),
                     events.toString());
-            assertTrue(events.indexOf("command44") < events.indexOf("open"), events.toString());
+            assertTrue(events.indexOf("command44") < events.indexOf("marker"), events.toString());
+            assertTrue(events.indexOf("marker") < events.indexOf("open"), events.toString());
             assertTrue(events.indexOf("open") < events.indexOf("normalize"), events.toString());
+            assertTrue(prepared.firstAuthority().isDone());
         } finally {
             actorBackend.rawSession.close();
         }
@@ -2542,6 +2545,8 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         var prepared = coordinator.prepare(storeRequest, OPEN).toCompletableFuture().join();
 
         var events = new CopyOnWriteArrayList<String>();
+        authority.firstCleanupRead.thenRun(() -> events.add("normalize"));
+        authority.firstMarkerWrite.thenRun(() -> events.add("marker"));
         var actorBackend = new RestartActorBackend(events);
         var routeNode =
                 (ZLinkInternalMeshNode)
@@ -2590,10 +2595,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         (lane, queued) -> CompletableFuture.completedFuture(null),
                         new ZLinkSessionRelocationPeerClient(routeNode),
                         Duration.ofSeconds(1),
-                        (ignored, cancellation) -> {
-                            events.add("normalize");
-                            return CompletableFuture.completedFuture(null);
-                        },
+                        coordinator::normalizePublished,
                         null,
                         null,
                         authorityStore,
@@ -2650,8 +2652,10 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
 
             assertTrue(events.indexOf("command44-fail") >= 0, events.toString());
             assertTrue(
-                    events.indexOf("command44-fail") < events.indexOf("open"), events.toString());
+                    events.indexOf("command44-fail") < events.indexOf("marker"), events.toString());
+            assertTrue(events.indexOf("marker") < events.indexOf("open"), events.toString());
             assertTrue(events.indexOf("open") < events.indexOf("normalize"), events.toString());
+            assertTrue(prepared.firstAuthority().isDone());
         } finally {
             actorBackend.rawSession.close();
         }

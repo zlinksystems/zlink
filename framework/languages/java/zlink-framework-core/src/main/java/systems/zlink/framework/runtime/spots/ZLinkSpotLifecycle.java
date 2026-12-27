@@ -670,7 +670,13 @@ final class ZLinkSpotLifecycle {
             closing.add(activation.closingStage(deadline).toCompletableFuture());
         }
         for (SpotActivation activation : List.copyOf(spots.values())) {
-            closing.add(activation.closingStage(reason, deadline).toCompletableFuture());
+            // Lease loss owns member disposal. Wait for it before the host closes Actors (§5.1).
+            var execution = activation.context.execution;
+            var stage =
+                    execution != null && execution.discarded()
+                            ? execution.discardAsync()
+                            : activation.closingStage(reason, deadline);
+            closing.add(stage.toCompletableFuture());
         }
         return CompletableFuture.allOf(closing.toArray(CompletableFuture[]::new));
     }

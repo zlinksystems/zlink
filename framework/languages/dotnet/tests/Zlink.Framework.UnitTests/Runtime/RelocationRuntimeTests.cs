@@ -14,6 +14,7 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Configuration.Builders;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
@@ -1396,6 +1397,257 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
+    public async Task JoinWaitsForPendingParticipantsAcrossConflictsAndLostResponses()
+    {
+        var (stage, _) = CreateCanonicalPublishedReconciliationFixture();
+        var first = stage.Envelope.Participants[0];
+        var second = first with
+        {
+            ObjectKind = ZLinkPlacementObjectKind.Actor,
+            AuthorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey("a"),
+        };
+        stage = stage with { Envelope = stage.Envelope with { Participants = [first, second] } };
+        var writes = 0;
+        var completedWrites = 0;
+        var join = ZLinkActorRemoteJoiner
+            .WaitForTargetCleanupAsync(
+                stage.Terminal.Task,
+                static () => false,
+                CancellationToken.None
+            )
+            .AsTask();
+
+        ValueTask PollAsync() =>
+            ZLinkSpotRetireTargetRuntime.NormalizeAndSignalTerminalAsync(
+                stage,
+                () =>
+                    ZLinkSpotRetireTargetRuntime.RetryPendingAsync(
+                        stage,
+                        static () => true,
+                        key =>
+                        {
+                            if (key == first.AuthorityKey)
+                            {
+                                completedWrites++;
+                                return ValueTask.FromResult(true);
+                            }
+                            writes++;
+                            if (writes == 1)
+                                throw new IOException("Store write response lost.");
+                            return ValueTask.FromResult(writes > 11);
+                        },
+                        CancellationToken.None
+                    )
+            );
+
+        for (var attempt = 0; attempt < 11; attempt++)
+        {
+            await PollAsync();
+            Assert.False(join.IsCompleted);
+        }
+        Assert.Equal(1, completedWrites);
+        await PollAsync();
+        await join.WaitAsync(TimeSpan.FromSeconds(5));
+        await PollAsync();
+        Assert.Equal(12, writes);
+        Assert.Equal(1, completedWrites);
+    }
+
+    [Fact]
+    public async Task PendingWriteDoesNotBlockAnotherParticipantOrStartTwice()
+    {
+        var (stage, _) = CreateCanonicalPublishedReconciliationFixture();
+        var root = stage.Envelope.Participants[0];
+        var member = root with
+        {
+            ObjectKind = ZLinkPlacementObjectKind.Actor,
+            AuthorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey("held"),
+        };
+        stage = stage with { Envelope = stage.Envelope with { Participants = [root, member] } };
+        var held = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var memberWrites = 0;
+        var rootWrites = 0;
+        ValueTask<bool> NormalizeAsync(ZLinkAuthorityKey key)
+        {
+            if (key == root.AuthorityKey)
+                return ValueTask.FromResult(++rootWrites == 2);
+            memberWrites++;
+            return new ValueTask<bool>(held.Task);
+        }
+
+        ValueTask PollAsync() =>
+            ZLinkSpotRetireTargetRuntime.NormalizeAndSignalTerminalAsync(
+                stage,
+                () =>
+                    ZLinkSpotRetireTargetRuntime.RetryPendingAsync(
+                        stage,
+                        static () => true,
+                        NormalizeAsync,
+                        CancellationToken.None,
+                        () => wake.TrySetResult()
+                    )
+            );
+
+        await PollAsync();
+        await PollAsync();
+        Assert.Equal(2, rootWrites);
+        Assert.Equal(1, memberWrites);
+        Assert.False(stage.Terminal.Task.IsCompleted);
+        held.SetResult(true);
+        await wake.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await PollAsync();
+        Assert.True(stage.Terminal.Task.IsCompletedSuccessfully);
+        Assert.Equal(1, memberWrites);
+    }
+
+    [Theory]
+    [InlineData(false, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(true, ZLinkFrameworkErrorKind.ShuttingDown)]
+    public async Task PendingJoinEndsWhenTargetCleanupStops(
+        bool draining,
+        ZLinkFrameworkErrorKind expected
+    )
+    {
+        var (stage, _) = CreateCanonicalPublishedReconciliationFixture();
+        var active = true;
+        var attempts = 0;
+        ValueTask PollAsync() =>
+            ZLinkSpotRetireTargetRuntime.NormalizeAndSignalTerminalAsync(
+                stage,
+                () =>
+                    ZLinkSpotRetireTargetRuntime.RetryPendingAsync(
+                        stage,
+                        () => active,
+                        _ =>
+                        {
+                            attempts++;
+                            return ValueTask.FromResult(false);
+                        },
+                        CancellationToken.None
+                    )
+            );
+
+        await PollAsync();
+        var join = ZLinkActorRemoteJoiner
+            .WaitForTargetCleanupAsync(stage.Terminal.Task, () => draining, CancellationToken.None)
+            .AsTask();
+        Assert.False(join.IsCompleted);
+        active = false;
+        await PollAsync();
+        Assert.True(stage.Terminal.Task.IsCompleted);
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            join.WaitAsync(TimeSpan.FromSeconds(5))
+        );
+        Assert.Equal(expected, error.Kind);
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public async Task LostProgressRemovalResponseIsConfirmedWithoutASecondWrite()
+    {
+        var (stage, candidate) = CreateCanonicalPublishedReconciliationFixture();
+        var entry = candidate.Authorities[0];
+        var store = new RecordingAuthorityStore { ThrowAfterCommit = true };
+        store.Seed(entry.Key, entry.Snapshot);
+        var writes = 0;
+
+        async ValueTask<bool> ClearAsync(ZLinkAuthorityKey key)
+        {
+            var current = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+                .Snapshot;
+            if (
+                !ZLinkSpotRetireTargetRuntime.OwnsProgress(
+                    entry.Snapshot,
+                    current,
+                    stage.Envelope.AggregateId
+                )
+            )
+                return true;
+            writes++;
+            var result = await store.CompareExchangeAuthorityAsync(
+                key,
+                current.StoreVersion,
+                ZLinkSpotRetireTargetRuntime.ProgressRemoval(entry.Snapshot, current)
+            );
+            return result is ZLinkAuthorityCompareExchangeResult.Stored;
+        }
+
+        ValueTask PollAsync() =>
+            ZLinkSpotRetireTargetRuntime.NormalizeAndSignalTerminalAsync(
+                stage,
+                () =>
+                    ZLinkSpotRetireTargetRuntime.RetryPendingAsync(
+                        stage,
+                        static () => true,
+                        ClearAsync,
+                        CancellationToken.None
+                    )
+            );
+
+        await PollAsync();
+        Assert.False(stage.Terminal.Task.IsCompleted);
+        await PollAsync();
+        Assert.True(stage.Terminal.Task.IsCompletedSuccessfully);
+        Assert.Equal(1, writes);
+        var stored = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await store.ReadAuthorityAsync(entry.Key)
+        );
+        Assert.Null(stored.Snapshot.Relocation);
+        Assert.Equal(entry.Snapshot.Payload, stored.Snapshot.Payload);
+    }
+
+    [Fact]
+    public void ProgressRemovalUsesCurrentPayloadAndRejectsSuccessorAuthorities()
+    {
+        var (stage, candidate) = CreateCanonicalPublishedReconciliationFixture();
+        var published = candidate.Authorities[0].Snapshot;
+        var id = stage.Envelope.AggregateId;
+        var current = published with { StoreVersion = "updated", Payload = new byte[] { 7, 9 } };
+        Assert.True(ZLinkSpotRetireTargetRuntime.OwnsProgress(published, current, id));
+        var removal = ZLinkSpotRetireTargetRuntime.ProgressRemoval(published, current);
+        Assert.True(removal.ClearRelocation);
+        Assert.Equal(current.Payload, removal.Payload);
+        Assert.Equal(ZLinkAuthorityGenerationTransition.Preserve, removal.GenerationTransition);
+        Assert.Same(current.Relocation, removal.Relocation);
+
+        var otherRelocation = current.Relocation! with { RelocationId = Guid.NewGuid() };
+        foreach (
+            var successor in new[]
+            {
+                current with
+                {
+                    OwnerId = "next-owner",
+                },
+                current with
+                {
+                    OwnerLeaseGeneration = current.OwnerLeaseGeneration + 1,
+                },
+                current with
+                {
+                    ObjectGeneration = current.ObjectGeneration + 1,
+                },
+                current with
+                {
+                    AuthorityOwnerGeneration = current.AuthorityOwnerGeneration + 1,
+                },
+                current with
+                {
+                    Relocation = otherRelocation,
+                },
+                current with
+                {
+                    Relocation = null,
+                },
+            }
+        )
+            Assert.False(ZLinkSpotRetireTargetRuntime.OwnsProgress(published, successor, id));
+    }
+
+    [Fact]
     public async Task NormalizationFailureDoesNotSignalTerminalUntilConfirmed()
     {
         var stage = CreateTargetStageForHeldJournal();
@@ -1552,10 +1804,14 @@ public sealed partial class RelocationRuntimeTests
     [Fact]
     public async Task PublishedStageSurvivesExpiryUntilSessionRoutesConverge()
     {
-        using var services = new ServiceCollection().BuildServiceProvider();
-        var registration = new ZLinkFrameworkRegistration();
+        using var services = CreateRuntimeServices();
+        var registration = services.GetRequiredService<ZLinkFrameworkRegistration>();
         registration.Locations.UseInMemoryStores = true;
-        var target = new ZLinkSpotRetireTargetRuntime(services, null!, registration);
+        var target = new ZLinkSpotRetireTargetRuntime(
+            services,
+            CreateBareRuntime(services),
+            registration
+        );
         var stage = CreateTargetStageForHeldJournal() with
         {
             ExpiresAt = System.Diagnostics.Stopwatch.GetElapsedTime(0) - TimeSpan.FromMinutes(1),
@@ -4565,6 +4821,22 @@ public sealed partial class RelocationRuntimeTests
                     )
                 );
             var put = Assert.IsType<ZLinkAuthorityMutation.Put>(mutation);
+            if (put.ClearRelocation)
+            {
+                var previous = _snapshots[key.Value];
+                Assert.Equal(previous.StoreVersion, expectedStoreVersion);
+                _snapshots[key.Value] = previous with
+                {
+                    StoreVersion = "cleared",
+                    Payload = put.Payload,
+                    Relocation = null,
+                };
+                if (ThrowAfterCommit)
+                    throw new IOException("The progress removal response was lost.");
+                return ValueTask.FromResult<ZLinkAuthorityCompareExchangeResult>(
+                    new ZLinkAuthorityCompareExchangeResult.Stored(_snapshots[key.Value])
+                );
+            }
             var targetOwner = put.TargetOwner ?? new ZLinkLocationOwnerToken("target-owner", 9);
             var snapshot = new ZLinkAuthoritySnapshot(
                 "v1",
@@ -4869,7 +5141,7 @@ public sealed partial class RelocationRuntimeTests
             2,
             "mesh",
             1,
-            1,
+            new("target-owner", 1),
             1
         )
         {

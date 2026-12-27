@@ -1357,9 +1357,7 @@ public sealed class UserSpotStagingIngressTests
         bool throwOnInitialize
     )
     {
-        await using var source = await StartRelocatableUserSpotHostAsync(
-            preserveState: true
-        );
+        await using var source = await StartRelocatableUserSpotHostAsync(preserveState: true);
         var spotRef = (
             await source
                 .Manager.Create(RelocatableUserSpotType)

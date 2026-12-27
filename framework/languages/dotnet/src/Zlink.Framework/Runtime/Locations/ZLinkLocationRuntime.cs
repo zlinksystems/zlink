@@ -211,6 +211,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     /// </summary>
     internal event Action<bool>? OwnerAdmissionChanged;
 
+    internal event Action? OwnerTermChanged;
+
     internal void NotifyDescriptorPublished(ZLinkLocationOwnerToken owner) =>
         _executionRight.DescriptorPublished(owner);
 
@@ -1284,7 +1286,10 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             }
         }
         if (discard)
+        {
+            OwnerTermChanged?.Invoke();
             ScheduleDiscardOnTermChange(judgment.Term);
+        }
         if (confirmation is { RenewalNeeded: true })
             WakeHeartbeat();
         if (confirmation is not null)

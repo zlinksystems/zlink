@@ -1152,18 +1152,21 @@ final class ZLinkStoreTripOrderAndSafetyTest {
                             throw new IllegalStateException("stop-after-committed-marker");
                         }
                     };
-            assertThrows(
-                    CompletionException.class,
-                    () ->
+            assertEquals(
+                    ZLinkAggregateCommitResult.COMMITTED,
+                    await(
                             repo.commitAggregate(
-                                            prepared.fence(),
-                                            List.of(),
-                                            OPEN,
-                                            spotKey,
-                                            1,
-                                            before.storeVersion())
-                                    .toCompletableFuture()
-                                    .join());
+                                    prepared.fence(),
+                                    List.of(),
+                                    OPEN,
+                                    spotKey,
+                                    1,
+                                    before.storeVersion())));
+            var failure =
+                    assertThrows(
+                            ZLinkLocationStoreFailureException.class,
+                            () -> repo.normalizeCommittedMarker(prepared.fence(), spotKey, OPEN));
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
             assertTrue(markerTransitioned.get(), "expected committed marker write");
             recording.clear();
 

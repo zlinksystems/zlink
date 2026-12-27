@@ -3497,7 +3497,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 (replyFrames, requestFailure) ->
                                         forwardRelocationReply(
                                                 stale.correlation(),
-                                                requestTerminal(requestFailure),
+                                                requestFailure,
                                                 replyFrames == null ? List.of() : replyFrames,
                                                 reply,
                                                 onFailure));
@@ -3579,8 +3579,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         var reply = readActorReply(correlation, replyFrames);
         var replyHeader = ZLinkServiceM6AWireCodec.replyStatus(reply);
         if (replyHeader.terminalResult() != RequestResult.OK.value()) {
-            throw new ZLinkRelayedReplyTerminalException(
-                    replyHeader.terminalResult(), replyHeader.failureCode());
+            throw relayedReplyFailure(replyHeader.terminalResult(), replyHeader.failureCode());
         }
         return decodeReplyApplication(
                 reply, ZLinkServiceM6AWireCodec.serviceBytes(replyFrames).payload());
@@ -3609,20 +3608,26 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 : ZLinkFrameworkErrorKind.INVALID_OPERATION;
     }
 
-    /**
-     * Carries the exact (terminalResult, failureCode) pair received from the relocation-forward
-     * target so the relay reply preserves it (spec 32-framework-error-model:83-92).
-     */
-    static final class ZLinkRelayedReplyTerminalException extends RuntimeException {
+    /** Local callers receive the classified failure. Remote relays need the exact wire pair. */
+    static ZLinkFrameworkException relayedReplyFailure(int terminalResult, int failureCode) {
+        var result = backendResult(terminalResult);
+        return ZLinkRequestFailureMapping.receivedFailure(
+                result.toFrameworkErrorKind(failureCode),
+                "Message Follow request failed: terminal="
+                        + result
+                        + " failureCode="
+                        + ZLinkRequestFailureMapping.failureName(failureCode),
+                failureCode,
+                ZLinkFrameworkErrorOrigin.frameworkMetadata(),
+                new ZLinkRelayedReplyTerminalException(terminalResult, failureCode));
+    }
+
+    private static final class ZLinkRelayedReplyTerminalException extends RuntimeException {
         final int terminalResult;
         final int failureCode;
 
         ZLinkRelayedReplyTerminalException(int terminalResult, int failureCode) {
-            super(
-                    "relocation-forward reply terminal="
-                            + backendResult(terminalResult)
-                            + " failureCode="
-                            + ZLinkRequestFailureMapping.failureName(failureCode));
+            super(null, null, false, false);
             this.terminalResult = terminalResult;
             this.failureCode = failureCode;
         }
@@ -3637,12 +3642,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
      * invalid); anything else relays internalError+requestFailed (spec 32:119-120).
      */
     static int[] relayedFailurePair(Throwable relayFailure) {
-        while ((relayFailure instanceof java.util.concurrent.CompletionException
-                        || relayFailure instanceof java.util.concurrent.ExecutionException)
-                && relayFailure.getCause() != null) {
-            relayFailure = relayFailure.getCause();
-        }
-        if (relayFailure instanceof ZLinkRelayedReplyTerminalException relayed) {
+        relayFailure = unwrap(relayFailure);
+        if (relayFailure instanceof ZLinkFrameworkException framework
+                && framework.getCause() instanceof ZLinkRelayedReplyTerminalException relayed) {
             return new int[] {relayed.terminalResult, relayed.failureCode};
         }
         if (relayFailure instanceof ZlinkRequestException transport
@@ -3662,12 +3664,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
 
     private void forwardRelocationReply(
             Long correlation,
-            RequestResult result,
+            Throwable cause,
             List<byte[]> replyFrames,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
-        if (result != RequestResult.OK) {
-            failure.accept(new ZlinkRequestException(result));
+        if (cause != null) {
+            failure.accept(requestFailure(cause));
             return;
         }
         try {
@@ -3683,8 +3685,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 //  real pair instead of collapsing every forwarded failure
                 //  (the old path discarded response.failureCode()).
                 failure.accept(
-                        new ZLinkRelayedReplyTerminalException(
-                                response.terminalResult(), response.failureCode()));
+                        relayedReplyFailure(response.terminalResult(), response.failureCode()));
                 return;
             }
             List<Message> decoded =

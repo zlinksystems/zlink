@@ -6666,7 +6666,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         provider.ThrowAfterNextWrite = true;
         provider.BlockWritesAfterThrownResponse = true;
-        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+        // A fenced commit can confirm the lost reply while participant writes are blocked.
+        Assert.Equal(
+            ZLinkAggregateCommitResult.AlreadyCommitted,
             await repository.CommitAggregateAsync(
                 prepared.Fence,
                 [],
@@ -6674,8 +6676,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 new(createRequest.Key, 1)
             )
         );
-        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
-        Assert.IsType<IOException>(failure.InnerException);
+        Assert.False(provider.ThrowAfterNextWrite);
+        Assert.True(provider.BlockWrites);
 
         var visible = Assert
             .IsType<ZLinkAuthorityReadResult.Found>(
@@ -6706,11 +6708,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 new(createRequest.Key, 1)
             )
         );
-        var normalized = Assert
-            .IsType<ZLinkAuthorityReadResult.Found>(
-                await repository.ReadAuthorityAsync(createRequest.Key)
-            )
-            .Snapshot;
+        var (ready, row) = await repository.NormalizeParticipantAsync(
+            createRequest.Key,
+            prepared.Fence,
+            visible,
+            static () => true,
+            default
+        );
+        Assert.True(ready);
+        var normalized = Assert.IsType<ZLinkAuthoritySnapshot>(row);
+        Assert.NotEqual(visible.StoreVersion, normalized.StoreVersion);
         Assert.Equal(visible.Payload.ToArray(), normalized.Payload.ToArray());
         Assert.Equal(visible.AuthorityOwnerGeneration, normalized.AuthorityOwnerGeneration);
         Assert.Equal(relocation, normalized.Relocation);
@@ -10344,6 +10351,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         public bool ThrowAfterNextWrite { get; set; }
         public int SkipWritesBeforeThrow { get; set; }
+        public int RemainingWriteConflicts { get; set; }
         public bool BlockWritesAfterThrownResponse { get; set; }
         public bool BlockWrites { get; set; }
         public Func<ZLinkStoreWriteRequest, bool>? WriteToInterrupt { get; set; }
@@ -10378,6 +10386,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             if (BlockWrites)
                 throw new IOException("The provider is unavailable.");
+            if (RemainingWriteConflicts > 0)
+            {
+                RemainingWriteConflicts--;
+                return new ZLinkStoreWriteResult.Conflict(DateTimeOffset.UtcNow);
+            }
             if (request.Mutations.Any(static mutation => mutation is ZLinkStoreMutation.Delete))
                 DeleteBatchCalls++;
             if (BeforeWrite is not null)

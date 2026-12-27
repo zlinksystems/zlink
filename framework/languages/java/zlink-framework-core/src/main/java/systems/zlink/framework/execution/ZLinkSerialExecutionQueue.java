@@ -166,6 +166,13 @@ public final class ZLinkSerialExecutionQueue {
                         queue.requireExecution(application);
                     }
 
+                    public CompletionStage<Void> admitIngress(
+                            ZLinkSerialExecutionQueue queue,
+                            Supplier<CompletionStage<Void>> admission,
+                            boolean rejectRelocated) {
+                        return queue.admitIngress(admission, rejectRelocated);
+                    }
+
                     public CompletionStage<Void> enqueueClosing(
                             ZLinkSerialExecutionQueue queue,
                             Supplier<CompletionStage<Void>> operation) {
@@ -1066,7 +1073,7 @@ public final class ZLinkSerialExecutionQueue {
         return admitIngress(admission, true);
     }
 
-    public synchronized CompletionStage<Void> admitIngress(
+    private synchronized CompletionStage<Void> admitIngress(
             Supplier<CompletionStage<Void>> admission, boolean rejectRelocated) {
         Objects.requireNonNull(admission, "admission");
         CompletionStage<Void> rejection =

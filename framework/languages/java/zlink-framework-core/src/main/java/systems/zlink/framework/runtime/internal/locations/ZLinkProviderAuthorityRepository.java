@@ -38,8 +38,11 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -199,8 +202,7 @@ final class ZLinkProviderAuthorityRepository {
                 .thenCompose(
                         result -> {
                             if (cancellation.isCancellationRequested()) {
-                                return CompletableFuture.failedFuture(
-                                        new java.util.concurrent.CancellationException());
+                                return CompletableFuture.failedFuture(new CancellationException());
                             }
                             if (result instanceof ZLinkStoreScanExpired) {
                                 return CompletableFuture.completedFuture(null)
@@ -1232,20 +1234,11 @@ final class ZLinkProviderAuthorityRepository {
                                         case RECOVERY_REQUIRED ->
                                                 completed(new ZLinkObjectConflict(current));
                                         case OWNER_LIVE, NOT_RECLAIMABLE ->
-                                                record.aggregate() != null
-                                                        ? projectRead(
-                                                                        key,
-                                                                        exact,
-                                                                        opaqueCancellation)
-                                                                .thenApply(ZLinkObjectConflict::new)
-                                                        : completed(
-                                                                current.allocation().state()
-                                                                                == ZLinkPlacementAllocationState
-                                                                                        .ACTIVE
-                                                                        ? new ZLinkObjectAlreadyExists(
-                                                                                current)
-                                                                        : new ZLinkObjectConflict(
-                                                                                current));
+                                                reserveExisting(
+                                                        key,
+                                                        exact,
+                                                        current,
+                                                        opaqueCancellation);
                                     });
         }
         if (reclaimVersion != null)
@@ -1278,6 +1271,27 @@ final class ZLinkProviderAuthorityRepository {
                                                 opaqueCancellation)
                                         : completed(
                                                 new ZLinkObjectConflict(missingAuthority(read))));
+    }
+
+    private CompletionStage<ZLinkObjectReserveResult> reserveExisting(
+            ZLinkStoreKey key,
+            ExactAuthority exact,
+            ZLinkAuthoritySnapshot current,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        CompletionStage<ZLinkAuthorityReadResult> visible =
+                exact.record().aggregate() == null
+                        ? completed(current)
+                        : projectRead(key, exact, cancellation);
+        return visible.thenApply(
+                result -> {
+                    // A committed projection exposes the target without the transaction marker.
+                    if (result instanceof ZLinkAuthoritySnapshot row
+                            && row.aggregateGeneration() == 0
+                            && row.allocation().state() == ZLinkPlacementAllocationState.ACTIVE) {
+                        return new ZLinkObjectAlreadyExists(row);
+                    }
+                    return new ZLinkObjectConflict(result);
+                });
     }
 
     private CompletionStage<ZLinkObjectReserveResult> reserveMissing(
@@ -2818,6 +2832,24 @@ final class ZLinkProviderAuthorityRepository {
             String representativeKey,
             long targetAttemptGeneration,
             String representativeStoreVersion) {
+        return commitAggregate(
+                fence,
+                acceptedReplies,
+                cancellation,
+                representativeKey,
+                targetAttemptGeneration,
+                representativeStoreVersion,
+                true);
+    }
+
+    CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
+            ZLinkAggregateFence fence,
+            List<ZLinkRelocationReplyRow> acceptedReplies,
+            ZLinkStoreCancellation cancellation,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion,
+            boolean normalize) {
         Objects.requireNonNull(fence, "fence");
         Objects.requireNonNull(cancellation, "cancellation");
         Objects.requireNonNull(representativeKey, "representativeKey");
@@ -2830,6 +2862,7 @@ final class ZLinkProviderAuthorityRepository {
                 representativeStoreVersion,
                 List.copyOf(acceptedReplies),
                 cancellation,
+                normalize,
                 completion);
         return completion;
     }
@@ -2841,6 +2874,7 @@ final class ZLinkProviderAuthorityRepository {
             String representativeStoreVersion,
             List<ZLinkRelocationReplyRow> acceptedReplies,
             ZLinkStoreCancellation cancellation,
+            boolean normalize,
             CompletableFuture<ZLinkAggregateCommitResult> completion) {
         CompletionStage<Optional<ZLinkAggregateCommitResult>> attempt;
         try {
@@ -2851,7 +2885,8 @@ final class ZLinkProviderAuthorityRepository {
                             targetAttemptGeneration,
                             representativeStoreVersion,
                             acceptedReplies,
-                            cancellation);
+                            cancellation,
+                            normalize);
         } catch (RuntimeException failure) {
             completion.completeExceptionally(failure);
             return;
@@ -2873,6 +2908,7 @@ final class ZLinkProviderAuthorityRepository {
                                                         representativeStoreVersion,
                                                         acceptedReplies,
                                                         cancellation,
+                                                        normalize,
                                                         completion));
                     }
                 });
@@ -2884,7 +2920,8 @@ final class ZLinkProviderAuthorityRepository {
             long targetAttemptGeneration,
             String representativeStoreVersion,
             List<ZLinkRelocationReplyRow> acceptedReplies,
-            ZLinkStoreCancellation cancellation) {
+            ZLinkStoreCancellation cancellation,
+            boolean normalize) {
         var opaqueCancellation = adapt(cancellation);
         return provider.read(aggregateKey(fence), opaqueCancellation)
                 .thenCompose(
@@ -2936,10 +2973,17 @@ final class ZLinkProviderAuthorityRepository {
                                                             Optional.of(
                                                                     ZLinkAggregateCommitResult
                                                                             .ALREADY_COMMITTED);
+                                                    var payloads =
+                                                            ZLinkAggregateRelocationCoordinator
+                                                                    .committedAuthorityPayloads(
+                                                                            request);
                                                     return normalizeAggregateParticipants(
                                                                     fence,
                                                                     request,
-                                                                    opaqueCancellation)
+                                                                    rows,
+                                                                    payloads,
+                                                                    cancellation,
+                                                                    normalize)
                                                             .thenApply(ignored -> alreadyCommitted);
                                                 }
                                                 if (!aggregateMarkersMatch(request, fence, rows)) {
@@ -2964,7 +3008,8 @@ final class ZLinkProviderAuthorityRepository {
                                                         rows,
                                                         acceptedReplies,
                                                         conditions,
-                                                        cancellation);
+                                                        cancellation,
+                                                        normalize);
                                             });
                         });
     }
@@ -2976,7 +3021,8 @@ final class ZLinkProviderAuthorityRepository {
             List<LoadedParticipant> rows,
             List<ZLinkRelocationReplyRow> acceptedReplies,
             List<ZLinkStoreCondition> conditions,
-            ZLinkStoreCancellation cancellation) {
+            ZLinkStoreCancellation cancellation,
+            boolean normalize) {
         var opaqueCancellation = adapt(cancellation);
         var committedPayloads =
                 ZLinkAggregateRelocationCoordinator.committedAuthorityPayloads(request);
@@ -3003,6 +3049,19 @@ final class ZLinkProviderAuthorityRepository {
                                             conditions,
                                             index -> rows.get(index).record().allocation());
                             return writeAggregate(request, batch, opaqueCancellation)
+                                    .whenComplete(
+                                            (result, failure) -> {
+                                                if (failure != null) {
+                                                    // A read can confirm the commit.
+                                                    normalizeAggregateParticipants(
+                                                            fence,
+                                                            request,
+                                                            rows,
+                                                            committedPayloads,
+                                                            cancellation,
+                                                            false);
+                                                }
+                                            })
                                     .thenCompose(
                                             result -> {
                                                 if (!(result instanceof ZLinkStoreWriteApplied)) {
@@ -3015,8 +3074,10 @@ final class ZLinkProviderAuthorityRepository {
                                                 return normalizeAggregateParticipants(
                                                                 fence,
                                                                 request,
+                                                                rows,
                                                                 committedPayloads,
-                                                                opaqueCancellation)
+                                                                cancellation,
+                                                                normalize)
                                                         .thenApply(
                                                                 ignored ->
                                                                         Optional.of(
@@ -3748,37 +3809,56 @@ final class ZLinkProviderAuthorityRepository {
                         ZLinkAggregateInventoryStore.sha256(participant.membershipMutation()));
     }
 
-    private CompletionStage<Void> normalizeAggregateParticipants(
-            ZLinkAggregateFence fence,
-            ZLinkAggregatePrepareRequest request,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-        return normalizeAggregateParticipants(
-                fence,
-                request,
-                ZLinkAggregateRelocationCoordinator.committedAuthorityPayloads(request),
-                cancellation);
+    private record MarkerKey(ZLinkAggregateFence fence, String key) {}
+
+    private final Map<MarkerKey, Function<ZLinkStoreCancellation, CompletionStage<Void>>>
+            unfinishedMarkers = new ConcurrentHashMap<>();
+
+    CompletionStage<Void> normalizeCommittedMarker(
+            ZLinkAggregateFence fence, String key, ZLinkStoreCancellation cancellation) {
+        var marker = new MarkerKey(fence, key);
+        var retry = unfinishedMarkers.get(marker);
+        if (retry == null) return completed(null);
+        if (cancellation.isCancellationRequested()) return failed(new CancellationException());
+        return retry.apply(cancellation)
+                .thenAccept(done -> unfinishedMarkers.remove(marker, retry));
+    }
+
+    void discardCommittedMarkers() {
+        unfinishedMarkers.clear();
     }
 
     private CompletionStage<Void> normalizeAggregateParticipants(
             ZLinkAggregateFence fence,
             ZLinkAggregatePrepareRequest request,
+            List<LoadedParticipant> rows,
             List<byte[]> committedPayloads,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-        CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
+            ZLinkStoreCancellation cancellation,
+            boolean normalize) {
+        var writes = new ArrayList<CompletableFuture<Void>>();
         for (int index = 0; index < request.participants().size(); index++) {
-            int participantIndex = index;
-            chain =
-                    chain.thenCompose(
-                            ignored ->
-                                    normalizeAggregateParticipant(
-                                            fence,
-                                            request,
-                                            participantIndex,
-                                            committedPayloads.get(participantIndex),
-                                            cancellation,
-                                            0));
+            int slot = index;
+            var key = new MarkerKey(fence, request.participants().get(slot).authorityKey());
+            var original = rows.get(slot).record();
+            if (original.aggregate() == null) continue;
+            var payload = committedPayloads.get(slot);
+            unfinishedMarkers.putIfAbsent(
+                    key,
+                    signal ->
+                            normalizeAggregateParticipant(
+                                    fence, request, slot, payload, original, adapt(signal)));
+            if (normalize) {
+                writes.add(
+                        completed((Void) null)
+                                .thenCompose(
+                                        ignored ->
+                                                normalizeCommittedMarker(
+                                                        fence, key.key(), cancellation))
+                                .exceptionally(failure -> null)
+                                .toCompletableFuture());
+            }
         }
-        return chain;
+        return CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new));
     }
 
     private CompletionStage<Void> normalizeAggregateParticipant(
@@ -3786,23 +3866,31 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkAggregatePrepareRequest request,
             int index,
             byte[] committedPayload,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
-            int retry) {
+            AuthorityRecord original,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         ZLinkAggregateParticipant participant = request.participants().get(index);
         ZLinkStoreKey rowKey = authorityKey(participant.authorityKey());
         return readAuthority(rowKey, cancellation)
                 .thenCompose(
                         exact -> {
                             var read = exact.raw();
-                            if (!(read instanceof ZLinkStoreReadFound found)) {
-                                return failed(
-                                        new IllegalStateException(
-                                                "aggregate participant authority is missing during"
-                                                        + " normalization"));
-                            }
+                            if (read instanceof ZLinkStoreReadMissing) return completed(null);
+                            var found = (ZLinkStoreReadFound) read;
                             AuthorityRecord current = exact.record();
                             AggregateParticipantMarker marker = current.aggregate();
                             if (marker == null
+                                    || current.objectGeneration() != participant.objectGeneration()
+                                    || current.authorityOwnerGeneration()
+                                            != participant.sourceAuthorityOwnerGeneration()
+                                    || !current.ownerId().equals(original.ownerId())
+                                    || current.ownerLeaseGeneration()
+                                            != original.ownerLeaseGeneration()
+                                    || (current.relocation() != null
+                                            && !current.relocation()
+                                                    .relocationId()
+                                                    .equals(fence.aggregateId()))
+                                    || marker.targetAuthorityOwnerGeneration()
+                                            != original.aggregate().targetAuthorityOwnerGeneration()
                                     || !marker.aggregateId().equals(fence.aggregateId())
                                     || marker.aggregateGeneration()
                                             != fence.aggregateGeneration()) {
@@ -3826,9 +3914,17 @@ final class ZLinkProviderAuthorityRepository {
                                                 .RelocationDataLostException(
                                                 "aggregate participant payload is invalid"));
                             }
+                            if (cancellation.isCancellationRequested()) {
+                                return failed(new CancellationException());
+                            }
+                            // A post-commit payload update belongs to the current StoreVersion.
+                            byte[] payload =
+                                    Arrays.equals(current.payload(), original.payload())
+                                            ? committedPayload
+                                            : current.payload();
                             AuthorityRecord next =
                                     current.committedAggregateParticipant(
-                                            committedPayload,
+                                            payload,
                                             request.targetDescriptor(),
                                             request.targetDescriptorLifecycleGeneration(),
                                             request.targetOwner(),
@@ -3848,29 +3944,9 @@ final class ZLinkProviderAuthorityRepository {
                                                 if (result instanceof ZLinkStoreWriteApplied) {
                                                     return completed(null);
                                                 }
-                                                return isolation
-                                                        .requireVisible(
-                                                                participant.authorityKey(),
-                                                                cancellation)
-                                                        .thenCompose(
-                                                                ignored -> {
-                                                                    if (retry >= 8) {
-                                                                        return failed(
-                                                                                new IllegalStateException(
-                                                                                        "aggregate"
-                                                                                                + " participant"
-                                                                                                + " normalization"
-                                                                                                + " repeatedly"
-                                                                                                + " conflicted"));
-                                                                    }
-                                                                    return normalizeAggregateParticipant(
-                                                                            fence,
-                                                                            request,
-                                                                            index,
-                                                                            committedPayload,
-                                                                            cancellation,
-                                                                            retry + 1);
-                                                                });
+                                                return failed(
+                                                        new IllegalStateException(
+                                                                "aggregate marker CAS conflicted"));
                                             });
                         });
     }

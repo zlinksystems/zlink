@@ -190,6 +190,7 @@ final class ZLinkTargetEarlyAdmissionTest {
                 late.add(fixture.spot(6, value));
             }
             fixture.ready.complete(null);
+            fixture.firstAuthority.get(5, TimeUnit.SECONDS);
             assertEquals(List.of("relayed-spot", "spot-1"), fixture.executed);
             assertEquals(1, first.join());
             assertTrue(late.stream().noneMatch(CompletableFuture::isDone));
@@ -378,6 +379,7 @@ final class ZLinkTargetEarlyAdmissionTest {
         final AtomicReference<String> blockedKey = new AtomicReference<>();
         final CompletableFuture<Void> readStarted = new CompletableFuture<>();
         final CompletableFuture<Void> releaseRead = new CompletableFuture<>();
+        final CompletableFuture<Void> firstAuthority;
         final AtomicBoolean committed = new AtomicBoolean();
         final AtomicBoolean ownerLeaseValid = new AtomicBoolean(true);
         final CompletableFuture<Void> spotRead = new CompletableFuture<>();
@@ -585,6 +587,7 @@ final class ZLinkTargetEarlyAdmissionTest {
                                     () -> prepared, () -> publication.getNow(null)))
                     .toCompletableFuture()
                     .join();
+            firstAuthority = prepared.firstAuthority();
             publication.complete(
                     coordinator
                             .commit(prepared, List.of(), () -> false)

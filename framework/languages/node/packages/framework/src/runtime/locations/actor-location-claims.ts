@@ -1,3 +1,4 @@
+import { hasReachedAuthorityRelocationPhase } from './authority-relocation-record';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts/Errors';
 import type { ActorRef, RoutingId } from '../../contracts/Common';
 import {
@@ -245,6 +246,15 @@ export class ZLinkActorLocationClaims {
       throw new ZLinkFrameworkException(
         classifyMembershipAuthorityFailure(current, actorRef),
         `Actor '${actorId}' membership authority fence does not match.`
+      );
+    }
+    if (
+      current.relocation !== undefined &&
+      hasReachedAuthorityRelocationPhase(current.relocation, 'committed')
+    ) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
+        `Actor '${actorId}' relocation has not finished.`
       );
     }
     const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);

@@ -8,11 +8,13 @@ import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDiscardedExecutionException;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailability;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkElapsedTime;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
@@ -155,7 +157,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     // The Store this start joined. Only a start that remembers none may create the Store ID.
     private volatile ZLinkStoreId storeId;
     private volatile long storeJoinEpoch;
-    // The token that the next renewal names. Whether it still gives any right is not decided here.
+    // A renewal claims a waiting retry. Both waiting and running retries remain cancellable.
+    private final ConcurrentHashMap<CommittedCleanup, Boolean> pendingCleanup =
+            new ConcurrentHashMap<>();
+    // The token that the next renewal names. Admission is decided by the lease state.
     private volatile ZLinkLocationOwnerToken ownerToken;
     private volatile ZLinkLocationOwnerToken replacedOwnerToken;
     private long ownerLeaseOperationStartedNanos;
@@ -358,6 +363,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (started) {
             if (decision.term() != followedTerm) {
                 followedTerm = decision.term();
+                cancelCommittedCleanup();
                 creations.forEach(Creation::endIfLost);
             }
             discardLostCore();
@@ -741,7 +747,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Location runtime is stopped.");
             }
             if (application && lostAndSettled()) discard();
-            if (discarded()) throw incarnationLost();
+            var disposal = localCompletion.get();
+            if (disposal != null) {
+                if (application) throw incarnationLost();
+                throw new ZLinkDiscardedExecutionException(disposal);
+            }
             if (!application) return;
             // An object that is still created or moved is not recorded here: that flow ends it.
             if (admission == Admission.DISCARDED && !relocating.getAsBoolean())
@@ -1178,6 +1188,99 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return inStateLane(() -> ownerLeaseRenewedAt);
     }
 
+    /** Runs committed participant cleanup off the lease lane and retries on renewal (§8.3). */
+    public CompletionStage<Void> cleanCommitted(
+            ZLinkLocationOwnerToken owner,
+            Function<ZLinkStoreCancellation, CompletionStage<Void>> operation,
+            BooleanSupplier closing) {
+        var cleanup = new CommittedCleanup(owner, operation, closing);
+        cleanup.submit(false);
+        return cleanup.done;
+    }
+
+    private final class CommittedCleanup {
+        private final ZLinkLocationOwnerToken owner;
+        private final Function<ZLinkStoreCancellation, CompletionStage<Void>> operation;
+        private final CompletableFuture<Void> done = new CompletableFuture<>();
+        private final BooleanSupplier closing;
+
+        CommittedCleanup(
+                ZLinkLocationOwnerToken owner,
+                Function<ZLinkStoreCancellation, CompletionStage<Void>> operation,
+                BooleanSupplier closing) {
+            this.closing = closing;
+            this.owner = owner;
+            this.operation = operation;
+        }
+
+        boolean stopped() {
+            return done.isDone()
+                    || !started
+                    || owner == null
+                    || !owner.equals(ownerToken)
+                    || !right.holdsLease(owner);
+        }
+
+        boolean blocksRelocation() {
+            return !(operation instanceof ZLinkAggregateRelocationCoordinator.InventoryCleanup);
+        }
+
+        boolean retryStopped() {
+            return closing.getAsBoolean() || stopped();
+        }
+
+        void submit(boolean retry) {
+            if (retry) {
+                if (!pendingCleanup.replace(this, true, false)) return;
+            } else {
+                pendingCleanup.put(this, false);
+            }
+            var expired = new java.util.concurrent.atomic.AtomicBoolean();
+            ZLinkStoreCancellation.Admission cancellation =
+                    () -> expired.get() || (retry ? retryStopped() : stopped());
+            var attempt =
+                    CompletableFuture.completedFuture(null)
+                            .thenComposeAsync(
+                                    ignored -> {
+                                        if (cancellation.isCancellationRequested()) {
+                                            throw new CancellationException();
+                                        }
+                                        return operation.apply(cancellation);
+                                    },
+                                    ZLinkExecutionSubmission.infrastructureExecutor());
+            withinRenewTimeout(attempt)
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure == null) {
+                                    pendingCleanup.remove(this);
+                                    done.complete(null);
+                                } else {
+                                    expired.set(true);
+                                    pendingCleanup.replace(this, true);
+                                    cancelIfStopped();
+                                }
+                            });
+        }
+
+        void cancelIfStopped() {
+            if (retryStopped() && pendingCleanup.remove(this) != null) {
+                done.completeExceptionally(new CancellationException("Committed cleanup stopped"));
+            }
+        }
+    }
+
+    boolean hasCleanupRetry() {
+        return pendingCleanup.containsValue(Boolean.TRUE);
+    }
+
+    public boolean hasPendingCommittedCleanup() {
+        return pendingCleanup.keySet().stream().anyMatch(CommittedCleanup::blocksRelocation);
+    }
+
+    public void cancelCommittedCleanup() {
+        pendingCleanup.keySet().forEach(CommittedCleanup::cancelIfStopped);
+    }
+
     public CompletionStage<Void> start(RoutingId nodeRid) {
         return startWithStopDeadline(nodeRid, null, null);
     }
@@ -1360,6 +1463,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (ownerToken == null) return;
         replacedOwnerToken = ownerToken;
         ownerToken = null;
+        cancelCommittedCleanup();
         ownerLeaseEndedListener.accept(replacedOwnerToken);
     }
 
@@ -1388,6 +1492,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         () -> {
                             boolean shouldStop = started;
                             started = false;
+                            cancelCommittedCleanup();
                             cancel(judgmentTask);
                             judgmentTask = null;
                             ScheduledFuture<?> heartbeat = heartbeatTask;
@@ -1598,6 +1703,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (result instanceof ZLinkOwnerLeaseRenewed renewed) {
             right.leaseRenewed(attempt, token, renewed.leaseExpiresAt(), renewed.storeNow());
             recordSuccessfulLeaseCore(renewed.storeNow());
+            pendingCleanup.keySet().forEach(cleanup -> cleanup.submit(true));
             followRightCore();
             var work = leaseWorkCore(lifecycle);
             return () -> CompletableFuture.completedFuture(work);
@@ -2831,6 +2937,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 return null;
                             }
                             started = false;
+                            cancelCommittedCleanup();
                             cancel(judgmentTask);
                             judgmentTask = null;
                             ownerToken = null;
@@ -2881,6 +2988,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 inStateLane(
                         () -> {
                             started = false;
+                            cancelCommittedCleanup();
                             cancel(judgmentTask);
                             judgmentTask = null;
                             publishOwnerAdmissionStateCore();

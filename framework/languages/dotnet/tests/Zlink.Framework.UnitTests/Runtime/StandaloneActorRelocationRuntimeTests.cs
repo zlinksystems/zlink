@@ -5,6 +5,7 @@ using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Channels;
+using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
@@ -21,6 +22,180 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class StandaloneActorRelocationRuntimeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StandaloneCleanupSurvivesRelocationAdmissionUntilShutdown(bool shutdown)
+    {
+        var drain = new ZLinkDrainAdmissionGate();
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var terminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        async ValueTask NormalizeAsync(CancellationToken token)
+        {
+            if (++attempts == 1)
+            {
+                await first.Task.WaitAsync(token);
+                throw new IOException("Location Store cleanup unavailable.");
+            }
+        }
+
+        var cleanup = ZLinkFrameworkRuntime
+            .RetryPostCommitNormalizationAsync(
+                null,
+                null,
+                drain,
+                TimeSpan.FromMilliseconds(1),
+                NormalizeAsync,
+                terminal,
+                CancellationToken.None,
+                static error => Assert.IsType<IOException>(error)
+            )
+            .AsTask();
+        var join = ZLinkActorRemoteJoiner
+            .WaitForTargetCleanupAsync(
+                terminal.Task,
+                () => drain.IsShuttingDown,
+                CancellationToken.None
+            )
+            .AsTask();
+        var timeout = TimeSpan.FromSeconds(5);
+        try
+        {
+            Assert.True(drain.TryBeginRelocationAdmission(out _));
+            Assert.False(terminal.Task.IsCompleted);
+            Assert.True(drain.TryReopenRelocationAdmission());
+            Assert.False(join.IsCompleted);
+            if (shutdown)
+            {
+                Assert.True(drain.BeginDrain(ZLinkDrainOwner.Shutdown));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    cleanup.WaitAsync(timeout)
+                );
+                var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    join.WaitAsync(timeout)
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+                return;
+            }
+            first.SetResult();
+            await cleanup.WaitAsync(timeout);
+            Assert.Equal(2, attempts);
+            terminal.SetResult();
+            await join.WaitAsync(timeout);
+        }
+        finally
+        {
+            first.TrySetResult();
+            terminal.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task DrainCanInvokeCapturedCallbackAfterNormalizationEnds()
+    {
+        var drain = new ZLinkDrainAdmissionGate();
+        var store = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        using var release = new ManualResetEventSlim();
+        // Drain snapshots both handlers before the first one lets normalization finish.
+        drain.ShutdownDraining += () =>
+        {
+            store.SetResult();
+            Assert.True(release.Wait(timeout));
+        };
+        var cleanup = ZLinkFrameworkRuntime
+            .RetryPostCommitNormalizationAsync(
+                null,
+                null,
+                drain,
+                TimeSpan.FromSeconds(1),
+                _ => new ValueTask(store.Task),
+                null,
+                CancellationToken.None,
+                static error => Assert.Fail(error.Message)
+            )
+            .AsTask();
+        var draining = Task.Run(() => drain.BeginDrain(ZLinkDrainOwner.Shutdown));
+        try
+        {
+            await cleanup.WaitAsync(timeout);
+        }
+        finally
+        {
+            release.Set();
+        }
+        Assert.True(await draining.WaitAsync(timeout));
+    }
+
+    [Theory]
+    [InlineData(false, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(true, ZLinkFrameworkErrorKind.ShuttingDown)]
+    public async Task PendingJoinEndsWhenStandaloneActorCleanupStops(
+        bool draining,
+        ZLinkFrameworkErrorKind expected
+    )
+    {
+        await using var locations = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions(),
+            new ZLinkInMemoryLocationStore()
+        );
+        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+        var owner = locations.OwnerToken;
+        var drain = new ZLinkDrainAdmissionGate();
+        var terminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        CancellationToken storeToken = default;
+        ValueTask NormalizeAsync(CancellationToken token)
+        {
+            storeToken = token;
+            return new ValueTask(store.Task);
+        }
+
+        var cleanup = ZLinkFrameworkRuntime
+            .RetryPostCommitNormalizationAsync(
+                locations,
+                owner,
+                drain,
+                TimeSpan.FromSeconds(1),
+                NormalizeAsync,
+                terminal,
+                CancellationToken.None,
+                static error => Assert.Fail(error.Message)
+            )
+            .AsTask();
+        var join = ZLinkActorRemoteJoiner
+            .WaitForTargetCleanupAsync(
+                terminal.Task,
+                () => drain.IsShuttingDown,
+                CancellationToken.None
+            )
+            .AsTask();
+        try
+        {
+            Assert.True(storeToken.CanBeCanceled);
+            Assert.False(join.IsCompleted);
+            if (draining)
+                Assert.True(drain.BeginDrain(ZLinkDrainOwner.Shutdown));
+            else
+                locations.ExecutionRight.LeaseLost(owner);
+
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                join.WaitAsync(timeout)
+            );
+            Assert.Equal(expected, failure.Kind);
+            Assert.True(storeToken.IsCancellationRequested);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                cleanup.WaitAsync(timeout)
+            );
+        }
+        finally
+        {
+            store.TrySetResult();
+        }
+    }
+
     [Fact]
     public void Reconciliation_accepts_only_the_exact_normalized_target_authority()
     {
@@ -1183,6 +1358,63 @@ public sealed class StandaloneActorRelocationRuntimeTests
         // The persisted reply is a big-endian u64 route followed by the raw reply frame.
         byte[] expected = [0, 0, 0, 0, 0, 0, 0, 91, 3, 5, 8];
         Assert.Equal(expected, ZLinkFrameworkRuntime.EncodeDurableActorReply(91, [3, 5, 8]));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StandaloneCleanupCompletesWhenAuthorityIsMissingOrReowned(bool missing)
+    {
+        var target = TargetDescriptor();
+        var owner = new ZLinkLocationOwnerToken(target.OwnerId, target.LeaseGeneration);
+        var relocationId = Guid.NewGuid();
+        var identity = ZLinkCanonicalActorRelocationWriter.CreateInitial(
+            ZLinkStandaloneActorRelocationRuntime.CreateImmutableRoot(
+                SourceAuthority(),
+                SourceActorAuthority(),
+                target,
+                relocationId,
+                ReadOnlyMemory<byte>.Empty,
+                [],
+                default
+            ),
+            applicationVersion: 7
+        );
+        var key = Assert.Single(identity.Participants).AuthorityKey;
+        var store = new ProgressAuthorityStore(
+            missing ? new ZLinkAuthorityKey("another-actor") : key,
+            SourceAuthority() with
+            {
+                StoreVersion = "9",
+            }
+        );
+        var coordinator = new ZLinkStandaloneActorRelocationProgressCoordinator(
+            store,
+            new ZLinkStandaloneActorRelocationTargetFence(
+                relocationId,
+                1,
+                target.Rid,
+                target.LifecycleGeneration,
+                owner
+            )
+        );
+
+        var observed = await coordinator.ReadOrNormalizedAsync(
+            identity,
+            owner,
+            CancellationToken.None
+        );
+        Assert.Null(observed.Progress);
+        Assert.Null(observed.Normalized);
+        var normalized = await coordinator.NormalizeSteadyAsync(
+            identity,
+            owner,
+            CancellationToken.None
+        );
+        Assert.Null(normalized);
+        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
+            coordinator.ReadAsync(identity, owner, CancellationToken.None).AsTask()
+        );
     }
 
     [Fact]

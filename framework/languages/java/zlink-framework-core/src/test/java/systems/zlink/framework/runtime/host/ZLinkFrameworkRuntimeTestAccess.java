@@ -22,6 +22,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 
@@ -439,6 +440,19 @@ public final class ZLinkFrameworkRuntimeTestAccess {
 
     public static boolean ownerAdmissionOpen(ZLinkFrameworkRuntime runtime) {
         return runtime.ownerAdmissionOpen();
+    }
+
+    /** A failed store call precedes registration of its retry on the renewal path. */
+    public static void awaitCleanupRetry(ZLinkFrameworkRuntime runtime, Duration timeout)
+            throws Exception {
+        var location = locationRuntime(runtime);
+        long start = System.nanoTime();
+        while (!ZLinkLocationRuntimeTestAccess.hasCleanupRetry(location)) {
+            if (System.nanoTime() - start >= timeout.toNanos()) {
+                throw new AssertionError("No committed cleanup registered for renewal");
+            }
+            TimeUnit.MILLISECONDS.sleep(1);
+        }
     }
 
     /** Runs one owner lease renewal now; completes after any republication it triggers. */

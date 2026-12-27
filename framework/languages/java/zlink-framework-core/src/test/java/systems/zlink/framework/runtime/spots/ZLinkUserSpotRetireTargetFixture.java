@@ -133,6 +133,8 @@ final class ZLinkUserSpotRetireTargetFixture {
         private ZLinkAggregatePrepareRequest prepared;
         private boolean progress;
         final AtomicInteger reads = new AtomicInteger();
+        final CompletableFuture<Void> firstMarkerWrite = new CompletableFuture<>();
+        final CompletableFuture<Void> firstCleanupRead = new CompletableFuture<>();
         private final AtomicInteger progressReads = new AtomicInteger();
         private final AtomicInteger leaseReads = new AtomicInteger();
         private String progressStoreVersion;
@@ -215,6 +217,10 @@ final class ZLinkUserSpotRetireTargetFixture {
                                                 prepare(
                                                         (ZLinkAggregatePrepareRequest)
                                                                 arguments[0]);
+                                        case "normalizeCommittedMarker" -> {
+                                            firstMarkerWrite.complete(null);
+                                            yield CompletableFuture.completedFuture(null);
+                                        }
                                         case "commitAggregate" ->
                                                 commit(
                                                         (ZLinkAggregateFence) arguments[0],
@@ -226,6 +232,9 @@ final class ZLinkUserSpotRetireTargetFixture {
                                                 CompletableFuture.completedFuture(
                                                         ZLinkAggregateAbortResult.ABORTED);
                                         case "read" -> {
+                                            if (firstMarkerWrite.isDone()) {
+                                                firstCleanupRead.complete(null);
+                                            }
                                             reads.incrementAndGet();
                                             yield read.apply(
                                                     (String) arguments[0],

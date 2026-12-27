@@ -330,6 +330,11 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.INVALID_OPERATION,
                     "Actor authority changed before durable Spot join: " + actorId);
+        if (snapshot.relocation() != null && snapshot.relocation().targetPublicationPending()) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    "Actor relocation publication is incomplete: " + actorId);
+        }
         if (actor.state() != ZLinkActorAuthorityPayloadCodec.State.READY
                 || !actor.actorId().equals(actorId)
                 || !actor.stableType().equals(actorType)

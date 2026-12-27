@@ -20,6 +20,10 @@ import java.util.function.Predicate;
 public final class ZLinkLocationRuntimeTestAccess {
     private ZLinkLocationRuntimeTestAccess() {}
 
+    public static boolean hasCleanupRetry(ZLinkLocationRuntime runtime) {
+        return runtime.hasCleanupRetry();
+    }
+
     /** The product resolver using confirmed Store time (§5.1) for owner lease expiry. */
     public static ZLinkMeshPeerAuthorityResolver peerAuthorityResolver(
             ZLinkLocationRepository store, Predicate<Instant> storeTimeReached) {

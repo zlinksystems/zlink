@@ -8,11 +8,10 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class RelocationBehaviorConformanceTests
 {
     [Theory]
-    [InlineData(false, 0)]
-    [InlineData(true, 1)]
-    public async Task Spot_preflight_reads_only_finishing_target_authority(
-        bool hasFinishingTarget,
-        int expectedReads
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Spot_preflight_uses_local_pending_cleanup_without_authority_reads(
+        bool hasFinishingTarget
     )
     {
         var spotIds = Enumerable
@@ -91,10 +90,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 hasFinishingTarget ? ZLinkFrameworkRelocationReason.OperationInProgress : null,
                 result.Reason
             );
-            Assert.True(
-                result.Reads == expectedReads,
-                $"SPOT authority reads: expected {expectedReads}, actual {result.Reads}."
-            );
+            Assert.Equal(0, result.Reads);
         }
         finally
         {

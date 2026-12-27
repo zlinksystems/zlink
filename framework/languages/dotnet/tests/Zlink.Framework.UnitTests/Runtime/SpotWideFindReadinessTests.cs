@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Locations;
+using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
@@ -16,16 +17,30 @@ public sealed partial class RelocationBehaviorConformanceTests
     public Task SpotWide_find_follows_target_dispatch_before_steady_normalization() =>
         RunSpotWideFindReadinessAsync(verifyClose: false);
 
+    [Fact]
+    public Task Empty_relocated_spot_can_close_from_its_first_request() =>
+        RunSpotWideFindReadinessAsync(verifyClose: false, closeOnFirstRequest: true);
+
+    [Fact]
+    public Task First_request_close_follows_progress_removal_between_read_and_exchange() =>
+        RunSpotWideFindReadinessAsync(
+            verifyClose: false,
+            closeOnFirstRequest: true,
+            normalizeBeforeClosing: true
+        );
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public Task SpotWide_close_reports_retryable_moving_before_steady_normalization(
+    public Task SpotWide_close_reports_retryable_moving_while_the_marker_remains(
         bool retainSourceActivation
     ) => RunSpotWideFindReadinessAsync(verifyClose: true, retainSourceActivation);
 
     private static async Task RunSpotWideFindReadinessAsync(
         bool verifyClose,
-        bool retainSourceActivation = false
+        bool retainSourceActivation = false,
+        bool closeOnFirstRequest = false,
+        bool normalizeBeforeClosing = false
     )
     {
         using var listener = Environment.GetEnvironmentVariable(
@@ -39,6 +54,18 @@ public sealed partial class RelocationBehaviorConformanceTests
             )
             : null;
         var trace = new RelocationBehaviorTrace();
+        var closeStarted = new TaskCompletionSource<Task<bool>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        Action<IServiceCollection>? registerClose = null;
+        if (closeOnFirstRequest)
+        {
+            trace.OnCloseStarted = closeTask => closeStarted.TrySetResult(closeTask);
+            registerClose = services =>
+            {
+                services.AddTransient<CloseOnFirstRequest>();
+            };
+        }
         trace.ReleaseTargetLifecycle.TrySetResult();
         var store = new ZLinkInMemoryProviderLocationStore();
         var spotId = $"find-ready-{Guid.NewGuid():N}";
@@ -59,6 +86,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             sourceTrace,
             store,
             true,
+            configureServices: registerClose,
             relocateSpots: true
         );
         var sourceSpots = source.Services.GetRequiredService<IZLinkSpotManager>();
@@ -99,17 +127,21 @@ public sealed partial class RelocationBehaviorConformanceTests
             trace,
             store,
             true,
+            configureServices: registerClose,
             canonicalTransportProbe: verifyClose ? closeProbe : null,
             relocateSpots: true
         );
         var locations = target.Runtime.Registration.Locations;
         var normalization = SpotWideNormalizationGate.Install(locations);
+        normalization.HoldMarkerRetry = verifyClose;
+        normalization.NormalizeBeforeClosing = normalizeBeforeClosing;
         var authorityStore = new ZLinkProviderLocationRepository(store);
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
         var sourceCatalog = source
             .Runtime.GetSpotNodeRuntime(RelocationBehaviorHost.MeshName)
             .Catalog;
-        var sourceObservation = verifyClose
+        var observeSource = verifyClose || closeOnFirstRequest;
+        var sourceObservation = observeSource
             ? SpotWideNormalizationGate.InstallSourceReadGate(
                 source.Runtime.Registration.Locations,
                 key,
@@ -172,7 +204,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             .AsTask();
         try
         {
-            await initializing.Task.WaitAsync(timeout);
+            var first = await Task.WhenAny(initializing.Task, relocation).WaitAsync(timeout);
+            if (first == relocation)
+                Assert.Fail($"Relocation ended before target initialization: {await relocation}");
             var committed = Assert
                 .IsType<ZLinkAuthorityReadResult.Found>(
                     await authorityStore.ReadAuthorityAsync(key)
@@ -199,21 +233,68 @@ public sealed partial class RelocationBehaviorConformanceTests
             normalization.NormalizationAggregateId = committed.Relocation!.RelocationId;
             releaseInitialization.TrySetResult();
             await normalization.Entered.Task.WaitAsync(timeout);
-            var opened = Assert.IsType<SpotRef>(await spots.FindAsync(spotId));
-            Assert.Equal(original with { NodeRid = target.LocalNodeRid }, opened);
+            if (closeOnFirstRequest)
+            {
+                var reply = await target
+                    .Services.GetRequiredService<IZLinkSpotClient>()
+                    .RequestToSpot(spotId, new CloseRelocatedSpot())
+                    .Timeout(timeout)
+                    .Async<string>();
+                // Close may delete the authority. The source already read the committed target
+                // and can now finish its local cutover with that snapshot.
+                sourceObservation!.ReleaseLocalFence.TrySetResult();
+                Assert.Equal(spotId, reply);
+                if (normalizeBeforeClosing)
+                {
+                    Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+                        await normalization.Settled.Task.WaitAsync(timeout)
+                    );
+                    Assert.Equal(normalization.ExpectedVersion, normalization.ClosingVersion);
+                }
+                else
+                {
+                    normalization.Release.TrySetResult();
+                    // Close can update or delete the authority before progress removal runs.
+                    var result = await normalization.Settled.Task.WaitAsync(timeout);
+                    if (result is ZLinkAuthorityCompareExchangeResult.Conflict conflict)
+                    {
+                        Assert.Null(conflict.MembershipFailure);
+                        if (conflict.Current is ZLinkAuthorityReadResult.Found found)
+                            Assert.NotEqual(
+                                normalization.ExpectedVersion,
+                                found.Snapshot.StoreVersion
+                            );
+                        else
+                            Assert.IsType<ZLinkAuthorityReadResult.Missing>(conflict.Current);
+                    }
+                    else
+                        Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(result);
+                }
+                Assert.Equal(
+                    ZLinkFrameworkRelocationOutcome.Relocated,
+                    (await relocation.WaitAsync(timeout)).Outcome
+                );
+                Assert.True(await (await closeStarted.Task.WaitAsync(timeout)).WaitAsync(timeout));
+                await WaitUntilAsync(async () => await spots.FindAsync(spotId) is null);
+                return;
+            }
             Assert.Null(beforeDispatch);
             var published = Assert
                 .IsType<ZLinkAuthorityReadResult.Found>(
                     await authorityStore.ReadAuthorityAsync(key)
                 )
                 .Snapshot;
-            Assert.Equal(
-                committed.Relocation! with
-                {
-                    Phase = Pb.RelocationPhase.Completed,
-                },
-                published.Relocation
-            );
+            var projection = ZLinkStoreLocationResolvers.ProjectCurrentUserSpot(spotId, published);
+            Assert.True(projection.HasValue);
+            var (opened, readyToFind) = projection.Value;
+            Assert.Equal(original with { NodeRid = target.LocalNodeRid }, opened);
+            // The marker fences Activated. Close already routes to the committed owner.
+            Assert.Equal(!verifyClose, readyToFind);
+            Assert.Equal(readyToFind ? opened : (SpotRef?)null, await spots.FindAsync(spotId));
+            var expected = committed.Relocation!;
+            if (!verifyClose)
+                expected = expected with { Phase = Pb.RelocationPhase.Completed };
+            Assert.Equal(expected, published.Relocation);
             Assert.Equal(committed.AuthorityOwnerGeneration, published.AuthorityOwnerGeneration);
 
             if (sourceObservation is not null && observer is not null)
@@ -343,6 +424,10 @@ public class SpotWideNormalizationGate : DispatchProxy
     )> SecondActorNormalization { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal Guid? NormalizationAggregateId { get; set; }
+    internal string? ExpectedVersion { get; private set; }
+    internal bool NormalizeBeforeClosing { get; set; }
+    internal string? ClosingVersion { get; private set; }
+    internal bool HoldMarkerRetry { get; set; }
 
     internal TaskCompletionSource BeforeLocalFence { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -393,6 +478,36 @@ public class SpotWideNormalizationGate : DispatchProxy
 
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
+        if (
+            HoldMarkerRetry
+            && method!.Name == nameof(IZLinkLocationRepository.NormalizeParticipantAsync)
+            && args![1] is ZLinkAggregateFence fence
+            && fence.AggregateId == NormalizationAggregateId
+            && !Release.Task.IsCompleted
+        )
+        {
+            if (args[5] is false)
+                Entered.TrySetResult();
+            return ValueTask.FromResult<(bool, ZLinkAuthoritySnapshot?)>((false, null));
+        }
+        if (
+            NormalizeBeforeClosing
+            && method!.Name == nameof(IZLinkLocationRepository.CompareExchangeAuthorityAsync)
+            && args![0] is ZLinkAuthorityKey closingKey
+            && args[1] is string closingVersion
+            && args[2] is ZLinkAuthorityMutation.Put { ClearRelocation: true } closing
+            && ZLinkUserSpotAuthorityPayloadCodec.TryDecode(closing.Payload.Span, out var user)
+            && user.State == ZLinkUserSpotAuthorityState.Closing
+        )
+        {
+            ClosingVersion = closingVersion;
+            return CloseAfterNormalizationAsync(
+                closingKey,
+                closingVersion,
+                closing,
+                (CancellationToken)args[3]!
+            );
+        }
         if (
             method!.Name == nameof(IZLinkLocationRepository.CompareExchangeAuthorityAsync)
             && args![0] is ZLinkAuthorityKey key
@@ -500,6 +615,23 @@ public class SpotWideNormalizationGate : DispatchProxy
         return result;
     }
 
+    private async ValueTask<ZLinkAuthorityCompareExchangeResult> CloseAfterNormalizationAsync(
+        ZLinkAuthorityKey key,
+        string version,
+        ZLinkAuthorityMutation.Put mutation,
+        CancellationToken cancellationToken
+    )
+    {
+        Release.TrySetResult();
+        await Settled.Task.WaitAsync(cancellationToken);
+        return await _store.CompareExchangeAuthorityAsync(
+            key,
+            version,
+            mutation,
+            cancellationToken
+        );
+    }
+
     private async ValueTask<ZLinkAuthorityCompareExchangeResult> NormalizeAsync(
         ZLinkAuthorityKey key,
         string version,
@@ -507,6 +639,7 @@ public class SpotWideNormalizationGate : DispatchProxy
         CancellationToken cancellationToken
     )
     {
+        ExpectedVersion = version;
         Entered.TrySetResult();
         await Release.Task.WaitAsync(cancellationToken);
         var result = await _store.CompareExchangeAuthorityAsync(
@@ -517,5 +650,27 @@ public class SpotWideNormalizationGate : DispatchProxy
         );
         Settled.TrySetResult(result);
         return result;
+    }
+}
+
+internal sealed record CloseRelocatedSpot;
+
+internal sealed class CloseOnFirstRequest
+    : IZLinkSpotRequestHandler<BehaviorTargetSpot, CloseRelocatedSpot, string>
+{
+    private readonly RelocationBehaviorTrace _trace;
+
+    public CloseOnFirstRequest(RelocationBehaviorTrace trace) => _trace = trace;
+
+    public ValueTask<string> HandleAsync(
+        BehaviorTargetSpot spot,
+        IZLinkMessageContext context,
+        CloseRelocatedSpot request,
+        CancellationToken cancellationToken
+    )
+    {
+        var id = spot.Context.SpotId;
+        _trace.OnCloseStarted?.Invoke(spot.Context.CloseAsync(CancellationToken.None).AsTask());
+        return ValueTask.FromResult(id);
     }
 }

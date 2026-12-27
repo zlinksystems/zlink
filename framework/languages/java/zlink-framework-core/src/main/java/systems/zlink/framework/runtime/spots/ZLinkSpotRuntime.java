@@ -167,6 +167,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.stream.Collectors;
@@ -2394,12 +2395,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     public void beginClose() {
         sealAdmissionsForShutdown();
         closing = true;
+        if (userSpotLocationRuntime != null) userSpotLocationRuntime.cancelCommittedCleanup();
         endRelocationInitializations();
     }
 
     public CompletionStage<Void> beginDrain() {
         sealAdmissionsForShutdown();
         draining = true;
+        if (userSpotLocationRuntime != null) userSpotLocationRuntime.cancelCommittedCleanup();
         spotLifecycle.sealApplicationAdmission();
         return CompletableFuture.completedFuture(null);
     }
@@ -4561,6 +4564,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     public ZLinkSpotPublisherClient publisherClient() {
         return publishers.client();
+    }
+
+    CompletionStage<Void> withinRenewTimeout(CompletionStage<Void> operation) {
+        return userSpotLocationRuntime.withinRenewTimeout(operation);
+    }
+
+    CompletionStage<Void> cleanCommitted(
+            ZLinkLocationOwnerToken owner,
+            Function<ZLinkStoreCancellation, CompletionStage<Void>> operation) {
+        return userSpotLocationRuntime.cleanCommitted(owner, operation, () -> draining || closing);
     }
 
     boolean isOwnerLeaseValid(ZLinkLocationOwnerToken owner) {

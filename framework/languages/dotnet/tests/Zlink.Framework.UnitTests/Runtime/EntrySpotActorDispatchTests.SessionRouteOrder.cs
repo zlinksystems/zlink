@@ -529,7 +529,7 @@ public sealed partial class EntrySpotActorDispatchTests
             targetSpotAuthorityGeneration,
             meshName,
             nodeGeneration,
-            ownerLease,
+            owner,
             1
         )
         {
@@ -766,6 +766,12 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.Equal(1, Volatile.Read(ref stage.RelocationReadyDelivered));
         Assert.Equal(1, Volatile.Read(ref stage.Published));
         Assert.Equal(1, Volatile.Read(ref stage.AdmissionOpened));
+        await stage.Terminal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using (var completion = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (retireTarget.ActiveStageCount != 0)
+                await Task.Delay(1, completion.Token);
+        }
         Assert.Equal(1, retireTarget.TerminalTombstoneCount);
         Assert.Contains(injected, reportedFailures);
         Assert.False(actorStates[0].TryGetCommittedRelocationSessionRoute(handoffId, out _));
@@ -959,7 +965,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         recovery,
                         "entry",
                         () => Task.CompletedTask,
-                        () => ValueTask.CompletedTask,
+                        _ => ValueTask.CompletedTask,
                         firstAttemptCts.Token,
                         () => Interlocked.Increment(ref dispatchOpened),
                         () => Interlocked.Increment(ref normalized),
@@ -988,7 +994,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 recovery,
                 "entry",
                 () => Task.CompletedTask,
-                () => ValueTask.CompletedTask,
+                _ => ValueTask.CompletedTask,
                 CancellationToken.None,
                 () => Interlocked.Increment(ref dispatchOpened),
                 () => Interlocked.Increment(ref normalized),
@@ -1357,7 +1363,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         committedSnapshot,
                         prefixFrames
                     ),
-                () => ValueTask.CompletedTask,
+                _ => ValueTask.CompletedTask,
                 CancellationToken.None,
                 () => Interlocked.Increment(ref dispatchOpened),
                 () => Interlocked.Increment(ref normalized),
@@ -1706,7 +1712,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 recovery,
                 "entry",
                 () => Task.CompletedTask,
-                () => ValueTask.CompletedTask,
+                _ => ValueTask.CompletedTask,
                 CancellationToken.None,
                 () => Interlocked.Increment(ref dispatchOpened),
                 () => Interlocked.Increment(ref normalized),
@@ -2050,7 +2056,7 @@ public sealed partial class EntrySpotActorDispatchTests
                             firstCompletionCts.Cancel();
                             return Task.CompletedTask;
                         },
-                        () => ValueTask.CompletedTask,
+                        _ => ValueTask.CompletedTask,
                         firstCompletionCts.Token,
                         () => Interlocked.Increment(ref dispatchOpened),
                         () => Interlocked.Increment(ref normalized),
@@ -2083,7 +2089,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 recovery,
                 targetAuthority.MeshName,
                 () => Task.CompletedTask,
-                () => ValueTask.CompletedTask,
+                _ => ValueTask.CompletedTask,
                 CancellationToken.None,
                 () => Interlocked.Increment(ref dispatchOpened),
                 () => Interlocked.Increment(ref normalized),

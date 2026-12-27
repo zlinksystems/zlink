@@ -596,6 +596,18 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         this.ownsContext = ownsContext;
     }
 
+    ZLinkApplicationJobQueue applicationJobQueue() {
+        return applicationJobQueue;
+    }
+
+    ExecutorService receiveExecutor() {
+        return receiveExecutor;
+    }
+
+    ScheduledExecutorService livenessExecutor() {
+        return livenessExecutor;
+    }
+
     static ScheduledExecutorService newReplyRetryExecutor() {
         return Executors.newSingleThreadScheduledExecutor(
                 task -> {

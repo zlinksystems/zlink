@@ -53,6 +53,7 @@ final class ZLinkActorTransferHandoffTest {
                             ZLinkServiceM6BWireCodec.ActorRouteFence>();
             handoff.stageRelocationRouteAsync(source, ref("node-b", 7), target)
                     .toCompletableFuture()
+                    .orTimeout(10, TimeUnit.SECONDS)
                     .join();
             var staged = handoff.messageFollowSource(source).orElseThrow();
             target.complete(null);
@@ -61,6 +62,7 @@ final class ZLinkActorTransferHandoffTest {
                     "a confirmed later owner settles the pending route without waiting for a timer");
             handoff.commitRelocationRouteAsync(source, Duration.ofSeconds(30))
                     .toCompletableFuture()
+                    .orTimeout(10, TimeUnit.SECONDS)
                     .join();
             assertEquals(0, handoff.messageFollowSourceCount());
         } finally {
@@ -407,6 +409,7 @@ final class ZLinkActorTransferHandoffTest {
                                                 1,
                                                 () -> CompletableFuture.completedFuture(null))
                                         .toCompletableFuture()
+                                        .orTimeout(10, TimeUnit.SECONDS)
                                         .join());
         assertEquals(
                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
@@ -428,6 +431,7 @@ final class ZLinkActorTransferHandoffTest {
                                                 1,
                                                 () -> CompletableFuture.completedFuture(null))
                                         .toCompletableFuture()
+                                        .orTimeout(10, TimeUnit.SECONDS)
                                         .join());
 
         assertEquals(
@@ -549,13 +553,114 @@ final class ZLinkActorTransferHandoffTest {
 
         operation.complete("relayed");
         ZLinkActorTransferHandoff.FollowResult<String> completed =
-                result.toCompletableFuture().join();
+                result.toCompletableFuture().orTimeout(10, TimeUnit.SECONDS).join();
         assertEquals("relayed", completed.value());
         assertEquals(1, completed.queue().messages());
         assertEquals(3, completed.queue().bytes());
         assertEquals(0, source.pendingMessages());
         assertEquals(0, source.pendingBytes());
         handoff.close();
+    }
+
+    @Test
+    void sameNodeActorHandoffPreservesTerminalRequestFailureExactlyOnce() {
+        ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
+        try {
+            handoff.retain(
+                    "actor",
+                    ref("same-node", 7),
+                    ref("same-node", 7),
+                    Duration.ofMinutes(1),
+                    ignored -> {});
+            var failure =
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "same-node target rejected request",
+                            null,
+                            Map.of(
+                                    "user.code", "same-node-closed",
+                                    "user.request", "same-node-payload"));
+            var submitted = new CompletableFuture<String>();
+            int[] submissions = {0};
+
+            CompletionStage<String> result =
+                    handoff.follow(
+                            "actor",
+                            7,
+                            4,
+                            () -> {
+                                submissions[0]++;
+                                return submitted;
+                            });
+            assertEquals(1, handoff.messageFollowSource("actor").orElseThrow().pendingMessages());
+            assertEquals(4, handoff.messageFollowSource("actor").orElseThrow().pendingBytes());
+
+            submitted.completeExceptionally(failure);
+            CompletionException observed =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    result.toCompletableFuture()
+                                            .orTimeout(10, TimeUnit.SECONDS)
+                                            .join());
+            assertSame(failure, observed.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
+            assertEquals("same-node-closed", failure.metadata().get("user.code"));
+            assertEquals("same-node-payload", failure.metadata().get("user.request"));
+            assertEquals(1, submissions[0]);
+            assertEquals(0, handoff.messageFollowSource("actor").orElseThrow().pendingMessages());
+            assertEquals(0, handoff.messageFollowSource("actor").orElseThrow().pendingBytes());
+        } finally {
+            handoff.close();
+        }
+    }
+
+    @Test
+    void rejectedFollowSubmissionPreservesTerminalErrorAndReleasesBudget() {
+        ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
+        try {
+            handoff.retain(
+                    "actor",
+                    ref("same-node", 7),
+                    ref("same-node", 7),
+                    Duration.ofMinutes(1),
+                    ignored -> {});
+            var rejection =
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "actor-route-unavailable",
+                            null,
+                            Map.of(
+                                    "user.code", "actor-route-closed",
+                                    "user.request", "rejected-payload"));
+            int[] submissions = {0};
+
+            CompletionException observed =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    handoff.follow(
+                                                    "actor",
+                                                    7,
+                                                    4,
+                                                    () -> {
+                                                        submissions[0]++;
+                                                        throw rejection;
+                                                    })
+                                            .toCompletableFuture()
+                                            .orTimeout(10, TimeUnit.SECONDS)
+                                            .join());
+
+            assertSame(rejection, observed.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, rejection.kind());
+            assertEquals("actor-route-closed", rejection.metadata().get("user.code"));
+            assertEquals("rejected-payload", rejection.metadata().get("user.request"));
+            assertEquals(1, submissions[0]);
+            assertEquals(0, handoff.messageFollowSource("actor").orElseThrow().pendingMessages());
+            assertEquals(0, handoff.messageFollowSource("actor").orElseThrow().pendingBytes());
+        } finally {
+            handoff.close();
+        }
     }
 
     @Test

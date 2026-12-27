@@ -94,6 +94,12 @@ public interface ZLinkLocationRepository {
     /** Reports the Store ID that this host accepted for the current lifecycle. */
     default void storeIdentified(ZLinkStoreId storeId) {}
 
+    /** Finishes a committed marker before the participant can release its relocation slot. */
+    default CompletionStage<Void> normalizeCommittedMarker(
+            ZLinkAggregateFence fence, String key, ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.completedFuture(null);
+    }
+
     /** Reports the owner lease token that this host accepted. */
     default void ownerLeaseAccepted(ZLinkLocationOwnerToken token) {}
 

@@ -87,6 +87,8 @@ internal sealed class ZLinkDrainAdmissionGate
 
     internal CancellationToken ShutdownToken => RunState(() => _shutdownRequested.Token);
 
+    internal event Action? ShutdownDraining;
+
     public bool BeginDrain() => BeginDrain(ZLinkDrainOwner.Relocation);
 
     internal bool BeginDrain(ZLinkDrainOwner owner)
@@ -136,6 +138,8 @@ internal sealed class ZLinkDrainAdmissionGate
         });
         result.RollbackLease?.Invalidate();
         CancelShutdown(result.CancelShutdown);
+        if (result.Started && owner == ZLinkDrainOwner.Shutdown)
+            ShutdownDraining?.Invoke();
         return result.Started;
     }
 
