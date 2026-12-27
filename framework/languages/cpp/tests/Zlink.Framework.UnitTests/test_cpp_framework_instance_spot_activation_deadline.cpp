@@ -6,6 +6,8 @@
 #include "metric_test_reader.hpp"
 #include <zlink/framework.hpp>
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
@@ -90,7 +92,10 @@ struct cold_route_deadline_harness_t
     std::atomic_int dispatches{0};
     fw::task_completion_source_t<void> prepared, dispatched;
 
-    explicit cold_route_deadline_harness_t (std::string_view rid_name, bool seed_ready) :
+    explicit cold_route_deadline_harness_t (
+      std::string_view rid_name,
+      bool seed_ready,
+      rt::host::public_host_runtime_t::relocation_gate_t gate = {}) :
         rid (zlink::routing_id_t::from (reinterpret_cast<const std::uint8_t *> (rid_name.data ()),
                                         rid_name.size ()))
     {
@@ -132,6 +137,26 @@ struct cold_route_deadline_harness_t
                co_return host::instance_spot_activation_result_t{};
            },
            .matches_local = [] (const auto &, const auto &) { return true; }});
+        if (gate) {
+            target->configure_stateful_dispatch (
+              [this] (const rt::stateful::accepted_record_authority_query_t &query) {
+                  using authority_t = rt::stateful::accepted_record_authority_t;
+                  const auto lease = static_cast<std::uint64_t> (owner.lease_generation);
+                  return fw::task_t<std::optional<authority_t>> (
+                    fw::result_t<std::optional<authority_t>>::success (
+                      authority_t{{owner.owner_id, lease, query.source_node_routing_id,
+                                   query.source_node_generation},
+                                  lease}));
+              });
+            target->configure_relocation_gate (
+              std::move (gate), {}, [this] (const auto &, const auto &record, auto, auto) {
+                  {
+                      std::lock_guard lock (mutex);
+                      received.push_back (static_cast<int> (record.operation_id.low));
+                  }
+                  dispatched.complete (fw::result_t<void>::success ());
+              });
+        }
         target->start ();
 
         if (seed_ready)
@@ -282,6 +307,70 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ReadySpotRequestDeadline)
       reply.terminal_result, reply.failure_code, "Instance Spot activation");
     EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, error.kind ());
     EXPECT_EQ (reply.failure_code, wire::pb::FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT);
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, ReadySpotNativeAdmission)
+{
+    using namespace std::chrono_literals;
+    using access_t = rt::host::public_host_runtime_test_access_t;
+    using queue_t = std::shared_ptr<rt::serial_execution_queue_t>;
+    fw::task_completion_source_t<queue_t> gate;
+    fw::task_completion_source_t<void> entering;
+    fw::task_completion_source_t<rt::host::instance_spot_activation_result_t> terminal;
+    cold_route_deadline_harness_t host ("native", true, [&] (const auto &) {
+        entering.complete (fw::result_t<void>::success ());
+        return gate.task ();
+    });
+    host.store->pause = true;
+    auto request = host.ready ("room", 1, true);
+    request.application_payload = rt::messaging::encode_instance_spot_application (
+      {.kind = rt::messaging::message_kind_t::request,
+       .message_name = "probe",
+       .deadline = rt::messaging::format_utc_deadline (std::chrono::system_clock::now () + 1s)},
+      zlink::message_t::from (std::vector<std::uint8_t>{1}));
+    auto first = access_t::activate (
+      *host.target, std::move (request),
+      [&] (auto result) {
+          terminal.complete (fw::result_t<rt::host::instance_spot_activation_result_t>::success (
+            std::move (result)));
+      },
+      rt::mesh::service_mailbox_record_t{});
+    ASSERT_TRUE (first.result ());
+    ASSERT_TRUE (host.store->started.task ().result_for (2s));
+    const rt::stateful::object_ref_t room{rt::stateful::object_kind_t::instance_spot,
+                                          "room",
+                                          1,
+                                          1,
+                                          "deadline-mesh",
+                                          host.rid.to_string ()};
+    auto &objects = host.target->objects ();
+    const auto created =
+      objects.begin_reserved_object_async (room, "room-type", {}).result ().value ();
+    ASSERT_EQ (objects.commit_create_async (created.attempt).result ().value (),
+               rt::stateful::stateful_error_t::none);
+    host.store->release.complete (fw::result_t<void>::success ());
+    const auto waiting = entering.task ().result_for (2s);
+    EXPECT_TRUE (waiting);
+    fw::detail::deadline_scheduler_test_access_t::advance_to (std::chrono::steady_clock::now ()
+                                                              + 2s);
+    const auto expired = terminal.task ().result_for (2s);
+    gate.complete (fw::result_t<queue_t>::success (
+      std::make_shared<rt::serial_execution_queue_t> (rt::infrastructure_executor ())));
+    auto next = host.ready ("room", 2);
+    next.activation.operation = {1, 2};
+    ASSERT_TRUE (
+      access_t::activate (
+        *host.target, std::move (next), [] (auto) {}, rt::mesh::service_mailbox_record_t{})
+        .result ());
+    EXPECT_TRUE (host.dispatched.task ().result_for (2s));
+    const auto until = std::chrono::steady_clock::now () + 2s;
+    while (access_t::latest_activation (*host.target, "room")
+           && std::chrono::steady_clock::now () < until)
+        std::this_thread::yield ();
+    EXPECT_FALSE (access_t::latest_activation (*host.target, "room"));
+    EXPECT_EQ (host.items (), (std::vector<int>{2}));
+    ASSERT_TRUE (expired);
+    EXPECT_EQ (expired->value ().failure_code, wire::pb::FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT);
 }
 
 TEST (ZLinkFrameworkInstanceSpotActivation, ActivationAdmissionScope)

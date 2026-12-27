@@ -191,7 +191,8 @@ class raw_stateful_dispatch_t
       std::optional<mesh::service_mailbox_record_t> &taken,
       std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
       const committed_target_ingress_t *committed_target = nullptr,
-      relocated_failure_t failure_terminal = {});
+      relocated_failure_t failure_terminal = {},
+      std::function<bool ()> claim_admission = {});
     task_t<stateful_error_t>
     complete_async (const stateful_delivery_t &delivery,
                     std::optional<protocol::application_payload_t> reply = std::nullopt);

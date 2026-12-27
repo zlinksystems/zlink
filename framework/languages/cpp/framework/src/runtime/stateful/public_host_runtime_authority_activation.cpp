@@ -139,7 +139,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
               framework_error_kind_t::deadline_exceeded, "Instance Spot request deadline expired"));
         return admission->task ().await_ready ();
     };
-    const auto begin_dispatch = [request_deadline, deadline_settled, settled] {
+    const auto claim_admission = [request_deadline, deadline_settled, settled] {
         if (request_deadline && deadline_settled->exchange (true, std::memory_order_acq_rel))
             return false;
         return !settled ();
@@ -283,9 +283,38 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     struct join_existing_instance_t
     {
         static task_t<void>
+        dispatch_ready (public_host_runtime_t &host,
+                        const std::shared_ptr<instance_activation_operation_t> &predecessor,
+                        const protocol::instance_activation_message_t &command,
+                        mesh::service_mailbox_record_t original,
+                        std::decay_t<decltype (mailbox_record)> reply,
+                        const std::decay_t<decltype (claim_admission)> &claim,
+                        std::function<void ()> accept,
+                        const std::decay_t<decltype (reply_terminal)> &reject)
+        {
+            if (predecessor)
+                co_await predecessor->ordered.task ();
+            // Spot address messaging §5. Only the queue taking the original can end the wait.
+            bool expired = false;
+            const auto admitted = co_await host.dispatch_ready_instance_spot (
+              command, std::move (original), std::move (reply), [&] {
+                  expired = !claim ();
+                  return !expired;
+              });
+            if (expired)
+                co_return;
+            if (admitted == stateful::stateful_error_t::none) {
+                accept ();
+            } else {
+                const auto [terminal, failure] = stateful_failure_pair (admitted);
+                reject ({terminal, failure, std::nullopt});
+            }
+        }
+
+        static task_t<void>
         dispatch_materialized (object_creation_t attempt,
                                std::shared_ptr<instance_activation_operation_t> predecessor,
-                               std::decay_t<decltype (begin_dispatch)> begin_dispatch,
+                               std::decay_t<decltype (claim_admission)> claim_admission,
                                std::decay_t<decltype (instance_materializer)> instance_materializer,
                                std::decay_t<decltype (owned_command)> owned_command,
                                authority_snapshot_t snapshot,
@@ -334,7 +363,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             }
             if (predecessor)
                 co_await predecessor->ordered.task ();
-            if (!begin_dispatch ()) {
+            if (!claim_admission ()) {
                 co_await activation_terminal->finish (false);
                 co_return;
             }
@@ -380,7 +409,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
              std::decay_t<decltype (accept_activation)> accept_activation,
              std::decay_t<decltype (accepted_activation)> accepted_activation,
              std::decay_t<decltype (reject_activation)> reject_activation,
-             std::decay_t<decltype (begin_dispatch)> begin_dispatch,
+             std::decay_t<decltype (claim_admission)> claim_admission,
              std::optional<mesh::service_mailbox_record_t> &input,
              std::decay_t<decltype (mailbox_record)> mailbox_record,
              authority_read_result_t current,
@@ -478,22 +507,13 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                     && ready_state->state == instance_spot_authority_state_t::ready
                     && instance_materializer->matches_local
                     && instance_materializer->matches_local (request, *snapshot)) {
-                    if (predecessor)
-                        co_await predecessor->ordered.task ();
-                    if (!begin_dispatch ())
-                        co_return true;
-                    const auto admitted = co_await self->dispatch_ready_instance_spot (
-                      *owned_command, std::move (*input), std::move (mailbox_record));
-                    if (admitted == stateful::stateful_error_t::none) {
-                        accept_activation (*snapshot) ();
-                    } else {
-                        const auto [terminal, failure] = stateful_failure_pair (admitted);
-                        reply_terminal ({terminal, failure, std::nullopt});
-                    }
+                    co_await dispatch_ready (*self, predecessor, *owned_command, std::move (*input),
+                                             std::move (mailbox_record), claim_admission,
+                                             accept_activation (*snapshot), reply_terminal);
                     co_return true;
                 }
                 co_await dispatch_materialized (
-                  attempt, predecessor, begin_dispatch, instance_materializer, owned_command,
+                  attempt, predecessor, claim_admission, instance_materializer, owned_command,
                   *snapshot, ready_state->state == instance_spot_authority_state_t::closing,
                   resume_missing, accept_activation (*snapshot), accepted_activation,
                   reply_terminal);
@@ -510,7 +530,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         return join_existing_instance_t::run (
           lifetime, attempt, predecessor, owned_command, instance_metric, reply_terminal,
           instance_materializer, resume_missing, accept_activation, accepted_activation,
-          reject_activation, begin_dispatch, input, mailbox_record, current,
+          reject_activation, claim_admission, input, mailbox_record, current,
           std::move (ready_state));
     };
     authority_read_result_t current;
@@ -560,18 +580,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                                                     node_rid_t::from_string (object->node_id),
                                                     local.lifecycle_generation (), *instance_owner};
                 if (instance_materializer->matches_local (request, local_snapshot)) {
-                    if (predecessor)
-                        co_await predecessor->ordered.task ();
-                    if (!begin_dispatch ())
-                        co_return;
-                    const auto admitted = co_await dispatch_ready_instance_spot (
-                      *owned_command, std::move (*input), std::move (mailbox_record));
-                    if (admitted == stateful::stateful_error_t::none) {
-                        accept_activation (local_snapshot) ();
-                    } else {
-                        const auto [terminal, failure] = stateful_failure_pair (admitted);
-                        reply_terminal ({terminal, failure, std::nullopt});
-                    }
+                    co_await join_existing_instance_t::dispatch_ready (
+                      *this, predecessor, *owned_command, std::move (*input),
+                      std::move (mailbox_record), claim_admission,
+                      accept_activation (local_snapshot), reply_terminal);
                     co_return;
                 }
             }

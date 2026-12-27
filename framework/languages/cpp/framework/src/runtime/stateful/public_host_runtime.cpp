@@ -1629,7 +1629,8 @@ protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instan
 task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instance_spot (
   const protocol::instance_activation_message_t &command,
   mesh::service_mailbox_record_t original,
-  std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target)
+  std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target,
+  std::function<bool ()> claim_admission)
 {
     using error_t = stateful::stateful_error_t;
     const auto &activation = command.activation;
@@ -1693,10 +1694,14 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
           failure ? failure->failure_code : protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
           failure ? std::nullopt : reply);
     };
-    bool published = false;
+    std::optional<error_t> publication;
     if (!native_target_rejected) {
         const auto publish = [&] {
-            published = true;
+            if (claim_admission && !claim_admission ()) {
+                publication = error_t::not_found;
+                return;
+            }
+            publication = error_t::none;
             accepted->target = std::move (target);
             auto turn = std::move (*accepted->payload ());
             accepted->payload ().reset ();
@@ -1711,8 +1716,8 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
         };
         co_await admit_spot_application (*object, gate, _relocation_resume, publish);
     }
-    if (published)
-        co_return error_t::none;
+    if (publication)
+        co_return *publication;
     std::optional<mesh::service_mailbox_record_t> taken;
     const auto result = co_await _stateful_dispatch->accept_local (
       *object, std::move (accepted), std::move (original), taken,
@@ -1721,7 +1726,8 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
         : std::function<bool (const std::optional<protocol::application_payload_t> &)>{},
       authority->committed_target.get (),
       activation.request ? failure_terminal
-                         : stateful::raw_stateful_dispatch_t::relocated_failure_t{});
+                         : stateful::raw_stateful_dispatch_t::relocated_failure_t{},
+      std::move (claim_admission));
     const auto target_owner =
       authority->committed_target ? authority->committed_target->target : *object;
     if (result == error_t::none)

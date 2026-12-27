@@ -1210,7 +1210,8 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::accept_local (
   std::optional<mesh::service_mailbox_record_t> &taken,
   std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
   const committed_target_ingress_t *committed_target,
-  relocated_failure_t failure_terminal)
+  relocated_failure_t failure_terminal,
+  std::function<bool ()> claim_admission)
 {
     if (!application_record || !application_record->payload ()
         || !application_record->payload ()->application_record)
@@ -1230,6 +1231,8 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::accept_local (
     accepted_mailbox_reservation_t credit;
     auto take = [&] (const relocation_seal_binding_t *binding, pending_delivery_t &pending,
                      bool &after_cut) {
+        if (claim_admission && !claim_admission ())
+            return false;
         const auto observe_cut = [&] {
             after_cut = binding && binding->bound.load (std::memory_order_acquire);
         };

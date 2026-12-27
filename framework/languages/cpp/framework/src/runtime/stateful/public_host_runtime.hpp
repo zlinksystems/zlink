@@ -1190,7 +1190,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<stateful::stateful_error_t> dispatch_ready_instance_spot (
       const protocol::instance_activation_message_t &command,
       mesh::service_mailbox_record_t original,
-      std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target);
+      std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target,
+      std::function<bool ()> claim_admission = {});
     task_t<bool>
     // The awaiting record continuation owns the owner, query and callback.
     dispatch_native_spot (const stateful::object_ref_t &object,
