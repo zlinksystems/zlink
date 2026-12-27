@@ -24,8 +24,6 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -176,7 +174,7 @@ final class ZLinkAdmissionQueueSubmissionTest {
     }
 
     @Test
-    void reportsLeaveNoWaitingEntriesOrSessionKeys() throws ReflectiveOperationException {
+    void reportsLeaveNoWaitingEntriesOrSessionKeys() {
         var node = node(1);
         fill(node, LIMIT);
         for (int id = LIMIT; id < 256; id++) {
@@ -191,15 +189,11 @@ final class ZLinkAdmissionQueueSubmissionTest {
                 node.reportOnce().toCompletableFuture().join();
             }
         }
-        var index = ZLinkAdmissionQueueNode.class.getDeclaredField("bySession");
-        var waiting = ZLinkAdmissionQueueNode.class.getDeclaredField("waiting");
-        index.setAccessible(true);
-        waiting.setAccessible(true);
-        assertEquals(LIMIT, ((Map<?, ?>) index.get(node)).size());
-        assertTrue(((Set<?>) waiting.get(node)).isEmpty());
+        assertEquals(LIMIT, node.indexedSessionCount());
+        assertEquals(0, node.waitingCount());
         assertTrue(node.buildReport().endedSessions().isEmpty());
         node.close();
-        assertTrue(((Map<?, ?>) index.get(node)).isEmpty());
+        assertEquals(0, node.indexedSessionCount());
     }
 
     @Test
@@ -346,7 +340,7 @@ final class ZLinkAdmissionQueueSubmissionTest {
     }
 
     @Test
-    void expiredRegistrationsLeaveTheQueueBeforeSubmission() throws ReflectiveOperationException {
+    void expiredRegistrationsLeaveTheQueueBeforeSubmission() {
         var node = node(1);
         fill(node, LIMIT);
         var waiting = new ArrayList<CompletableFuture<EnqueueReply>>();
@@ -376,14 +370,10 @@ final class ZLinkAdmissionQueueSubmissionTest {
         node.close();
         assertTrue(repeated.isCancelled());
         assertTrue(clock.alarms.isEmpty());
-        for (String field : List.of("waiting", "deadlines", "inFlight")) {
-            var entries = ZLinkAdmissionQueueNode.class.getDeclaredField(field);
-            entries.setAccessible(true);
-            assertTrue(((Set<?>) entries.get(node)).isEmpty());
-        }
-        var index = ZLinkAdmissionQueueNode.class.getDeclaredField("bySession");
-        index.setAccessible(true);
-        assertTrue(((Map<?, ?>) index.get(node)).isEmpty());
+        assertEquals(0, node.waitingCount());
+        assertEquals(0, node.deadlineCount());
+        assertEquals(0, node.inFlightCount());
+        assertEquals(0, node.indexedSessionCount());
     }
 
     @Test
@@ -438,7 +428,7 @@ final class ZLinkAdmissionQueueSubmissionTest {
     }
 
     @Test
-    void expiredSubmissionIsNotSentAndReturnsItsSlot() throws ReflectiveOperationException {
+    void expiredSubmissionIsNotSentAndReturnsItsSlot() {
         var node = node(1);
         var entered = new CompletableFuture<Void>();
         var release = new CompletableFuture<Void>();
@@ -463,19 +453,12 @@ final class ZLinkAdmissionQueueSubmissionTest {
         var result = submitted.join();
         assertExpired(result);
         assertTrue(spot.calls.isEmpty());
-        assertTrue(inFlight(node).isEmpty());
+        assertEquals(0, node.inFlightCount());
         var next = enqueue(node, 2);
         assertEquals(1, spot.calls.size());
         spot.reply(0);
         assertTrue(next.isDone());
         node.close();
-    }
-
-    private static Set<?> inFlight(ZLinkAdmissionQueueNode node)
-            throws ReflectiveOperationException {
-        var field = ZLinkAdmissionQueueNode.class.getDeclaredField("inFlight");
-        field.setAccessible(true);
-        return (Set<?>) field.get(node);
     }
 
     private static void assertExpired(CompletableFuture<EnqueueReply> result) {

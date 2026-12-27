@@ -20,7 +20,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -66,10 +65,9 @@ class ZLinkStreamReaderLivenessTest {
                                     builder.heartbeat(Duration.ofSeconds(2), Duration.ofSeconds(5))
                                             .idleTimeout(Duration.ofMillis(500)));
             try {
-                var queue = (ZLinkApplicationJobQueue) field(runtime, "applicationJobQueue");
-                var reader = (ExecutorService) field(runtime, "receiveExecutor");
-                var scheduler = (ManualScheduledExecutor) field(runtime, "livenessExecutor");
-                var commands = (java.util.Queue<?>) field(scheduler, "scheduledCommands");
+                var queue = runtime.applicationJobQueue();
+                var reader = runtime.receiveExecutor();
+                var scheduler = (ManualScheduledExecutor) runtime.livenessExecutor();
                 for (int i = 0; i < peers; i++) {
                     var id = RoutingId.from("peer-" + i);
                     stream.errorHandler.handle(id, MonitorEventType.CONNECTION_READY, 0, "ready");
@@ -97,12 +95,12 @@ class ZLinkStreamReaderLivenessTest {
                         clock.set(TimeUnit.MILLISECONDS.toNanos(millis));
                         fixture.fireLivenessTimers(runtime);
                         assertTrue(scheduler.hasTimerDueAt(TimeUnit.MILLISECONDS.toNanos(1100)));
-                        assertEquals(peers, commands.size());
+                        assertEquals(peers, scheduler.scheduledCommandCount());
                     } finally {
                         held.forEach(ZLinkApplicationJobQueue.Permit::close);
                     }
                     assertTrue(resumed.await(5, TimeUnit.SECONDS));
-                    assertEquals(peers, commands.size());
+                    assertEquals(peers, scheduler.scheduledCommandCount());
                     assertEquals(0, stream.sessionClosingSends.get());
                 }
 
@@ -120,12 +118,6 @@ class ZLinkStreamReaderLivenessTest {
                 fixture.resetSessionProbe();
             }
         }
-    }
-
-    private static Object field(Object owner, String name) throws ReflectiveOperationException {
-        var field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(owner);
     }
 
     @ParameterizedTest
