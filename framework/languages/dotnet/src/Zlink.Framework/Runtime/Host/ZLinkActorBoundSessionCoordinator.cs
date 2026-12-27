@@ -100,10 +100,11 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     internal async ValueTask<RemotePushDelivery> AdmitRemoteSessionFrameAsync(
         ZLinkRemoteSessionPushRelay identity,
         byte[] frame,
+        RoutingId sourceNodeRid,
         CancellationToken cancellationToken
     )
     {
-        var admission = await AdmitRemoteSessionFrameCoreAsync(identity, frame)
+        var admission = await AdmitRemoteSessionFrameCoreAsync(identity, frame, sourceNodeRid)
             .ConfigureAwait(false);
         return admission.Kind switch
         {
@@ -117,7 +118,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     // the peer; the Session owner admits the push by binding identity only.
     private ValueTask<ZLinkSessionOutboundAdmission> AdmitRemoteSessionFrameCoreAsync(
         ZLinkRemoteSessionPushRelay identity,
-        byte[] frame
+        byte[] frame,
+        RoutingId sourceNodeRid
     ) =>
         _sessionBindings.AdmitOutboundAsync(
             new ZLinkSessionOutboundTenure(
@@ -127,7 +129,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 identity.SessionOwnerNodeGeneration,
                 RoutingId.FromHex(identity.SessionRid)
             ),
-            frame
+            frame,
+            sourceNodeRid: sourceNodeRid
         );
 
     private static RemotePushDelivery MapOutboundDelivery(ZLinkSessionOutboundDelivery? delivery) =>

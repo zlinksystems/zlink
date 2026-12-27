@@ -1,8 +1,11 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
@@ -11,11 +14,476 @@ using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Streams;
+using static Zlink.Framework.UnitTests.BoundSessionReplacementLifecycleTests;
 
 namespace Zlink.Framework.UnitTests;
 
 public sealed partial class SessionActorCoordinatorTests
 {
+    private sealed class BindingOrderFixture
+    {
+        private readonly ZLinkServiceWireCodec.RequestSourceFence _owner;
+        internal readonly ZLinkFrameworkRuntime Runtime;
+        internal readonly TestStream Stream = new(RoutingId.From("ordered-binding"));
+        internal readonly ActorRef Actor = new("ordered", 1, "actors", RoutingId.From("node"));
+        internal readonly TaskCompletionSource Confirm = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        internal readonly CancellationTokenSource Cancellation = new();
+        internal readonly ZLinkSessionContext Context;
+        internal readonly Task<IZLinkSessionActor> Binding;
+        internal readonly TaskCompletionSource<ZLinkSessionActorBindingTable.PendingBinding> Ready =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal ZLinkSessionActorBindingTable Table =>
+            Runtime._actorBoundSessionCoordinator._sessionBindings;
+        internal int Closes;
+        internal string Token = "";
+        internal bool ChangeGeneration;
+
+        internal BindingOrderFixture(
+            AdmissionStreamSocket? socket = null,
+            ZLinkSessionContext? session = null,
+            ZLinkServiceWireCodec.RequestSourceFence? owner = null
+        )
+        {
+            _owner = owner ?? FixtureOwner;
+            Runtime = session?.Runtime ?? CreateRuntime();
+            ZLinkManagedStream? managed = null;
+            if (socket is not null)
+            {
+                managed = new ZLinkManagedStream(
+                    socket,
+                    Stream.RoutingId!.Value,
+                    Runtime.Registration.Codecs
+                );
+                managed.UpdateAddresses("tcp://127.0.0.1:41001", "tcp://127.0.0.1:41002");
+            }
+            Context =
+                session
+                ?? new ZLinkSessionContext(
+                    Runtime,
+                    (IZLinkStream?)managed ?? Stream,
+                    new TestSessionHandlerRegistry(),
+                    () =>
+                    {
+                        Assert.Equal(2, Stream.Writes.Count);
+                        Closes++;
+                        return ValueTask.CompletedTask;
+                    },
+                    static _ => ValueTask.CompletedTask
+                );
+            Binding = Context
+                .ActorCoordinator.BindOrGetActorAsync(
+                    Context,
+                    Actor,
+                    async (context, actor, attempt, _, token) =>
+                    {
+                        var identity = await ConfirmWithOwnerAsync(
+                            context,
+                            actor,
+                            attempt,
+                            _owner,
+                            token
+                        );
+                        Token = identity.BindingToken;
+                        Ready.SetResult(attempt);
+                        await Confirm.Task;
+                        return ChangeGeneration
+                            ? identity with
+                            {
+                                BindingGeneration = identity.BindingGeneration + 1,
+                            }
+                            : identity;
+                    },
+                    Cancellation.Token
+                )
+                .AsTask();
+        }
+
+        internal ValueTask<ZLinkSessionOutboundAdmission> Push(
+            ZLinkSessionPushIdentity key,
+            byte value,
+            byte? channel = null,
+            RoutingId? source = null,
+            RoutingId? sessionRid = null
+        ) =>
+            Table.AdmitOutboundAsync(
+                new(
+                    key.ActorId,
+                    key.ObjectGeneration,
+                    key.ExpectedBindingGeneration,
+                    _owner.NodeGeneration,
+                    sessionRid ?? Context.RoutingId!.Value
+                ),
+                ActorFrame([value]),
+                channel,
+                source
+            );
+
+        internal Task Close(ZLinkSessionPushIdentity key) =>
+            Table
+                .CloseCurrentAsync(
+                    _owner,
+                    new ServiceWireCodec.BoundSessionClose54(
+                        0,
+                        new(1),
+                        new(new(key.ActorId), new(key.ObjectGeneration)),
+                        new(
+                            new(_owner.NodeRid.ToBytes().ToArray()),
+                            new(_owner.NodeGeneration),
+                            new(_owner.OwnerId),
+                            new(_owner.LeaseGeneration),
+                            new(Context.RoutingId!.Value.ToBytes().ToArray()),
+                            new(key.ExpectedBindingGeneration)
+                        )
+                    ),
+                    CancellationToken.None
+                )
+                .AsTask();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SessionActorBinding_DeliversInOrder(bool close)
+    {
+        var fixture = new BindingOrderFixture();
+        var attempt = await fixture.Ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.Push(attempt.Key, 1);
+        await fixture.Push(attempt.Key, 2);
+        var terminal = close ? fixture.Close(attempt.Key) : Task.CompletedTask;
+        await fixture.Table._lane.RunAsync(static () => { });
+        Assert.Empty(fixture.Stream.Headers);
+        Assert.Equal(close ? 3 : 2, attempt.Count);
+        if (close)
+            Assert.False(terminal.IsCompleted);
+        var repeated = fixture.Context.ActorCoordinator.BindOrGetActorAsync(
+            fixture.Context,
+            fixture.Actor,
+            ConfirmWithDescriptorFixture,
+            CancellationToken.None
+        );
+        Assert.False(repeated.IsCompleted);
+        fixture.Confirm.SetResult();
+        var bound = await fixture.Binding.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Same(bound, await repeated.AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        if (!close)
+            await fixture.Push(attempt.Key, 3);
+        await terminal.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("$zlink.actor.bound", fixture.Stream.Headers[0].Name);
+        Assert.Equal(2, fixture.Stream.ControlWrites.Count);
+        Assert.Equal(
+            close ? new byte[] { 1, 2 } : new byte[] { 1, 2, 3 },
+            fixture.Stream.Writes.Select(write => write.Payload.Single()).ToArray()
+        );
+        Assert.Equal(close ? 1 : 0, fixture.Closes);
+        Assert.Equal(0, attempt.Count);
+    }
+
+    [Fact]
+    public async Task SessionActorBinding_RoutesByGeneration()
+    {
+        var fixture = new BindingOrderFixture();
+        var attempt = await fixture.Ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        fixture.Confirm.SetResult();
+        await fixture.Binding;
+        var replacement = new TestStream(RoutingId.From("replacement"));
+        var next = CreateSessionContext(fixture.Runtime, replacement);
+        var ready = new TaskCompletionSource<ZLinkSessionPushIdentity>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var confirm = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var binding = next.ActorCoordinator.BindOrGetActorAsync(
+            next,
+            fixture.Actor,
+            async (context, actor, pending, started, token) =>
+            {
+                var identity = await ConfirmWithDescriptorFixture(
+                    context,
+                    actor,
+                    pending,
+                    started,
+                    token
+                );
+                ready.SetResult(pending.Key);
+                await confirm.Task;
+                return identity;
+            },
+            CancellationToken.None
+        );
+        var key = await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.Push(key, 2, sessionRid: replacement.RoutingId);
+        await fixture.Push(attempt.Key, 1);
+        Assert.Equal((byte)1, Assert.Single(fixture.Stream.Writes).Payload.Single());
+        confirm.SetResult();
+        await binding;
+        await fixture.Push(key, 3, sessionRid: replacement.RoutingId);
+        Assert.Single(fixture.Stream.Writes);
+        Assert.Equal(
+            new byte[] { 2, 3 },
+            replacement.Writes.Select(write => write.Payload.Single()).ToArray()
+        );
+    }
+
+    [Fact]
+    public async Task SessionActorBinding_SubmitsChannelsInOrder()
+    {
+        var socket = new AdmissionStreamSocket(new(), recordFrames: true);
+        var fixture = new BindingOrderFixture(socket);
+        var attempt = await fixture.Ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.Push(attempt.Key, 1, 1);
+        await fixture.Push(attempt.Key, 2, 2);
+        await fixture.Push(attempt.Key, 3, 1);
+        Assert.Equal(3, attempt.Count);
+        fixture.Confirm.SetResult();
+        await fixture.Binding;
+        await fixture.Push(attempt.Key, 4);
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, socket.Submissions.ToArray());
+        Assert.Equal(0, attempt.Count);
+    }
+
+    private static int CountDrops(ConcurrentQueue<Activity> activities, RoutingId session)
+    {
+        MessageFlowDeliveryTests.WaitForDelivery();
+        return activities.Count(activity =>
+            Equals(activity.GetTagItem("event_id"), "zlink.dispatch_error")
+            && Equals(activity.GetTagItem("action"), "drop")
+            && Equals(activity.GetTagItem("stream_session_id"), session.ToHex())
+        );
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    public async Task SessionActorBinding_HandlesReplacementBeforePublication(
+        bool deadline,
+        bool publishNextFirst,
+        bool retryOnRetiredSession
+    )
+    {
+        var node = RoutingId.From($"owner-{Guid.NewGuid():N}");
+        await using var retired = await HostedReplacementFixture.CreateAsync(
+            node,
+            "tcp://127.0.0.1:0",
+            deadline
+                ? ReplacementCallbackBehavior.WaitForDeadline
+                : ReplacementCallbackBehavior.Success,
+            callbackTimeout: TimeSpan.FromMilliseconds(500)
+        );
+        var rid = retired.SessionRid;
+        var context = retired.Lifetime.Context;
+        using var listener = CaptureStreamActivities(out var activities);
+        var owner = new ZLinkServiceWireCodec.RequestSourceFence(
+            retired.SessionOwnerId,
+            retired.SessionOwnerLeaseGeneration,
+            node,
+            retired.SessionOwnerNodeGeneration
+        );
+        var fixture = new BindingOrderFixture(session: context, owner: owner);
+        var timeout = TimeSpan.FromSeconds(5);
+        var attempt = await fixture.Ready.Task.WaitAsync(timeout);
+        var key = attempt.Key;
+        var first = RoutingId.From("push-one");
+        var second = RoutingId.From("push-two");
+        await fixture.Push(key, 1, null, first);
+        await fixture.Push(key, 2, null, second);
+        var close = fixture.Close(key);
+        await fixture.Table._lane.RunAsync(static () => { });
+        Assert.Equal(3, attempt.Count);
+        var source = RoutingId.From("actor-owner");
+        var record = new ZLinkServiceWireCodec.BoundSessionReplacedRecord(
+            new(key.ActorId, key.ObjectGeneration, source, 1, 1, 1),
+            new(
+                node,
+                owner.NodeGeneration,
+                owner.OwnerId,
+                owner.LeaseGeneration,
+                rid,
+                key.ExpectedBindingGeneration
+            )
+        );
+        var stale = record with
+        {
+            RetiredSession = record.RetiredSession with
+            {
+                SessionOwnerLeaseGeneration = owner.LeaseGeneration + 1,
+            },
+        };
+        Assert.False(
+            fixture.Runtime.TryHandleBoundSessionReplacedNotification(node, source, stale)
+        );
+        Assert.Equal(3, attempt.Count);
+        Assert.Equal(0, retired.Lifetime.CallbackCount);
+        MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.Contains(
+            activities,
+            item =>
+                Equals(item.GetTagItem("packet_name"), "boundSessionReplaced")
+                && Equals(item.GetTagItem("source_rid"), source.ToHex())
+                && Equals(item.GetTagItem("reason"), "stale_target")
+        );
+        await using var next = await ReplacementFixture.CreateAsync(
+            ReplacementCallbackBehavior.Success,
+            sharedRuntime: fixture.Runtime,
+            sessionRid: RoutingId.From("next-session")
+        );
+        if (publishNextFirst)
+        {
+            var successor = new BindingOrderFixture(session: next.Lifetime.Context, owner: owner);
+            var newer = await successor.Ready.Task.WaitAsync(timeout);
+            Assert.True(newer.Key.ExpectedBindingGeneration > key.ExpectedBindingGeneration);
+            successor.Confirm.SetResult();
+            await successor.Binding.WaitAsync(timeout);
+            Assert.Equal(0, attempt.Count);
+            Assert.Equal(0, retired.Lifetime.CallbackCount);
+            Assert.False(
+                fixture.Runtime.TryHandleBoundSessionReplacedNotification(node, source, stale)
+            );
+        }
+        Assert.True(
+            fixture.Runtime.TryHandleBoundSessionReplacedNotification(node, source, record)
+        );
+        Assert.Equal(0, attempt.Count);
+        fixture.Confirm.SetResult();
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(() => close.WaitAsync(timeout));
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(() => fixture.Binding.WaitAsync(timeout));
+        await retired.Lifetime.CallbackStarted.Task.WaitAsync(timeout);
+        Assert.False(fixture.Runtime.TryGetSessionActorBinding(key.ActorId, context, out _));
+        Assert.Equal(1, retired.Lifetime.CallbackCount);
+
+        if (!publishNextFirst)
+            next.BindRetiredSessionActor(key.ActorId);
+        BindingOrderFixture? pending = null;
+        if (!deadline)
+        {
+            await retired.Socket.FrameSent.Task.WaitAsync(timeout);
+            await retired.Time.TimerScheduled.Task.WaitAsync(timeout);
+            Assert.Equal(1, retired.Socket.SendCount);
+            retired.Time.Advance(TimeSpan.FromMilliseconds(99));
+            Assert.Equal(0, retired.Socket.DisconnectCount);
+            if (retryOnRetiredSession)
+            {
+                pending = new BindingOrderFixture(session: context, owner: owner);
+                await pending.Ready.Task.WaitAsync(timeout);
+                Assert.False(pending.Binding.IsCompleted);
+            }
+            retired.Time.Advance(TimeSpan.FromMilliseconds(1));
+        }
+        await retired.Socket.DisconnectStarted.Task.WaitAsync(timeout);
+        if (pending is not null)
+        {
+            pending.Confirm.SetException(new InvalidOperationException());
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                pending.Binding.WaitAsync(timeout)
+            );
+        }
+        Assert.Equal(1, retired.Socket.DisconnectCount);
+        Assert.Equal(0, retired.Time.ActiveTimerCount);
+        Assert.Equal(deadline ? 0 : 1, retired.Socket.SendCount);
+        Assert.Equal(0, next.Socket.DisconnectCount);
+        Assert.True(
+            fixture.Runtime.TryGetSessionActorBinding(key.ActorId, next.Lifetime.Context, out _)
+        );
+        Assert.Equal(2, CountDrops(activities, rid));
+        foreach (var sender in new[] { first, second })
+        {
+            Assert.Single(
+                activities,
+                item =>
+                    Equals(item.GetTagItem("event_id"), "zlink.dispatch_error")
+                    && Equals(item.GetTagItem("action"), "drop")
+                    && Equals(item.GetTagItem("stream_session_id"), rid.ToHex())
+                    && Equals(item.GetTagItem("source_rid"), sender.ToHex())
+            );
+        }
+    }
+
+    [Theory]
+    [InlineData("rejected")]
+    [InlineData("timeout")]
+    [InlineData("cancelled")]
+    [InlineData("closed")]
+    [InlineData("replaced")]
+    [InlineData("shutdown")]
+    [InlineData("unbind")]
+    [InlineData("generation")]
+    public async Task SessionActorBinding_CompletesWithFailure(string outcome)
+    {
+        var fixture = new BindingOrderFixture();
+        using var listener = BoundSessionReplacementLifecycleTests.CaptureStreamActivities(
+            out var activities
+        );
+        var attempt = await fixture.Ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.Push(attempt.Key, 1);
+        await fixture.Push(attempt.Key, 2);
+        var close = fixture.Close(attempt.Key);
+        await fixture.Table._lane.RunAsync(static () => { });
+        Assert.Equal(3, attempt.Count);
+        Assert.False(close.IsCompleted);
+        switch (outcome)
+        {
+            case "rejected":
+                fixture.Confirm.SetException(new InvalidOperationException());
+                break;
+            case "timeout":
+                fixture.Confirm.SetException(new TimeoutException());
+                break;
+            case "cancelled":
+                fixture.Cancellation.Cancel();
+                break;
+            case "closed":
+                fixture.Table.StopSessionEgress(fixture.Context);
+                break;
+            case "replaced":
+                await BindWithDescriptorFixtureAsync(
+                    CreateSessionContext(fixture.Runtime, "winner"),
+                    fixture.Actor,
+                    CancellationToken.None
+                );
+                break;
+            case "unbind":
+                await fixture.Table.UnbindAsync(
+                    fixture.Actor.ActorId,
+                    fixture.Context,
+                    fixture.Token
+                );
+                break;
+            case "generation":
+                fixture.ChangeGeneration = true;
+                fixture.Confirm.SetResult();
+                break;
+            case "shutdown":
+                await fixture.Table.FailPendingEgressAsync();
+                break;
+        }
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            close.WaitAsync(TimeSpan.FromSeconds(5))
+        );
+        fixture.Confirm.TrySetResult();
+        switch (outcome)
+        {
+            case "rejected":
+                await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Binding);
+                break;
+            case "timeout":
+                await Assert.ThrowsAsync<TimeoutException>(() => fixture.Binding);
+                break;
+            case "cancelled":
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Binding);
+                break;
+            default:
+                await Assert.ThrowsAsync<ZLinkFrameworkException>(() => fixture.Binding);
+                break;
+        }
+        Assert.Equal(0, attempt.Count);
+        Assert.Equal(2, CountDrops(activities, fixture.Context.RoutingId!.Value));
+        Assert.Empty(fixture.Stream.Headers);
+        Assert.Equal(0, fixture.Closes);
+    }
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(0, true)]
@@ -30,7 +498,7 @@ public sealed partial class SessionActorCoordinatorTests
     {
         for (var iteration = 0; iteration < 40; iteration++)
         {
-            var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var events = new ConcurrentQueue<string>();
             var runtime = CreateRuntime();
             var socket = new AdmissionStreamSocket(events);
             var stream = new ZLinkManagedStream(
@@ -152,7 +620,7 @@ public sealed partial class SessionActorCoordinatorTests
         {
             var runtime = CreateRuntime();
             var owner = RoutingId.From("ordered-owner");
-            var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var events = new ConcurrentQueue<string>();
             var socket = new AdmissionStreamSocket(events);
             var stream = new ZLinkManagedStream(
                 socket,
@@ -270,7 +738,7 @@ public sealed partial class SessionActorCoordinatorTests
         {
             var runtime = CreateRuntime();
             var owner = RoutingId.From("ordered-owner");
-            var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var events = new ConcurrentQueue<string>();
             var socket = new AdmissionStreamSocket(events);
             var stream = new ZLinkManagedStream(
                 socket,
@@ -446,9 +914,24 @@ public sealed partial class SessionActorCoordinatorTests
     }
 
     private sealed class AdmissionStreamSocket(
-        System.Collections.Concurrent.ConcurrentQueue<string> events
+        ConcurrentQueue<string> events,
+        bool recordFrames = false
     ) : IZLinkBackendStreamSocket
     {
+        internal ConcurrentQueue<byte> Submissions { get; } = new();
+
+        public bool TrySendUnreliable(
+            RoutingId routingId,
+            byte channel,
+            ushort bindingGeneration,
+            ushort headerLength,
+            ReadOnlySpan<byte> body
+        )
+        {
+            Submissions.Enqueue(body[headerLength..].ToArray().Single());
+            return true;
+        }
+
         internal TaskCompletionSource Started { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Release { get; } =
@@ -467,6 +950,21 @@ public sealed partial class SessionActorCoordinatorTests
             return false;
         }
 
+        private void RecordFrame(Message payload)
+        {
+            if (
+                !ZLinkStreamFrameCodec.TryDecode(
+                    payload.AsReadOnlySpan(),
+                    out var header,
+                    out var body
+                )
+            )
+                throw new InvalidOperationException("Invalid STREAM frame.");
+            var decoded = ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray());
+            if (decoded.Kind != ZlinkStreamMessageKind.Control)
+                Submissions.Enqueue(body.ToArray().Single());
+        }
+
         public async Task SendAsync(
             RoutingId routingId,
             Message payload,
@@ -475,6 +973,11 @@ public sealed partial class SessionActorCoordinatorTests
         {
             using (payload)
             {
+                if (recordFrames)
+                {
+                    RecordFrame(payload);
+                    return;
+                }
                 Started.TrySetResult();
                 await Release.Task.WaitAsync(cancellationToken);
                 events.Enqueue("admitted");

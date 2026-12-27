@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Messaging;
 
@@ -38,7 +39,8 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
         RoutingId sessionOwnerNodeRid,
         string sessionOwnerId,
         ulong sessionOwnerLeaseGeneration,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkSessionActorBindingTable.PendingBinding? attempt = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -83,7 +85,20 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
             sessionOwnerNodeRid,
             sessionOwnerId,
             sessionOwnerLeaseGeneration,
-            _ => actorRef.AssignSlot(ReserveSlot()),
+            _ =>
+            {
+                attempt?.Validate(
+                    bindingGeneration,
+                    new(
+                        sessionOwnerId,
+                        sessionOwnerLeaseGeneration,
+                        sessionOwnerNodeRid,
+                        sessionOwnerNodeGeneration
+                    ),
+                    sessionRid
+                );
+                actorRef.AssignSlot(ReserveSlot());
+            },
             (bound, replaced) =>
             {
                 foreach (var previous in replaced)
@@ -93,6 +108,7 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
                         runtime.ErrorSink
                     );
                 announcement = bound.EgressLane.RunAsync(() => context.SendActorBoundAsync(bound));
+                attempt?.Publish(bound);
             }
         );
 
