@@ -819,7 +819,7 @@ struct creation_host_t
                      std::string rid)
     {
         app.add_zlink_framework (
-          [this, store, relocations, rid] (zlink_framework_options_t &options) {
+          [this, store, rid] (zlink_framework_options_t &options) {
               options.add_location_store (store);
               options.configure_locations ().owner_lease_renew_interval = 10ms;
               options.configure_locations ().owner_lease_fencing_margin =
