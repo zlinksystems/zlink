@@ -629,7 +629,7 @@ case "$platform" in
         awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9A-Fa-f]+$/ && $3 ~ /^[0-9A-Fa-f]+$/ {print $4}')"
       if [[ "$library" == zlink_framework_locations_etcd ]]; then
         # gRPC's upb generator exposes one internal linkage sentinel from the DLL.
-        verify_framework_exports "$library" "$exports" '^(\?[^ ]*@zlink@@|upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only)$'
+        verify_framework_exports "$library" "$exports" '^(\?([^@$ ]|@[^@$ ])*@zlink@@.*|upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only)$'
         import_library="$prefix/lib/${library}.lib"
         import_exports="$(MSYS2_ARG_CONV_EXCL=/EXPORTS dumpbin /EXPORTS "$(cygpath -w "$import_library")")"
         if grep -Fq 'upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only' <<<"$import_exports"; then
@@ -637,7 +637,7 @@ case "$platform" in
           exit 1
         fi
       else
-        verify_framework_exports "$library" "$exports" '^\?[^ ]*@zlink@@'
+        verify_framework_exports "$library" "$exports" '^\?([^@$ ]|@[^@$ ])*@zlink@@'
       fi
     done
     while IFS= read -r binary; do

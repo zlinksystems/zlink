@@ -38,7 +38,7 @@ def main() -> int:
                 continue
             if re.search(r"boost|protobuf|absl|opentelemetry|grpc", symbol, re.IGNORECASE):
                 continue
-            if re.search(r"@zlink@@(?:[A-Z0-9]|@8)", symbol):
+            if symbol.split("@@", 1)[0].endswith("@zlink") and re.search(r"@zlink@@(?:[A-Z0-9]|@8)", symbol):
                 exports.append(line)
         if output and output.lower().endswith("zlink_framework_locations_etcd.dll"):
             exports.append(
