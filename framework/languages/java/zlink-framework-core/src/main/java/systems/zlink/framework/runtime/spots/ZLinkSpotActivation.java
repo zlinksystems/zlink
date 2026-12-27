@@ -322,7 +322,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     CompletionStage<Void> admitActorIngress(Supplier<CompletionStage<Void>> operation) {
         var hostRejection = host.spotHostAdmissionFailure(context.spotId());
         return hostRejection == null
-                ? context.admitIngress(operation)
+                ? context.admitActorIngress(operation)
                 : CompletableFuture.failedFuture(hostRejection);
     }
 

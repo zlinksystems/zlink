@@ -39,6 +39,7 @@ import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testsupport.ZLinkStatusAwait;
 
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -54,6 +55,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -115,6 +117,8 @@ final class ZLinkRelocatedWorkOwnershipTest {
     private static final Map<String, CompletableFuture<Void>> SIGNALS = new ConcurrentHashMap<>();
     private static volatile CompletableFuture<Void> captured;
     private static volatile CompletableFuture<Void> releaseCapture;
+    private static final AtomicReference<String> capturedActorId = new AtomicReference<>();
+    private static final AtomicInteger heldMemberRequestCount = new AtomicInteger();
     private static volatile Supplier<CompletionStage<Void>> restoreState;
     private static volatile boolean rejectRoomConfiguration;
     private static volatile InitializationFailure initializationFailure;
@@ -144,6 +148,8 @@ final class ZLinkRelocatedWorkOwnershipTest {
         SIGNALS.clear();
         captured = new CompletableFuture<>();
         releaseCapture = new CompletableFuture<>();
+        capturedActorId.set(null);
+        heldMemberRequestCount.set(0);
         restoreState = () -> CompletableFuture.completedFuture(null);
     }
 
@@ -1024,6 +1030,113 @@ final class ZLinkRelocatedWorkOwnershipTest {
         }
     }
 
+    /** Host relocation §7·§10.2: a PerActor User Spot and its members move through both stages. */
+    @Test
+    @Timeout(value = 90, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void perActorUserSpotMovesWithItsMembersAcrossHosts() throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        Consumer<ZLinkUserSpotFactoryBuilder<Room>> configure =
+                room -> {
+                    room.executionMode(ZLinkUserSpotExecutionMode.PER_ACTOR);
+                    room.recreateOnRelocation();
+                };
+        var targetCommit = new TargetCommit(() -> {});
+        try {
+            try (var source =
+                    start(
+                            options(SOURCE, locations, null, configure),
+                            new ZLinkFrameworkRuntimeTestAccess.Construction())) {
+                serve(source);
+                await(source.spotManager().getOrCreate(OBJECT, "room").submit());
+                for (var actorId : List.of("actor-1", "actor-2")) {
+                    await(source.actorManager().create(actorId, "player").submit());
+                    await(memberRequest(source, actorId, new JoinMember()));
+                    await(signal(SOURCE, "joined:" + actorId));
+                    var actor =
+                            ZLinkFrameworkRuntimeTestAccess.spots(source)
+                                    .actorSessions()
+                                    .localActor(actorId)
+                                    .orElseThrow();
+                    assertEquals(OBJECT, actor.context().spotId().orElseThrow());
+                }
+                assertEquals(
+                        SOURCE + ":5", await(memberRequest(source, "actor-1", new MemberState(5))));
+                assertEquals(
+                        SOURCE + ":11",
+                        await(memberRequest(source, "actor-2", new MemberState(11))));
+
+                var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+                try (var target =
+                        start(
+                                options(TARGET, locations, endpoint, configure),
+                                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                        .aggregateRelocationAuthorityStoreDecorator(
+                                                targetCommit::hold))) {
+                    serve(target);
+                    ZLinkStatusAwait.matching(
+                                    source.routeMeshRuntime().observe(MESH, 8),
+                                    status -> status.isReady() && status.readyPeerCount() > 0)
+                            .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+
+                    var relocation =
+                            source.relocate(
+                                    new ZLinkFrameworkRelocationOptions(
+                                            ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                                            null,
+                                            Duration.ofMinutes(1)));
+                    await(targetCommit.reached);
+                    assertEquals(
+                            SOURCE + ":14",
+                            await(memberRequest(source, "actor-2", new MemberState(3))));
+                    targetCommit.release.complete(null);
+
+                    await(captured);
+                    var heldActorId = capturedActorId.get();
+                    assertNotNull(heldActorId);
+                    var held = memberRequest(source, heldActorId, new MemberState(1));
+                    await(held.admitted());
+                    releaseCapture.complete(null);
+
+                    assertEquals(
+                            systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOutcome
+                                    .RELOCATED,
+                            await(relocation).outcome());
+                    var heldInitialValue = heldActorId.equals("actor-1") ? 5 : 14;
+                    assertEquals(TARGET + ":" + (heldInitialValue + 1), await(held));
+                    assertEquals(1, heldMemberRequestCount.get());
+
+                    var targetSpots = ZLinkFrameworkRuntimeTestAccess.spots(target);
+                    for (var actorId : List.of("actor-1", "actor-2")) {
+                        var actor = targetSpots.actorSessions().localActor(actorId).orElseThrow();
+                        assertEquals(OBJECT, actor.context().spotId().orElseThrow());
+                    }
+                    assertEquals(
+                            TARGET,
+                            name(await(target.spotManager().find(OBJECT)).orElseThrow().nodeRid()));
+                    var actor1Expected = (heldActorId.equals("actor-1") ? 6 : 5) + 2;
+                    var actor2Expected = (heldActorId.equals("actor-2") ? 15 : 14) + 0;
+                    assertEquals(
+                            TARGET + ":" + actor1Expected,
+                            await(memberRequest(target, "actor-1", new MemberState(2))));
+                    assertEquals(
+                            TARGET + ":" + actor2Expected,
+                            await(memberRequest(target, "actor-2", new MemberState(0))));
+                }
+            }
+        } finally {
+            targetCommit.release.complete(null);
+            releaseCapture.complete(null);
+        }
+    }
+
+    private static ZLinkRequestStage<String> memberRequest(
+            ZLinkFrameworkRuntime host, String actorId, Object request) {
+        return host.actorClient()
+                .requestToActor(actorId, request)
+                .timeout(WAIT)
+                .submit(String.class);
+    }
+
     static Stream<Arguments> closings() {
         return Arrays.stream(ClosingSpot.values())
                 .flatMap(
@@ -1254,7 +1367,27 @@ final class ZLinkRelocatedWorkOwnershipTest {
 
     public record Work(String item) {}
 
-    public record Player(ZLinkActorContext context) implements ZLinkActor {}
+    public static final class Player implements ZLinkActor {
+        private final ZLinkActorContext context;
+        private int value;
+
+        public Player(ZLinkActorContext context) {
+            this.context = context;
+        }
+
+        @Override
+        public ZLinkActorContext context() {
+            return context;
+        }
+
+        int value() {
+            return value;
+        }
+
+        void add(int delta) {
+            value += delta;
+        }
+    }
 
     public static final class PlayerFactory implements ZLinkActorFactory {
         @Override
@@ -1267,12 +1400,16 @@ final class ZLinkRelocatedWorkOwnershipTest {
         @Override
         public CompletionStage<byte[]> capture(
                 Player actor, ZLinkRelocationCancellation cancellation) {
-            return captureWhenReleased();
+            capturedActorId.compareAndSet(null, actor.context().actorId());
+            captured.complete(null);
+            return releaseCapture.thenApply(
+                    ignored -> Integer.toString(actor.value()).getBytes(StandardCharsets.UTF_8));
         }
 
         @Override
         public CompletionStage<Void> restore(
                 Player actor, byte[] state, ZLinkRelocationCancellation cancellation) {
+            actor.value = Integer.parseInt(new String(state, StandardCharsets.UTF_8));
             return restoreState.get();
         }
     }
@@ -1311,6 +1448,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
         @Override
         public void configure() {
             context.handlers().addHandler(ActorWork.class);
+            context.handlers().addHandler(JoinMemberHandler.class);
         }
 
         @Override
@@ -1366,6 +1504,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
                 restoreState.get().toCompletableFuture().join();
             }
             context.handlers().addHandler(RoomWork.class);
+            context.handlers().addHandler(MemberStateHandler.class);
         }
 
         @Override
@@ -1387,6 +1526,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
 
         @Override
         public CompletionStage<Void> onJoinedActor(Player actor) {
+            signal(name(context.nodeRid()), "joined:" + actor.context().actorId()).complete(null);
             return CompletableFuture.completedFuture(null);
         }
 
@@ -1478,6 +1618,34 @@ final class ZLinkRelocatedWorkOwnershipTest {
                     spot.context().nodeRid(),
                     request,
                     () -> spot.context().addTimer("beat", PERIOD, ActorBeat.class, null));
+        }
+    }
+
+    public record JoinMember() {}
+
+    public static final class JoinMemberHandler
+            implements ZLinkEntrySpotActorRequestHandler<Lobby, Player, JoinMember, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Lobby spot, Player actor, ZLinkMessageContext context, JoinMember request) {
+            actor.context().joinSpot(OBJECT).timeout(WAIT).defer();
+            return CompletableFuture.completedFuture("joined");
+        }
+    }
+
+    public record MemberState(int delta) {}
+
+    public static final class MemberStateHandler
+            implements ZLinkSpotActorRequestHandler<Room, Player, MemberState, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Room spot, Player actor, ZLinkMessageContext context, MemberState request) {
+            if (request.delta() == 1 && actor.context().actorId().equals(capturedActorId.get())) {
+                heldMemberRequestCount.incrementAndGet();
+            }
+            actor.add(request.delta());
+            return CompletableFuture.completedFuture(
+                    name(spot.context().nodeRid()) + ":" + actor.value());
         }
     }
 
