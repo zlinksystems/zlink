@@ -1654,7 +1654,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         }
         Instant relocationDeadline = Instant.now().plus(deadline);
         this.relocationDeadline = relocationDeadline;
-        ZLinkFrameworkRelocationReason topology = validateRelocationTopology();
+        ZLinkFrameworkRelocationReason topology =
+                locationRuntime != null && locationRuntime.hasPendingCommittedCleanup()
+                        ? ZLinkFrameworkRelocationReason.OPERATION_IN_PROGRESS
+                        : validateRelocationTopology();
         if (topology != ZLinkFrameworkRelocationReason.NONE) {
             completeRelocation(
                     candidate,

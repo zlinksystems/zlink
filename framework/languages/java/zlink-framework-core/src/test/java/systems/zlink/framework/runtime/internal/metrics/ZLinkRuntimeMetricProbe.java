@@ -24,11 +24,22 @@ public final class ZLinkRuntimeMetricProbe implements ZLinkRuntimeMetrics.Sink, 
     }
 
     private java.util.function.Supplier<Map<String, Long>> hostStateSource = Map::of;
+    private Map<String, Long> initialHostStates;
 
     @Override
     public void observeHostStates(java.util.function.Supplier<Map<String, Long>> source) {
         hostStateSource = source;
-        source.get().keySet().forEach(this::observeHostState);
+        var states = source.get();
+        if (initialHostStates == null) {
+            initialHostStates = states;
+            return;
+        }
+        states.forEach(
+                (state, count) -> {
+                    if (count > initialHostStates.getOrDefault(state, 0L)) {
+                        observeHostState(state);
+                    }
+                });
     }
 
     public Map<String, Long> collectHostStates() {

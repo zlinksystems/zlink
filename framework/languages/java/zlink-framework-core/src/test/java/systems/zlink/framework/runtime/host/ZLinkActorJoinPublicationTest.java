@@ -45,14 +45,17 @@ final class ZLinkActorJoinPublicationTest {
         "remote, 0, false",
         "remote, 1, false",
         "remote, 1, true",
+        "remoteFailure, 0, false",
+        "remoteFailure, 1, false",
         "local, 0, false",
         "local, 1, false"
     })
     void publishesJoinBeforeRunningAcceptedRequests(
             String placement, int acceptedRequests, boolean normalizeBeforeReply) throws Exception {
-        boolean remote = placement.equals("remote");
+        boolean remote = !placement.equals("local");
         var observations = new Scenario();
         scenario = observations;
+        observations.store.failFirst = placement.equals("remoteFailure");
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         options(SOURCE, observations.store, null, !remote))) {
@@ -114,7 +117,9 @@ final class ZLinkActorJoinPublicationTest {
                             CompletableFuture.anyOf(
                                     observations.store.normalizing, observations.callback));
                     if (acceptedRequests == 0) {
-                        observations.store.normalizationRelease.complete(null);
+                        if (!observations.store.failFirst) {
+                            observations.store.normalizationRelease.complete(null);
+                        }
                     } else {
                         assertFalse(
                                 observations.store.normalizing.isDone(),
@@ -124,7 +129,13 @@ final class ZLinkActorJoinPublicationTest {
 
                 var callback = await(observations.callback);
                 assertCallback(callback, expectedOwner);
-                if (remote && acceptedRequests == 1) {
+                if (!remote) {
+                    assertEquals(
+                            2,
+                            observations.store.actorReads.get(),
+                            "membership read and version check");
+                }
+                if (remote && (acceptedRequests == 1 || observations.store.failFirst)) {
                     assertPublicationPending(callback.authority());
                 } else {
                     assertTrue(
@@ -154,6 +165,13 @@ final class ZLinkActorJoinPublicationTest {
                 }
 
                 if (remote) {
+                    if (observations.store.failFirst) {
+                        await(observations.store.failed);
+                        assertFalse(observations.store.normalized.isDone());
+                        assertEquals(1, observations.store.normalizationAttempts.get());
+                        ZLinkFrameworkRuntimeTestAccess.awaitCleanupRetry(target, WAIT);
+                        await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(target));
+                    }
                     observations.store.normalizationRelease.complete(null);
                     await(observations.store.normalized);
                 } else {
@@ -187,9 +205,14 @@ final class ZLinkActorJoinPublicationTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid, ZLinkLocationStore locations, String peer, boolean hostsRoom) {
+            RoutingId rid, NormalizationStore locations, String peer, boolean hostsRoom) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
+        if (rid.equals(TARGET) && locations.failFirst) {
+            options.configureLocations().setOwnerLeaseTtl(Duration.ofMinutes(2));
+            options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMinutes(1));
+            options.configureLocations().setOwnerIsolationTimeout(Duration.ofMinutes(5));
+        }
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(rid);
         if (peer != null) node.peerConnections().connect(peer);
@@ -240,6 +263,13 @@ final class ZLinkActorJoinPublicationTest {
         private static final ObjectMapper JSON = new ObjectMapper();
 
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        volatile boolean countActorReads;
+        volatile boolean failFirst;
+        final java.util.concurrent.atomic.AtomicInteger actorReads =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger normalizationAttempts =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final CompletableFuture<Void> failed = new CompletableFuture<>();
         final CompletableFuture<Void> normalizing = new CompletableFuture<>();
         final CompletableFuture<Void> normalizationRelease = new CompletableFuture<>();
         final CompletableFuture<Void> normalized = new CompletableFuture<>();
@@ -247,6 +277,7 @@ final class ZLinkActorJoinPublicationTest {
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            if (countActorReads && ACTOR_ROW.equals(key)) actorReads.incrementAndGet();
             return inner.read(key, cancellation);
         }
 
@@ -269,6 +300,13 @@ final class ZLinkActorJoinPublicationTest {
                                     read -> {
                                         if (read instanceof ZLinkStoreReadFound found
                                                 && hasRelocation(found.value().bytes())) {
+                                            normalizationAttempts.incrementAndGet();
+                                            if (failFirst && failed.complete(null)) {
+                                                normalizing.complete(null);
+                                                return CompletableFuture.failedFuture(
+                                                        new IllegalStateException(
+                                                                "Store unavailable"));
+                                            }
                                             normalizing.complete(null);
                                             return normalizationRelease
                                                     .thenCompose(
@@ -313,6 +351,7 @@ final class ZLinkActorJoinPublicationTest {
     public record Player(ZLinkActorContext context, Scenario observations) implements ZLinkActor {
         @Override
         public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion result) {
+            observations.store.countActorReads = false;
             observations
                     .authority()
                     .thenApply(authority -> new Callback(result, authority))
@@ -377,6 +416,7 @@ final class ZLinkActorJoinPublicationTest {
         @Override
         public CompletionStage<Void> handle(
                 Entry entry, Player actor, ZLinkMessageContext context, Move move) {
+            actor.observations().store.countActorReads = true;
             actor.context().joinSpot(ROOM).defer();
             actor.observations().moveEntered.complete(null);
             return actor.observations().moveRelease;
