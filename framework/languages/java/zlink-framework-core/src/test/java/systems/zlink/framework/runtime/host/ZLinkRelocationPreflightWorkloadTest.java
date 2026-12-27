@@ -408,9 +408,9 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
     }
 
-    /** A completion callback can immediately start a fresh relocation after a blocked attempt. */
+    /** A completion callback can start a follow-up relocation. */
     @Test
-    void blockedRelocationCompletionClearsActiveOperationBeforeNotifyingWaiters() throws Exception {
+    void relocationAllowsFollowUpRequestFromCompletionCallback() throws Exception {
         try (var hosts = new Hosts()) {
             var preflight1 = hosts.holdPreflight();
             var relocation1 = hosts.relocate(Duration.ofSeconds(2));
