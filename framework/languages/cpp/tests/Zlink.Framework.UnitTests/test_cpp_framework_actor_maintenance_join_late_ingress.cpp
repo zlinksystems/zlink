@@ -47,6 +47,7 @@ TEST (ActorMaintenanceJoin, LateRequestRequiresSuccessfulJoinCompletion)
               if (event.packet_name == "OnJoinCompleted") {
                   std::lock_guard lock (evidence->mutex);
                   completion_errors->push_back (event);
+                  evidence->changed.notify_all ();
                   return;
               }
               if (event.actor_id != actor_id || event.packet_name != probe_t::packet_name
@@ -155,6 +156,11 @@ TEST (ActorMaintenanceJoin, LateRequestRequiresSuccessfulJoinCompletion)
         EXPECT_TRUE (wait_for_one_way (1)) << "ActorClient send";
         stream.send (probe_t{late_payload + 2}).submit ();
         EXPECT_TRUE (wait_for_one_way (2)) << "one-way Session relay";
+        if (fail_completion) {
+            std::unique_lock lock (evidence->mutex);
+            ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget,
+                                                     [&] { return !completion_errors->empty (); }));
+        }
         {
             std::lock_guard lock (evidence->mutex);
             EXPECT_EQ (*dropped_one_way, fail_completion ? 2 : 0);
@@ -256,6 +262,7 @@ static void verify_remote_join_seal (bool authority_loss)
           if (event.packet_name == "OnJoinCompleted") {
               std::lock_guard lock (target_evidence->mutex);
               completion_errors->push_back (event);
+              target_evidence->changed.notify_all ();
           }
       });
     target.start ();
@@ -369,6 +376,11 @@ static void verify_remote_join_seal (bool authority_loss)
     ASSERT_TRUE (forwarded);
     EXPECT_EQ (forwarded->error_kind (), fw::framework_error_kind_t::unavailable)
       << (forwarded->error () ? forwarded->error ()->what () : "unexpected success");
+    if (!authority_loss) {
+        std::unique_lock lock (target_evidence->mutex);
+        ASSERT_TRUE (target_evidence->changed.wait_for (
+          lock, wait_budget, [&] { return !completion_errors->empty (); }));
+    }
     {
         std::lock_guard lock (target_evidence->mutex);
         const auto dropped = std::ranges::find_if (*transfers, [] (const auto &event) {
@@ -394,6 +406,8 @@ static void verify_remote_join_seal (bool authority_loss)
             EXPECT_EQ (error.action, fw::dispatch_error_action_t::drop);
             EXPECT_EQ (error.actor_id, actor_id);
             EXPECT_TRUE (error.exception);
+        } else {
+            EXPECT_TRUE (completion_errors->empty ());
         }
         EXPECT_TRUE (target_evidence->handled_payloads.empty ());
     }

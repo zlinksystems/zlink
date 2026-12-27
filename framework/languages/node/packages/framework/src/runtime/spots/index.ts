@@ -653,12 +653,34 @@ export class DefaultZLinkSpotManager {
 
   async publishRelocationSpot(
     activation: ZLinkSpotActivation,
-    beforeAdmission?: () => Promise<void>
+    beforeAdmission?: () => Promise<void>,
+    signal?: AbortSignal
   ): Promise<void> {
     // Spot timer §1: OnInitialize before Ready reattaches restored keys; the
     // relocation-ready completion and later callbacks use the ordinary rule.
     await activation.serial.postBarrierTurn(() =>
-      activation.timers.runRelocationInitialization(() => activation.spot.onInitialize?.())
+      activation.timers.runRelocationInitialization(async () => {
+        let abortEndedWait = signal?.aborted === true;
+        try {
+          throwIfAborted(signal);
+          await awaitWithAbort(
+            Promise.resolve().then(() => {
+              throwIfAborted(signal);
+              return activation.spot.onInitialize?.(signal);
+            }),
+            signal,
+            () => {
+              abortEndedWait = true;
+            }
+          );
+        } catch (error) {
+          if (abortEndedWait) throw error;
+          this.options.closeErrorSink?.reportRuntimeTaskException(
+            `relocated Spot '${String(activation.spotId)}' OnInitialize`,
+            error
+          );
+        }
+      })
     );
     await beforeAdmission?.();
     this.activations.publish(activation.meshName, activation.spotId);

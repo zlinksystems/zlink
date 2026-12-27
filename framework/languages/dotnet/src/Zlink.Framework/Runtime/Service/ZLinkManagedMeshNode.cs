@@ -5912,7 +5912,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         "Spot requests require an absolute deadline."
                     )
                 : 0,
-            readyInstanceRoute: spotTargetAdmission is null ? readyRoute : null
+            readyInstanceRoute: spotTargetAdmission is null ? readyRoute : null,
+            targetSpot: spot
         );
         record.ApplicationPayloadBytes = SumParts(retained, 1);
         EnqueueOwned(
@@ -6054,8 +6055,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ConfirmAsync,
             reject,
             requestAdmission,
-            readyInstanceRoute,
-            TargetSpot: spot
+            readyInstanceRoute
         );
         return true;
 
@@ -9808,6 +9808,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             : default;
         string sourceSpotId = stateful.SourceSpotId;
         ManagedActor? admittedActor = null;
+        ZLinkManagedSpot? spot = null;
         SpotTargetAdmission? spotTargetAdmission = null;
         if (stateful.Command is WireCommand.SpotSend or WireCommand.SpotRequest)
         {
@@ -9826,7 +9827,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 stateful.TargetSpotGeneration,
                 authority,
                 instanceOwnerId,
-                out var spot,
+                out spot,
                 exactGeneration: exactGeneration
             );
             // A committed source retains this Spot until its Follow admissions drain.
@@ -10110,7 +10111,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             instanceIntent: instanceFollow,
             readyInstanceRoute: spotTargetAdmission is null ? stateful.ReadyInstanceRoute : null,
             applicationPayloadView: rawPayload,
-            actorPacket: actorPacket
+            actorPacket: actorPacket,
+            targetSpot: spot
         );
         record.ApplicationPayloadBytes = SumParts(rawPayload, 1);
         return EnqueueOwned(
@@ -10200,7 +10202,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 Pb.FrameworkErrorCode.RouteNotConnected
             );
 
-    private void ReportSpotRejection(
+    internal void ReportSpotRejection(
         string targetSpotId,
         RoutingId sourceRid,
         bool request,
@@ -16029,6 +16031,16 @@ internal sealed class ZLinkManagedSpot(
     private string _spotId = ZLinkSpotId.Require(spotId, nameof(spotId));
     public RoutingId RoutingId => ZLinkSpotId.ToNativeRoutingId(_spotId);
     internal string SpotId => _spotId;
+
+    internal void ReportDiscardedSend(RoutingId source) =>
+        node.ReportSpotRejection(
+            SpotId,
+            source,
+            false,
+            Pb.FrameworkErrorCode.SpotGenerationStale,
+            ZLinkDispatchErrorSurface.SpotRoute
+        );
+
     public ulong LifecycleGeneration { get; } = lifecycleGeneration;
     internal ulong AuthorityOwnerGeneration
     {

@@ -9,13 +9,14 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     private static readonly AsyncLocal<ZLinkBoundSessionDispatchScope?> CurrentScope = new();
     private readonly string _actorId;
     private readonly ZLinkStateLane _lane = new();
-    private readonly Queue<Func<CancellationToken, ValueTask>> _deferredOperations = new();
+    private readonly Queue<DeferredOperation> _deferredOperations = new();
 
     // This serializes the external deferred-operation protocol. It is not state ownership:
     // the queue and drained flag remain owned by _lane.
     private readonly SemaphoreSlim _drainGate = new(1, 1);
     private readonly ZLinkBoundSessionDispatchScope? _previous;
     private bool _drained;
+    private Action? _activateJoin;
     private readonly TaskCompletionSource _disposed = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
@@ -35,9 +36,24 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
         }
         finally
         {
-            CurrentScope.Value = _previous;
-            _disposed.TrySetResult();
-            await _lane.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                Action? activate = null;
+                try
+                {
+                    activate = await _lane.RunAsync(FinishScope).ConfigureAwait(false);
+                }
+                finally
+                {
+                    CurrentScope.Value = _previous;
+                    _disposed.TrySetResult();
+                }
+                activate?.Invoke();
+            }
+            finally
+            {
+                await _lane.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -52,11 +68,46 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
             ? scope._disposed.Task
             : null;
 
+    internal static bool TryDeferJoin(string actorId, Action activate)
+    {
+        if (CurrentEnd(actorId) is not { IsCompleted: false })
+            return false;
+        var scope = CurrentScope.Value!;
+
+        // The Actor already owns its membership barrier. Its single pending Join
+        // belongs to the reply boundary, independently of one-way submissions.
+        return AwaitStateLane(
+            scope._lane.RunAsync(() =>
+            {
+                if (scope._drained)
+                    return false;
+                scope._activateJoin = activate;
+                return true;
+            })
+        );
+    }
+
+    private Action? FinishScope()
+    {
+        while (_deferredOperations.TryDequeue(out var pending))
+            pending.Release?.Invoke();
+        return TakeJoin();
+    }
+
+    private Action? TakeJoin()
+    {
+        _drained = true;
+        var activate = _activateJoin;
+        _activateJoin = null;
+        return activate;
+    }
+
     public static bool TryDefer(
         string actorId,
-        Func<CancellationToken, ValueTask> operationAsync
+        Func<CancellationToken, ValueTask> operationAsync,
+        Action? release = null
     ) =>
-        TrySubmitDeferred(actorId, operationAsync) switch
+        TrySubmitDeferred(actorId, operationAsync, release) switch
         {
             ZLinkOneWaySubmitStatus.Submitted => true,
             ZLinkOneWaySubmitStatus.Backpressured => throw new InvalidOperationException(
@@ -67,7 +118,8 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
 
     internal static ZLinkOneWaySubmitStatus? TrySubmitDeferred(
         string actorId,
-        Func<CancellationToken, ValueTask> operationAsync
+        Func<CancellationToken, ValueTask> operationAsync,
+        Action? release = null
     )
     {
         var scope = CurrentScope.Value;
@@ -78,7 +130,8 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
 
         try
         {
-            return AwaitStateLane(scope._lane.RunAsync(() => scope.Defer(operationAsync)));
+            var operation = new DeferredOperation(operationAsync, release);
+            return AwaitStateLane(scope._lane.RunAsync(() => scope.Defer(operation)));
         }
         catch (ObjectDisposedException) when (scope._disposed.Task.IsCompleted)
         {
@@ -89,45 +142,59 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     public async ValueTask DrainAsync(CancellationToken cancellationToken)
     {
         await _drainGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var joinTaken = false;
         try
         {
             while (true)
             {
-                var operation = await _lane.RunAsync(PrepareDrain).ConfigureAwait(false);
+                var step = await _lane.RunAsync(PrepareDrain).ConfigureAwait(false);
+                var operation = step.Operation;
                 if (operation is null)
+                {
+                    joinTaken = true;
+                    step.ActivateJoin?.Invoke();
                     return;
+                }
 
-                await operation(cancellationToken).ConfigureAwait(false);
+                await operation.RunAsync(cancellationToken).ConfigureAwait(false);
                 await _lane.RunAsync(() => CompleteDrain(operation)).ConfigureAwait(false);
             }
         }
         finally
         {
-            _drainGate.Release();
+            try
+            {
+                if (!joinTaken)
+                {
+                    var activate = await _lane.RunAsync(TakeJoin).ConfigureAwait(false);
+                    activate?.Invoke();
+                }
+            }
+            finally
+            {
+                _drainGate.Release();
+            }
         }
     }
 
-    private ZLinkOneWaySubmitStatus? Defer(Func<CancellationToken, ValueTask> operationAsync)
+    private ZLinkOneWaySubmitStatus? Defer(DeferredOperation operation)
     {
         if (_drained)
             return null;
         if (_deferredOperations.Count >= MaxDeferredOperations)
             return ZLinkOneWaySubmitStatus.Backpressured;
-        _deferredOperations.Enqueue(operationAsync);
+        _deferredOperations.Enqueue(operation);
         return ZLinkOneWaySubmitStatus.Submitted;
     }
 
-    private Func<CancellationToken, ValueTask>? PrepareDrain()
+    private DrainStep PrepareDrain()
     {
-        if (_drained)
-            return null;
         if (_deferredOperations.TryPeek(out var operation))
-            return operation;
-        _drained = true;
-        return null;
+            return new DrainStep(operation, null);
+        return new DrainStep(null, TakeJoin());
     }
 
-    private void CompleteDrain(Func<CancellationToken, ValueTask> operation)
+    private void CompleteDrain(DeferredOperation operation)
     {
         if (
             !_deferredOperations.TryDequeue(out var completed)
@@ -136,5 +203,13 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
             throw new InvalidOperationException(
                 "Bound-session deferred operation order changed while draining."
             );
+        completed.Release?.Invoke();
     }
+
+    private sealed record DeferredOperation(
+        Func<CancellationToken, ValueTask> RunAsync,
+        Action? Release
+    );
+
+    private readonly record struct DrainStep(DeferredOperation? Operation, Action? ActivateJoin);
 }

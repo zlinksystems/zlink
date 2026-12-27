@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Xunit;
 
@@ -5,6 +6,153 @@ namespace Zlink.Framework.SampleRegressionTests;
 
 public sealed partial class RegressionTests
 {
+    [Fact]
+    public void ZoneWorldAnnouncementRunnerRequiresAndMatchesThePublishedId()
+    {
+        var sampleRoot = ResolveSampleRoot("ZoneWorld");
+        var client = ReadSource(Path.Combine(sampleRoot, "Client", "Scenarios.cs"));
+        var shell = ReadSource(Path.Combine(sampleRoot, "run_sample.sh"));
+        var powershell = ReadSource(Path.Combine(sampleRoot, "run_sample.ps1"));
+
+        Assert.Contains(
+            "d1 announcementId={published.AnnouncementId}",
+            client,
+            StringComparison.Ordinal
+        );
+        Assert.Contains("scenario_selected ZW-D2 && ! scenario_selected ZW-D1", shell);
+        var temp = Path.Combine(Path.GetTempPath(), "zoneworld-id-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var ps =
+                """
+                    $ErrorActionPreference = 'Stop'
+                    $LogDir = $PWD.Path
+                    $ClientLog = Join-Path $LogDir 'client.log'
+                    function Test-ZoneWorldVerdictSelected { return $true }
+                    function Add-ZoneWorldVerdict($id, $passed, $reason) {
+                        if (-not $passed) { $script:failed += $id }
+                    }
+                    """
+                + "\n"
+                + ScriptPart(
+                    powershell,
+                    "function Get-ZoneWorldLogText {",
+                    "function Split-ZoneWorldLogLines {"
+                )
+                + ScriptPart(
+                    powershell,
+                    "function Test-ZoneWorldAnnouncementEveryLog {",
+                    "function Assert-ZoneWorldPhase {"
+                )
+                + "function Check-Verdicts {\n$script:failed = @()\n"
+                + ScriptPart(
+                    powershell,
+                    "$announcementText = if",
+                    "if (Test-ZoneWorldVerdictSelected \"ZW-F4-no-push\")"
+                )
+                + "\n$script:failed -join ','\n}\n";
+            var bash =
+                """
+                    set -euo pipefail
+                    LOG_DIR=.
+                    SCENARIO=all
+                    scenario_selected() { return 0; }
+                    selects() { return 0; }
+                    pass() { :; }
+                    fail() { failed+=("$1"); }
+                    """
+                + "\n"
+                + ScriptPart(shell, "runner_scenario_announcement_id() {", "# Passes only when")
+                + "check_verdicts() {\nlocal -a failed=()\n"
+                + ScriptPart(shell, "d1_announcement_id=\"\"", "# ZW-F1:")
+                + ScriptPart(shell, "if scenario_selected ZW-D2; then", "# ZW-F2:")
+                + "\nlocal IFS=,\necho \"${failed[*]}\"\n}\n";
+
+            File.WriteAllText(Path.Combine(temp, "verify.ps1"), ps + "Check-Verdicts\n");
+            File.WriteAllText(Path.Combine(temp, "verify.sh"), bash + "check_verdicts\n");
+            void Check(string expected)
+            {
+                Assert.Equal(expected, RunScript("bash", "verify.sh", temp));
+                Assert.Equal(expected, RunScript("pwsh", "-NoProfile -File verify.ps1", temp));
+            }
+
+            const string all = "ZW-D1-subscribers,ZW-D1-spots,ZW-D2";
+            const string subscriber = "fanout subscriber received announcement";
+            const string spot = "zone spot: announcement delivered";
+            void WriteNode(int node, string subscriberId, string spotId)
+            {
+                var log =
+                    $"{subscriber}. announcement={subscriberId}, zones=3\n{spot}. announcement={spotId}, zones=3\n";
+                File.WriteAllText(Path.Combine(temp, $"zone-node-{node}.log"), log);
+                File.WriteAllText(Path.Combine(temp, $"zone-node-{node}.out.log"), log);
+            }
+
+            for (var node = 1; node <= 3; node++)
+                WriteNode(node, "ann-0001", "ann-0001");
+
+            var clientLog = Path.Combine(temp, "client.log");
+            Check(all);
+            foreach (
+                var invalid in new[]
+                {
+                    "other event",
+                    "d1 announcementId=",
+                    "F4 announcement=ann-0001",
+                }
+            )
+            {
+                File.WriteAllText(clientLog, invalid + "\n");
+                Check(all);
+            }
+            File.WriteAllText(clientLog, "d1 announcementId=ann-0001\r\n");
+            Check("");
+            File.WriteAllText(clientLog, "d1 announcementId=ann-0001\n");
+            Check("");
+            foreach (var wrong in new[] { "ann-0002", "ann-00010", "" })
+            {
+                WriteNode(1, wrong, "ann-0001");
+                Check("ZW-D1-subscribers");
+                WriteNode(1, "ann-0001", "ann-0001");
+                WriteNode(2, "ann-0001", wrong);
+                Check("ZW-D1-spots");
+                WriteNode(2, "ann-0001", "ann-0001");
+                WriteNode(3, wrong, "ann-0001");
+                Check("ZW-D2");
+                WriteNode(3, "ann-0001", "ann-0001");
+            }
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    private static string ScriptPart(string source, string start, string end)
+    {
+        var first = source.IndexOf(start, StringComparison.Ordinal);
+        var last =
+            first < 0 ? -1 : source.IndexOf(end, first + start.Length, StringComparison.Ordinal);
+        Assert.True(first >= 0 && last > first, $"Script section not found: {start}");
+        return source[first..last];
+    }
+
+    private static string RunScript(string file, string args, string workingDirectory)
+    {
+        using var process = Process.Start(
+            new ProcessStartInfo(file, args)
+            {
+                WorkingDirectory = workingDirectory,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+            }
+        )!;
+        var output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        Assert.Equal(0, process.ExitCode);
+        return output.Trim();
+    }
+
     [Fact]
     public void ZoneWorld_Bot_Spawn_Evidence_Follows_Completed_Join()
     {

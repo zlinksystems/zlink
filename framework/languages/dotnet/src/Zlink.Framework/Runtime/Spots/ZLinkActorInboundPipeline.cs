@@ -1081,14 +1081,7 @@ internal sealed class ZLinkActorInboundPipeline(
         }
         finally
         {
-            if (acknowledgeHandledFrame is null)
-                await boundSession.DisposeAsync().ConfigureAwait(false);
-            else
-                await ReconcileReplayFinalizationAsync(
-                        "actor handoff dispatch scope disposal",
-                        _ => boundSession.DisposeAsync()
-                    )
-                    .ConfigureAwait(false);
+            await boundSession.DisposeAsync().ConfigureAwait(false);
         }
     }
 

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/instance_spot_activation_messages.hpp"
+#include "../support/relocated_spot_initialization.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
 #include "runtime/channels/channel_runtime.hpp"
@@ -260,8 +261,18 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
     EXPECT_TRUE (after_close.same_incarnation (after));
 }
 
-TEST_F (InstanceSpotHostRelocation, RestoresHeldDirectMessagesAndLogicalTimerAfterCommit)
+class InstanceSpotInitialization : public InstanceSpotHostRelocation,
+                                   public testing::WithParamInterface<bool>
 {
+};
+
+TEST_P (InstanceSpotInitialization, PreservesStateAndAcceptedWork)
+{
+    const auto probe = std::make_shared<fw::test::relocated_spot_initialization_t> ();
+    if (GetParam ()) {
+        initialize = [probe] { probe->initialize (); };
+        observe_target_flow = [probe] (const auto &event) { probe->observe (event, spot_id); };
+    }
     auto restoring_started = std::make_shared<fw::task_completion_source_t<void>> ();
     auto continue_restore = std::make_shared<fw::task_completion_source_t<void>> ();
     restoring = [restoring_started, continue_restore] () -> fw::task_t<void> {
@@ -306,10 +317,13 @@ TEST_F (InstanceSpotHostRelocation, RestoresHeldDirectMessagesAndLogicalTimerAft
     auto services = target.app.advanced ().services ().build_provider ();
     auto client = target.app.advanced ().zlink ().route_client (
       services.get_required<fw::serializer_registry_t> ());
-    ASSERT_TRUE (client.request_to_spot (spot_id, request_t{})
-                   .timeout (wait_budget)
-                   .async<reply_t> ()
-                   .result ());
+    ASSERT_TRUE (client.send_to_spot (spot_id, event_t{7}).async ().result ());
+    const auto initial = client.request_to_spot (spot_id, request_t{})
+                           .timeout (wait_budget)
+                           .async<reply_t> ()
+                           .result ();
+    ASSERT_TRUE (initial);
+    ASSERT_EQ (initial.value ().value, 7);
     const auto moving = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
     ASSERT_TRUE (observe ([&] { return restoring_started->task ().await_ready (); }));
@@ -334,14 +348,19 @@ TEST_F (InstanceSpotHostRelocation, RestoresHeldDirectMessagesAndLogicalTimerAft
                             .async<reply_t> ()
                             .result ();
     ASSERT_TRUE (replayed) << (replayed.error () ? replayed.error ()->what () : "");
-    EXPECT_EQ (replayed.value ().value, 12);
+    EXPECT_EQ (replayed.value ().value, 712);
+    EXPECT_EQ (probe->calls.load (), GetParam () ? 1 : 0);
+    if (GetParam ())
+        ASSERT_TRUE (observe ([&] { return probe->diagnostics.load () == 1; }));
     EXPECT_EQ (restores.load (), 1u);
-    const auto relocated =
-      target_native->objects ().find (stateful::object_kind_t::instance_spot, spot_id);
+    const auto relocated = target_native->objects ().find (
+      stateful::object_kind_t::instance_spot, spot_id, stateful::object_state_t::ready);
     ASSERT_TRUE (relocated);
     EXPECT_EQ (target_native->objects ().timers (*relocated),
                std::vector<stateful::logical_timer_t>{timer});
 }
+
+INSTANTIATE_TEST_SUITE_P (Lifecycle, InstanceSpotInitialization, testing::Bool ());
 
 TEST_F (InstanceSpotHostRelocation, DoesNotActivateAnInstanceMissingFromTheSourceRegistry)
 {

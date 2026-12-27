@@ -20,6 +20,7 @@ internal sealed class ControllableTimeProvider : TimeProvider
 
     internal Action? TimestampRead { get; set; }
     internal Action? TimerChanging { get; set; }
+    internal Action? TimerDisposed { get; set; }
 
     public override long GetTimestamp()
     {
@@ -46,6 +47,12 @@ internal sealed class ControllableTimeProvider : TimeProvider
         }
     }
 
+    internal int ArmedTimerCount(TimeSpan delay)
+    {
+        lock (_gate)
+            return _timers.Count(timer => timer.IsDueAt(_timestamp + delay.Ticks));
+    }
+
     internal bool HasTimerDueIn(TimeSpan delay) => FindTimerDueIn(delay) is not null;
 
     internal ITimer? FindTimerDueIn(TimeSpan delay, ITimer? excludedTimer = null)
@@ -54,6 +61,14 @@ internal sealed class ControllableTimeProvider : TimeProvider
             return _timers.FirstOrDefault(timer =>
                 !ReferenceEquals(timer, excludedTimer) && timer.IsDueAt(_timestamp + delay.Ticks)
             );
+    }
+
+    internal bool IsTimerDueIn(ITimer timer, TimeSpan delay)
+    {
+        lock (_gate)
+            return timer is ControlledTimer controlled
+                && _timers.Contains(controlled)
+                && controlled.IsDueAt(_timestamp + delay.Ticks);
     }
 
     private event Action<TimeSpan>? TimerCreated;
@@ -220,6 +235,7 @@ internal sealed class ControllableTimeProvider : TimeProvider
                 _disposed = true;
                 _dueAt = null;
                 owner._timers.Remove(this);
+                owner.TimerDisposed?.Invoke();
                 CompleteUpdate();
             }
         }

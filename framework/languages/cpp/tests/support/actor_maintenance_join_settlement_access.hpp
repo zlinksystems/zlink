@@ -26,9 +26,12 @@ inline bool contract_wait_until (const std::function<bool ()> &predicate,
                                  std::chrono::milliseconds budget)
 {
     const auto deadline = std::chrono::steady_clock::now () + budget;
-    while (!predicate () && std::chrono::steady_clock::now () < deadline)
+    bool satisfied = predicate ();
+    while (!satisfied && std::chrono::steady_clock::now () < deadline) {
         std::this_thread::sleep_for (std::chrono::milliseconds (2));
-    return predicate ();
+        satisfied = predicate ();
+    }
+    return satisfied;
 }
 
 inline std::shared_ptr<fw::detail::spot_node_builder_state_t> spot_state_of (host_t &host)

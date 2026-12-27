@@ -40,6 +40,26 @@ struct raw_stateful_dispatch_test_access_t
         return lock.owns_lock ();
     }
 
+    static bool intercept_actor_reply (raw_stateful_dispatch_t &dispatch,
+                                       std::string_view actor,
+                                       std::function<bool ()> accept)
+    {
+        std::lock_guard lock (dispatch._mutex);
+        for (auto &[key, pending] : dispatch._pending) {
+            if (key.kind != object_kind_t::actor || key.key != actor || !pending.request
+                || !pending.relocated_terminal)
+                continue;
+            pending.relocated_terminal = [send = std::move (pending.relocated_terminal),
+                                          accept = std::move (accept)] (const auto &reply) {
+                if (reply && !accept ())
+                    return false;
+                return send (reply);
+            };
+            return true;
+        }
+        return false;
+    }
+
     static std::optional<object_ref_t> pending_owner (raw_stateful_dispatch_t &dispatch,
                                                       const object_ref_t &owner,
                                                       std::uint64_t sequence)

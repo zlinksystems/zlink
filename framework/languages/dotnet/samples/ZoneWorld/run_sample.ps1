@@ -459,6 +459,30 @@ function Test-ZoneWorldEveryLog {
     return $true
 }
 
+function Test-ZoneWorldAnnouncementEveryLog {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Names,
+        [Parameter(Mandatory = $true)][string]$Pattern,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$AnnouncementId
+    )
+    if ([string]::IsNullOrWhiteSpace($AnnouncementId)) { return $false }
+    $idPattern = '(?<![A-Za-z0-9_-])' + [regex]::Escape("announcement=$AnnouncementId") + '(?![A-Za-z0-9_-])'
+    foreach ($name in $Names) {
+        $log = Get-ZoneWorldLogText @($name)
+        if (-not [regex]::IsMatch($log, [regex]::Escape($Pattern) + '.*' + $idPattern)) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Get-ZoneWorldAnnouncementId {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    $match = [regex]::Match($Text, '(?m)^d1 announcementId=(\S+)\r?$')
+    if (-not $match.Success) { return "" }
+    return $match.Groups[1].Value.Trim()
+}
+
 function Assert-ZoneWorldPhase {
     param(
         [Parameter(Mandatory = $true)][string]$Marker,
@@ -680,6 +704,9 @@ try {
 
     $excluded = @("ZW-D2", "ZW-F2", "ZW-C2", "ZW-C3", "ZW-B4", "ZW-E5", "ZW-E5-arm",
         "ZW-G1", "ZW-G2", "ZW-G3", "ZW-G4", "ZW-G5")
+    if ((Test-ZoneWorldScenario "ZW-D2") -and -not (Test-ZoneWorldScenario "ZW-D1")) {
+        Invoke-ZoneWorldClient "ZW-D1"
+    }
     $clientScenarios = @($Scenario.Split(',', [System.StringSplitOptions]::RemoveEmptyEntries) |
         Where-Object { $_ -notin $excluded })
     if ($Scenario -eq "all") { Invoke-ZoneWorldClient "all" }
@@ -735,20 +762,27 @@ try {
         Complete-ZoneWorldClient $run
     }
 
+    $announcementText = if (Test-Path -LiteralPath $ClientLog) {
+        Get-Content -Raw -LiteralPath $ClientLog
+    } else { "" }
+    $announcementId = Get-ZoneWorldAnnouncementId $announcementText
     if (Test-ZoneWorldVerdictSelected "ZW-D1-subscribers") {
         Add-ZoneWorldVerdict "ZW-D1-subscribers" `
-            (Test-ZoneWorldEveryLog @("zone-node-1", "zone-node-2") "fanout subscriber received announcement") `
-            "A node fanout subscriber did not receive the announcement."
+            (Test-ZoneWorldAnnouncementEveryLog @("zone-node-1", "zone-node-2") `
+                "fanout subscriber received announcement" $announcementId) `
+            "A node fanout subscriber did not receive the published announcement ID."
     }
     if (Test-ZoneWorldVerdictSelected "ZW-D1-spots") {
         Add-ZoneWorldVerdict "ZW-D1-spots" `
-            (Test-ZoneWorldEveryLog @("zone-node-1", "zone-node-2") "zone spot: announcement delivered") `
-            "A zone spot did not receive the announcement."
+            (Test-ZoneWorldAnnouncementEveryLog @("zone-node-1", "zone-node-2") `
+                "zone spot: announcement delivered" $announcementId) `
+            "A zone spot did not receive the published announcement ID."
     }
     if (Test-ZoneWorldVerdictSelected "ZW-D2") {
         Add-ZoneWorldVerdict "ZW-D2" `
-            ((Get-ZoneWorldLogText @("zone-node-3")) -like '*fanout subscriber received announcement*') `
-            "Zone-node-3 did not receive the announcement."
+            (Test-ZoneWorldAnnouncementEveryLog @("zone-node-3") `
+                "fanout subscriber received announcement" $announcementId) `
+            "Zone-node-3 did not receive the published announcement ID."
     }
     if (Test-ZoneWorldVerdictSelected "ZW-F4-no-push") {
         Add-ZoneWorldVerdict "ZW-F4-no-push" `

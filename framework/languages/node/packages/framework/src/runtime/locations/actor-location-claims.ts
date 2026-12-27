@@ -316,11 +316,24 @@ export class ZLinkActorLocationClaims {
       );
     }
     const payload = encodeActorAuthorityIdentity({ ...identity, state: 'closing' });
-    const result = await writes.write(key, current.storeVersion, {
-      kind: 'put',
-      generationTransition: 'preserve',
-      payload
-    });
+    let result;
+    try {
+      result = await writes.write(key, current.storeVersion, {
+        kind: 'put',
+        generationTransition: 'preserve',
+        payload
+      });
+    } catch (error) {
+      const observed = await writes.readBack(key);
+      if (
+        matchesActorAuthority(observed, actorRef, owner) &&
+        observed.authorityOwnerGeneration === current.authorityOwnerGeneration &&
+        Buffer.from(payload).equals(observed.payload)
+      ) {
+        return;
+      }
+      throw error;
+    }
     if (result.kind !== 'stored') {
       throw new ZLinkFrameworkException(
         result.kind === 'conflict'
