@@ -148,7 +148,10 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
         failure = error;
     }
     catch (const std::exception &error) {
-        failure.emplace (framework_error_kind_t::internal_failure, error.what ());
+        failure.emplace (detail::is_cancellation_exception (error)
+                           ? framework_error_kind_t::shutting_down
+                           : framework_error_kind_t::internal_failure,
+                         error.what ());
     }
     bool owns_relocation_attempt = false;
     if (!consumed.empty ())

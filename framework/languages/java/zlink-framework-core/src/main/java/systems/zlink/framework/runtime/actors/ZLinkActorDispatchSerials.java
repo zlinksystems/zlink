@@ -1338,6 +1338,11 @@ final class ZLinkActorDispatchSerials {
         var lane = claimed.activation().relocationLane();
         var attempt = registered.accepted();
         try {
+            if (ZLinkSpotCloseCallAccess.relocating(lane)) {
+                throw ZLinkFrameworkErrorOrigin.framework(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "Actor is sealed for relocation: " + actorId);
+            }
             closeAdmission.accept(
                     () -> ZLinkSpotCloseCallAccess.sealActorDestroyAdmission(lane, attempt));
         } catch (RuntimeException failure) {

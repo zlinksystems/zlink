@@ -124,7 +124,11 @@ final class ZLinkRelocationLiveDescriptorSelectionTest {
         return ZLinkRelocationTargetSelector.select(
                 descriptors,
                 new ZLinkRelocationTargetPolicy(
-                        ZLinkFrameworkRelocationMode.ROLLING_UPDATE, 7, Optional.empty(), 9),
+                        ZLinkFrameworkRelocationMode.ROLLING_UPDATE,
+                        7,
+                        Optional.empty(),
+                        9,
+                        candidate -> true),
                 ignored -> true,
                 ignored -> true,
                 ignored -> true,

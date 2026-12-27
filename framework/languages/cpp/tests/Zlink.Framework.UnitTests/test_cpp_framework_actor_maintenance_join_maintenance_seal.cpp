@@ -16,6 +16,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace zlink::framework::test::actor_maintenance_join
 {
@@ -101,6 +103,237 @@ TEST (NativeIntake, CoordinatorAdmissionReturnsNativeClaimWithoutLaneReentry)
     queue->drain ();
     worker.retire ();
     fixture.host->close ();
+}
+
+TEST (NativeIntake, DeferredJoinUsesTheAcceptedActorTurn)
+{
+    namespace rt = fw::runtime;
+    namespace st = rt::stateful;
+    using error_t = st::stateful_error_t;
+    for (const bool run_during_transfer : {false, true}) {
+        SCOPED_TRACE (run_during_transfer);
+        native_intake_fixture_t fixture;
+        auto &objects = fixture.host->objects ();
+        const auto node = zlink::routing_id_t::from (fixture.rid).to_string ();
+        const st::object_ref_t object{st::object_kind_t::actor, actor_id, 1, 1, mesh_name, node};
+        const st::object_ref_t target{
+          st::object_kind_t::user_spot, maintenance_spot, 1, 1, mesh_name, node};
+        const auto actor = begin_reserved_object (objects, object, actor_type, {});
+        ASSERT_EQ (error_t::none, actor.error);
+        ASSERT_EQ (error_t::none, objects.commit_create (actor.attempt));
+        const auto spot = begin_reserved_object (objects, target, "framework.spot", {});
+        ASSERT_EQ (error_t::none, spot.error);
+        ASSERT_EQ (error_t::none, objects.commit_create (spot.attempt));
+        st::raw_stateful_dispatch_t raw (objects, fixture.host->transport (), fixture.resolver);
+        auto slot = fw::test::publish_stateful_claim (fixture.host->transport (), object,
+                                                      fixture.actor_record (1));
+        ASSERT_EQ (error_t::none,
+                   raw
+                     .ingest_claimed (object, std::move (slot),
+                                      fw::test::retained_ingress_snapshot (objects, object))
+                     .result ()
+                     .value ());
+        auto [error, delivery] = raw.try_claim (object);
+        ASSERT_EQ (error_t::none, error);
+        ASSERT_TRUE (delivery);
+        const auto move = [&] {
+            return objects.begin_membership_move_async (object, target).result ().value ();
+        };
+        ASSERT_EQ (error_t::conflict, move ().first);
+
+        fw::test::manual_internal_scheduler_t worker;
+        auto queue = std::make_shared<rt::serial_execution_queue_t> (worker);
+        auto record = std::make_shared<rt::serial_application_record_t> ();
+        int transfers = 0, handlers = 0, joins = 0;
+        record->transferred = [&] {
+            if (run_during_transfer)
+                worker.run_all ();
+            EXPECT_EQ (handlers, 0);
+            EXPECT_EQ (error_t::none,
+                       raw.transfer_application_claim (object, delivery->turn.sequence));
+            ++transfers;
+        };
+        rt::serial_prefix_work_t item;
+        item.name = "actor-native";
+        item.options.application_record = record;
+        item.work = [&] (auto complete) {
+            ++handlers;
+            EXPECT_EQ (transfers, 1);
+            auto turn = fw::detail::capture_current_serial_turn ();
+            EXPECT_TRUE (turn);
+            if (turn)
+                EXPECT_TRUE (turn->defer (
+                  [&] {
+                      ++joins;
+                      const auto [status, token] = move ();
+                      EXPECT_EQ (error_t::none, status);
+                      if (status == error_t::none)
+                          objects.abort_membership_move_async (token).result ().value ();
+                      return fw::task_t<void> (fw::result_t<void>::success ());
+                  },
+                  [] {}));
+            complete ([] {});
+        };
+        auto pending = std::make_optional (std::move (item));
+        auto accepted =
+          queue->accept_application_ready ([&] { return std::exchange (pending, std::nullopt); });
+        EXPECT_TRUE (accepted.result ().value ());
+        worker.run_all ();
+        EXPECT_EQ (transfers, 1);
+        EXPECT_EQ (handlers, 1);
+        EXPECT_EQ (joins, 1);
+        EXPECT_EQ (error_t::none, raw.complete (*delivery, std::nullopt, record));
+        queue->close ();
+        worker.run_all ();
+        queue->drain ();
+        worker.retire ();
+        fixture.host->close ();
+    }
+}
+
+TEST (NativeIntake, ActorTurnAdmissionAcrossExecutionGates)
+{
+    namespace rt = fw::runtime;
+    using queue_t = rt::serial_execution_queue_t;
+    for (const bool shared : {false, true}) {
+        SCOPED_TRACE (shared);
+        fw::test::manual_internal_scheduler_t worker;
+        auto queue = std::make_shared<queue_t> (worker);
+        auto spot = std::make_shared<queue_t> (worker, rt::serial_execution_queue_options_t{},
+                                               queue_t::error_handler_t{},
+                                               rt::serial_lane_policy_t::spot_wide ());
+        if (shared)
+            queue->attach_spot_gate (spot);
+        std::vector<int> order;
+        auto record = std::make_shared<rt::serial_application_record_t> ();
+        record->transferred = [&] {
+            worker.run_all ();
+            order.push_back (1);
+        };
+        rt::serial_work_options_t options;
+        options.application_record = record;
+        if (shared) {
+            EXPECT_TRUE (queue->try_post ("actor", [&] { order.push_back (2); }, options));
+        } else {
+            EXPECT_TRUE (queue->try_post ("suffix", [&] { order.push_back (3); }));
+            const auto accepted = queue->adopt_application_prefix ([&] {
+                rt::serial_prefix_work_t prefix;
+                prefix.name = "actor";
+                prefix.options = options;
+                prefix.work = [&] (auto complete) {
+                    order.push_back (2);
+                    complete ([] {});
+                };
+                return std::vector<rt::serial_prefix_work_t>{std::move (prefix)};
+            });
+            EXPECT_TRUE (accepted.result ().value ());
+        }
+        worker.run_all ();
+        EXPECT_EQ (order, shared ? (std::vector<int>{1, 2}) : (std::vector<int>{1, 2, 3}));
+        queue->close ();
+        worker.run_all ();
+        queue->drain ();
+        spot->close ();
+        worker.run_all ();
+        spot->drain ();
+        worker.retire ();
+    }
+}
+
+TEST (NativeIntake, ActorTurnTransferAcrossQueues)
+{
+    namespace rt = fw::runtime;
+    using queue_t = rt::serial_execution_queue_t;
+    enum class destination_t
+    {
+        same,
+        independent,
+        shared
+    };
+    for (const auto destination :
+         {destination_t::same, destination_t::independent, destination_t::shared}) {
+        SCOPED_TRACE (static_cast<int> (destination));
+        fw::test::manual_internal_scheduler_t worker;
+        auto source = std::make_shared<queue_t> (worker);
+        auto target =
+          destination == destination_t::same ? source : std::make_shared<queue_t> (worker);
+        auto spot = std::make_shared<queue_t> (worker, rt::serial_execution_queue_options_t{},
+                                               queue_t::error_handler_t{},
+                                               rt::serial_lane_policy_t::spot_wide ());
+        if (destination == destination_t::shared)
+            target->attach_spot_gate (spot);
+        auto record = std::make_shared<rt::serial_application_record_t> ();
+        int transfers = 0, handlers = 0;
+        record->transferred = [&] {
+            // Exercise both a queued drain and a head that has already requested a wake.
+            if (source != target)
+                worker.run_all ();
+            auto suffix = source->take_application_suffix ().result ().value ();
+            ASSERT_EQ (suffix.size (), 1u);
+            ASSERT_EQ (suffix.front (), record);
+            const auto accepted = target->adopt_application_prefix ([&] {
+                rt::serial_prefix_work_t item;
+                item.name = "actor";
+                item.options.application_record = std::move (suffix.front ());
+                item.work = [&] (auto complete) {
+                    EXPECT_EQ (transfers, 1);
+                    ++handlers;
+                    complete ([] {});
+                };
+                return std::vector<rt::serial_prefix_work_t>{std::move (item)};
+            });
+            worker.run_all ();
+            EXPECT_TRUE (accepted.result ().value ());
+            EXPECT_EQ (handlers, 0);
+            ++transfers;
+        };
+        rt::serial_work_options_t options;
+        options.application_record = record;
+        EXPECT_TRUE (source->try_post ("actor", [] { ADD_FAILURE (); }, options));
+        worker.run_all ();
+        EXPECT_EQ (transfers, 1);
+        EXPECT_EQ (handlers, 1);
+        EXPECT_EQ (source->pending_count (), 0u);
+        EXPECT_EQ (target->pending_count (), 0u);
+        target->cancel_pending ();
+        if (source != target)
+            source->cancel_pending ();
+        worker.run_all ();
+        spot->close ();
+        worker.retire ();
+    }
+}
+
+TEST (NativeIntake, ActorTurnTransferLifetime)
+{
+    namespace rt = fw::runtime;
+    using queue_t = rt::serial_execution_queue_t;
+    fw::test::manual_internal_scheduler_t worker;
+    auto spot = std::make_shared<queue_t> (worker, rt::serial_execution_queue_options_t{},
+                                           queue_t::error_handler_t{},
+                                           rt::serial_lane_policy_t::spot_wide ());
+    auto actor = std::make_shared<queue_t> (worker);
+    actor->attach_spot_gate (spot);
+    const std::weak_ptr<queue_t> owner = actor;
+    bool released_before_wake = false;
+    int handlers = 0, transfers = 0;
+    rt::serial_work_options_t options;
+    options.application_record = std::make_shared<rt::serial_application_record_t> ();
+    options.application_record->transferred = [&] {
+        worker.run_all ();
+        actor->cancel_pending ();
+        // This control runs between cancellation and the producer's wake.
+        spot->notify_control ("actor-owner", [&] { released_before_wake = owner.expired (); });
+        ++transfers;
+    };
+    EXPECT_TRUE (actor->try_post ("actor", [&] { ++handlers; }, options));
+    actor.reset ();
+    worker.run_all ();
+    EXPECT_TRUE (released_before_wake);
+    EXPECT_EQ (handlers, 0);
+    EXPECT_EQ (transfers, 1);
+    spot->close ();
+    worker.retire ();
 }
 
 TEST (ActorMaintenanceJoin, MaintenanceSealRejectsClaimAfterPriorSourceCompletion)

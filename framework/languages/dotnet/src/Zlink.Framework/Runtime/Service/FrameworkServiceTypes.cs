@@ -532,8 +532,7 @@ internal sealed record SpotTargetAdmission(
     Func<Task<bool>> Confirm,
     Action<Exception?>? Reject,
     ZLinkRequestAdmission? Admission = null,
-    Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null,
-    ZLinkManagedSpot? TargetSpot = null
+    Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null
 ) : MeshRecordPayload;
 
 internal interface ICanonicalRelocationTarget
@@ -930,6 +929,7 @@ internal struct MeshReceiveRecord
 {
     // An application reply has either a local callback or a captured native route.
     private readonly object? _replyRoute;
+    private readonly object? _destination;
 
     private readonly object? _kindData;
     private readonly Func<RequestResult, uint, SubmitResult>? _terminalReply;
@@ -971,7 +971,8 @@ internal struct MeshReceiveRecord
         Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute = null,
         ZlinkSubmitException? submitFailure = null,
         ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null,
-        Google.Protobuf.IMessage? actorPacket = null
+        Google.Protobuf.IMessage? actorPacket = null,
+        ZLinkManagedSpot? targetSpot = null
     )
     {
         Kind = kind;
@@ -982,7 +983,7 @@ internal struct MeshReceiveRecord
         SourceActor = sourceActor;
         OperationId = operationId;
         OperationKind = operationKind;
-        ChannelName = channelName;
+        _destination = (object?)targetSpot ?? channelName;
         Topic = topic;
         ApplicationMetadata = applicationMetadata;
         PartOffset = partOffset;
@@ -1012,7 +1013,7 @@ internal struct MeshReceiveRecord
     public ActorRef SourceActor { get; }
     public MeshOperationId OperationId { get; }
     public MeshOperationKind OperationKind { get; }
-    public string? ChannelName { get; }
+    public string? ChannelName => _destination as string;
     public string? Topic { get; }
     internal Pb.MetadataFrame? ApplicationMetadata { get; }
     public int PartOffset { get; }
@@ -1027,6 +1028,7 @@ internal struct MeshReceiveRecord
     public ulong ReplyRouteId { get; }
     public ulong DeadlineUnixMs { get; }
     internal bool InstanceIntent { get; }
+    internal readonly ZLinkManagedSpot? TargetSpot => _destination as ZLinkManagedSpot;
     internal readonly Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute =>
         _kindData as Pb.InstanceRouteV1.Types.Case1 ?? SpotTargetAdmission?.ReadyInstanceRoute;
     public MeshRecordPayload? KindData => _kindData as MeshRecordPayload;

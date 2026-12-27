@@ -2130,7 +2130,8 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                 systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode.ROLLING_UPDATE,
                 0,
                 Optional.empty(),
-                1);
+                1,
+                candidate -> true);
     }
 
     public record JoinSpotRequest(String spotId) {}
