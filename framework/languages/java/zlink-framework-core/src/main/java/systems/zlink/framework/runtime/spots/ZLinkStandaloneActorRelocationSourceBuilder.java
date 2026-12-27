@@ -22,7 +22,6 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
@@ -792,11 +791,6 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                             result ->
                                                     boundary.finished().thenApply(done -> result));
                         });
-    }
-
-    CompletionStage<ZLinkAuthorityReadResult> readActorAuthority(
-            String actorId, ZLinkStoreCancellation cancellation) {
-        return locations.read(ZLinkAuthorityKeyCodec.actor(actorId), cancellation);
     }
 
     private CompletionStage<Owned> readOwned(String actorId, ZLinkStoreCancellation cancellation) {

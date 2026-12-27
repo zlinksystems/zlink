@@ -10,6 +10,7 @@ import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDiscardedExecutionException;
 import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
@@ -433,7 +434,14 @@ final class ZLinkActorDispatchSerials {
                                 claim.inFlight().complete(UncertainClosingOutcome.STILL_UNCERTAIN);
                             }
                             if (claim.existing() != null) {
-                                return claim.existing();
+                                // Local disposal joined a teardown that retires the queue even
+                                // when its lifecycle turn was rejected by the execution gate.
+                                return matchIncarnation
+                                        ? claim.existing()
+                                                .exceptionallyCompose(
+                                                        ZLinkDiscardedExecutionException
+                                                                ::afterRetirement)
+                                        : claim.existing();
                             }
                             CompletionStage<Void> removed;
                             try {

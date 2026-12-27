@@ -20,7 +20,6 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
@@ -157,60 +156,14 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     public CompletionStage<Void> awaitTargetPublication(
             ZLinkBackendActorRef actor, long deadlineNanos) {
         Lane lane = lanes.get(actor.nodeRid());
-        return lane == null
-                ? CompletableFuture.completedFuture(null)
-                : awaitTargetPublication(lane, actor, deadlineNanos, null);
+        if (lane == null) return CompletableFuture.completedFuture(null);
+        return lane.client()
+                .actorPublication(actor.actorId(), actor.generation())
+                .map(signal -> waitForPublication(signal, deadlineNanos, lane.nanoTime()))
+                .orElseGet(() -> CompletableFuture.completedFuture(null));
     }
 
-    private CompletionStage<Void> awaitTargetPublication(
-            Lane lane, ZLinkBackendActorRef actor, long deadlineNanos, UUID missingAttempt) {
-        long remaining = deadlineNanos - lane.nanoTime().getAsLong();
-        if (remaining <= 0) {
-            return CompletableFuture.failedFuture(
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                            "Prior relocation publication did not settle before the Join deadline."));
-        }
-        return lane.source()
-                .readActorAuthority(
-                        actor.actorId(), () -> lane.nanoTime().getAsLong() - deadlineNanos >= 0)
-                .thenCompose(
-                        read -> {
-                            if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
-                                    || snapshot.objectGeneration() != actor.generation()
-                                    || !snapshot.allocation()
-                                            .descriptor()
-                                            .rid()
-                                            .equals(actor.nodeRid())
-                                    || snapshot.relocation() == null
-                                    || !snapshot.relocation().targetPublicationPending()) {
-                                return CompletableFuture.completedFuture(null);
-                            }
-                            var relocationId = snapshot.relocation().relocationId();
-                            if (relocationId.equals(missingAttempt)) {
-                                return CompletableFuture.failedFuture(
-                                        new ZLinkFrameworkException(
-                                                ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                "Prior relocation has no local publication attempt."));
-                            }
-                            var terminal = lane.client().targetPublication(relocationId);
-                            CompletionStage<Void> wait =
-                                    terminal.map(
-                                                    signal ->
-                                                            waitForPublication(
-                                                                    signal,
-                                                                    deadlineNanos,
-                                                                    lane.nanoTime()))
-                                            .orElseGet(
-                                                    () -> CompletableFuture.completedFuture(null));
-                            return wait.thenCompose(
-                                    ignored ->
-                                            awaitTargetPublication(
-                                                    lane, actor, deadlineNanos, relocationId));
-                        });
-    }
-
-    private static CompletableFuture<Void> waitForPublication(
+    static CompletableFuture<Void> waitForPublication(
             CompletableFuture<Void> signal, long deadlineNanos, LongSupplier nanoTime) {
         return ZLinkExecutionSubmission.orTimeout(
                         signal.copy(),
@@ -964,8 +917,21 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             Admission admission,
             ZLinkStandaloneActorRelocationStagingOwner.Staged staged,
             Throwable lifecycleFailure) {
-        if (!admission.completionRequested()) return CompletableFuture.completedFuture(null);
         ZLinkActorRuntime.PreparedTransferredActor prepared = prepared(staged);
+        var notification =
+                admission.completionRequested()
+                        ? deliverTargetCompletion(admission, prepared, lifecycleFailure)
+                        : CompletableFuture.<Void>completedFuture(null);
+        if (lifecycleFailure == null || !staged.isPublished()) return notification;
+        // Local member disposal waits for the move, including its completion callback.
+        return notification.whenComplete(
+                (ignored, error) -> actors.failRemoteMove(prepared.actor(), lifecycleFailure));
+    }
+
+    private CompletionStage<Void> deliverTargetCompletion(
+            Admission admission,
+            ZLinkActorRuntime.PreparedTransferredActor prepared,
+            Throwable lifecycleFailure) {
         ZLinkActor actor = prepared.actor();
         ZLinkActorJoinCompletion completion;
         if (lifecycleFailure == null) {

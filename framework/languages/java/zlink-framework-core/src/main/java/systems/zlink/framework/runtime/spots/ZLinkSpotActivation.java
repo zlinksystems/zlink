@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDiscardedExecutionException;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -564,7 +565,10 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                                                                                 new ZLinkSpotClosingContext(
                                                                                         reason,
                                                                                         deadline)))));
-        return context.runClosing(callback);
+        var closing = context.runClosing(callback);
+        return reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
+                ? closing.exceptionallyCompose(ZLinkDiscardedExecutionException::awaitDisposal)
+                : closing;
     }
 
     CompletionStage<Void> closeResourcesAsync() {

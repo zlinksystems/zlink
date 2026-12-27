@@ -293,7 +293,7 @@ final class ZLinkPostCommitRetryPolicyTest {
     }
 
     @Test
-    void openAndNormalizeOpensDispatchFirstWhenAcceptedRequestsExist() {
+    void dispatchWaitsForFirstAttemptWithOrWithoutAcceptedRequests() {
         var order = new ArrayList<String>();
         var locations =
                 (ZLinkLocationRepository)
@@ -319,6 +319,7 @@ final class ZLinkPostCommitRetryPolicyTest {
                                 (proxy, method, args) -> {
                                     throw new AssertionError(method.getName());
                                 });
+        var normalized = new CompletableFuture<Void>();
         var endpoint =
                 new ZLinkUserSpotRetireTargetEndpoint(
                         RoutingId.from("target"),
@@ -331,7 +332,7 @@ final class ZLinkPostCommitRetryPolicyTest {
                         Duration.ofSeconds(1),
                         (ignored, cancellation) -> {
                             order.add("normalize");
-                            return CompletableFuture.completedFuture(null);
+                            return normalized;
                         });
         var owner = new ZLinkLocationOwnerToken("owner", 1L);
         var relocationId = UUID.randomUUID();
@@ -405,16 +406,24 @@ final class ZLinkPostCommitRetryPolicyTest {
         var withAccepted =
                 new ZLinkTargetRelocationReplies(
                         stageRequest, coordinator, locations, Runnable::run, List.of(acceptedRow));
-        endpoint.openAndNormalize(
-                        prepared,
-                        withAccepted,
-                        () -> {
-                            order.add("open");
-                            return CompletableFuture.completedFuture(null);
-                        })
-                .toCompletableFuture()
-                .join();
-        assertEquals(List.of("open", "normalize"), order);
+        var joined =
+                endpoint.openAndNormalize(
+                                prepared,
+                                withAccepted,
+                                () -> {
+                                    order.add("open");
+                                    return CompletableFuture.completedFuture(null);
+                                })
+                        .thenRun(() -> order.add("joined"))
+                        .toCompletableFuture();
+        assertFalse(joined.isDone());
+        assertEquals(List.of("normalize"), order);
+        prepared.firstMarker().complete(null);
+        assertEquals(List.of("normalize", "open"), order);
+        assertFalse(joined.isDone());
+        normalized.complete(null);
+        joined.join();
+        assertEquals(List.of("normalize", "open", "joined"), order);
 
         order.clear();
         var withoutAccepted =
@@ -475,7 +484,7 @@ final class ZLinkPostCommitRetryPolicyTest {
     }
 
     @Test
-    void drainingSpotRuntimeStillRetriesPostCommitUntilStoreRecovers() throws Exception {
+    void drainingAllowsVerifiedNormalizationOnce() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         var objects = options.addRouteMesh("mesh").listen("tcp://127.0.0.1:0").objects().server();
@@ -525,11 +534,10 @@ final class ZLinkPostCommitRetryPolicyTest {
                             (lane, record) -> CompletableFuture.completedFuture(null),
                             null,
                             Duration.ofSeconds(1),
-                            (ignored, cancellation) ->
-                                    attempts.incrementAndGet() < 2
-                                            ? CompletableFuture.failedFuture(
-                                                    new StoreFailure("store recovering"))
-                                            : CompletableFuture.completedFuture(null),
+                            (ignored, cancellation) -> {
+                                attempts.incrementAndGet();
+                                return CompletableFuture.completedFuture(null);
+                            },
                             runtime,
                             null,
                             locations,
@@ -566,10 +574,12 @@ final class ZLinkPostCommitRetryPolicyTest {
                             prepareRequest,
                             new byte[32]);
 
-            endpoint.openAndNormalize(prepared, null, () -> CompletableFuture.completedFuture(null))
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
-            assertEquals(2, attempts.get());
+            var stopped =
+                    endpoint.openAndNormalize(
+                                    prepared, null, () -> CompletableFuture.completedFuture(null))
+                            .toCompletableFuture();
+            stopped.join();
+            assertEquals(1, attempts.get());
         }
     }
 
@@ -802,6 +812,9 @@ final class ZLinkPostCommitRetryPolicyTest {
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, args) -> {
+                                    if (method.getName().equals("normalizeCommittedMarker")) {
+                                        return CompletableFuture.completedFuture(null);
+                                    }
                                     if (method.getName().equals("read")) {
                                         return CompletableFuture.completedFuture(current.get());
                                     }
@@ -883,7 +896,7 @@ final class ZLinkPostCommitRetryPolicyTest {
         assertEquals(2, conflicts.get());
         assertNull(current.get().relocation());
 
-        // Missing conflict must stop immediately without scheduling a retry.
+        // The participant disappeared before the CAS. Its cleanup is complete.
         current.set(completedV1);
         var missingAttempts = new AtomicInteger();
         var missingScheduler = new ManualScheduler();
@@ -893,6 +906,9 @@ final class ZLinkPostCommitRetryPolicyTest {
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, args) -> {
+                                    if (method.getName().equals("normalizeCommittedMarker")) {
+                                        return CompletableFuture.completedFuture(null);
+                                    }
                                     if (method.getName().equals("read")) {
                                         return CompletableFuture.completedFuture(completedV1);
                                     }
@@ -924,7 +940,7 @@ final class ZLinkPostCommitRetryPolicyTest {
                                 null,
                                 logger)
                         .toCompletableFuture();
-        assertTrue(missingStage.isCompletedExceptionally());
+        assertNull(missingStage.join());
         assertEquals(1, missingAttempts.get());
         assertTrue(missingScheduler.pending.isEmpty());
     }
