@@ -1346,7 +1346,7 @@ task_t<detail::actor_join_reply_t>
 actor_context_t::join_spot_erased (spot_id_t spot_id,
                                    const zlink::message_t &request,
                                    std::string content_type,
-                                   std::chrono::milliseconds timeout)
+                                   std::chrono::steady_clock::time_point deadline)
 {
     /* Coroutine on a caller-owned context: copy the shared state and actor
      * ref into the frame so resumes after the owner unwinds never touch
@@ -1391,7 +1391,7 @@ actor_context_t::join_spot_erased (spot_id_t spot_id,
      * dispatcher a frame-owned copy (message payloads share their buffer). */
     const zlink::message_t request_frame = request;
     auto joined =
-      co_await dispatcher (*actor_ref, spot_id, request_frame, std::move (content_type), timeout);
+      co_await dispatcher (*actor_ref, spot_id, request_frame, std::move (content_type), deadline);
     if (detail::message_flow_tracer_t (state->dispatch)
           .enabled_for (message_flow_outcome_t::reply_received)) {
         detail::message_flow_tracer_t (state->dispatch)
@@ -1453,13 +1453,13 @@ actor_join_call_t actor_context_t::join_entry_spot_payload (const zlink::message
     // The deferred join completes when the entry Spot join operation does; the
     // barrier turn continues from that completion instead of waiting for it.
     return actor_join_call_t (
-      actor_join_call_t::async_deferred_fn_t{
+      actor_join_call_t::activation_fn_t{
         [context, request, content_type = std::move (content_type)] (
-          std::chrono::milliseconds timeout) mutable -> task_t<void> {
+          std::chrono::steady_clock::time_point deadline) mutable -> task_t<void> {
             auto completed = std::make_shared<task_completion_source_t<void>> ();
             auto result = completed->task ();
             auto joining =
-              join_entry_spot_erased (context, request, std::move (content_type), timeout, true);
+              join_entry_spot_erased (context, request, std::move (content_type), deadline, true);
             detail::observe_task_completion (
               joining, [completed] (const result_t<detail::actor_join_reply_t> &joined) mutable {
                   if (!joined) {
@@ -1478,7 +1478,7 @@ task_t<detail::actor_join_reply_t>
 actor_context_t::join_entry_spot_erased (std::shared_ptr<actor_context_t> context,
                                          zlink::message_t request,
                                          std::string content_type,
-                                         std::chrono::milliseconds timeout,
+                                         std::chrono::steady_clock::time_point deadline,
                                          bool completion_requested)
 {
     detail::actor_gateway_state_t::join_entry_spot_dispatcher_t dispatcher;
@@ -1494,7 +1494,7 @@ actor_context_t::join_entry_spot_erased (std::shared_ptr<actor_context_t> contex
         dispatcher = context->_state->join_entry_spot_dispatcher;
     });
     auto joined = co_await dispatcher (*context->_actor_ref, request, std::move (content_type),
-                                       timeout, completion_requested);
+                                       deadline, completion_requested);
     co_return co_await complete_actor_join (context->_state, context->_actor_ref,
                                             std::move (joined));
 }
