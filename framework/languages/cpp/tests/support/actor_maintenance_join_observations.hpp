@@ -121,6 +121,7 @@ struct observations_t
     bool fail_joined_callback = false;
     fw::task_completion_source_t<void> joined_callback_failed;
     std::function<fw::task_t<void> ()> before_room_probe_reply;
+    std::function<void (fw::actor_context_t &, int)> on_entry_probe;
     bool release_replay_post = false;
     bool next_join_attempted = false;
     bool send_after_close = false;

@@ -27,12 +27,32 @@ task_t<std::chrono::milliseconds> mesh_node_runtime_t::await_actor_relocation_pu
     co_return std::chrono::ceil<std::chrono::milliseconds> (remaining);
 }
 
+task_t<actor_join_reply_t> mesh_node_runtime_t::fail_actor_join_start (
+  actor_ref_t actor, std::chrono::steady_clock::time_point deadline, std::exception_ptr error)
+{
+    const auto failure =
+      std::chrono::steady_clock::now () >= deadline
+        ? result_t<actor_join_reply_t>::failure (framework_error_kind_t::deadline_exceeded,
+                                                 "Actor Join deadline expired")
+        : detail::result_access_t::failure<actor_join_reply_t> (std::move (error));
+    spot_node_runtime_t spots (_state->spot_state);
+    const auto reserved = spots.reserved_actor_transfer_id (actor);
+    if (!reserved)
+        co_return failure;
+    const auto [high, low] = spots.actor_join_operation_id (*reserved);
+    const auto delivered = co_await deliver_actor_join (actor, high, low, failure, std::nullopt);
+    if (!delivered)
+        co_return detail::propagate_failure<actor_join_reply_t> (
+          delivered, "Actor Join completion callback failed");
+    co_return failure;
+}
+
 task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_spot (
   actor_ref_t actor,
   mesh_node_descriptor_t target,
   zlink::message_t request,
   std::string content_type,
-  std::chrono::milliseconds timeout,
+  std::chrono::steady_clock::time_point deadline,
   bool completion_requested,
   std::optional<zlink::routing_id_t> bound_session_node_rid,
   std::optional<zlink::routing_id_t> bound_session_rid)
@@ -49,11 +69,16 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
         }
     }
     const auto source = spots.actor_spot (actor);
+    const auto remaining = runtime::messaging::remaining_request_timeout (deadline);
+    if (remaining <= std::chrono::milliseconds::zero ())
+        co_return co_await fail_actor_join_start (actor, deadline, {});
     if (target.rid != _node->status ().routing_id ()) {
         if (!target.entry_spot_id || target.lifecycle_generation == 0
             || target.lease_generation <= 0)
-            co_return result_t<actor_join_reply_t>::failure (
-              framework_error_kind_t::unavailable, "Entry Spot descriptor is unavailable");
+            co_return co_await fail_actor_join_start (
+              actor, deadline,
+              std::make_exception_ptr (framework_exception_t (
+                framework_error_kind_t::unavailable, "Entry Spot descriptor is unavailable")));
         runtime::spot_address_t address{.mesh_name = target.mesh_name,
                                         .node_rid = target.rid,
                                         .spot_id = *target.entry_spot_id,
@@ -65,8 +90,10 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
                                         .owner = {target.owner_id, target.lease_generation},
                                         .node_generation = target.lifecycle_generation};
         auto state = std::make_shared<remote_actor_join_state_t> (remote_actor_join_state_t{
-          actor, std::move (address), request, timeout, std::move (bound_session_node_rid),
+          actor, std::move (address), request, remaining, std::move (bound_session_node_rid),
           std::move (bound_session_rid), std::move (content_type)});
+        state->deadline = deadline;
+        state->deadline_unix_ms = runtime::messaging::request_deadline_unix_ms (deadline);
         state->source_spot = source;
         state->target_entry = true;
         state->completion_requested = completion_requested;
@@ -76,18 +103,24 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
           observed_spot_authority_t{target.lifecycle_generation, target.lifecycle_generation,
                                     static_cast<std::uint64_t> (target.lease_generation)});
     }
-    timeout = co_await await_actor_relocation_publication (actor, std::chrono::steady_clock::now ()
-                                                                    + timeout);
     auto joined = std::make_shared<task_completion_source_t<result_t<actor_join_reply_t>>> ();
     host::pending_operation_t operation;
-    const auto submitted = co_await submit_application_actor_entry_spot_join (
-      actor, node_rid_t::from_string (target.rid.to_string ()), request, timeout, operation,
-      [joined] (result_t<actor_join_reply_t> reply) mutable {
-          joined->complete (result_t<result_t<actor_join_reply_t>>::success (std::move (reply)));
-      });
-    if (!submitted)
-        co_return detail::propagate_failure<actor_join_reply_t> (submitted,
-                                                                 "Actor entry Spot join failed");
+    std::exception_ptr failure;
+    try {
+        const auto timeout = co_await await_actor_relocation_publication (actor, deadline);
+        const auto submitted = co_await submit_application_actor_entry_spot_join (
+          actor, node_rid_t::from_string (target.rid.to_string ()), request, timeout, operation,
+          [joined] (result_t<actor_join_reply_t> reply) mutable {
+              joined->complete (
+                result_t<result_t<actor_join_reply_t>>::success (std::move (reply)));
+          });
+        failure = submitted.exception ();
+    }
+    catch (...) {
+        failure = std::current_exception ();
+    }
+    if (failure)
+        co_return co_await fail_actor_join_start (actor, deadline, std::move (failure));
     auto reply = co_await joined->task ();
     if (completion_requested) {
         // An Entry Spot has no Join admission callback, so it never replies.
@@ -210,59 +243,64 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
   spot_id_t target_spot,
   std::shared_ptr<runtime::spot_address_resolver_t> resolver,
   const zlink::message_t &request,
-  std::chrono::milliseconds timeout,
+  std::chrono::steady_clock::time_point deadline,
   std::optional<zlink::routing_id_t> bound_session_node_rid,
   std::optional<zlink::routing_id_t> bound_session_rid,
   std::string application_content_type)
 {
-    const auto deadline = std::chrono::steady_clock::now () + timeout;
     spot_node_runtime_t spot_runtime (_state->spot_state);
     const auto completion_source_spot = spot_runtime.actor_spot (actor);
-    auto located = co_await resolver->resolve_spot_address ({}, target_spot);
-    if (!located || located->object_generation == 0
-        || located->authority_state == runtime::user_spot_authority_state_t::closing) {
-        const auto reserved = spot_runtime.reserved_actor_transfer_id (actor);
-        const auto operation = spot_runtime.actor_join_operation_id (
-          reserved ? *reserved : spot_runtime.next_actor_transfer_id ());
-        const auto failure = detail::result_access_t::failure<actor_join_reply_t> (
-          spot_context_state_t::target_not_found ("target Spot location was not found"));
-        const auto delivered = co_await deliver_actor_join (
-          actor, operation.first, operation.second, failure, std::nullopt);
-        if (!delivered)
-            co_return detail::propagate_failure<actor_join_reply_t> (
-              delivered, "Actor Join resolution failure callback failed");
-        co_return failure;
+    if (std::chrono::steady_clock::now () >= deadline)
+        co_return co_await fail_actor_join_start (actor, deadline, {});
+    std::optional<runtime::spot_address_t> located;
+    std::optional<host::pending_operation_t> local;
+    std::exception_ptr failure;
+    try {
+        auto resolved = co_await runtime::observe_until (
+          resolver->resolve_spot_address ({}, target_spot), deadline);
+        located = std::move (resolved.value ());
+        if (!located || located->object_generation == 0
+            || located->authority_state == runtime::user_spot_authority_state_t::closing)
+            throw spot_context_state_t::target_not_found ("target Spot location was not found");
+        const auto &target = *located;
+        if (target.owner.lease_generation > 0)
+            observe_spot_authority (target.node_rid, target.spot_id, target.object_generation,
+                                    target.node_generation, target.authority_owner_generation,
+                                    static_cast<std::uint64_t> (target.owner.lease_generation));
+        const auto local_routing_id = co_await routing_id_async ();
+        if (!local_routing_id || local_routing_id->to_hex () == target.node_rid.to_hex ()) {
+            co_await await_actor_relocation_publication (actor, deadline);
+            // A previous remote Join can have materialized this Actor on the local host.
+            std::optional<runtime::stateful::object_ref_t> current;
+            if (_node)
+                current = co_await _node->resolve_actor_async (actor);
+            if (!current) {
+                throw framework_exception_t (framework_error_kind_t::not_found,
+                                             "current local Actor was not found");
+            }
+            host::actor_handle_t handle (_node, actor, *current);
+            const auto timeout = runtime::messaging::remaining_request_timeout (deadline);
+            if (timeout <= std::chrono::milliseconds::zero ())
+                throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                             "Actor Join deadline expired");
+            auto &operation = local.emplace ();
+            const std::vector<zlink::message_t> parts{request};
+            const auto submitted =
+              co_await handle.join_spot (target.node_rid, spot_id_t (target.spot_id),
+                                         target.object_generation, parts, operation, timeout);
+            if (submitted != zlink::submit_result_t::ok) {
+                throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                             "Actor Spot join was not submitted");
+            }
+        }
     }
-    const auto &target = *located;
-    if (target.owner.lease_generation > 0)
-        observe_spot_authority (target.node_rid, target.spot_id, target.object_generation,
-                                target.node_generation, target.authority_owner_generation,
-                                static_cast<std::uint64_t> (target.owner.lease_generation));
-    const auto local_routing_id = co_await routing_id_async ();
-    const bool remote =
-      local_routing_id && local_routing_id->to_hex () != target.node_rid.to_hex ();
-    if (remote == false) {
-        timeout = co_await await_actor_relocation_publication (actor, deadline);
-        /* A canonical remote Join materializes the Actor in the target public
-         * host. Rebind a handle to its current object so a later same-node
-         * User-Spot Join uses the ordinary local membership lane. */
-        std::optional<runtime::stateful::object_ref_t> current;
-        if (_node)
-            current = co_await _node->resolve_actor_async (actor);
-        if (!current) {
-            co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::not_found,
-                                                             "current local Actor was not found");
-        }
-        host::actor_handle_t handle (_node, actor, *current);
-        host::pending_operation_t operation;
-        const std::vector<zlink::message_t> parts{request};
-        const auto submitted =
-          co_await handle.join_spot (target.node_rid, spot_id_t (target.spot_id),
-                                     target.object_generation, parts, operation, timeout);
-        if (submitted != zlink::submit_result_t::ok) {
-            co_return result_t<actor_join_reply_t>::failure (
-              framework_error_kind_t::internal_failure, "Actor Spot join was not submitted");
-        }
+    catch (...) {
+        failure = std::current_exception ();
+    }
+    if (failure)
+        co_return co_await fail_actor_join_start (actor, deadline, std::move (failure));
+    if (local) {
+        auto &operation = *local;
         auto completed = co_await await_completion (operation);
         auto joined =
           actor_join_reply_from_completion (completed.record, completed.parts, actor, _state);
@@ -282,6 +320,10 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
         }
         co_return joined;
     }
+    const auto &target = *located;
+    const auto timeout = runtime::messaging::remaining_request_timeout (deadline);
+    if (timeout <= std::chrono::milliseconds::zero ())
+        co_return co_await fail_actor_join_start (actor, deadline, {});
     auto state = std::make_shared<remote_actor_join_state_t> (remote_actor_join_state_t{
       std::move (actor), target, request, timeout, std::move (bound_session_node_rid),
       std::move (bound_session_rid), std::move (application_content_type)});

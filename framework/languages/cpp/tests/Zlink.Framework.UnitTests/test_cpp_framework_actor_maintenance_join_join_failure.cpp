@@ -3,6 +3,7 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_native_fixture.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/stateful_ingress_fixture.hpp"
@@ -10,6 +11,8 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/spot_address_resolvers.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include <zlink/framework.hpp>
@@ -33,6 +36,156 @@
 namespace zlink::framework::test::actor_maintenance_join
 {
 constexpr auto factory_failed_spot = "factory-failed";
+
+enum class activation_case_t
+{
+    reply,
+    entry,
+    lookup,
+    resolution,
+    startup,
+    caller
+};
+
+class activation_resolver_t final : public fw::runtime::spot_address_resolver_t
+{
+  public:
+    explicit activation_resolver_t (activation_case_t stage) : stage (stage) {}
+
+    fw::task_t<std::optional<fw::runtime::spot_address_t>>
+    resolve_spot_address (std::string, std::string) override
+    {
+        ++calls;
+        if (stage == activation_case_t::startup)
+            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                             "Join activation probe");
+        if (stage == activation_case_t::resolution)
+            std::this_thread::sleep_for (budget);
+        return fw::task_t<std::optional<fw::runtime::spot_address_t>> (
+          fw::result_t<std::optional<fw::runtime::spot_address_t>>::success (std::nullopt));
+    }
+    void invalidate_spot_address (std::string_view) override {}
+    void invalidate_all_routes_after_store_recovery () override {}
+
+    static constexpr std::chrono::milliseconds budget{100};
+    activation_case_t stage;
+    std::atomic_int calls{0};
+};
+
+class ActorJoinActivation : public testing::TestWithParam<activation_case_t>
+{
+};
+
+TEST_P (ActorJoinActivation, CompletesInActorOrder)
+{
+    const auto stage = GetParam ();
+    auto evidence = std::make_shared<observations_t> ();
+    evidence->completion_to_hold = 1;
+    auto resolver = std::make_shared<activation_resolver_t> (stage);
+    host_t source;
+    release_callbacks_t release{*evidence};
+    configure (source, evidence, first_rid,
+               std::make_shared<fw::runtime::in_memory_location_store_t> (),
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    source.app.advanced ().services ().add_factory<fw::runtime::spot_address_resolver_t> (
+      [resolver] (fw::service_provider_t &) {
+          return std::static_pointer_cast<fw::runtime::spot_address_resolver_t> (resolver);
+      },
+      fw::service_lifetime_t::singleton);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .async ()
+                   .result ());
+    if (stage == activation_case_t::entry)
+        ASSERT_TRUE (set_published_placement_weight (services, 0));
+    const auto state =
+      fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
+        .front ()
+        ->spot_state;
+    auto expected = std::make_shared<std::pair<std::uint64_t, std::uint64_t>> ();
+    auto replies = std::make_shared<std::atomic_int> (0);
+    evidence->on_entry_probe = [stage, expected, replies, weak = std::weak_ptr (state)] (
+                                 fw::actor_context_t &context, int value) {
+        if (value != 11)
+            return;
+        auto join = stage == activation_case_t::entry
+                      ? context.join_entry_spot ()
+                      : context.join_spot (fw::spot_id_t (local_spot));
+        if (stage == activation_case_t::reply || stage == activation_case_t::resolution)
+            join.timeout (activation_resolver_t::budget);
+        join.defer ();
+        fw::detail::spot_node_runtime_t spots (weak.lock ());
+        const auto id = spots.reserved_actor_transfer_id (context.actor_ref ());
+        ASSERT_TRUE (id);
+        *expected = spots.actor_join_operation_id (*id);
+        if (stage == activation_case_t::reply || stage == activation_case_t::caller) {
+            auto &dispatch =
+              fw::runtime::host::public_host_runtime_test_access_t::stateful_dispatch (
+                *spots.native_node ());
+            ASSERT_TRUE (
+              fw::runtime::stateful::raw_stateful_dispatch_test_access_t::intercept_actor_reply (
+                dispatch, actor_id, [stage, replies] {
+                    ++*replies;
+                    if (stage == activation_case_t::reply)
+                        std::this_thread::sleep_for (activation_resolver_t::budget);
+                    return stage != activation_case_t::caller;
+                }));
+        }
+    };
+    auto &client = services.get_required<fw::actor_client_t> ();
+    auto request = [&] (int value) {
+        return client.request (fw::actor_id_t (actor_id), probe_t{value})
+          .timeout (value == 11 && stage == activation_case_t::caller
+                      ? activation_resolver_t::budget
+                      : wait_budget)
+          .async<probe_t> ();
+    };
+    const auto first = request (11).result ();
+    if (stage == activation_case_t::reply || stage == activation_case_t::caller)
+        EXPECT_EQ (replies->load (), 1);
+    if (stage == activation_case_t::caller) {
+        ASSERT_FALSE (first);
+        EXPECT_EQ (first.error_kind (), fw::framework_error_kind_t::deadline_exceeded);
+    } else {
+        ASSERT_TRUE (first);
+        EXPECT_EQ (first.value ().value, 11);
+    }
+    auto next = request (17);
+    const auto completed = evidence->join_completed.task ().result_for (wait_budget);
+    EXPECT_TRUE (completed);
+    if (completed)
+        EXPECT_FALSE (next.await_ready ());
+    evidence->release_completion.complete (fw::result_t<void>::success ());
+    const auto result = next.result ();
+    ASSERT_TRUE (result);
+    EXPECT_EQ (result.value ().value, 17);
+    EXPECT_EQ (resolver->calls.load (),
+               stage == activation_case_t::entry || stage == activation_case_t::reply ? 0 : 1);
+    std::lock_guard lock (evidence->mutex);
+    ASSERT_EQ (evidence->completions.size (), 1u);
+    const auto *failed = std::get_if<fw::actor_join_failed_t> (&evidence->completions.front ());
+    ASSERT_NE (failed, nullptr);
+    EXPECT_EQ (failed->operation_id_high, expected->first);
+    EXPECT_EQ (failed->operation_id_low, expected->second);
+    const auto kind = stage == activation_case_t::reply || stage == activation_case_t::resolution
+                        ? fw::framework_error_kind_t::deadline_exceeded
+                      : stage == activation_case_t::lookup || stage == activation_case_t::caller
+                        ? fw::framework_error_kind_t::not_found
+                        : fw::framework_error_kind_t::unavailable;
+    EXPECT_EQ (failed->error_kind, kind);
+}
+
+INSTANTIATE_TEST_SUITE_P (Deferred,
+                          ActorJoinActivation,
+                          testing::Values (activation_case_t::reply,
+                                           activation_case_t::entry,
+                                           activation_case_t::lookup,
+                                           activation_case_t::resolution,
+                                           activation_case_t::startup,
+                                           activation_case_t::caller));
 
 class ActorDeferredJoinFailure : public testing::TestWithParam<std::tuple<bool, const char *>>
 {

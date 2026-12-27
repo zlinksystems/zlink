@@ -155,6 +155,8 @@ entry_t::view (actor_t &actor, fw::message_context_t &, const view_request_t &re
 
 probe_t entry_t::probe (actor_t &actor, fw::message_context_t &, const probe_t &request)
 {
+    if (observations->on_entry_probe)
+        observations->on_entry_probe (actor.context (), request.value);
     {
         std::lock_guard lock (observations->mutex);
         observations->intake_probe_values.push_back (request.value);
