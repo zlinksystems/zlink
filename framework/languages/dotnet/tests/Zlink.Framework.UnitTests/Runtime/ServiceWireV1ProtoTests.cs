@@ -121,6 +121,8 @@ public sealed class ServiceWireV1ProtoTests
                 ? runtime.GetProperty("originalOperationKind").GetString() switch
                 {
                     "MESH_OPERATION_KIND_ACTOR_JOIN" => (int)MeshOperationKind.ActorJoin,
+                    "MESH_OPERATION_KIND_ACTOR_REQUEST" => (int)MeshOperationKind.ActorRequest,
+                    "MESH_OPERATION_KIND_CHANNEL_REQUEST" => (int)MeshOperationKind.ChannelRequest,
                     "MESH_OPERATION_KIND_NODE_REQUEST" => (int)MeshOperationKind.NodeRequest,
                     var name => throw new InvalidDataException($"Unknown operation kind {name}."),
                 }
