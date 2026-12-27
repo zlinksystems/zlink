@@ -9,7 +9,9 @@
 #include "../support/m6c_aggregate_authority_fixture.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
@@ -260,9 +262,23 @@ class RelocationPublishReceive : public testing::Test
         context (detail::spot_context_access_t::create (state)),
         runtime (node),
         source (node_options ("publish-source")),
-        target (std::make_shared<host::public_host_runtime_t> (
-          host::host_options_t{node_options ("publish-target")}))
+        target (std::make_shared<host::public_host_runtime_t> (target_options ()))
     {
+    }
+
+    host::host_options_t target_options ()
+    {
+        host::host_options_t options{node_options ("publish-target")};
+        options.object_stable_types.insert ("framework.spot");
+        options.mesh.descriptor.channels = {{channel, 100}};
+        logging.use_provider ("cutover", [events = errors] (const fw::log_record_t &event) {
+            if (event.level == fw::log_level_t::error
+                && event.message == "zlink.runtime.relocation.cutover_mismatch")
+                events->record (event);
+        });
+        detail::dispatch_options_access_t::set_logger (options.mesh.dispatch,
+                                                       logging.create_logger ("cutover"));
+        return options;
     }
 
     void SetUp () override
@@ -437,7 +453,7 @@ class RelocationPublishReceive : public testing::Test
     }
 
     // Relays the records and then the cutover that declares them.
-    void cut_over (const std::vector<wire::stored_frozen_record_t> &boundary)
+    wire::relocation_cutover_t relay (const std::vector<wire::stored_frozen_record_t> &boundary)
     {
         sf::relocation_boundary_checksum_t checksum;
         for (const auto &record : boundary) {
@@ -448,9 +464,34 @@ class RelocationPublishReceive : public testing::Test
             checksum.add (data.frozen_wire_bytes);
             send (data);
         }
-        send (wire::relocation_cutover_t{relocation, sf::first_target_attempt_generation,
-                                         coordinator (), wire::pb::RELOCATION_ROLE_SOURCE,
-                                         relocated, boundary.size (), checksum.value ()});
+        return wire::relocation_cutover_t{relocation,       sf::first_target_attempt_generation,
+                                          coordinator (),   wire::pb::RELOCATION_ROLE_SOURCE,
+                                          relocated,        boundary.size (),
+                                          checksum.value ()};
+    }
+
+    void cut_over (const std::vector<wire::stored_frozen_record_t> &boundary)
+    {
+        send (relay (boundary));
+    }
+
+    void subscribe ()
+    {
+        const auto owner = target->objects ().find (sf::object_kind_t::user_spot, room_id,
+                                                    sf::object_state_t::recovering);
+        ASSERT_TRUE (owner);
+        native = std::make_shared<host::spot_t> (target, *owner);
+        node->lane.run_sync ([this] { state->native_spot = native; });
+        native->set_subscription (channel, topic);
+    }
+
+    void publish_local (int item, std::size_t matches)
+    {
+        EXPECT_EQ (await_task (target->objects ().multicast_local_targets (channel, topic)).size (),
+                   matches);
+        await_task (target->entry_spot ().publish (channel, topic, publish_parts (item),
+                                                   {{"trace", std::to_string (item)}}));
+        pump ();
     }
 
     void send (const wire::relocation_control_t &control)
@@ -505,8 +546,56 @@ class RelocationPublishReceive : public testing::Test
     wire::relocation_id_t relocation{1, 0};
     wire::relocation_object_t relocated;
     mesh::raw_mesh_node_owner_t source;
+    fw::logging_builder_t logging;
+    std::shared_ptr<fw::test::telemetry_observations_t<fw::log_record_t>> errors =
+      std::make_shared<fw::test::telemetry_observations_t<fw::log_record_t>> ();
     std::shared_ptr<host::public_host_runtime_t> target;
+    std::shared_ptr<host::spot_t> native;
 };
+
+TEST_F (RelocationPublishReceive, CutoverValidatesEachBoundaryField)
+{
+    for (const bool count : {true, false}) {
+        ASSERT_TRUE (restore (room_object (), {}));
+        auto control = relay ({publish (1)});
+        if (count)
+            ++control.boundary_record_count;
+        else
+            control.boundary_checksum_crc32c ^= 1;
+        send (control);
+        send (control);
+        ASSERT_TRUE (pump_until ([this] { return !target_holds (room_object ()); }));
+        EXPECT_EQ (commit_attempts (), 0);
+        fw::test::acknowledge_delivery (std::chrono::steady_clock::now () + wait_budget);
+        std::lock_guard lock (errors->mutex);
+        EXPECT_EQ (errors->events.size (), count ? 1u : 2u);
+        if (!errors->events.empty ())
+            EXPECT_TRUE (
+              std::ranges::any_of (errors->events.back ().fields, [count] (const auto &field) {
+                  return field.key == "reason" && field.value == (count ? "count" : "crc32c");
+              }));
+    }
+}
+
+TEST_F (RelocationPublishReceive, CutoverOpensLocalMatchingBehindTheBoundary)
+{
+    set_store_available (false);
+    ASSERT_TRUE (restore (room_object (), {message (1)}));
+    ASSERT_NO_FATAL_FAILURE (subscribe ());
+    publish_local (0, 0);
+    (void) relay ({publish (2)});
+    const auto control = relay ({publish (2), message (3)});
+    send (control);
+    send (control);
+    ASSERT_TRUE (pump_until ([this] { return commit_attempts () >= 1; }));
+    publish_local (4, 1);
+    EXPECT_TRUE (room->executed ().empty ());
+    set_store_available (true);
+    ASSERT_TRUE (pump_until ([this] { return room->executed ().size () >= 4; }));
+    state->drain_serial ();
+    EXPECT_EQ (room->executed (), (std::vector<int>{1, 2, 3, 4}));
+    EXPECT_EQ (room->publishes, (std::vector<std::string>{"border/entered/2", "border/entered/4"}));
+}
 
 TEST_F (RelocationPublishReceive, RunsOnceInAcceptedOrderAfterTheCommit)
 {
@@ -534,14 +623,17 @@ TEST_F (RelocationPublishReceive, IsDiscardedWhenTheSourceKeepsTheSpot)
 {
     set_store_available (false);
     ASSERT_TRUE (restore (room_object (), {publish (1), message (2)}));
+    ASSERT_NO_FATAL_FAILURE (subscribe ());
     cut_over ({publish (3)});
     ASSERT_TRUE (pump_until ([this] { return commit_attempts () >= 1; }));
+    publish_local (4, 1);
     {
         std::lock_guard lock (authority->mutex);
         authority->source_preserved = true;
     }
     ASSERT_TRUE (pump_until ([this] { return !target_holds (room_object ()); }))
       << "the target must discard the Spot that its source keeps";
+    publish_local (5, 0);
     state->drain_serial ();
     EXPECT_TRUE (room->executed ().empty ()) << "discarded work must not run";
 }

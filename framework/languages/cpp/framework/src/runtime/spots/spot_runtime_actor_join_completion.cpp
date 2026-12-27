@@ -72,6 +72,17 @@ namespace zlink::framework
 namespace detail
 {
 
+bool spot_node_builder_state_t::has_actor_join_barrier_on_lane (
+  const std::string &key, std::optional<std::uint64_t> membership_epoch) const
+{
+    return std::any_of (pending_join_delivery_work.begin (), pending_join_delivery_work.end (),
+                        [&] (const auto &work) {
+                            return work && work->actor_key == key
+                                   && (!membership_epoch
+                                       || work->source_membership_epoch == *membership_epoch);
+                        });
+}
+
 void spot_node_runtime_t::deliver_actor_join_completion_async (
   actor_ref_t actor_ref,
   actor_join_completion_t completion,
@@ -142,16 +153,11 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
         _state->lane
           .run ([&] {
               const auto key = actor_key (actor_ref);
-              const bool has_admitted_barrier = std::any_of (
-                _state->pending_join_delivery_work.begin (),
-                _state->pending_join_delivery_work.end (), [&] (const auto &existing) {
-                    return existing && !existing->actor_key.empty () && existing->actor_key == key;
-                });
               if (_state->delivered_join_completions.contains (operation)
                   || _state->delivering_join_completions.contains (operation)) {
                   immediate.emplace (result_t<void>::success ());
               } else if (_state->stopping.load (std::memory_order_acquire)
-                         && !has_admitted_barrier) {
+                         && !_state->has_actor_join_barrier_on_lane (key)) {
                   immediate.emplace (result_t<void>::failure (framework_error_kind_t::shutting_down,
                                                               "Spot node is stopping"));
               } else {

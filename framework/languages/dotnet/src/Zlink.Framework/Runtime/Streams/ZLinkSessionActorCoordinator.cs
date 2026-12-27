@@ -34,6 +34,7 @@ internal sealed class ZLinkSessionActorCoordinator(
     internal delegate ValueTask<ZLinkSessionBindingIdentity> BindingConfirmation(
         ZLinkSessionContext context,
         ActorRef actor,
+        ZLinkSessionActorBindingTable.PendingBinding attempt,
         long started,
         CancellationToken cancellationToken
     );
@@ -265,34 +266,44 @@ internal sealed class ZLinkSessionActorCoordinator(
     )
     {
         EnsureConcreteActorRef(actor);
-        var identity = await confirmation(context, actor, started, cancellationToken)
-            .ConfigureAwait(false);
-        return await _bindings
-            .BindAsync(
-                context,
-                actor,
-                identity.BindingToken,
-                identity.BindingGeneration,
-                identity.AuthorityOwnerGeneration,
-                identity.MeshName.Value,
-                identity.TargetNodeGeneration,
-                identity.OwnerLeaseGeneration,
-                identity.SessionOwnerNodeGeneration,
-                identity.SessionOwnerNodeRid,
-                identity.SessionOwnerId,
-                identity.SessionOwnerLeaseGeneration,
-                // Remote acknowledgement publishes the Actor owner's
-                // terminal binding. The source table must finish the
-                // matching local commit even if caller cancellation races
-                // that acknowledgement.
-                CancellationToken.None
-            )
-            .ConfigureAwait(false);
+        var attempt = new ZLinkSessionActorBindingTable.PendingBinding(
+            context,
+            new(actor.ActorId, actor.ObjectGeneration, runtime.NextSessionBindingGeneration()),
+            cancellationToken
+        );
+        try
+        {
+            var identity = await confirmation(context, actor, attempt, started, cancellationToken)
+                .ConfigureAwait(false);
+            return await _bindings
+                .BindAsync(
+                    context,
+                    actor,
+                    identity.BindingToken,
+                    identity.BindingGeneration,
+                    identity.AuthorityOwnerGeneration,
+                    identity.MeshName.Value,
+                    identity.TargetNodeGeneration,
+                    identity.OwnerLeaseGeneration,
+                    identity.SessionOwnerNodeGeneration,
+                    identity.SessionOwnerNodeRid,
+                    identity.SessionOwnerId,
+                    identity.SessionOwnerLeaseGeneration,
+                    cancellationToken,
+                    attempt
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            await attempt.EndAsync().ConfigureAwait(false);
+        }
     }
 
     private async ValueTask<ZLinkSessionBindingIdentity> ConfirmBindingAsync(
         ZLinkSessionContext context,
         ActorRef actor,
+        ZLinkSessionActorBindingTable.PendingBinding attempt,
         long started,
         CancellationToken cancellationToken
     )
@@ -304,7 +315,7 @@ internal sealed class ZLinkSessionActorCoordinator(
                 ZLinkFrameworkErrorKind.Unavailable,
                 "Session owner has no live MeshNode descriptor."
             );
-        var bindingGeneration = runtime.NextSessionBindingGeneration();
+        var bindingGeneration = attempt.Key.ExpectedBindingGeneration;
         if (context.RoutingId is not { } sessionRid)
             throw new InvalidOperationException(
                 "Actor session binding requires a stream routing id."
@@ -349,6 +360,14 @@ internal sealed class ZLinkSessionActorCoordinator(
             SessionRid = ByteString.CopyFrom(sessionRid.ToBytes()),
             Binding = new() { Case1 = new() { BindingGeneration = bindingGeneration } },
         };
+        await attempt
+            .BeginAsync(
+                sessionNodeRid,
+                sessionOwnerNodeGeneration,
+                sessionOwnerId,
+                sessionOwnerLeaseGeneration
+            )
+            .ConfigureAwait(false);
         var accepted =
             await sender
                 .BindBoundSessionAsync(

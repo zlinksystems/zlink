@@ -3837,6 +3837,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     internal string? HoldNextPutFor { get; set; }
     internal bool HoldAfterPut { get; set; }
     internal bool OnlyInstanceReadyToClosingPut { get; set; }
+    internal Func<Task>? BeforeAggregateWrite { get; set; }
     internal RoutingId? HoldAfterAggregateCommitForOwner { get; set; }
     internal TaskCompletionSource PutHeld { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -3998,6 +3999,14 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
                 await inner.WriteAsync(request, cancellationToken)
             );
         }
+        if (
+            BeforeAggregateWrite is { } before
+            && request.Mutations.Any(mutation =>
+                mutation is ZLinkStoreMutation.Put put
+                && put.Key.Value.StartsWith("zlink:v11:aggregate:", StringComparison.Ordinal)
+            )
+        )
+            await before();
         var written = await inner.WriteAsync(request, cancellationToken);
         if (
             HoldAfterPut

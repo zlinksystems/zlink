@@ -740,6 +740,7 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
         accepted,
         already_left,
         not_in_source,
+        join_pending,
         stale_generation
     };
     struct admission_t
@@ -780,11 +781,15 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
             } else if (const auto rejected = node->host_relocation_admission_rejection ()) {
                 result.rejected = rejected;
             } else {
-                result.acceptance = leave_acceptance_t::accepted;
-                ++node->active_leave_actors;
                 if (const auto epoch = node->actor_membership_epochs.find (key);
                     epoch != node->actor_membership_epochs.end ())
                     result.source_membership_epoch = epoch->second;
+                if (node->has_actor_join_barrier_on_lane (key, result.source_membership_epoch)) {
+                    result.acceptance = leave_acceptance_t::join_pending;
+                    return result;
+                }
+                result.acceptance = leave_acceptance_t::accepted;
+                ++node->active_leave_actors;
             }
             return result;
         })
@@ -794,6 +799,10 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
           *admission.rejected, *admission.rejected == framework_error_kind_t::shutting_down
                                  ? "spot node is draining and rejects actor leave"
                                  : "spot node is relocating and rejects actor leave");
+    }
+    if (admission.acceptance == leave_acceptance_t::join_pending) {
+        co_return result_t<actor_ref_t>::failure (framework_error_kind_t::unavailable,
+                                                  "Actor membership transition is pending");
     }
     if (admission.acceptance == leave_acceptance_t::not_in_source) {
         co_return result_t<actor_ref_t>::failure (framework_error_kind_t::not_found,

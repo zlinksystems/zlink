@@ -515,12 +515,15 @@ class spot_node_builder_state_t
 
         const std::pair<std::uint64_t, std::uint64_t> operation;
         std::string actor_key;
+        std::uint64_t source_membership_epoch = 0;
         task_completion_source_t<void> terminal;
         // Observation only. The task terminal owns all drain decisions.
         std::atomic<const char *> waiting{"actor_callback"};
     };
     // The node lane owns each delivery through its native ready and claim cleanup.
     std::set<std::shared_ptr<join_delivery_work_t>> pending_join_delivery_work;
+    bool has_actor_join_barrier_on_lane (const std::string &key,
+                                         std::optional<std::uint64_t> membership_epoch = {}) const;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::function<void ()> join_delivery_drain_wait_probe;
 #endif
@@ -1385,7 +1388,8 @@ class spot_node_runtime_t
       std::optional<flow_origin_t> flow_origin = std::nullopt,
       std::function<void ()> *accepted_turn_terminal = nullptr,
       std::shared_ptr<const instance_spot_retained_message_t> retained_message = {},
-      std::optional<runtime::flow_value_t> *terminal_flow = nullptr);
+      std::optional<runtime::flow_value_t> *terminal_flow = nullptr,
+      std::function<void ()> after_application_admission = {});
     std::optional<spot_info_t> find_spot (spot_id_t spot_id) const;
     bool matches_instance_activation (const std::string &spot_id,
                                       const std::string &stable_type,

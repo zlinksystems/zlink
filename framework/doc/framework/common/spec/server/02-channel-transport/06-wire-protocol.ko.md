@@ -264,7 +264,7 @@ Actor에게 보내는 typed message인 `actorSend`(24)와 `actorRequest`(25)는 
 | Message | Part 구성 |
 |---|---|
 | `actorSend`·`actorRequest` | part 0은 STREAM header이며 packet name을 담는다. kind는 `actorSend`에서 `Send`, `actorRequest`에서 `Request`다. part 1은 header의 codec으로 만든 payload다. |
-| `actorRequest`에 대한 command 20 reply의 payload | part는 하나이며 [STREAM frame](../../stream-connector/32-stream-connector.ko.md#41-frame) 전체다. Header kind는 `Response` 또는 `Error`이고 packet name은 비어 있다. `Error`의 payload와 codec은 [error payload](../../stream-connector/32-stream-connector.ko.md#53-error-payload)를 따른다. |
+| `actorRequest`의 결과를 싣는 command 20과 command 56의 payload | part는 하나이며 [STREAM frame](../../stream-connector/32-stream-connector.ko.md#41-frame) 전체다. Header kind는 `Response` 또는 `Error`이고 packet name은 비어 있다. `Error`의 payload와 codec은 [error payload](../../stream-connector/32-stream-connector.ko.md#53-error-payload)를 따른다. |
 
 - 받는 쪽은 part 0을 STREAM header로만 decode한다. Decode에 실패한 message는 invalid frame으로 처리하며,
   header bytes를 packet name이나 다른 header 형식으로 다시 해석하지 않는다.
@@ -274,7 +274,7 @@ Actor에게 보내는 typed message인 `actorSend`(24)와 `actorRequest`(25)는 
 
 ## 3. Command space
 
-Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`, `45`와 `56..255`는 reserved이며
+Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`, `45`와 `57..255`는 reserved이며
 다른 의미로 재사용하지 않는다. 괄호 안의 이전 command 이름은 호환 진단용 이름일 뿐 decode하거나
 전송하는 command가 아니다.
 
@@ -326,8 +326,9 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 53 | `relocationFailed` | infrastructure | 없음 | — | `reply` | 대응하는 `relocationPrepare`에 대한 assembly·준비 실패 명시 reply |
 | 54 | `boundSessionClose` | infrastructure | 없음 | — | `request` | current binding의 physical connection close를 Session owner에 요청한다 |
 | 55 | `instanceSpotFollow` | application | 필수 | 허용 | `send` | Message Follow로 전달하는 Ready Instance Spot one-way(operation ID·reply route 필드 없음). [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다) |
+| 56 | `boundSessionReply` | infrastructure | 선택 | — | `send` | bound session tail이 있는 `actorRequest`를 Actor turn이 끝낸 결과. 같은 binding의 36·54와 한 connection에서 순서를 지킨다([Session–Actor binding §5](../04-session/02-session-actor-binding.ko.md#5-bind와-relay)) |
 
-표의 "계층"·"application payload"·"metadata" 열은 `.proto`의 message 주석과 `metadata` 필드 유무를 그대로 옮긴 것이다. "전송 형태" 열도 `.proto` message 주석 `transfer`를 옮긴 것이며 생성 `COMMANDS`의 같은 필드가 이 값을 갖는다. `request`는 Core request로 보내고 terminal을 command 20 `reply`로 받는다(예외: `relocationPrepare`는 §10대로 `relocationReady`·`relocationFailed`를 Core reply로 받는다). `reply`는 받은 request의 Core reply로만 보낸다. `send`는 Core send이며 Core reply가 없다 — 다른 command로 답하는 control(예: `sessionRelocationSeal`→`sessionRelocationSealed`, `replyRelay`→`replyRelayAck`, `livenessProbe`→`livenessAck`)도 둘 다 `send`다. `operationKind`는 `instanceSpot`의 `operation_kind`가 `REQUEST`이면 `request`, 아니면 `send`다. 수신자는 record가 온 Core 범주(request·send)가 이 값과 다르면 protocol error로 거부하며, 이 분류를 command 이름 목록으로 따로 두지 않고 생성 `COMMANDS`에서 읽는다. `actorSend`·`actorRequest`는 선택적 `bound_session_tail`도 가진다.
+표의 "계층"·"application payload"·"metadata" 열은 `.proto`의 message 주석과 `metadata` 필드 유무를 그대로 옮긴 것이다. "전송 형태" 열도 `.proto` message 주석 `transfer`를 옮긴 것이며 생성 `COMMANDS`의 같은 필드가 이 값을 갖는다. `request`는 Core request로 보내고 terminal을 command 20 `reply`로 받는다(예외: `relocationPrepare`는 §10대로 `relocationReady`·`relocationFailed`를 Core reply로 받는다). `reply`는 받은 request의 Core reply로만 보낸다. `send`는 Core send이며 Core reply가 없다 — 다른 command로 답하는 control(예: `sessionRelocationSeal`→`sessionRelocationSealed`, `replyRelay`→`replyRelayAck`, `livenessProbe`→`livenessAck`)도 둘 다 `send`다. `boundSessionReply`를 보낸 `actorRequest`도 Core request이므로 `boundSessionReplied` tail만 담은 command 20으로 한 번 끝낸다. 이 tail이 있는 command 20은 `terminalResult`가 성공이고 failure code와 payload가 없으며, bound session tail이 있는 `actorRequest`에만 쓴다. 다른 조합은 protocol error다. `boundSessionReply`는 원래 request의 `OperationId`, binding generation, Session sequence와 `terminalResult`, failure code, payload descriptor를 싣는다. 결과와 payload의 규칙은 command 20과 같고, `ReplyRouteId`는 싣지 않는다. `operationKind`는 `instanceSpot`의 `operation_kind`가 `REQUEST`이면 `request`, 아니면 `send`다. 수신자는 record가 온 Core 범주(request·send)가 이 값과 다르면 protocol error로 거부하며, 이 분류를 command 이름 목록으로 따로 두지 않고 생성 `COMMANDS`에서 읽는다. `actorSend`·`actorRequest`는 선택적 `bound_session_tail`도 가진다.
 **application 계층 command만 application handler로 들어간다.** infrastructure command는 runtime이
 자기들끼리 주고받으며 application queue에 넣지 않는다. 알 수 없는 command, 반대 direction의
 infrastructure command와 topology에서 허용하지 않은 command도 마찬가지로 넣지 않는다.
@@ -801,7 +802,7 @@ Transport, target과 Session owner가 수행하는 검증과 그 경계는
 ### Terminal completion 추적
 
 - Target은 terminal result를 [Location runtime §9.3](../05-location-relocation/01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)의 그 request row에 CAS로 기록(`accepted` → `pending`)한 뒤에만 `replyRelay`를 보낸다.
-- `replyRelay`는 원래 reply route와 그 요청을 가리키는 source lease fence를 사용한다. 목적지는 row의 request source node(원 requester node)다. 그 node는 자기 request registry로 결과를 받았는지(`terminalReceived`) 이미 끝났는지(`alreadyTerminal`) 판정해 relay를 보낸 target에게 `replyRelayAck`(command 46)을 보낸다. Registry는 아직 결과를 기다리는 request만 둔다: 결과를 받으면(직접 reply든 relay든) 바로 지우고 끝난 request의 기록을 따로 보관하지 않는다. Registry에 없는 operation의 relay는 `alreadyTerminal`로 답하고 결과는 버린다(그 requester는 이미 결과를 받았거나 기다리지 않는다; 같은 relay의 재전송도 이렇게 걸러진다). 따라서 registry 크기는 진행 중 request 수를 넘지 않는다. Relay는 기존 peer authority fence(coordinator RID·generation·owner lease)로 인증하고 Store를 다시 읽지 않는다.
+- `replyRelay`는 원래 reply route와 그 요청을 가리키는 source lease fence를 사용한다. 목적지는 row의 request source node(원 requester node)다. Bound session tail이 있는 Actor request이면 그 binding의 Session owner node다. 그 node는 자기 request registry로 결과를 받았는지(`terminalReceived`) 이미 끝났는지(`alreadyTerminal`) 판정해 relay를 보낸 target에게 `replyRelayAck`(command 46)을 보낸다. Registry는 아직 결과를 기다리는 request만 둔다: 결과를 받으면(직접 reply든 relay든) 바로 지우고 끝난 request의 기록을 따로 보관하지 않는다. Registry에 없는 operation의 relay는 `alreadyTerminal`로 답하고 결과는 버린다(그 requester는 이미 결과를 받았거나 기다리지 않는다; 같은 relay의 재전송도 이렇게 걸러진다). 따라서 registry 크기는 진행 중 request 수를 넘지 않는다. Relay는 기존 peer authority fence(coordinator RID·generation·owner lease)로 인증하고 Store를 다시 읽지 않는다.
 - Source는 원래 requester가 terminal result를 수락하거나 이미 terminal임을 확인한 뒤에만 authenticated `replyRelayAck`을 보낸다. 중간 node의 submit 성공은 근거가 아니다. Target은 이 ACK로 row를 terminal 상태로 바꾼다.
 - Request source fence의 node generation은 받은 request 기록이 실어 온 송신 node의 generation(ingress source node generation)이다. 그 값이 없는 기록(이 node에서 만든 local request)만 이 node의 lifecycle generation을 쓴다.
 - Physical connection close는 terminal delivery의 증거가 아니다.

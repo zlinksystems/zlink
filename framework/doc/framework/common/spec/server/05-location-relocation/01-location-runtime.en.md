@@ -2317,7 +2317,8 @@ being on the target.
 run. Exhausting all values is an error from which the runtime cannot proceed.
 
 **The `OwnerId` and `LeaseGeneration` of the source request information come from the
-MeshNode descriptor of the admitted peer that sent the request. The rule for choosing that
+MeshNode descriptor of the admitted peer that sent the request. An Actor request with a bound
+session tail uses the Session owner identity its binding already refers to. The rule for choosing that
 descriptor and the result when none is found are the same as for the Session owner identity
 of a bind ([Session·Actor binding §4](../04-session/02-session-actor-binding.en.md#4-what-binding-connects-and-what-it-stores)).**
 The owner that first accepts the request reads these values once at acceptance and records

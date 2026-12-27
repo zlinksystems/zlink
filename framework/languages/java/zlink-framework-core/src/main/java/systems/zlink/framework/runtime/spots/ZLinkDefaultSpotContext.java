@@ -1118,7 +1118,12 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     }
 
     CompletionStage<Boolean> abortRelocation(ZLinkQueuedWireRecord.Seal seal) {
-        return serials.abortRelocation(seal);
+        return abortRelocation(seal, () -> {});
+    }
+
+    CompletionStage<Boolean> abortRelocation(
+            ZLinkQueuedWireRecord.Seal seal, Runnable beforeDispatch) {
+        return serials.abortRelocation(seal, beforeDispatch);
     }
 
     CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> commitRelocation(

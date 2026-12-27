@@ -4,13 +4,17 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -20,14 +24,45 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /** Current outbound binding and relocation-seal owner, confined to the STREAM state lane. */
 public final class ZLinkStreamBindingIndex {
+    private final Map<String, Map<Long, Attempt>> pending = new HashMap<>();
+    private final Map<ZLinkSessionActorsRuntime, Map<String, Identity>> superseded =
+            new HashMap<>();
     private final ZLinkStateLane lane;
     private final Map<String, Binding> byActor = new HashMap<>();
 
     public ZLinkStreamBindingIndex(ZLinkStateLane lane) {
         this.lane = lane;
+    }
+
+    boolean retirePending(
+            ZLinkSessionActorsRuntime owner, ZLinkBackendActorRef actor, long bindingGeneration) {
+        var bucket = pending.get(actor.actorId());
+        var attempt = bucket == null ? null : bucket.get(bindingGeneration);
+        var identity =
+                new Identity(
+                        actor.actorId(), actor.generation(), bindingGeneration, actor.nodeRid());
+        if (attempt != null
+                && attempt.session.owner == owner
+                && identity.equals(attempt.identity)) {
+            attempt.discard();
+            return true;
+        }
+        var previous = superseded.get(owner);
+        if (previous == null || !previous.remove(actor.actorId(), identity)) return false;
+        if (previous.isEmpty()) superseded.remove(owner);
+        return true;
+    }
+
+    boolean hasNewerBinding(ZLinkSessionActorsRuntime owner, String actorId, long generation) {
+        Binding current = byActor.get(actorId);
+        return current != null
+                && current.session().owner == owner
+                && current.bindingGeneration() > generation;
     }
 
     ZLinkStateLane stateLane() {
@@ -47,11 +82,148 @@ public final class ZLinkStreamBindingIndex {
         return current == null || current.actorSlot() == 0 ? null : current.session().owner;
     }
 
+    private sealed interface Destination permits Binding, Attempt {}
+
+    private record Identity(
+            String actorId, long objectGeneration, long bindingGeneration, RoutingId nodeRid) {}
+
+    private static ZLinkFrameworkException unavailable() {
+        return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                "The requested session binding is no longer current");
+    }
+
+    /** Session-Actor binding §5. All admissions and submissions run on the STREAM lane. */
+    public final class Attempt implements Destination {
+        private final SessionRoutes session;
+        private final ArrayDeque<Deferred<?>> records = new ArrayDeque<>();
+        private final CompletableFuture<Void> failure = new CompletableFuture<>();
+        private Identity identity;
+
+        private Attempt(SessionRoutes session) {
+            this.session = session;
+        }
+
+        public CompletionStage<Void> prepare(ZLinkBackendActorRef actor, long generation) {
+            return update(
+                    () -> {
+                        requireActive();
+                        identity =
+                                new Identity(
+                                        actor.actorId(),
+                                        actor.generation(),
+                                        generation,
+                                        actor.nodeRid());
+                        Binding current = byActor.get(actor.actorId());
+                        if ((current != null && current.bindingGeneration() > generation)
+                                || session.retired
+                                || !session.admissionOpen.getAsBoolean()) {
+                            throw unavailable();
+                        }
+                        var bucket =
+                                pending.computeIfAbsent(actor.actorId(), key -> new HashMap<>());
+                        if (bucket.putIfAbsent(generation, this) != null) {
+                            throw unavailable();
+                        }
+                        session.prepared.add(this);
+                    });
+        }
+
+        private boolean detach() {
+            if (!session.prepared.remove(this)) return false;
+            var bucket = pending.get(identity.actorId());
+            bucket.remove(identity.bindingGeneration());
+            if (bucket.isEmpty()) pending.remove(identity.actorId());
+            return true;
+        }
+
+        private void discard() {
+            if (detach()) {
+                failure.completeExceptionally(unavailable());
+                drain(null);
+            }
+        }
+
+        public void verifyGeneration(long generation) {
+            requireActive();
+            if (identity != null && identity.bindingGeneration() != generation) throw unavailable();
+        }
+
+        public void requireActive() {
+            if (failure.isDone()) throw unavailable();
+        }
+
+        public <T> CompletionStage<T> track(CompletionStage<T> installation) {
+            var result = installation.toCompletableFuture();
+            ZLinkStateLane.publishOutsideLane(
+                    failure, (ignored, cause) -> result.completeExceptionally(cause));
+            result.whenComplete(
+                    (value, cause) -> {
+                        if (cause != null) {
+                            // A failed admission must pass through rollback before bind completes.
+                            if (result.isCancelled()) failure.completeExceptionally(cause);
+                            update(
+                                    () -> {
+                                        if (detach()) drain(null);
+                                    });
+                        }
+                    });
+            return result;
+        }
+
+        private void drain(Binding binding) {
+            while (!records.isEmpty()) records.removeFirst().deliver(binding);
+        }
+
+        private <T> CompletionStage<T> enqueue(Function<Binding, CompletionStage<T>> operation) {
+            var result = new CompletableFuture<T>();
+            records.addLast(new Deferred<>(operation, result));
+            return result;
+        }
+
+        public CompletionStage<Void> publish(
+                String actorId,
+                long objectGeneration,
+                long bindingGeneration,
+                int actorSlot,
+                int udpGeneration) {
+            return update(
+                    () -> {
+                        verifyGeneration(bindingGeneration);
+                        if (identity != null
+                                && (!identity.actorId().equals(actorId)
+                                        || identity.objectGeneration() != objectGeneration
+                                        || !session.prepared.contains(this))) {
+                            throw unavailable();
+                        }
+                        session.publishOnLane(
+                                actorId,
+                                objectGeneration,
+                                bindingGeneration,
+                                actorSlot,
+                                udpGeneration);
+                        if (identity != null) {
+                            detach();
+                            Binding winner = byActor.get(actorId);
+                            if (winner.session() != session
+                                    || winner.bindingGeneration() != bindingGeneration
+                                    || winner.actorSlot() == 0) {
+                                drain(null);
+                                throw unavailable();
+                            }
+                            drain(winner);
+                        }
+                    });
+        }
+    }
+
     public final class SessionRoutes {
         private final ZLinkSessionActorsRuntime owner;
         private final BooleanSupplier admissionOpen;
         private final ZLinkBackendStreamSocket stream;
         private final RoutingId sessionRid;
+        private boolean retired;
+        private final Set<Attempt> prepared = new HashSet<>();
         private final Set<String> actorIds = new HashSet<>();
 
         private SessionRoutes(
@@ -65,6 +237,10 @@ public final class ZLinkStreamBindingIndex {
             this.sessionRid = sessionRid;
         }
 
+        public Attempt attempt() {
+            return new Attempt(this);
+        }
+
         public CompletionStage<Void> publish(
                 String actorId,
                 long objectGeneration,
@@ -72,35 +248,99 @@ public final class ZLinkStreamBindingIndex {
                 int actorSlot,
                 int udpGeneration) {
             return update(
-                    () -> {
-                        if (!admissionOpen.getAsBoolean()) return;
-                        Binding current = byActor.get(actorId);
-                        // §8.3 step 2: the node-wide generation orders publications across
-                        // Sessions.
-                        if (current == null || bindingGeneration > current.bindingGeneration()) {
-                            if (current != null) current.session().actorIds.remove(actorId);
-                            actorIds.add(actorId);
-                            byActor.put(
+                    () ->
+                            publishOnLane(
                                     actorId,
-                                    new Binding(
-                                            this,
-                                            objectGeneration,
-                                            bindingGeneration,
-                                            actorSlot,
-                                            udpGeneration));
-                        } else if (bindingGeneration == current.bindingGeneration()
-                                && current.session() != this) {
-                            // Generations are node-wide unique. An ambiguous route has no slot.
-                            byActor.put(
-                                    actorId,
-                                    new Binding(
-                                            current.session(),
-                                            objectGeneration,
-                                            bindingGeneration,
-                                            0,
-                                            0));
+                                    objectGeneration,
+                                    bindingGeneration,
+                                    actorSlot,
+                                    udpGeneration));
+        }
+
+        private void publishOnLane(
+                String actorId,
+                long objectGeneration,
+                long bindingGeneration,
+                int actorSlot,
+                int udpGeneration) {
+            if (retired || !admissionOpen.getAsBoolean()) throw unavailable();
+            Binding current = byActor.get(actorId);
+            // §8.3 step 2: the node-wide generation orders publications across
+            // Sessions.
+            if (current == null || bindingGeneration > current.bindingGeneration()) {
+                if (current != null) current.session().actorIds.remove(actorId);
+                var previous = superseded.get(owner);
+                if (previous != null) {
+                    previous.remove(actorId);
+                    if (previous.isEmpty()) superseded.remove(owner);
+                }
+                actorIds.add(actorId);
+                byActor.put(
+                        actorId,
+                        new Binding(
+                                this,
+                                objectGeneration,
+                                bindingGeneration,
+                                actorSlot,
+                                udpGeneration));
+                var bucket = pending.get(actorId);
+                if (bucket != null) {
+                    for (var attempt : List.copyOf(bucket.values())) {
+                        if (attempt.identity.bindingGeneration() < bindingGeneration) {
+                            // Command 51 can arrive after the winning Session publishes.
+                            if (attempt.session != this) {
+                                superseded
+                                        .computeIfAbsent(
+                                                attempt.session.owner, key -> new HashMap<>())
+                                        .put(actorId, attempt.identity);
+                            }
+                            attempt.discard();
                         }
-                    });
+                    }
+                }
+            } else if (bindingGeneration == current.bindingGeneration()
+                    && current.session() != this) {
+                // Generations are node-wide unique. An ambiguous route has no slot.
+                byActor.put(
+                        actorId,
+                        new Binding(current.session(), objectGeneration, bindingGeneration, 0, 0));
+            }
+        }
+
+        public CompletionStage<Void> close(
+                ZLinkServiceM6BWireCodec.BoundSessionClose request,
+                BooleanSupplier matchesPhysicalSession,
+                BooleanSupplier requestPending,
+                Supplier<CompletionStage<Void>> close) {
+            return lane.<CompletionStage<Void>>runNowOrQueue(
+                            () -> {
+                                if (!sessionRid.equals(request.session().sessionRid())
+                                        || !matchesPhysicalSession.getAsBoolean()
+                                        || !requestPending.getAsBoolean()) {
+                                    throw unavailable();
+                                }
+                                // §5: the physical callback owns the final close until removal.
+                                if (retired) return close.get();
+                                var route =
+                                        resolve(
+                                                request.actorId(),
+                                                request.objectGeneration(),
+                                                request.session().retiredBindingGeneration(),
+                                                this);
+                                if (route instanceof Binding) return close.get();
+                                if (!(route instanceof Attempt attempt)) throw unavailable();
+                                return attempt.enqueue(
+                                        binding -> {
+                                            if (binding == null
+                                                    || !matchesPhysicalSession.getAsBoolean()
+                                                    || !requestPending.getAsBoolean()) {
+                                                return CompletableFuture.failedFuture(
+                                                        unavailable());
+                                            }
+                                            return close.get();
+                                        });
+                            })
+                    .thenCompose(terminal -> terminal);
         }
 
         public CompletionStage<Void> retire(String actorId, long bindingGeneration) {
@@ -119,10 +359,51 @@ public final class ZLinkStreamBindingIndex {
         public CompletionStage<Void> retireAll() {
             return update(
                     () -> {
+                        retired = true;
+                        for (var attempt : List.copyOf(prepared)) attempt.discard();
                         actorIds.forEach(byActor::remove);
                         actorIds.clear();
+                        superseded.remove(owner);
                     });
         }
+    }
+
+    private record Deferred<T>(
+            Function<Binding, CompletionStage<T>> operation, CompletableFuture<T> result) {
+        void deliver(Binding binding) {
+            if (result.isDone()) return;
+            try {
+                ZLinkStateLane.publishOutsideLane(
+                        operation.apply(binding).toCompletableFuture(),
+                        (value, failure) -> {
+                            if (failure == null) result.complete(value);
+                            else result.completeExceptionally(failure);
+                        });
+            } catch (RuntimeException failure) {
+                result.completeExceptionally(failure);
+            }
+        }
+    }
+
+    // §5 and §8.1: relocation preserves binding identity and seals ingress only.
+    private Destination resolve(
+            String actorId, long objectGeneration, long bindingGeneration, SessionRoutes session) {
+        Binding current = byActor.get(actorId);
+        if (current != null
+                && current.actorSlot() != 0
+                && current.objectGeneration() == objectGeneration
+                && current.bindingGeneration() == bindingGeneration
+                && (session == null || current.session() == session)) {
+            return current;
+        }
+        var bucket = pending.get(actorId);
+        if (bucket == null) return null;
+        Attempt attempt = bucket.get(bindingGeneration);
+        return attempt != null
+                        && attempt.identity.objectGeneration() == objectGeneration
+                        && (session == null || attempt.session == session)
+                ? attempt
+                : null;
     }
 
     public CompletionStage<Boolean> submit(
@@ -139,12 +420,29 @@ public final class ZLinkStreamBindingIndex {
             RoutingId sourceNodeRid,
             boolean remoteIngress) {
         var actor = command.actor().actor();
-        Binding current = byActor.get(actor.actorId());
-        // §5 and §8.1: relocation preserves this binding identity and seals ingress only.
-        if (current == null
-                || current.actorSlot() == 0
-                || current.objectGeneration() != actor.generation()
-                || current.bindingGeneration() != command.expectedBindingGeneration()) {
+        var route =
+                resolve(
+                        actor.actorId(),
+                        actor.generation(),
+                        command.expectedBindingGeneration(),
+                        null);
+        if (route instanceof Attempt attempt) {
+            // The receive owner retains the payload until the returned stage settles.
+            return attempt.enqueue(
+                    binding -> send(binding, command, payload, flow, sourceNodeRid, remoteIngress));
+        }
+        return send((Binding) route, command, payload, flow, sourceNodeRid, remoteIngress);
+    }
+
+    private CompletionStage<Boolean> send(
+            Binding current,
+            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
+            ZLinkMessageFlowTracer flow,
+            RoutingId sourceNodeRid,
+            boolean remoteIngress) {
+        var actor = command.actor().actor();
+        if (current == null) {
             if (flow != null) {
                 flow.traceBoundSessionPushDrop(sourceNodeRid, actor.actorId(), null, null);
             }
@@ -215,5 +513,6 @@ public final class ZLinkStreamBindingIndex {
             long objectGeneration,
             long bindingGeneration,
             int actorSlot,
-            int udpGeneration) {}
+            int udpGeneration)
+            implements Destination {}
 }

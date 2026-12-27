@@ -17,6 +17,98 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class EntrySpotActorDispatchTests
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Remote_EntrySpot_session_actor_reply_submission_order(bool fail, bool cancel)
+    {
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
+        using var caller = new CancellationTokenSource();
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var state = runtime.GetOrCreateActorState(actorRef.ActorId);
+            var events = new ConcurrentQueue<string>();
+            var replies = new ConcurrentQueue<byte[]>();
+            Task? next = null;
+            actor.OnRequest = () =>
+            {
+                next = state
+                    .ExecuteDispatchAsync(
+                        _ =>
+                        {
+                            events.Enqueue("next");
+                            return ValueTask.CompletedTask;
+                        },
+                        CancellationToken.None
+                    )
+                    .AsTask();
+                if (cancel)
+                    caller.Cancel();
+                if (fail)
+                    throw new InvalidOperationException("request");
+            };
+
+            var parts = CreateActorRequestParts(
+                    actorRef,
+                    "request",
+                    "first",
+                    7,
+                    ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
+                    sourceNodeRid: "remote",
+                    sourceSessionRid: null
+                )
+                .ToArray();
+            parts[0] = parts[0] with
+            {
+                DirectReply = messages =>
+                {
+                    replies.Enqueue(CopyMessageBytes(messages));
+                    events.Enqueue(state.OwnsCurrentDispatch ? "reply" : "outside");
+                    return SubmitResult.Ok;
+                },
+            };
+
+            var timeout = TimeSpan.FromSeconds(5);
+            var dispatch = DispatchEntryActorPartsAsync(runtime, parts, caller.Token).AsTask();
+            if (cancel)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    dispatch.WaitAsync(timeout)
+                );
+            else
+                await dispatch.WaitAsync(timeout);
+
+            Assert.NotNull(next);
+            await next.WaitAsync(timeout);
+            if (cancel)
+            {
+                Assert.Empty(replies);
+                Assert.Equal<string>(["next"], events);
+                return;
+            }
+
+            Assert.Equal<string>(["reply", "next"], events);
+            Assert.Equal(
+                fail ? ZlinkStreamMessageKind.Error : ZlinkStreamMessageKind.Response,
+                DecodeReplyKind(Assert.Single(replies))
+            );
+        }
+        finally
+        {
+            await runtime.StopAsync(default);
+        }
+    }
+
+    private static byte[] CopyMessageBytes(IReadOnlyList<Message> messages) =>
+        messages.Single().AsReadOnlySpan().ToArray();
+
+    private static ZlinkStreamMessageKind DecodeReplyKind(byte[] frame)
+    {
+        Assert.True(ZLinkStreamFrameCodec.TryDecode(frame, out var header, out _));
+        return ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray()).Kind;
+    }
+
+    [Theory]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor, false)]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor, true)]
     [InlineData(ZLinkUserSpotExecutionMode.SpotWide, false)]

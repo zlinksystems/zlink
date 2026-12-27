@@ -15,6 +15,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
+#include "runtime/client_server/client_server_reply_queue.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
@@ -888,7 +889,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
   protocol::instance_activation_message_t command,
   std::shared_ptr<const mesh::service_mailbox_reply_target_t> mailbox_record,
   std::function<void (instance_spot_activation_result_t)> done,
-  std::optional<mesh::service_mailbox_t::claim_handle_t> slot,
+  std::optional<mesh::service_mailbox_record_t> input,
   bool replaced)
 {
     auto lifetime = shared_from_this ();
@@ -1053,77 +1054,82 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     };
     std::shared_ptr<instance_activation_operation_t> operation;
     const auto spot_id = owned_command->activation.target.spot_id;
-    std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission;
+    std::shared_ptr<instance_activation_operation_t> creator;
+    std::optional<std::chrono::steady_clock::time_point> request_deadline;
     std::shared_ptr<instance_activation_operation_t> previous;
     const auto &header = owned_command->activation;
-    const auto operation_key =
-      header.operation == protocol::wire_operation_id_t{}
-        ? std::string{}
-        : wire_operation_key (header.source_node_routing_id, header.source_node_generation,
-                              header.operation);
+    auto operation_key = header.operation == protocol::wire_operation_id_t{}
+                           ? std::string{}
+                           : wire_operation_key (header.source_node_routing_id,
+                                                 header.source_node_generation, header.operation);
     bool duplicate = false;
     try {
+        if (header.request && header.target.authority_owner_generation != 0
+            && owned_command->application_payload.packet_name ()
+                 == protocol::framework_multipart_packet_name_text ()) {
+            auto receipt = messaging::request_receipt_t::now ();
+            if (input) {
+                if (const auto *at =
+                      std::get_if<std::chrono::steady_clock::time_point> (&input->received_at)) {
+                    receipt.utc -= std::chrono::duration_cast<std::chrono::system_clock::duration> (
+                      receipt.at - *at);
+                    receipt.at = *at;
+                }
+            }
+            const auto envelope = messaging::envelope_codec_t{}.decode_header (
+              protocol::decode_application_header (owned_command->application_payload), false);
+            if (envelope && envelope.value ().deadline)
+                request_deadline = client_server::request_deadline (
+                  std::string_view (*envelope.value ().deadline), receipt);
+        }
         previous = co_await _lifecycle_configuration_lane.run_task ([&] {
             if (_closing || !_started
                 || _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
                 throw framework_exception_t (framework_error_kind_t::shutting_down,
                                              "Instance Spot activation target stopped");
             const auto found = _instance_spot_activation_admissions.find (spot_id);
-            const auto pending = found != _instance_spot_activation_admissions.end ()
-                                 && !found->second->creation_outcome ().task ().await_ready ();
-            std::shared_ptr<instance_activation_operation_t> creator;
-            if (pending)
-                creator = found->second->creator ? found->second->creator : found->second;
+            std::shared_ptr<instance_activation_operation_t> tail;
+            if (found != _instance_spot_activation_admissions.end ()) {
+                tail = found->second;
+                creator = tail->creator.lock ();
+                if (creator && creator->admission.task ().await_ready ()) {
+                    creator.reset ();
+                }
+            }
             // Location runtime §7.1: until the creator opens the queue, an operation that
             // arrives again is dropped by its identity alone. Its first copy owns the reply.
             // A message placed again after a Close is still the same accepted copy.
-            duplicate = creator && !replaced && !creator->admission.task ().await_ready ()
-                        && creator->received.contains (operation_key);
+            auto received = creator ? creator->received : tail ? tail->received : nullptr;
+            if (received && !replaced && !operation_key.empty ()) {
+                const auto found_received = received->find (operation_key);
+                if (found_received != received->end ()) {
+                    const auto admitted = found_received->second.lock ();
+                    if (!admitted || admitted->admission.task ().await_ready ())
+                        received->erase (found_received);
+                    else
+                        duplicate = true;
+                }
+            }
             if (duplicate)
                 return std::shared_ptr<instance_activation_operation_t>{};
-            if (owned_command->activation.target.authority_owner_generation != 0 && !pending)
-                return std::shared_ptr<instance_activation_operation_t>{};
             operation = std::make_shared<instance_activation_operation_t> ();
-            if (pending)
-                operation->joined_creation.emplace ();
             operation->creator = creator;
+            operation->received =
+              received ? received
+                       : std::make_shared<std::unordered_map<
+                           std::string, std::weak_ptr<instance_activation_operation_t>>> ();
+            operation->received_key = operation_key;
             if (!operation_key.empty ())
-                (creator ? creator : operation)->received.insert (operation_key);
-            auto previous =
-              std::exchange (_instance_spot_activation_admissions[spot_id], operation);
-            if (pending)
-                previous_admission =
-                  std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> (
-                    previous, &previous->creation_outcome ());
-            return previous;
+                operation->received->insert_or_assign (operation_key, operation);
+            return std::exchange (_instance_spot_activation_admissions[spot_id], operation);
         });
     }
     catch (...) {
         fail_activation (std::current_exception ());
         co_return;
     }
-    if (duplicate) {
-        if (slot)
-            (void) _transport->mailbox ().take (*slot);
+    if (duplicate)
         co_return;
-    }
-    if (!operation) {
-        try {
-            co_await dispatch_instance_spot_activation_core (
-              owned_command, mailbox_record,
-              [record_activation, deliver_terminal] (instance_spot_activation_result_t result) {
-                  if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
-                      && !result.accepted_turn_terminal)
-                      record_activation (result);
-                  deliver_terminal (std::move (result));
-              },
-              nullptr, nullptr, slot);
-        }
-        catch (...) {
-            fail_activation (std::current_exception ());
-        }
-        co_return;
-    }
     const auto metric =
       _instance_admission_metrics.find (owned_command->activation.target.stable_type);
     if (metric != _instance_admission_metrics.end () && metric->second->enabled ()) {
@@ -1140,24 +1146,30 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     auto admission = std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> (
       operation, &operation->admission);
     auto deadline = std::make_shared<detail::deadline_state_t> ();
-    auto observed = [] (task_t<instance_activation_admission_t> admitted,
+    auto observed = [] (auto host, task_t<instance_activation_admission_t> admitted,
                         std::shared_ptr<detail::deadline_state_t> deadline,
                         std::shared_ptr<instance_activation_operation_t> operation,
-                        std::shared_ptr<task_completion_source_t<instance_activation_admission_t>>
-                          previous_admission,
+                        std::shared_ptr<instance_activation_operation_t> previous,
                         auto record_activation, auto deliver_terminal) -> task_t<void> {
         const auto result = co_await runtime::await_result (std::move (admitted));
         deadline->cancelled.store (true, std::memory_order_release);
         detail::deadline_scheduler_t::instance ().wake ();
-        if (previous_admission) {
-            // The next waiter enters after this operation's admission settles. It
-            // inherits the creator's result and command. A participant's refusal
-            // or deadline belongs to that participant's reply.
-            auto previous = previous_admission->task ();
-            detail::observe_task_terminal (
-              previous, [operation] (const result_t<instance_activation_admission_t> &creation) {
-                  operation->creation_outcome ().complete (creation);
-              });
+        co_await host->_lifecycle_configuration_lane.run_task ([operation] {
+            if (operation->received && !operation->received_key.empty ()) {
+                const auto received = operation->received->find (operation->received_key);
+                if (received != operation->received->end ()
+                    && received->second.lock () == operation)
+                    operation->received->erase (received);
+            }
+        });
+        // Spot address messaging §5. A terminal can precede its FIFO position.
+        if (previous) {
+            auto ordered = previous->ordered.task ();
+            detail::observe_task_terminal (ordered, [operation] (const result_t<void> &) {
+                operation->ordered.complete (result_t<void>::success ());
+            });
+        } else {
+            operation->ordered.complete (result_t<void>::success ());
         }
         if (result && std::holds_alternative<instance_activation_ready_t> (result.value ())) {
             record_activation ({});
@@ -1177,7 +1189,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
         }
         record_activation (terminal);
         deliver_terminal (std::move (terminal));
-    }(admission->task (), deadline, operation, previous_admission, record_activation,
+    }(lifetime, admission->task (), deadline, operation, previous, record_activation,
                                                                        deliver_terminal);
     const auto reply_terminal = [admission,
                                  deliver_terminal] (instance_spot_activation_result_t result) {
@@ -1193,17 +1205,16 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
         }
         deliver_terminal (std::move (result));
     };
-    auto deadline_armed = std::make_shared<std::atomic_bool> (false);
     // Set by the deadline or by the Ready submission of this activation, whichever is first.
     auto deadline_settled = std::make_shared<std::atomic_bool> (false);
-    const auto arm_activation_deadline = [owned_command, admission, deadline, deadline_armed,
+    const auto arm_activation_deadline = [owned_command, admission, deadline, request_deadline,
                                           deadline_settled] {
-        if (owned_command->activation.target.authority_owner_generation != 0
-            || admission->task ().await_ready ()
-            || deadline_armed->exchange (true, std::memory_order_acq_rel))
+        if (admission->task ().await_ready ())
             return;
-        const auto deadline_at = messaging::request_deadline_from_unix_ms (
-          owned_command->activation.target.deadline_unix_ms);
+        const auto deadline_at = request_deadline
+                                   ? *request_deadline
+                                   : messaging::request_deadline_from_unix_ms (
+                                       owned_command->activation.target.deadline_unix_ms);
         if (deadline_at <= std::chrono::steady_clock::now ()) {
             deadline_settled->store (true, std::memory_order_release);
             admission->complete (result_t<instance_activation_admission_t>::failure (
@@ -1221,54 +1232,55 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
                     "Instance Spot activation deadline expired"));
           });
     };
-    // Only the cold route carries a source deadline; Ready joins its pending admission.
-    // For one-way sends, arm only after entering reservation so Ready owners admit.
-    if (owned_command->activation.request)
+    if (request_deadline || (header.request && header.target.authority_owner_generation == 0))
         arm_activation_deadline ();
-    const auto finish = [&] {
-        auto dispatch = task_t<void> (result_t<void>::success ());
-        if (!admission->task ().await_ready ())
-            dispatch = dispatch_instance_spot_activation_core (
-              owned_command, mailbox_record, reply_terminal, admission, previous_admission,
-              std::nullopt, arm_activation_deadline, deadline_settled);
-        return [] (auto host, auto operation, auto previous, std::string spot_id,
-                   auto reply_terminal, task_t<void> dispatch,
-                   task_t<void> observed) -> task_t<void> {
-            const auto result = co_await runtime::await_result (std::move (dispatch));
-            if (!result) {
-                const auto failure =
-                  messaging::request_failure_mapper_t{}.target_failure_reply (result.exception ());
-                reply_terminal ({failure->terminal_result,
-                                 failure->failure_code,
-                                 std::nullopt,
-                                 {},
-                                 result.exception ()});
+    const bool detached = input.has_value () || header.message_follow_hop_count != 0;
+    auto dispatch = task_t<void> (result_t<void>::success ());
+    if (!admission->task ().await_ready ())
+        dispatch = dispatch_instance_spot_activation_core (
+          owned_command, mailbox_record, reply_terminal, operation, creator, previous,
+          std::move (input), request_deadline, std::move (operation_key), arm_activation_deadline,
+          deadline_settled);
+    auto completion = [] (auto host, auto operation, auto previous, std::string spot_id,
+                          auto reply_terminal, task_t<void> dispatch,
+                          task_t<void> observed) -> task_t<void> {
+        const auto result = co_await runtime::await_result (std::move (dispatch));
+        if (!result) {
+            const auto failure =
+              messaging::request_failure_mapper_t{}.target_failure_reply (result.exception ());
+            reply_terminal ({failure->terminal_result,
+                             failure->failure_code,
+                             std::nullopt,
+                             {},
+                             result.exception ()});
+        }
+        const auto observed_result = co_await runtime::await_result (std::move (observed));
+        if (previous)
+            co_await previous->terminal.task ();
+        co_await host->_lifecycle_configuration_lane.run_task ([&] {
+            if (operation->received && !operation->received_key.empty ()) {
+                const auto received = operation->received->find (operation->received_key);
+                if (received != operation->received->end ()
+                    && received->second.lock () == operation)
+                    operation->received->erase (received);
             }
-            const auto observed_result = co_await runtime::await_result (std::move (observed));
-            if (previous)
-                co_await previous->terminal.task ();
-            co_await host->_lifecycle_configuration_lane.run_task ([&] {
-                auto &admissions = host->_instance_spot_activation_admissions;
-                const auto found = admissions.find (spot_id);
-                if (found != admissions.end () && found->second == operation)
-                    admissions.erase (found);
-            });
-            operation->terminal.complete (result_t<void>::success ());
-            observed_result.value ();
-        }(lifetime, std::move (operation), std::move (previous), spot_id, reply_terminal,
-                                          std::move (dispatch), std::move (observed));
-    };
-    if (slot) {
-        // The existing activation admission owns this input while creation is pending.
-        (void) _transport->mailbox ().take (*slot);
-        auto completion = finish ();
+            auto &admissions = host->_instance_spot_activation_admissions;
+            const auto found = admissions.find (spot_id);
+            if (found != admissions.end () && found->second == operation)
+                admissions.erase (found);
+        });
+        operation->terminal.complete (result_t<void>::success ());
+        observed_result.value ();
+    }(lifetime, std::move (operation), std::move (previous), spot_id, reply_terminal,
+                                                 std::move (dispatch), std::move (observed));
+    if (detached) {
         detail::observe_task_terminal (completion, [lifetime] (const result_t<void> &result) {
             if (!result)
                 lifetime->_options.mesh.runtime_failures->report (result.exception ());
         });
         co_return;
     }
-    co_await finish ();
+    co_await std::move (completion);
 }
 
 

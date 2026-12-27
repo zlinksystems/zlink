@@ -607,8 +607,7 @@ TEST (RememberedPeerOwner, ExpiredRouteCache_RealActorClientPreservesOneWayOrder
     target->stop ();
 }
 
-TEST (RememberedPeerOwner,
-      ExpiredRouteCache_FirstOneWayReachesNewOwnerAfterForwardingExpires)
+TEST (RememberedPeerOwner, ExpiredRouteCache_FirstOneWayReachesNewOwnerAfterForwardingExpires)
 {
     controllable_repository_t store;
     const auto core_context = std::make_shared<zlink::context_t> ();

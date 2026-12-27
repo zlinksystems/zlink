@@ -65,7 +65,11 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
                   RequestResult.Ok,
                   0,
                   command.binding.state === 'active'
-                    ? { kind: 'streamBind', bindingGeneration: 6n, authorityOwnerGeneration: 11n }
+                    ? {
+                        kind: 'streamBind',
+                        bindingGeneration: command.binding.generation,
+                        authorityOwnerGeneration: 11n
+                      }
                     : undefined
                 )
               ];
@@ -232,8 +236,11 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
       bindingGeneration: 6n
     }
   };
-  if (nativeBinding)
-    state.boundSession.sessionRid = sessionService.bindings(ids.session)[0].sessionRid;
+  if (nativeBinding) {
+    const [binding] = sessionService.bindings(ids.session);
+    state.boundSession.sessionRid = binding.sessionRid;
+    state.boundSession.bindingGeneration = binding.bindingGeneration;
+  }
   return {
     host,
     relay: hostRelay,

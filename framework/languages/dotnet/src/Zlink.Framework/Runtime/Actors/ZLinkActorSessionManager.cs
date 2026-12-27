@@ -515,7 +515,8 @@ internal sealed partial class ZLinkActorSessionManager(
         Message payload,
         bool relocationReplay,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        Action<ZLinkActorReply>? registerReply = null
     )
     {
         return DispatchRouter.SubmitForReplyAsync(
@@ -525,7 +526,8 @@ internal sealed partial class ZLinkActorSessionManager(
             payload,
             relocationReplay,
             cancellationToken,
-            sourceSessionRid
+            sourceSessionRid,
+            registerReply
         );
     }
 

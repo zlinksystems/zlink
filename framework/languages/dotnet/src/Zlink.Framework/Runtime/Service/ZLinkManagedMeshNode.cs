@@ -2580,7 +2580,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             requestAdmission: requestAdmission
         );
 
-    private static readonly TimeSpan DefaultServiceRequestTimeout = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan DefaultServiceRequestTimeout = TimeSpan.FromSeconds(30);
 
     private SubmitResult SubmitInstanceSpotActivation(
         InstanceSpotActivationTarget target,
@@ -3509,13 +3509,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return actorRef;
     }
 
-    public void SetActorAuthority(ActorRef actor, ulong authorityOwnerGeneration)
+    public void SetActorAuthority(
+        ActorRef actor,
+        ulong authorityOwnerGeneration,
+        ZLinkRelocationOrigin? origin = null
+    )
     {
         if (authorityOwnerGeneration == 0 || !TryGetActor(actor, out var current))
             throw new InvalidOperationException(
                 $"Actor '{actor.ActorId}' does not match the local authority update."
             );
-        current.SetAuthorityOwnerGeneration(authorityOwnerGeneration);
+        current.SetAuthorityOwnerGeneration(authorityOwnerGeneration, origin);
     }
 
     public bool ActorLookup(string actorId, out ActorLocation location)
@@ -5941,26 +5945,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return SubmitResult.Ok;
     }
 
-    private Func<Task<bool>>? ConfirmSpotTargetIngress(
-        string spotId,
-        ulong spotGeneration,
-        ObservedAuthority authority,
-        CancellationToken cancellationToken,
-        ZLinkPlacementObjectKind objectKind = ZLinkPlacementObjectKind.UserSpot
-    ) =>
-        RunState(() => _canonicalRelocationTarget)
-            ?.ConfirmSpotIngress(
-                new SpotRelocationIngress(
-                    objectKind,
-                    spotId,
-                    spotGeneration,
-                    authority.TargetNodeGeneration,
-                    authority.AuthorityOwnerGeneration,
-                    authority.OwnerLeaseGeneration
-                ),
-                cancellationToken
-            );
-
     // Location runtime §7.1: messages enter in arrival order, so one on the Ready route stays behind
     // those that still read the authority. Null when there is none, which is the usual case.
     private SpotTargetAdmission? AdmitBehindEntering(
@@ -5979,7 +5963,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             async () =>
             {
                 await entering.ConfigureAwait(false);
-                return true;
+                return DeliveryDecision.Accepted;
             },
             Reject: null,
             ReadyInstanceRoute: readyInstanceRoute
@@ -6023,13 +6007,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         var read = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var confirm = ConfirmSpotTargetIngress(
+        var ingress = new SpotRelocationIngress(
+            objectKind,
             targetSpotId,
             targetSpotGeneration,
-            authority,
-            read.Token,
-            objectKind
+            authority.TargetNodeGeneration,
+            authority.AuthorityOwnerGeneration,
+            authority.OwnerLeaseGeneration,
+            authority.SourceNodeRid,
+            authority.SourceNodeGeneration
         );
+        var confirm = RunState(() => _canonicalRelocationTarget)
+            ?.ConfirmSpotIngress(ingress, read.Token);
         if (confirm is null)
         {
             read.Dispose();
@@ -6037,7 +6026,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return IsPublishedTarget();
         }
 
-        async Task<bool> ConfirmAsync()
+        async Task<DeliveryDecision> ConfirmAsync()
         {
             using (read)
             {
@@ -6056,7 +6045,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     read.Token.ThrowIfCancellationRequested();
                     var accepted = await confirm().WaitAsync(read.Token).ConfigureAwait(false);
                     read.Token.ThrowIfCancellationRequested();
-                    return accepted || IsPublishedTarget();
+                    return accepted || IsPublishedTarget()
+                        ? spot.Receive(authority, ingress.ConfirmedOrigin)
+                        : DeliveryDecision.Rejected;
                 }
                 catch (OperationCanceledException error)
                     when (read.IsCancellationRequested && !cancellationToken.IsCancellationRequested
@@ -6141,7 +6132,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         == checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration))
                     && (
                         spot.LifecycleGeneration != objectGeneration
-                        || spot.AuthorityOwnerGeneration == observed.AuthorityOwnerGeneration
+                        || spot.MatchesAuthority(observed)
                     )
             );
     }
@@ -6555,7 +6546,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         parts,
                         replyRoute is null ? null : replyRoute.Reply
                     ),
-                    localAuthority,
+                    localAuthority with
+                    {
+                        OperationId = routedOperationId,
+                        Request = request,
+                        ObjectGeneration = actorRef.ObjectGeneration,
+                    },
                     replyRoute is null ? null : replyRoute.RejectNotFound,
                     requestAdmission is null ? null : requestAdmission.Complete,
                     operation?.Token ?? _stop?.Token ?? CancellationToken.None,
@@ -6636,7 +6632,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private bool MatchesActorAuthority(ManagedActor actor, ObservedAuthority authority) =>
         authority.TargetNodeGeneration == _lifecycleGeneration
-        && authority.AuthorityOwnerGeneration == actor.AuthorityOwnerGeneration
+        && actor.MatchesAuthority(authority)
         && authority.OwnerLeaseGeneration
             == checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration));
 
@@ -6665,7 +6661,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     () => TryGetCurrentActorRoute(ingress.TargetActor, authority, out _),
                     rejectAsync ?? NoOpReject,
                     onAccepted,
-                    cancellationToken
+                    cancellationToken,
+                    confirmed =>
+                        TryGetActor(ingress.TargetActor, out var target)
+                            ? target.Receive(authority, confirmed)
+                            : DeliveryDecision.Rejected
                 ),
             }
         );
@@ -9834,13 +9834,21 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ManagedActor? admittedActor = null;
         ZLinkManagedSpot? spot = null;
         SpotTargetAdmission? spotTargetAdmission = null;
+        var authority = new ObservedAuthority(
+            stateful.TargetNodeGeneration,
+            stateful.AuthorityOwnerGeneration,
+            stateful.OwnerLeaseGeneration,
+            instanceFollow ? default : sourceRid,
+            instanceFollow ? 0 : sourceGeneration,
+            stateful.OperationId,
+            request,
+            stateful.Command is WireCommand.SpotSend or WireCommand.SpotRequest
+                ? stateful.TargetSpotGeneration
+                : stateful.TargetActor.ObjectGeneration,
+            stateful.MessageFollowHopCount != 0
+        );
         if (stateful.Command is WireCommand.SpotSend or WireCommand.SpotRequest)
         {
-            var authority = new ObservedAuthority(
-                stateful.TargetNodeGeneration,
-                stateful.AuthorityOwnerGeneration,
-                stateful.OwnerLeaseGeneration
-            );
             var instanceOwnerId =
                 stateful.MessageFollowHopCount == 0
                     ? stateful.ReadyInstanceRoute?.Authority.OwnerId
@@ -10027,7 +10035,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 !actorPresent
                 || (
                     actor!.Ref.ObjectGeneration == stateful.TargetActor.ObjectGeneration
-                    && actor.AuthorityOwnerGeneration != stateful.AuthorityOwnerGeneration
+                        ? !actor.MatchesAuthority(authority)
+                        : stateful.MessageFollowHopCount != 0
                 )
                 || stateful.OwnerLeaseGeneration
                     != checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration))
@@ -10040,11 +10049,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 var rejectedCode = actorPresent
                     ? Pb.FrameworkErrorCode.ActorLocationStale
                     : Pb.FrameworkErrorCode.ActorRouteNotFound;
-                var requestAuthority = new ObservedAuthority(
-                    stateful.TargetNodeGeneration,
-                    stateful.AuthorityOwnerGeneration,
-                    stateful.OwnerLeaseGeneration
-                );
                 //  Spec 06 §13.1 separates two outcomes. No Actor incarnation
                 //  under this reference means the authority is gone, which is
                 //  `NotFound`. An incarnation that is here under a different
@@ -10074,7 +10078,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         WireMetadata = rawMetadata,
                         BoundSession = stateful.BoundSession,
                     },
-                    requestAuthority,
+                    authority,
                     request
                         ? () => Reply(rejectedResult, (uint)rejectedCode, Array.Empty<Message>())
                         : null,
@@ -10097,8 +10101,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             operationKind = MeshOperationKind.ActorRequest;
         }
 
-        if (stateful.Command is not (WireCommand.SpotSend or WireCommand.SpotRequest))
-            admittedActor!.NextSequence();
+        // Staged admissions claim their operation after the Store and sender checks.
+        var delivery =
+            spotTargetAdmission is not null ? DeliveryDecision.Accepted
+            : spot is null ? admittedActor!.Receive(authority)
+            : spot.Receive(authority);
+        if (delivery != DeliveryDecision.Accepted)
+        {
+            if (request && delivery == DeliveryDecision.Rejected)
+                Reply(
+                    RequestResult.Conflict,
+                    (uint)(
+                        spot is null
+                            ? Pb.FrameworkErrorCode.ActorLocationStale
+                            : Pb.FrameworkErrorCode.SpotGenerationStale
+                    ),
+                    Array.Empty<Message>()
+                );
+            return false;
+        }
+        if (admittedActor is not null)
+            admittedActor.NextSequence();
 
         Func<IReadOnlyList<Message>, SubmitResult>? reply = null;
         Func<RequestResult, uint, SubmitResult>? terminalReply = null;
@@ -15427,12 +15450,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private readonly record struct ObservedActorAuthorityKey(RoutingId NodeRid, string ActorId);
 
-    private readonly record struct ObservedAuthority(
-        ulong TargetNodeGeneration,
-        ulong AuthorityOwnerGeneration,
-        ulong OwnerLeaseGeneration
-    );
-
     private readonly record struct ActorSnapshot(
         ActorRef Ref,
         string SpotId,
@@ -15455,14 +15472,21 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         private string _spotId = spotId;
         private ulong _spotGeneration = spotGeneration;
         private ulong _membershipEpoch = membershipEpoch;
-        private ulong _authorityOwnerGeneration = authorityOwnerGeneration;
+        private RelocationAuthority _authority = new(authorityOwnerGeneration);
+
+        internal bool MatchesAuthority(ObservedAuthority authority) =>
+            Volatile.Read(ref _authority).Matches(authority);
+
+        internal DeliveryDecision Receive(
+            ObservedAuthority authority,
+            ZLinkRelocationOrigin? confirmed = null
+        ) => Volatile.Read(ref _authority).Receive(authority, Ref.ObjectGeneration, confirmed);
 
         internal ActorRef Ref { get; } = actorRef;
         internal string SpotId => AwaitStateLane(_lane.RunAsync(() => _spotId));
         internal ulong SpotGeneration => AwaitStateLane(_lane.RunAsync(() => _spotGeneration));
         internal ulong MembershipEpoch => AwaitStateLane(_lane.RunAsync(() => _membershipEpoch));
-        internal ulong AuthorityOwnerGeneration =>
-            AwaitStateLane(_lane.RunAsync(() => _authorityOwnerGeneration));
+        internal ulong AuthorityOwnerGeneration => Volatile.Read(ref _authority).Owner;
         internal bool Draining
         {
             get { return AwaitStateLane(_lane.RunAsync(() => _draining)); }
@@ -15472,11 +15496,16 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             get { return AwaitStateLane(_lane.RunAsync(() => _binding)); }
         }
 
-        internal void SetAuthorityOwnerGeneration(ulong value)
+        internal void SetAuthorityOwnerGeneration(ulong value, ZLinkRelocationOrigin? origin)
         {
             if (value == 0)
                 throw new ArgumentOutOfRangeException(nameof(value));
-            AwaitStateLane(_lane.RunAsync(() => _authorityOwnerGeneration = value));
+            AwaitStateLane(
+                _lane.RunAsync(() =>
+                {
+                    Volatile.Write(ref _authority, _authority.Publish(value, origin));
+                })
+            );
         }
 
         internal ActorLocation Location =>
@@ -15505,6 +15534,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     if (_draining)
                         return false;
                     _draining = true;
+                    Volatile.Write(ref _authority, new RelocationAuthority(_authority.Owner));
                     _binding = null;
                     return true;
                 })
@@ -16072,11 +16102,23 @@ internal sealed class ZLinkManagedSpot(
     private readonly Dictionary<ZLinkChannelName, HashSet<string>> _subscriptions = [];
     private int _disposed;
     private int _actorCount;
-    private ulong _authorityOwnerGeneration = authorityOwnerGeneration;
+    private RelocationAuthority _authority = new(authorityOwnerGeneration);
 
     private string _spotId = ZLinkSpotId.Require(spotId, nameof(spotId));
     public RoutingId RoutingId => ZLinkSpotId.ToNativeRoutingId(_spotId);
     internal string SpotId => _spotId;
+    internal RelocationAuthority Authority => Volatile.Read(ref _authority);
+    internal ZLinkRelocationOrigin? RelocationOrigin => Authority.Origin;
+
+    internal bool MatchesAuthority(ObservedAuthority authority) => Authority.Matches(authority);
+
+    internal DeliveryDecision Receive(
+        ObservedAuthority authority,
+        ZLinkRelocationOrigin? confirmed = null
+    ) => Authority.Receive(authority, LifecycleGeneration, confirmed);
+
+    internal void InstallAuthority(ZLinkRelocationOrigin origin) =>
+        Volatile.Write(ref _authority, _authority.Publish(origin.CommittedOwner, origin));
 
     internal void ReportDiscardedSend(RoutingId source) =>
         node.ReportSpotRejection(
@@ -16090,8 +16132,8 @@ internal sealed class ZLinkManagedSpot(
     public ulong LifecycleGeneration { get; } = lifecycleGeneration;
     internal ulong AuthorityOwnerGeneration
     {
-        get => Volatile.Read(ref _authorityOwnerGeneration);
-        set => Volatile.Write(ref _authorityOwnerGeneration, value);
+        get => Authority.Owner;
+        set => Volatile.Write(ref _authority, new RelocationAuthority(value));
     }
     internal bool IsActive => Volatile.Read(ref _disposed) == 0;
     internal int ActorCount => Volatile.Read(ref _actorCount);
@@ -16254,7 +16296,10 @@ internal sealed class ZLinkManagedSpot(
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            Volatile.Write(ref _authority, new RelocationAuthority(AuthorityOwnerGeneration));
             node.ReleaseSpot(this);
+        }
     }
 
     public ValueTask DisposeAsync()

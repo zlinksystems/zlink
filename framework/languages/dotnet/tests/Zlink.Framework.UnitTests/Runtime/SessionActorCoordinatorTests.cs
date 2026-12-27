@@ -11,6 +11,7 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Streams;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using ZLinkSessionBindingIdentity = Zlink.Framework.Runtime.Streams.ZLinkSessionBindingIdentity;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -3244,10 +3245,26 @@ public sealed partial class SessionActorCoordinatorTests
             cancellationToken
         );
 
-    private static ValueTask<Zlink.Framework.Runtime.Streams.ZLinkSessionBindingIdentity> ConfirmWithDescriptorFixture(
+    private static readonly ZLinkServiceWireCodec.RequestSourceFence FixtureOwner = new(
+        FixtureSessionOwnerId,
+        FixtureSessionOwnerLeaseGeneration,
+        FixtureSessionOwnerNodeRid,
+        FixtureSessionOwnerNodeGeneration
+    );
+
+    private static ValueTask<ZLinkSessionBindingIdentity> ConfirmWithDescriptorFixture(
         ZLinkSessionContext context,
         ActorRef actor,
+        ZLinkSessionActorBindingTable.PendingBinding attempt,
         long started,
+        CancellationToken cancellationToken
+    ) => ConfirmWithOwnerAsync(context, actor, attempt, FixtureOwner, cancellationToken);
+
+    private static async ValueTask<ZLinkSessionBindingIdentity> ConfirmWithOwnerAsync(
+        ZLinkSessionContext context,
+        ActorRef actor,
+        ZLinkSessionActorBindingTable.PendingBinding attempt,
+        ZLinkServiceWireCodec.RequestSourceFence owner,
         CancellationToken cancellationToken
     )
     {
@@ -3258,12 +3275,15 @@ public sealed partial class SessionActorCoordinatorTests
             ?? throw new InvalidOperationException(
                 "Actor session binding requires a stream routing id."
             );
-        var bindingGeneration = runtime.NextSessionBindingGeneration();
+        var bindingGeneration = attempt.Key.ExpectedBindingGeneration;
+        await attempt
+            .BeginAsync(owner.NodeRid, owner.NodeGeneration, owner.OwnerId, owner.LeaseGeneration)
+            .ConfigureAwait(false);
         var bindingToken = ZLinkActorBoundSessionBindingToken.Canonical(
-            FixtureSessionOwnerNodeRid,
-            FixtureSessionOwnerNodeGeneration,
-            FixtureSessionOwnerId,
-            FixtureSessionOwnerLeaseGeneration,
+            owner.NodeRid,
+            owner.NodeGeneration,
+            owner.OwnerId,
+            owner.LeaseGeneration,
             sessionRid,
             bindingGeneration
         );
@@ -3278,24 +3298,22 @@ public sealed partial class SessionActorCoordinatorTests
             actor.MeshName,
             FixtureActorOwnerGeneration,
             FixtureActorOwnerGeneration,
-            FixtureSessionOwnerNodeGeneration,
+            owner.NodeGeneration,
             0,
-            FixtureSessionOwnerId,
-            FixtureSessionOwnerLeaseGeneration
+            owner.OwnerId,
+            owner.LeaseGeneration
         );
-        return ValueTask.FromResult(
-            new Zlink.Framework.Runtime.Streams.ZLinkSessionBindingIdentity(
-                bindingToken,
-                bindingGeneration,
-                ZLinkMeshName.FromBoundary(actor.MeshName, nameof(actor.MeshName)),
-                TargetNodeGeneration: FixtureActorOwnerGeneration,
-                OwnerLeaseGeneration: FixtureActorOwnerGeneration,
-                AuthorityOwnerGeneration: FixtureActorOwnerGeneration,
-                SessionOwnerNodeGeneration: FixtureSessionOwnerNodeGeneration,
-                SessionOwnerNodeRid: FixtureSessionOwnerNodeRid,
-                SessionOwnerId: FixtureSessionOwnerId,
-                SessionOwnerLeaseGeneration: FixtureSessionOwnerLeaseGeneration
-            )
+        return new(
+            bindingToken,
+            bindingGeneration,
+            ZLinkMeshName.FromBoundary(actor.MeshName, nameof(actor.MeshName)),
+            TargetNodeGeneration: FixtureActorOwnerGeneration,
+            OwnerLeaseGeneration: FixtureActorOwnerGeneration,
+            AuthorityOwnerGeneration: FixtureActorOwnerGeneration,
+            SessionOwnerNodeGeneration: owner.NodeGeneration,
+            SessionOwnerNodeRid: owner.NodeRid,
+            SessionOwnerId: owner.OwnerId,
+            SessionOwnerLeaseGeneration: owner.LeaseGeneration
         );
     }
 

@@ -134,8 +134,8 @@ class raw_stateful_dispatch_t
         _flow_capture = std::move (provider);
     }
 
-    // An accepted original: its canonical mailbox slot, taken in the lane turn that places
-    // it, or an original a relocation cut already took before its owner's seal bound.
+    // Relocation §4.2. A slot or an owned infrastructure input observes the seal at
+    // admission. An application original taken by the cut keeps its earlier position.
     using ingress_original_t =
       std::variant<mesh::service_mailbox_t::claim_handle_t, mesh::service_mailbox_record_t>;
     task_t<stateful_error_t>
@@ -191,7 +191,8 @@ class raw_stateful_dispatch_t
       std::optional<mesh::service_mailbox_record_t> &taken,
       std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
       const committed_target_ingress_t *committed_target = nullptr,
-      relocated_failure_t failure_terminal = {});
+      relocated_failure_t failure_terminal = {},
+      std::function<bool ()> claim_admission = {});
     task_t<stateful_error_t>
     complete_async (const stateful_delivery_t &delivery,
                     std::optional<protocol::application_payload_t> reply = std::nullopt);

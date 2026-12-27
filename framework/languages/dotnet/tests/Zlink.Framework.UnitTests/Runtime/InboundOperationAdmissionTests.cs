@@ -12,6 +12,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -621,7 +622,8 @@ public sealed class InboundOperationAdmissionTests(ITestOutputHelper output)
             RoutingId sourceSessionRid,
             bool relocationReplay,
             CancellationToken cancellationToken,
-            bool callerOwnsDispatchTurn = false
+            bool callerOwnsDispatchTurn = false,
+            Action<ZLinkActorReply>? registerReply = null
         ) => throw new InvalidOperationException("Handler must not be dispatched.");
     }
 }

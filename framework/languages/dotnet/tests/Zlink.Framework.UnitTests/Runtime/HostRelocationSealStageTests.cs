@@ -4,12 +4,18 @@ using Microsoft.Extensions.Logging;
 using Systems.Zlink.Stream.Connector;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
-using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime;
+using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -600,6 +606,271 @@ public sealed partial class HostRelocationSealStageTests
             blockSourceClosingUntilDeadline: true
         );
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Previous_owner_actor_work_sent_before_commit_runs_once_on_target(bool staged)
+    {
+        var trace = new RelocationBehaviorTrace();
+        trace.ReleaseSealStageWork.TrySetResult();
+        CommitResponseGateStore? commitStore = null;
+        await RunBoundMemberRelocationAsync(
+            trace,
+            async context =>
+            {
+                var gate = Assert.IsType<CommitResponseGateStore>(commitStore);
+                var queue = context.Target.Runtime.ApplicationJobQueue!;
+                var services = context.Target.Services;
+                var target = services.GetRequiredService<ZLinkSpotRetireTargetRuntime>();
+                long bytes = 0;
+                var sender = context.Source.Runtime;
+                Task<BehaviorAck> reply;
+
+                IReadOnlyList<Message> Packet<T>(T value, ZlinkStreamMessageKind kind)
+                {
+                    var encoded = ZLinkStreamPacketPayloadCodec.Encode(
+                        value,
+                        typeof(T),
+                        sender.Registration.Codecs
+                    );
+                    var request = kind == ZlinkStreamMessageKind.Request;
+                    var flags = request
+                        ? ZlinkStreamHeaderFlags.HasRequestSeq
+                        : ZlinkStreamHeaderFlags.None;
+                    var header = new ZlinkStreamHeader(
+                        kind,
+                        encoded.Codec,
+                        flags,
+                        request ? new ZlinkStreamRequestSeq(1) : null,
+                        typeof(T).Name,
+                        ZlinkStreamMetadata.Empty,
+                        ZlinkStreamCorrelation.Next()
+                    );
+                    return
+                    [
+                        Message.From(ZLinkStreamProtocolDefaults.EncodeHeader(header).Span),
+                        Message.From(encoded.Payload.Span),
+                    ];
+                }
+
+                var relocation = context.StartRelocation();
+                try
+                {
+                    await gate.BeforeCommit.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    var stage = Assert.Single(target.ActiveStages);
+                    var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(context.ActorId);
+                    var participants = stage.Envelope.Participants;
+                    var participant = participants.Single(p => p.AuthorityKey == key);
+                    var prior = participant.AuthorityOwnerGeneration;
+                    var actor = new ActorRef(
+                        context.ActorId,
+                        participant.ObjectGeneration,
+                        stage.TargetMeshName,
+                        context.Target.LocalNodeRid
+                    );
+                    bytes = checked((long)queue.JobMemoryLimitBytes);
+                    queue.AddReplyMemory(bytes);
+                    // The source has sealed application calls. Submit the in-flight packets
+                    // through the source mesh so the target verifies its actual sender fence.
+                    var mesh = sender.GetMeshNodeRuntime(stage.TargetMeshName);
+                    var destination = actor.ToBackend();
+                    mesh.ObserveActorAuthority(
+                        destination,
+                        stage.TargetNodeLifecycleGeneration,
+                        prior,
+                        stage.TargetOwnerLeaseGeneration
+                    );
+                    await mesh.Node.SendToActorAsync(
+                        destination,
+                        Packet(new SealStageWork("previous-owner"), ZlinkStreamMessageKind.Send),
+                        SendFlags.None,
+                        CancellationToken.None
+                    );
+                    await WaitUntilAsync(() => queue.GetStatus().CapacityWaiters > 0);
+                    var parts = Packet(new BehaviorWork("direct"), ZlinkStreamMessageKind.Request);
+                    var request = ZLinkRequestAdmission.Run<BehaviorAck>(admission =>
+                        mesh.Node.RequestToActorAsync(
+                            destination,
+                            parts,
+                            TimeSpan.FromSeconds(10),
+                            CancellationToken.None,
+                            frames =>
+                                ZLinkActorReplyDecoder.Decode<BehaviorAck>(
+                                    frames,
+                                    sender.Flow.CaptureEnabled,
+                                    sender.Registration.Codecs
+                                ),
+                            static error => error,
+                            admission
+                        )
+                    );
+                    try
+                    {
+                        await request.Admitted;
+                    }
+                    finally
+                    {
+                        ZLinkMessageParts.DisposeAll(parts);
+                    }
+                    reply = request.AsTask();
+                    Assert.True(queue.GetStatus().CapacityWaiters > 0);
+                    AssertHeld();
+
+                    // Copy before a committed Store read fixes the inventory deadline.
+                    var expired = stage with
+                    {
+                        FollowDuration = TimeSpan.Zero,
+                    };
+                    gate.AllowCommit.TrySetResult();
+                    var committed = await gate.Committed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.True(prior < committed.AuthorityOwnerGeneration);
+                    AssertHeld();
+                    if (staged)
+                    {
+                        Assert.True(
+                            context.Target.Runtime.TryGetActorState(context.ActorId, out var state)
+                        );
+                        queue.ReleaseReplyMemory(bytes);
+                        bytes = 0;
+                        await WaitForAdmissionsAsync(state.Handoff);
+                        AssertHeld();
+                    }
+
+                    void AssertHeld()
+                    {
+                        Assert.False(reply.IsCompleted);
+                        Assert.Empty(trace.DeliveredMarkers);
+                        Assert.DoesNotContain("overlapHandlerStarted", trace.Events);
+                    }
+
+                    var source = stage.SourceNodeRid;
+                    var generation = stage.SourceNodeLifecycleGeneration;
+                    var other = context.Target.LocalNodeRid;
+                    Assert.False(await AdmitAsync(other, generation, prior));
+                    Assert.False(await AdmitAsync(source, generation ^ (1UL << 63), prior));
+                    Assert.False(await AdmitAsync(source, generation, prior - 1));
+                    var current = committed.AuthorityOwnerGeneration;
+                    Assert.False(await AdmitAsync(source, generation, current + 1));
+                    Assert.Null(
+                        await target.ReadAdmissionOriginAsync(
+                            expired,
+                            key,
+                            prior,
+                            source,
+                            generation,
+                            CancellationToken.None
+                        )
+                    );
+                    var confirmed = Assert.IsType<ZLinkRelocationOrigin>(
+                        await target.ReadAdmissionOriginAsync(
+                            stage,
+                            key,
+                            prior,
+                            source,
+                            generation,
+                            CancellationToken.None
+                        )
+                    );
+                    Assert.True(await AdmitAsync(source, generation, current));
+
+                    // Expire Follow after the Store check and before the operation is claimed.
+                    ZLinkRelocationOrigin? prepared = confirmed with
+                    {
+                        CommittedOwner = prior,
+                        FollowUntil = TimeSpan.Zero,
+                    };
+                    var observed = new ObservedAuthority(
+                        stage.TargetNodeLifecycleGeneration,
+                        prior,
+                        stage.TargetOwnerLeaseGeneration,
+                        source,
+                        generation,
+                        new MeshOperationId(45, 103)
+                    );
+                    Assert.Equal(
+                        DeliveryDecision.Rejected,
+                        ZLinkRelocationOrigin.Decide(
+                            ref prepared,
+                            observed,
+                            prior,
+                            generation: 1,
+                            confirmed: confirmed with
+                            {
+                                FollowUntil = TimeSpan.Zero,
+                            }
+                        )
+                    );
+                    Assert.Equal(
+                        DeliveryDecision.Accepted,
+                        ZLinkRelocationOrigin.Decide(
+                            ref prepared,
+                            observed,
+                            prior,
+                            generation: 1,
+                            confirmed: confirmed
+                        )
+                    );
+
+                    async Task<bool> AdmitAsync(RoutingId rid, ulong lifecycle, ulong owner) =>
+                        await target.ReadAdmissionOriginAsync(
+                            stage,
+                            key,
+                            owner,
+                            rid,
+                            lifecycle,
+                            CancellationToken.None
+                        )
+                            is not null;
+
+                    gate.Release.TrySetResult();
+                    var result = await relocation.WaitAsync(TimeSpan.FromSeconds(15));
+                    Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+                    if (!staged)
+                        await WaitUntilAsync(() => target.ActiveStages.Count == 0);
+                }
+                finally
+                {
+                    gate.AllowCommit.TrySetResult();
+                    gate.Release.TrySetResult();
+                    if (bytes != 0)
+                        queue.ReleaseReplyMemory(bytes);
+                }
+
+                Assert.Equal("direct", (await reply).Marker);
+                const string pushed = "sealStagePushed:previous-owner@target";
+                await trace.WaitAsync(pushed);
+                Assert.Single(trace.Events, item => item == pushed);
+                Assert.Equal(["direct"], trace.DeliveredMarkers);
+            },
+            (inner, actorId, sourceRid) =>
+                commitStore = new CommitResponseGateStore(
+                    inner,
+                    actorId,
+                    snapshot => snapshot.Allocation.Descriptor.Rid != sourceRid,
+                    holdBeforeCommit: true
+                )
+        );
+    }
+
+    private static async Task WaitForAdmissionsAsync(ZLinkActorHandoffState handoff)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task<bool>[] checks;
+        do
+        {
+            checks = await handoff._lane.RunAsync(() =>
+            {
+                var frames = handoff._frames;
+                return frames.Select(frame => frame.TargetAdmission).OfType<Task<bool>>().ToArray();
+            });
+            if (checks.Length < 2)
+                await Task.Delay(TimeSpan.FromMilliseconds(5), deadline.Token);
+        } while (checks.Length < 2);
+        Assert.Equal(2, checks.Length);
+        var accepted = await Task.WhenAll(checks).WaitAsync(deadline.Token);
+        Assert.All(accepted, result => Assert.True(result));
+    }
+
     // Location runtime 01 §9.2: after target CAS commits and before target
     // finishes local publication/Ready, both remote direct (hop 0) ActorSend
     // and local ActorSend on the target enter the temporary queue and replay
@@ -927,7 +1198,8 @@ public sealed partial class HostRelocationSealStageTests
         IZLinkLocationStore inner,
         string actorId,
         Func<ZLinkAuthoritySnapshot, bool> shouldHold,
-        Func<ZLinkStoreWriteRequest, bool>? selectBatch = null
+        Func<ZLinkStoreWriteRequest, bool>? selectBatch = null,
+        bool holdBeforeCommit = false
     ) : IZLinkLocationStore
     {
         private readonly ZLinkProviderLocationRepository reader = new(inner);
@@ -935,6 +1207,15 @@ public sealed partial class HostRelocationSealStageTests
         internal TaskCompletionSource<ZLinkAuthoritySnapshot> Committed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly ZLinkStoreKey _actorKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
+
+        internal TaskCompletionSource BeforeCommit { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource AllowCommit { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
@@ -952,6 +1233,17 @@ public sealed partial class HostRelocationSealStageTests
             CancellationToken cancellationToken = default
         )
         {
+            if (
+                holdBeforeCommit
+                && !AllowCommit.Task.IsCompleted
+                && request.Mutations.Any(item =>
+                    item is ZLinkStoreMutation.Put put && put.Key == _actorKey
+                )
+            )
+            {
+                BeforeCommit.TrySetResult();
+                await AllowCommit.Task.WaitAsync(cancellationToken);
+            }
             var result = await inner.WriteAsync(request, cancellationToken);
             if (
                 result is ZLinkStoreWriteResult.Applied

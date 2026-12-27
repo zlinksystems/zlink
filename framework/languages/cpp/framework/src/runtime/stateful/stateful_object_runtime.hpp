@@ -220,6 +220,17 @@ struct committed_target_ingress_t
     relocation_restore_identity_t restore;
 };
 
+struct multicast_target_t
+{
+    struct staging_t
+    {
+        relocation_restore_identity_t restore;
+        protocol::request_source_fence_t source;
+    };
+    object_ref_t owner;
+    std::shared_ptr<const staging_t> staging;
+};
+
 struct relocation_seal_t
 {
     std::uint64_t token = 0;
@@ -440,8 +451,10 @@ class stateful_object_runtime_t
     void unset_subscription (const object_ref_t &spot,
                              const std::string &channel_name,
                              const std::string &topic);
-    task_t<std::vector<object_ref_t>> multicast_local_targets (std::string channel_name,
-                                                               std::string topic) const;
+    task_t<void> open_relocation_subscriptions (object_ref_t spot,
+                                                multicast_target_t::staging_t staging);
+    task_t<std::vector<multicast_target_t>> multicast_local_targets (std::string channel_name,
+                                                                     std::string topic) const;
     task_t<bool> contains_async (object_ref_t reference) const;
     // Observes the existing source seal; does not resolve Store authority.
     bool finalized_relocation_source (object_kind_t kind,
@@ -660,6 +673,7 @@ class stateful_object_runtime_t
         queue_t queue;
         std::map<std::uint64_t, logical_timer_t> timers;
         std::set<std::pair<std::string, std::string>> subscriptions;
+        std::shared_ptr<const multicast_target_t::staging_t> multicast_staging;
         // Handle of the source seal attempt in _relocation_seals; zero without one.
         std::uint64_t barrier_generation = 0;
     };

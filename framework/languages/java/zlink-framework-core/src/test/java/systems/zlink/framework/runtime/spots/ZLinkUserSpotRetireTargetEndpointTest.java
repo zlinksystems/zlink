@@ -216,6 +216,15 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
 
     @Test
     void publishedStandaloneActorOpensFifoBeforeNormalization() {
+        verifyStandaloneAdmission(false);
+    }
+
+    @Test
+    void standaloneActorAdmissionFollowsHostRelocationAtStop() {
+        verifyStandaloneAdmission(true);
+    }
+
+    private void verifyStandaloneAdmission(boolean stopping) {
         RoutingId sourceRid = RoutingId.from("source-node");
         RoutingId targetRid = RoutingId.from("target-node");
         RoutingId sessionOwnerRid = RoutingId.from("session-owner");
@@ -367,11 +376,21 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         assertFalse(
                 operations.contains("command44"), "route switch must await binding installation");
         assertFalse(authority.firstCleanupRead.isDone());
-        bindingRestore.complete(null);
-        actorBackend.tasks.drainUntil(authority.firstCleanupRead);
-
         var terminal = new CompletableFuture<Void>();
         try {
+            if (stopping) {
+                assertTrue(operations.contains("publish-actor"));
+                assertFalse(operations.contains("open"));
+                endpoint.bindStopDeadline(() -> true);
+                bindingRestore.complete(null);
+                actorBackend.tasks.drainUntil(publishing.handle((ignored, failure) -> null));
+                assertFalse(authority.firstMarkerWrite.isDone());
+                assertTrue(publishing.toCompletableFuture().isCompletedExceptionally());
+                assertEquals(1, operations.stream().filter("open"::equals).count());
+                return;
+            }
+            bindingRestore.complete(null);
+            actorBackend.tasks.drainUntil(authority.firstCleanupRead);
             assertTrue(
                     operations.indexOf("install-target-binding") >= 0,
                     "missing target binding: " + operations);
@@ -446,6 +465,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
             actorBackend.drain();
         } finally {
             terminal.complete(null);
+            bindingRestore.complete(null);
             normalization.complete(null);
             actorBackend.drain();
             var closed = actorBackend.actorRuntime.closeAsync().toCompletableFuture();
@@ -943,11 +963,21 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         assertTargetRestoresDurableBacklog(false, true);
     }
 
+    @Test
+    void aggregateAdmissionFollowsHostRelocationAtStop() {
+        assertTargetRestoresDurableBacklog(false, false, true);
+    }
+
     private void assertTargetRestoresDurableBacklog(boolean failHandler) {
         assertTargetRestoresDurableBacklog(failHandler, false);
     }
 
     private void assertTargetRestoresDurableBacklog(boolean failHandler, boolean eagerActorDrain) {
+        assertTargetRestoresDurableBacklog(failHandler, eagerActorDrain, false);
+    }
+
+    private void assertTargetRestoresDurableBacklog(
+            boolean failHandler, boolean eagerActorDrain, boolean stopping) {
         RoutingId sourceRid = RoutingId.from("source-node");
         RoutingId targetRid = RoutingId.from("target-node");
         long targetNodeGeneration = 17;
@@ -1207,10 +1237,21 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                 assertFalse(recoveredBackend.lifecycleOpen, "restoration must precede admission");
                 assertEquals(0, recoveredBackend.admittedTurns, "replay must await restoration");
                 assertFalse(recoveredBackend.operations.contains("command44"));
+                if (stopping) {
+                    assertTrue(recoveredBackend.operations.contains("publish"));
+                    recoveredEndpoint.bindStopDeadline(() -> true);
+                }
             } finally {
                 recoveredBackend.restoreRelease.complete(null);
             }
-            recoveredBackend.executor.drainUntil(publication);
+            recoveredBackend.executor.drainUntil(publication.handle((ignored, failure) -> null));
+            if (stopping) {
+                assertTrue(publication.isCompletedExceptionally());
+                assertFalse(authority.firstMarkerWrite.isDone());
+                assertTrue(recoveredBackend.lifecycleOpen);
+            } else {
+                publication.join();
+            }
             recoveredBackend.executor.drain();
             if (!failHandler)
                 recoveredBackend.executor.drainUntil(
@@ -1254,7 +1295,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                 + " relay");
             }
 
-            assertEquals(Boolean.TRUE, openAtCleanup.getNow(null));
+            if (!stopping) assertEquals(Boolean.TRUE, openAtCleanup.getNow(null));
             assertEquals(List.of(actorId, "spot"), recoveredBackend.live);
             assertEquals(
                     List.of(
@@ -2123,9 +2164,10 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                     @Override
                     public CompletionStage<Void> resumeIngress(
                             ZLinkUserSpotAggregateStagingOwner.PreparedSpot preparedSpot,
-                            Supplier<CompletionStage<Void>> ingressHold) {
+                            ZLinkUserSpotAggregateStagingOwner.IngressHold ingressHold,
+                            Runnable beforeDispatch) {
                         events.add("resumeIngress");
-                        return openGate;
+                        return openGate.thenRun(beforeDispatch);
                     }
 
                     @Override

@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.IngressHold;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 
 import java.util.List;
@@ -26,8 +27,15 @@ final class TestPreparedSpot implements PreparedSpot {
     }
 
     @Override
-    public CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold() {
-        return CompletableFuture.completedFuture(() -> CompletableFuture.completedFuture(null));
+    public void requireExecution() {}
+
+    @Override
+    public CompletionStage<IngressHold> beginIngressHold() {
+        return CompletableFuture.completedFuture(
+                beforeDispatch -> {
+                    beforeDispatch.run();
+                    return CompletableFuture.completedFuture(null);
+                });
     }
 
     @Override

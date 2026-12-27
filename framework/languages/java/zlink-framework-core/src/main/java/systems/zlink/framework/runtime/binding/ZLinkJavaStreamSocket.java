@@ -947,23 +947,38 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     @Override
     public ZLinkBackendActorBindOperation bindActor(
             RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration) {
-        return timeout -> {
-            requireSessionRuntime();
-            BindingKey key = new BindingKey(sessionRid, actor.actorId());
-            long generation = rawSpotNode().allocateStreamBindingGeneration();
-            CompletionStage<SessionBinding> bound =
-                    bindExactSessionRoute(
-                            sessionRid, actor, generation, actorSlot, udpGeneration, timeout);
-            return bound.thenAccept(
-                    candidate ->
-                            bindings.compute(
-                                    key,
-                                    (ignored, current) ->
-                                            current == null
-                                                            || current.generation()
-                                                                    < candidate.generation()
-                                                    ? candidate
-                                                    : current));
+        requireSessionRuntime();
+        BindingKey key = new BindingKey(sessionRid, actor.actorId());
+        long generation = rawSpotNode().allocateStreamBindingGeneration();
+        return new ZLinkBackendActorBindOperation.Prepared() {
+            @Override
+            public long generation() {
+                return generation;
+            }
+
+            @Override
+            public CompletionStage<Void> submit(Duration timeout, Runnable validate) {
+                return bindExactSessionRoute(
+                                sessionRid, actor, generation, actorSlot, udpGeneration, timeout)
+                        .thenAccept(
+                                candidate -> {
+                                    SessionBinding winner =
+                                            bindings.compute(
+                                                    key,
+                                                    (ignored, current) -> {
+                                                        validate.run();
+                                                        if (current == null
+                                                                || current.generation()
+                                                                        < generation) {
+                                                            return candidate;
+                                                        }
+                                                        return current;
+                                                    });
+                                    if (winner != candidate) {
+                                        throw new IllegalStateException("Binding was superseded");
+                                    }
+                                });
+            }
         };
     }
 
@@ -1398,13 +1413,17 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                         timeout)
                         : boundSessionLifecycle.bind(sessionRid, actor, bindingGeneration, timeout);
         return accepted.thenApply(
-                reply ->
-                        new SessionBinding(
-                                actor,
-                                reply.bindingGeneration(),
-                                actorSlot,
-                                udpGeneration,
-                                reply.authorityOwnerGeneration()));
+                reply -> {
+                    if (reply.bindingGeneration() != bindingGeneration) {
+                        throw new IllegalStateException("Unexpected binding generation");
+                    }
+                    return new SessionBinding(
+                            actor,
+                            bindingGeneration,
+                            actorSlot,
+                            udpGeneration,
+                            reply.authorityOwnerGeneration());
+                });
     }
 
     private long allocateBoundSessionSequence() {

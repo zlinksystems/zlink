@@ -26,10 +26,11 @@ test('command 44 cross-node route preserves the binding for the next Actor Join 
       setServiceIngress() {},
       async requestService(_target, parts) {
         const request = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]));
+        nativeBinds += 1;
         return [
           wire.encodeStatefulReply(request.correlation, RequestResult.Ok, 0, {
             kind: 'streamBind',
-            bindingGeneration: BigInt(++nativeBinds),
+            bindingGeneration: request.binding.generation,
             authorityOwnerGeneration: request.actor.authorityOwnerGeneration
           })
         ];

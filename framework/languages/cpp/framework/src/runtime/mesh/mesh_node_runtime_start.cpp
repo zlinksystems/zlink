@@ -215,6 +215,7 @@ task_t<void> mesh_node_runtime_t::start (
           std::move (native_options), spot_snapshot.entry_spot_name.value_or ("entry"),
           std::move (stable_types),   _owner_lease_fencing_margin,
           _state->core_context,       _session_relocation_seal_timeout};
+        options.default_request_timeout = _state->default_request_timeout;
         return std::make_tuple (std::move (options), _state->mesh_name, routing_id);
     });
     node_options.mesh.shutdown_admission_seal = co_await spot_state->lane.run_task ([&] {

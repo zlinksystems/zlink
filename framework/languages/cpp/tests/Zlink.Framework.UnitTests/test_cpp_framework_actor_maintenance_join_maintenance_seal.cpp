@@ -35,7 +35,7 @@ TEST (ActorMaintenanceJoin, MaintenanceSealPreservesLocalAndRemoteClaimErrorKind
         ASSERT_TRUE (begin ("existing"));
         const auto conflict = begin ("existing");
         EXPECT_FALSE (conflict);
-        EXPECT_EQ (fw::framework_error_kind_t::rejected, conflict.error_kind ());
+        EXPECT_EQ (fw::framework_error_kind_t::unavailable, conflict.error_kind ());
         transfers.cancel_move ("existing");
         ASSERT_TRUE (transfers.try_seal_maintenance_inventory ().result ().value ());
         const auto sealed = begin ("late");
@@ -43,6 +43,9 @@ TEST (ActorMaintenanceJoin, MaintenanceSealPreservesLocalAndRemoteClaimErrorKind
         EXPECT_EQ (fw::framework_error_kind_t::unavailable, sealed.error_kind ());
         transfers.end_maintenance_inventory ().result ().value ();
         ASSERT_TRUE (transfers.try_reserve_source ("prior"));
+        const auto reserved = transfers.try_reserve_source ("prior", "another");
+        EXPECT_FALSE (reserved);
+        EXPECT_EQ (fw::framework_error_kind_t::unavailable, reserved.error_kind ());
         auto waiting = transfers.try_seal_maintenance_inventory ();
         EXPECT_FALSE (waiting.await_ready ());
         EXPECT_TRUE (begin ("prior"));
