@@ -677,14 +677,16 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                     ZLinkServiceWireCodec.RequestSourceFence? requestSource;
                     try
                     {
-                        if (
-                            receiveBatch[record].SpotTargetAdmission is { } target
-                            && !await target.Confirm().ConfigureAwait(false)
-                        )
+                        if (receiveBatch[record].SpotTargetAdmission is { } target)
                         {
-                            target.Reject?.Invoke(null);
-                            receiveBatch.TakePayloadOwner(record)?.Dispose();
-                            continue;
+                            var delivery = await target.Confirm().ConfigureAwait(false);
+                            if (delivery != DeliveryDecision.Accepted)
+                            {
+                                if (delivery == DeliveryDecision.Rejected)
+                                    target.Reject?.Invoke(null);
+                                receiveBatch.TakePayloadOwner(record)?.Dispose();
+                                continue;
+                            }
                         }
                         requestSource = AcceptsRequestSource(receiveBatch[record].Kind)
                             ? await AcceptRequestSourceAsync(

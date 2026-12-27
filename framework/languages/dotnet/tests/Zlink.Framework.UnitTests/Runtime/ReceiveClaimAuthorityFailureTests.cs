@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
+using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Diagnostics;
@@ -182,7 +183,12 @@ public sealed class ReceiveClaimAuthorityFailureTests
                     0,
                     0,
                     0,
-                    waited ? new SpotTargetAdmission(() => Task.FromResult(true), null) : null,
+                    waited
+                        ? new SpotTargetAdmission(
+                            () => Task.FromResult(DeliveryDecision.Accepted),
+                            null
+                        )
+                        : null,
                     terminalReply: (result, code) =>
                     {
                         terminals.Enqueue((recordIndex, result, code));

@@ -113,6 +113,8 @@ internal static class ZLinkActorHandoffIngress
                         stage,
                         frame.Actor,
                         frame.RouteContext.AuthorityOwnerGeneration,
+                        frame.SourceNodeRid,
+                        frame.SourceNodeGeneration,
                         source,
                         admission,
                         authorization!,
@@ -121,11 +123,8 @@ internal static class ZLinkActorHandoffIngress
                     return true;
                 }
 
-                if (!admission.IsCurrent())
-                {
-                    admission.Reject();
+                if (!TryAdmitPublishedIngress(admission))
                     return true;
-                }
 
                 var ready = new ZLinkSpotActorFrameBatch([frame]);
                 frameTransferred = TryDispatch(runtime, receiverMeshName, ready);
@@ -212,6 +211,23 @@ internal static class ZLinkActorHandoffIngress
             || ZLinkActorMessageFollowDispatcher.CanFollow(state, actor, route);
     }
 
+    internal static bool TryAdmitPublishedIngress(EarlyActorIngressAdmission admission)
+    {
+        return Admit(admission, admission.IsCurrent(), null);
+    }
+
+    internal static bool Admit(
+        EarlyActorIngressAdmission admission,
+        bool authorized,
+        ZLinkRelocationOrigin? confirmed
+    )
+    {
+        var decision = authorized ? admission.TryReceive(confirmed) : DeliveryDecision.Rejected;
+        if (decision == DeliveryDecision.Rejected)
+            admission.Reject();
+        return decision == DeliveryDecision.Accepted;
+    }
+
     private static bool TryDispatch(
         ZLinkFrameworkRuntime runtime,
         string receiverMeshName,
@@ -232,6 +248,8 @@ internal static class ZLinkActorHandoffIngress
         TargetStage stage,
         ZLinkBackendActorRef actor,
         ulong authorityOwnerGeneration,
+        RoutingId sourceNodeRid,
+        ulong sourceNodeGeneration,
         ZLinkServiceWireCodec.RequestSourceFence source,
         EarlyActorIngressAdmission admission,
         TaskCompletionSource<bool> authorization,
@@ -241,15 +259,17 @@ internal static class ZLinkActorHandoffIngress
         var accepted = false;
         try
         {
-            accepted =
-                await target
-                    .MatchesAdmissionAuthorityAsync(
-                        stage,
-                        ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId),
-                        authorityOwnerGeneration,
-                        admission.CancellationToken
-                    )
-                    .ConfigureAwait(false) || admission.IsCurrent();
+            var confirmed = await target
+                .ReadAdmissionOriginAsync(
+                    stage,
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId),
+                    authorityOwnerGeneration,
+                    sourceNodeRid,
+                    sourceNodeGeneration,
+                    admission.CancellationToken
+                )
+                .ConfigureAwait(false);
+            accepted = confirmed is not null || admission.IsCurrent();
             if (accepted)
                 accepted =
                     await ZLinkRequestSourceFenceResolver
@@ -260,10 +280,9 @@ internal static class ZLinkActorHandoffIngress
                             admission.CancellationToken
                         )
                         .ConfigureAwait(false) == source;
+            accepted = Admit(admission, accepted, confirmed);
             if (accepted)
                 admission.OnAccepted?.Invoke();
-            else
-                admission.Reject();
         }
         catch (OperationCanceledException)
             when (admission.CancellationToken.IsCancellationRequested)

@@ -938,10 +938,14 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         );
     }
 
-    public void SetLocalActorAuthority(ZLinkBackendActorRef actor, ulong authorityOwnerGeneration)
+    public void SetLocalActorAuthority(
+        ZLinkBackendActorRef actor,
+        ulong authorityOwnerGeneration,
+        ZLinkRelocationOrigin? origin = null
+    )
     {
         EnsureStarted();
-        _node.SetActorAuthority(ToNativeActor(actor), authorityOwnerGeneration);
+        _node.SetActorAuthority(ToNativeActor(actor), authorityOwnerGeneration, origin);
     }
 
     public ZLinkSpotNodeStatus Status()

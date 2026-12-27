@@ -159,7 +159,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                     $"Target SPOT '{request.SpotId}' could not seal staging admission.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            return new TargetStage(
+            var stage = new TargetStage(
                 node,
                 preparedSpot,
                 envelope,
@@ -190,8 +190,16 @@ internal sealed partial class ZLinkFrameworkRuntime
                 request.TargetAttemptGeneration
             )
             {
+                FollowDuration = Registration.Locations.Options.MessageFollowDuration,
                 SavedRecords = savedRecords,
             };
+            // The reserved objects still carry the source fence. Until publication only
+            // the Store can confirm that the target owns them.
+            ((ZLinkBackendSpotWrapper)preparedSpot.Activation.NativeSpot).InstallAuthority(
+                stage.OriginFor(spotParticipant)
+            );
+            stage.InstallActorAuthorities();
+            return stage;
         }
         catch (Exception primaryFailure)
         {
@@ -454,9 +462,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                         foreach (var actorState in stage.ActorStates)
                             _actorSessionManager.PublishReservedActor(actorState.ActorId);
                         stage.Node.Catalog.PublishRelocatedReserved(stage.Spot);
-                        (
-                            (ZLinkBackendSpotWrapper)stage.Spot.Activation.NativeSpot
-                        ).SetAuthorityOwnerGeneration(stage.TargetAuthorityOwnerGeneration);
+                        var nativeSpot = (ZLinkBackendSpotWrapper)stage.Spot.Activation.NativeSpot;
+                        nativeSpot.InstallAuthority(stage.OriginFor(spotParticipant));
                     },
                     normalizeAuthority: null
                 )
