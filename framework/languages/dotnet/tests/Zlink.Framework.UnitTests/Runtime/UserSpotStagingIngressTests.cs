@@ -1927,7 +1927,7 @@ public sealed class UserSpotStagingIngressTests
     [Fact]
     public void Route_construction_failure_releases_parts_and_payload_owner_once()
     {
-        var state = new ZLinkMeshDispatchPump.SpotDispatchState();
+        var state = new ZLinkMeshDispatchPump.SpotDispatchState(null);
         using var first = Message.From("first");
         using var second = Message.From("second");
         var disposed = 0;
@@ -1958,7 +1958,7 @@ public sealed class UserSpotStagingIngressTests
         {
             batch.Add(record, [first, second], owner);
             Assert.Throws<ArgumentException>(() =>
-                ZLinkMeshDispatchPump.EnqueueRoute(state, batch, 0, record, null)
+                ZLinkMeshDispatchPump.TryEnqueueRoute(state, default, batch, 0, record, null)
             );
             Assert.Empty(state.Routes);
             Assert.Equal(1, disposed);
