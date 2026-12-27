@@ -1453,6 +1453,55 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Theory]
+    [InlineData(3)]
+    [InlineData(1)]
+    public async Task Stream_reader_uses_connections_at_first_frame_for_equal_deadlines(
+        int connections
+    )
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var time = new ControllableTimeProvider();
+        await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
+            provider,
+            new TestStreamSocket(),
+            RoutingId.From("deadline"),
+            typeof(DrainRaceSession),
+            static _ => { },
+            "test",
+            time,
+            requireConnectionReady: true
+        );
+        var reader = new ZLinkStreamSessionLiveness.Reader(time, static () => { });
+        using var current = new ZLinkStreamSessionRuntime.LivenessTimer(session);
+        using var next = new ZLinkStreamSessionRuntime.LivenessTimer(session);
+        reader.ConnectionsChanged(2);
+        time.Advance(TimeSpan.FromSeconds(1));
+        var deadline = time.GetTimestamp();
+        reader.RecordReceiveAttempt(deadline, true);
+        reader.ConnectionsChanged(connections);
+
+        Assert.False(reader.Confirm(current, deadline));
+        time.Advance(TimeSpan.FromTicks(1));
+        Assert.False(reader.Confirm(next, time.GetTimestamp()));
+        var due = new HashSet<ZLinkStreamSessionRuntime.LivenessTimer>();
+        const int currentLimit = 2 * ZLinkReceiveBatchBudget.MaximumRecords;
+        int nextLimit = 1 + connections * ZLinkReceiveBatchBudget.MaximumRecords;
+        for (int frame = 2; frame <= Math.Max(currentLimit, nextLimit); frame++)
+        {
+            reader.RecordReceiveAttempt(time.GetTimestamp(), true);
+            reader.Collect(due, false);
+            Assert.Equal(frame >= currentLimit, due.Contains(current));
+            Assert.Equal(frame >= nextLimit, due.Contains(next));
+        }
+    }
+
+    [Theory]
     [InlineData(0, false)]
     [InlineData(ZLinkReceiveBatchBudget.MaximumRecords + 1, false)]
     [InlineData(2 * ZLinkReceiveBatchBudget.MaximumRecords + 1, false)]

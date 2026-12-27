@@ -395,7 +395,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         ZLinkStreamSessionRuntime session,
         long timestamp,
         bool confirmExpiry,
-        ZLinkStreamSessionRuntime.LivenessTimer? dueTimer = null
+        ZLinkStreamSessionRuntime.LivenessTimer dueTimer
     )
     {
         try
@@ -659,7 +659,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             {
                 // An Unreliable (kind 6) packet goes to the Send handlers with the same unreliable
                 // metadata a UDP packet carries in its Core prefix, so the binding generation check
-                // in the session dispatch applies to it (stream-connector spec 짠5.1, 짠5.6).
+                // in the session dispatch applies to it (stream-connector spec §5.1, §5.6).
                 unreliable = new ZLinkStreamUnreliableMetadata(
                     decoded.Channel,
                     decoded.BindingGeneration,

@@ -475,17 +475,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                     confirmExpiry,
                     dueTimer
                 );
-                if (_markLivenessDue is not null && delay != Timeout.InfiniteTimeSpan)
-                {
-                    if (dueTimer is null)
-                    {
-                        // A permit grant can replace an armed deadline with an earlier one.
-                        // A callback already queued for the replaced timer must be ignored.
-                        _livenessTimer?.Dispose();
-                        _livenessTimer = new LivenessTimer(this);
-                    }
-                    _livenessTimer!.Arm(timestamp, delay);
-                }
+                if (delay != Timeout.InfiniteTimeSpan)
+                    dueTimer?.Arm(timestamp, delay);
                 return next;
             })
             .ConfigureAwait(false);

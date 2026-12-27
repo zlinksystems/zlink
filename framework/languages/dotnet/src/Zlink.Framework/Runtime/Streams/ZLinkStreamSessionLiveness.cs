@@ -30,8 +30,13 @@ internal sealed class ZLinkStreamSessionLiveness
         private bool _stopped;
 
         // Only the suffix since the last empty read can affect a delayed notification.
-        private readonly List<(long At, long StartFrames, long Frames, int Connections)> _history =
-        [];
+        private readonly List<(
+            long At,
+            long StartFrames,
+            int StartConnections,
+            long Frames,
+            int Connections
+        )> _history = [];
         private int _first;
 
         internal bool WakeRequested => Volatile.Read(ref _wakeRequested) != 0;
@@ -66,11 +71,20 @@ internal sealed class ZLinkStreamSessionLiveness
 
         private void Snapshot(long at, bool frame = false)
         {
-            var point = (at, _frames - (frame ? 1 : 0), _frames, _connections);
             if (_history.Count > _first && _history[^1].At == at)
-                _history[^1] = (at, _history[^1].StartFrames, _frames, _connections);
+            {
+                var last = _history[^1];
+                if (last.StartFrames == last.Frames)
+                    last.StartConnections = _connections;
+                last.Frames = _frames;
+                last.Connections = _connections;
+                _history[^1] = last;
+            }
             else
-                _history.Add(point);
+            {
+                var startFrames = _frames - (frame ? 1 : 0);
+                _history.Add((at, startFrames, _connections, _frames, _connections));
+            }
 
             // Retire a prefix only once every deadline in it has exhausted its own budget.
             while (_first < _history.Count && _frames >= Target(_first))
@@ -129,7 +143,8 @@ internal sealed class ZLinkStreamSessionLiveness
                 if (low < _history.Count && _history[low].At == deadline)
                     target =
                         _history[low].StartFrames
-                        + (long)_history[low].Connections * ZLinkReceiveBatchBudget.MaximumRecords;
+                        + (long)_history[low].StartConnections
+                            * ZLinkReceiveBatchBudget.MaximumRecords;
                 if (target <= _frames)
                     return true;
                 timer.PendingDeadline = deadline;
