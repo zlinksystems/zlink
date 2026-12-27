@@ -1036,42 +1036,36 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
                                              "Instance Spot activation target stopped");
             const auto found = _instance_spot_activation_admissions.find (spot_id);
             std::shared_ptr<instance_activation_operation_t> tail;
-            bool creator_settled = false;
             if (found != _instance_spot_activation_admissions.end ()) {
                 tail = found->second;
                 creator = tail->creator.lock ();
                 if (creator && creator->admission.task ().await_ready ()) {
-                    creator->received->clear ();
                     creator.reset ();
-                    creator_settled = true;
                 }
             }
             // Location runtime §7.1: until the creator opens the queue, an operation that
             // arrives again is dropped by its identity alone. Its first copy owns the reply.
             // A message placed again after a Close is still the same accepted copy.
-            auto received = creator                      ? creator->received
-                            : (tail && !creator_settled) ? tail->received
-                                                         : nullptr;
-            if (received) {
-                for (auto item = received->begin (); item != received->end ();) {
-                    const auto admitted = item->second.lock ();
+            auto received = creator ? creator->received : tail ? tail->received : nullptr;
+            if (received && !replaced && !operation_key.empty ()) {
+                const auto found_received = received->find (operation_key);
+                if (found_received != received->end ()) {
+                    const auto admitted = found_received->second.lock ();
                     if (!admitted || admitted->admission.task ().await_ready ())
-                        item = received->erase (item);
+                        received->erase (found_received);
                     else
-                        ++item;
+                        duplicate = true;
                 }
             }
-            duplicate = received && !replaced && !operation_key.empty ()
-                        && received->contains (operation_key);
             if (duplicate)
                 return std::shared_ptr<instance_activation_operation_t>{};
             operation = std::make_shared<instance_activation_operation_t> ();
             operation->creator = creator;
             operation->received =
-              received
-                ? received
-                : std::make_shared<
-                    std::map<std::string, std::weak_ptr<instance_activation_operation_t>>> ();
+              received ? received
+                       : std::make_shared<std::unordered_map<
+                           std::string, std::weak_ptr<instance_activation_operation_t>>> ();
+            operation->received_key = operation_key;
             if (!operation_key.empty ())
                 operation->received->insert_or_assign (operation_key, operation);
             return std::exchange (_instance_spot_activation_admissions[spot_id], operation);
@@ -1099,7 +1093,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     auto admission = std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> (
       operation, &operation->admission);
     auto deadline = std::make_shared<detail::deadline_state_t> ();
-    auto observed = [] (task_t<instance_activation_admission_t> admitted,
+    auto observed = [] (auto host, task_t<instance_activation_admission_t> admitted,
                         std::shared_ptr<detail::deadline_state_t> deadline,
                         std::shared_ptr<instance_activation_operation_t> operation,
                         std::shared_ptr<instance_activation_operation_t> previous,
@@ -1107,6 +1101,14 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
         const auto result = co_await runtime::await_result (std::move (admitted));
         deadline->cancelled.store (true, std::memory_order_release);
         detail::deadline_scheduler_t::instance ().wake ();
+        co_await host->_lifecycle_configuration_lane.run_task ([operation] {
+            if (operation->received && !operation->received_key.empty ()) {
+                const auto received = operation->received->find (operation->received_key);
+                if (received != operation->received->end ()
+                    && received->second.lock () == operation)
+                    operation->received->erase (received);
+            }
+        });
         // Spot address messaging §5. A terminal can precede its FIFO position.
         if (previous) {
             auto ordered = previous->ordered.task ();
@@ -1134,7 +1136,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
         }
         record_activation (terminal);
         deliver_terminal (std::move (terminal));
-    }(admission->task (), deadline, operation, previous, record_activation, deliver_terminal);
+    }(lifetime, admission->task (), deadline, operation, previous, record_activation,
+                                                                       deliver_terminal);
     const auto reply_terminal = [admission,
                                  deliver_terminal] (instance_spot_activation_result_t result) {
         auto completed = admission->task ();
@@ -1202,6 +1205,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
         if (previous)
             co_await previous->terminal.task ();
         co_await host->_lifecycle_configuration_lane.run_task ([&] {
+            if (operation->received && !operation->received_key.empty ()) {
+                const auto received = operation->received->find (operation->received_key);
+                if (received != operation->received->end ()
+                    && received->second.lock () == operation)
+                    operation->received->erase (received);
+            }
             auto &admissions = host->_instance_spot_activation_admissions;
             const auto found = admissions.find (spot_id);
             if (found != admissions.end () && found->second == operation)

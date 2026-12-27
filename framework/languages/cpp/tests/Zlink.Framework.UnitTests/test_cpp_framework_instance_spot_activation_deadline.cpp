@@ -62,14 +62,20 @@ struct ordered_reads_t final : rt::in_memory_location_repository_t
     read_authority_core (fw::authority_key_t key,
                          fw::location_store_cancellation_t stop = {}) override
     {
-        if (key.value == rt::spot_authority_key ("room").value && pause.exchange (false)) {
-            started.complete (fw::result_t<void>::success ());
-            co_await release.task ();
-            if (unavailable)
-                throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
-                                                 "Location Store");
-            if (fail)
-                co_return fw::authority_missing_t{};
+        if (key.value == rt::spot_authority_key ("room").value) {
+            const auto read_index = reads.fetch_add (1, std::memory_order_acq_rel);
+            if (read_index == 0 && pause.exchange (false)) {
+                started.complete (fw::result_t<void>::success ());
+                co_await release.task ();
+                if (unavailable)
+                    throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                                     "Location Store");
+                if (fail)
+                    co_return fw::authority_missing_t{};
+            } else if (read_index >= 1 && pause_second_read) {
+                second_started.complete (fw::result_t<void>::success ());
+                co_await second_release.task ();
+            }
         }
         co_return co_await rt::in_memory_location_repository_t::read_authority_core (
           std::move (key), stop);
@@ -88,8 +94,11 @@ struct ordered_reads_t final : rt::in_memory_location_repository_t
     bool fail = false;
     bool unavailable = false;
     bool pause_reserve = false;
+    bool pause_second_read = false;
     std::atomic_bool pause{false};
-    fw::task_completion_source_t<void> started, release, reserve_started, reserve_release;
+    std::atomic_int reads{0};
+    fw::task_completion_source_t<void> started, release, second_started, second_release,
+      reserve_started, reserve_release;
 };
 
 struct cold_route_deadline_harness_t
@@ -102,7 +111,9 @@ struct cold_route_deadline_harness_t
     std::shared_ptr<zlink::framework::runtime::host::public_host_runtime_t> target;
     std::atomic_int prepares{0};
     std::atomic_int dispatches{0};
-    fw::task_completion_source_t<void> prepared, dispatched;
+    bool pause_first_dispatch = false;
+    fw::task_completion_source_t<void> prepared, dispatched, first_dispatch_started,
+      first_dispatch_release;
 
     explicit cold_route_deadline_harness_t (
       std::string_view rid_name,
@@ -161,13 +172,24 @@ struct cold_route_deadline_harness_t
            },
            .dispatch = [this] (auto command, auto,
                                auto accept) -> fw::task_t<host::instance_spot_activation_result_t> {
-               if (command->metadata && command->metadata->contains ("item")) {
+               const auto item = command->metadata && command->metadata->contains ("item")
+                                   ? std::stoi (command->metadata->at ("item"))
+                                   : 0;
+               const bool pause_dispatch = item == 1 && pause_first_dispatch;
+               if (pause_dispatch && accept)
+                   accept ();
+               if (pause_dispatch) {
+                   first_dispatch_started.complete (fw::result_t<void>::success ());
+                   co_await first_dispatch_release.task ();
+                   pause_first_dispatch = false;
+               }
+               if (item != 0) {
                    std::lock_guard lock (mutex);
-                   received.push_back (std::stoi (command->metadata->at ("item")));
+                   received.push_back (item);
                }
                ++dispatches;
                dispatched.complete (fw::result_t<void>::success ());
-               if (accept)
+               if (!pause_dispatch && accept)
                    accept ();
                co_return host::instance_spot_activation_result_t{};
            },
@@ -465,6 +487,65 @@ TEST (ZLinkFrameworkInstanceSpotActivation, RepeatedOperationDuringActivationRun
     EXPECT_EQ (host.items (), (std::vector<int>{1}));
 }
 
+TEST (ZLinkFrameworkInstanceSpotActivation,
+      JoinedRequestRemainsDeduplicatedWhileItsReadyReadIsPending)
+{
+    using namespace std::chrono_literals;
+    using access_t = rt::host::public_host_runtime_test_access_t;
+    cold_route_deadline_harness_t host ("activation-pending-ready-read", false);
+    host.store->pause = true;
+    host.store->pause_second_read = true;
+    host.pause_first_dispatch = true;
+    const auto make_cold_operation = [&] (std::uint64_t operation_id, int item) {
+        auto command = host.make_cold_command (true);
+        const auto request_deadline = std::chrono::system_clock::now () + 30s;
+        command.activation.target.deadline_unix_ms =
+          static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                        request_deadline.time_since_epoch ())
+                                        .count ());
+        command.activation.operation = {1, operation_id};
+        command.activation.reply_route_id = 1;
+        command.application_payload = rt::messaging::encode_instance_spot_application (
+          {.kind = rt::messaging::message_kind_t::request,
+           .message_name = "probe",
+           .deadline = rt::messaging::format_utc_deadline (request_deadline)},
+          zlink::message_t::from (std::vector<std::uint8_t>{static_cast<std::uint8_t> (item)}));
+        command.metadata = std::map<std::string, std::string>{{"item", std::to_string (item)}};
+        return command;
+    };
+    const auto make_ready_operation = [&] (int item) {
+        auto command = host.ready ("room", item, false);
+        command.activation.message_follow_hop_count = 1;
+        command.activation.operation = {1, 72};
+        return command;
+    };
+    auto first = access_t::activate (*host.target, make_cold_operation (71, 1), [] (auto) {});
+    ASSERT_TRUE (host.store->started.task ().result_for (2s));
+    auto joined = access_t::activate (*host.target, make_ready_operation (2), [] (auto) {});
+    host.store->release.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (host.store->second_started.task ().result_for (2s));
+    ASSERT_TRUE (host.first_dispatch_started.task ().result_for (2s));
+    EXPECT_EQ (access_t::activation_received_state (*host.target, "room"),
+               (std::array<std::size_t, 3>{1, 1, 1}));
+    access_t::add_expired_activation_received_keys (*host.target, "room", 1998);
+    EXPECT_EQ (access_t::activation_received_state (*host.target, "room")[0], 1999);
+
+    auto duplicate = access_t::activate (*host.target, make_ready_operation (2), [] (auto) {});
+    EXPECT_TRUE (duplicate.result_for (2s));
+    EXPECT_EQ (access_t::activation_received_state (*host.target, "room")[0], 1999);
+
+    host.store->second_release.complete (fw::result_t<void>::success ());
+    host.first_dispatch_release.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (first.result ());
+    ASSERT_TRUE (joined.result ());
+    ASSERT_TRUE (host.dispatched.task ().result_for (2s));
+    const auto until = std::chrono::steady_clock::now () + 2s;
+    while (host.dispatches < 2 && std::chrono::steady_clock::now () < until)
+        std::this_thread::yield ();
+    EXPECT_EQ (host.items (), (std::vector<int>{1, 2}));
+    EXPECT_EQ (host.dispatches.load (), 2);
+}
+
 TEST (ZLinkFrameworkInstanceSpotActivation, RepeatedJoinedOperationDuringActivationRunsOnce)
 {
     using namespace std::chrono_literals;
@@ -551,6 +632,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ExpiredTailKeepsJoinedOperationDedup
     EXPECT_EQ (expired_terminal.task ().result ().value ().failure_code,
                wire::pb::FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT);
     EXPECT_FALSE (expired_tail.result_for (0ms));
+    EXPECT_EQ (access_t::activation_received_state (*host.target, "room")[0], 2);
     ASSERT_TRUE (
       access_t::activate (*host.target, make_operation (72, 2, long_deadline), [] (auto) {
       }).result_for (2s));

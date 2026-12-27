@@ -1052,7 +1052,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         // The FIFO tail identifies the activation open to new arrivals (§4.2).
         std::weak_ptr<instance_activation_operation_t> creator;
         // Operations in one activation share identities until each admission settles.
-        std::shared_ptr<std::map<std::string, std::weak_ptr<instance_activation_operation_t>>>
+        std::string received_key;
+        std::shared_ptr<
+          std::unordered_map<std::string, std::weak_ptr<instance_activation_operation_t>>>
           received;
     };
     task_t<void> dispatch_instance_spot_activation (
