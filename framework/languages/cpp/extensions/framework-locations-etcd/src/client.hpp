@@ -4,7 +4,9 @@
 #include <etcd/api/etcdserverpb/rpc.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <grpc/support/time.h>
+#include <grpcpp/alarm.h>
 #include <atomic>
+#include <unordered_set>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -67,8 +69,24 @@ class client_t
         std::size_t active = 0;
         bool closing = false;
     };
-    struct endpoint_t
+    struct endpoint_t : std::enable_shared_from_this<endpoint_t>
     {
+        using clock = std::chrono::steady_clock;
+        struct event_t;
+        std::mutex mutex;
+        std::function<grpc_channel *()> connect;
+        grpc_channel *transport = nullptr;
+        std::shared_ptr<grpc::Channel> channel;
+        std::unordered_set<grpc::ClientContext *> calls;
+        clock::time_point received{};
+        event_t *probe = nullptr;
+        event_t *timer = nullptr;
+        bool stopped = false;
+
+        void open ();
+        void schedule (grpc::CompletionQueue &queue);
+        void completed (grpc::ClientContext &context, bool replied);
+        void stop ();
         std::unique_ptr<etcdserverpb::KV::Stub> kv;
         std::unique_ptr<etcdserverpb::Auth::Stub> auth;
     };
@@ -90,6 +108,8 @@ class client_t
         void finish (bool ok) override
         {
             std::unique_ptr<call_t> self (this);
+            owner->_endpoints[endpoint]->completed (
+              context, response.status.ok () || !context.GetServerTrailingMetadata ().empty ());
             if (!ok && response.status.ok ())
                 response.status = grpc::Status (grpc::StatusCode::UNKNOWN, "completion failed");
             if (response.status.error_code () == grpc::StatusCode::UNAVAILABLE
@@ -118,7 +138,11 @@ class client_t
                 call->context.AddMetadata ("token", _token);
         }
         auto result = call->completion.task ();
-        call->reader = start (_endpoints[call->endpoint], &call->context, request, &_queue->queue);
+        auto &endpoint = *_endpoints[call->endpoint];
+        std::lock_guard lock (endpoint.mutex);
+        call->reader = start (endpoint, &call->context, request, &_queue->queue);
+        endpoint.calls.insert (&call->context);
+        endpoint.schedule (_queue->queue);
         auto *tag = call.release ();
         tag->reader->Finish (&tag->response.value, &tag->response.status,
                              static_cast<tag_t *> (tag));
@@ -147,7 +171,7 @@ class client_t
     }
     task_t<void> authenticate (operation_t operation);
     std::shared_ptr<queue_t> _queue;
-    std::vector<endpoint_t> _endpoints;
+    std::vector<std::shared_ptr<endpoint_t>> _endpoints;
     std::atomic<std::size_t> _endpoint{0};
     std::optional<etcd_credentials_t> _credentials;
     std::mutex _token_mutex;

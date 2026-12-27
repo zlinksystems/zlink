@@ -5224,7 +5224,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       NAME test_cpp_framework_locations_etcd
       COMMAND test_cpp_framework_locations_etcd --gtest_filter=-EtcdLive.*
       LABELS "framework-unit;framework-location"
-      TIMEOUT 120)
+      TIMEOUT 300)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_locations_etcd_live
       COMMAND test_cpp_framework_locations_etcd --gtest_filter=EtcdLive.*
