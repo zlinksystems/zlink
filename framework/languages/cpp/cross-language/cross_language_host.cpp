@@ -14,7 +14,6 @@
 #ifdef ZLINK_CROSS_LANG_WITH_ETCD
 #include <zlink/locations/etcd.hpp>
 #endif
-#include <zlink/locations/redis.hpp>
 #include <zlink/stream_connector.hpp>
 #include <zlink/stream_connector/codecs/auto_codec.hpp>
 
@@ -2292,37 +2291,20 @@ std::vector<std::string> parse_etcd_endpoints (std::string_view raw)
     return endpoints;
 }
 
-/* Shared Location/Relocation Store wiring: prefers --etcd-endpoints when
- * supplied; falls back to Redis otherwise. */
+/* All cross-language hosts share the explicitly configured etcd namespace. */
 void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool target)
 {
-    const auto etcd_it = host_args.find ("etcd-endpoints");
-    const bool use_etcd = etcd_it != host_args.end ();
     std::shared_ptr<fw::location_store_t> location;
-    std::string redis_endpoint;
-    std::string redis_prefix;
-    if (use_etcd) {
 #ifdef ZLINK_CROSS_LANG_WITH_ETCD
-        auto endpoints = parse_etcd_endpoints (etcd_it->second);
-        const auto ns_it = host_args.find ("etcd-namespace");
-        if (ns_it == host_args.end () || ns_it->second.empty ())
-            throw std::invalid_argument (
-              "--etcd-namespace is required when --etcd-endpoints is set");
-        location =
-          std::make_shared<fw::etcd::etcd_location_store_t> (fw::etcd::etcd_location_options_t{
-            .endpoints = std::move (endpoints), .key_namespace = ns_it->second});
+    auto endpoints = parse_etcd_endpoints (require ("etcd-endpoints"));
+    const auto name_space = require ("etcd-namespace");
+    location = std::make_shared<fw::etcd::etcd_location_store_t> (fw::etcd::etcd_location_options_t{
+      .endpoints = std::move (endpoints), .key_namespace = name_space});
 #else
-        throw std::runtime_error (
-          "--etcd-endpoints requires building zlink_cpp_cross_language_host with "
-          "-DVCPKG_MANIFEST_FEATURES=etcd -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON");
+    throw std::runtime_error (
+      "build zlink_cpp_cross_language_host with -DVCPKG_MANIFEST_FEATURES=etcd "
+      "-DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON for cross-language tests");
 #endif
-    } else {
-        redis_endpoint = require ("redis-endpoint");
-        redis_prefix = option ("redis-key-prefix", "zlink-cross-user-spot-join");
-        location =
-          std::make_shared<fw::redis::redis_location_store_t> (fw::redis::redis_location_options_t{
-            .connection_string = redis_endpoint, .key_prefix = redis_prefix + ":location"});
-    }
     if (!option ("outage-control-prefix").empty ()) {
         require ("outage-run-id");
         const auto order = require ("outage-order");
@@ -2341,11 +2323,6 @@ void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool ta
         fw::detail::validate_location_options (locations);
     } else {
         options.add_location_store (location);
-    }
-    if (!use_etcd) {
-        options.add_relocation_store (std::make_shared<fw::redis::redis_relocation_store_t> (
-          fw::redis::redis_relocation_options_t{.connection_string = redis_endpoint,
-                                                .key_prefix = redis_prefix + ":relocation"}));
     }
 }
 
