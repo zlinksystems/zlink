@@ -461,7 +461,7 @@ class LocationServerStoreTests(unittest.TestCase):
                 with patch("store.docker", side_effect=fake_docker):
                     pattern = rf"{expected_state}[\s\S]*{log_text}"
                     with self.assertRaisesRegex(RuntimeError, pattern):
-                        store.acquire("abcd1234ef567890" if language == "node" else None)
+                        store.acquire("abcd1234ef567890" if language in ("node", "cpp") else None)
                 self.assertEqual(removed, [FAKE_ID_1])
                 self.assertTrue(store.removal["removed"])
 
