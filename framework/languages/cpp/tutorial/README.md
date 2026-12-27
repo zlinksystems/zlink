@@ -42,7 +42,7 @@ Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows Power
 | C++20 compiler | Visual Studio 2022 17.4 or later or Visual Studio 2026 with the **Desktop development with C++** workload | GCC 13 or later (verified with 13.3) |
 | CMake | 3.24 or later (the 3.31 Visual Studio installs was used) | 3.24 or later (3.28 was used) |
 | Ninja | not needed | recommended; Makefiles are used when it is absent |
-| Docker Desktop | runs one Redis container. Must be installed and running | same (WSL integration, or Docker Engine on Linux) |
+| Docker Desktop | runs one etcd Location server container. Must be installed and running | same (WSL integration, or Docker Engine on Linux) |
 
 Nothing else is needed: no zlink repository, package manager, Node.js, or distribution Boost.
 The bootstrap downloads and extracts the published prefix; later installs reuse it locally.
@@ -81,17 +81,22 @@ no RPATH; the loader only looks beside the image).
 
 ## Run
 
-Redis must be at `127.0.0.1:6379`; the Spot, Actor and Location steps use it as the Location
-Store. The block below starts Redis with Docker, starts the Server and Client, and waits for
+The etcd Location server must be at `http://127.0.0.1:2379`. The block below starts the server
+with the tutorial namespace, starts the Server and Client, and waits for
 both `/ops/ready` endpoints to return HTTP 200. Send Actor requests once both hosts reach
-`Serving`. The Server takes about 20 seconds to reach `Serving` on a fresh Redis. It uses a
+`Serving`. The Server takes about 20 seconds to reach `Serving` on a fresh Location server. It uses a
 fixed routing id, so it waits three fencing margins (15 seconds by default) before it claims that
 id and publishes its descriptor on the next lease renewal. Handler and filter logs go to **stderr**.
 
 **Linux · macOS · WSL — bash**
 
 ```bash title="linux"
-docker run -d --rm --name zlink-tutorial-redis -p 127.0.0.1:6379:6379 redis:7-alpine && until docker exec zlink-tutorial-redis redis-cli ping 2>/dev/null | grep -q PONG; do sleep 0.2; done
+printf '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}\n' > location.json && image="$(cat ../location-server-image.txt)" && docker run -d --rm --name zlink-tutorial-location -p 127.0.0.1:2379:2379 -v "$PWD/location.json:/etc/zlink-location/location.json:ro" "$image"
+for i in $(seq 1 60); do
+  if docker logs zlink-tutorial-location 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$'; then break; fi
+  sleep 1
+done
+docker logs zlink-tutorial-location 2>&1 | grep -Eq '^\{"version":"[^"]*","listen":"[^"]*"\}$' || { echo 'Location server did not become ready' >&2; exit 1; }
 ./build/tutorial_server > server.log 2>&1 &
 echo $! > server.pid
 ./build/tutorial_client > client.log 2>&1 &
@@ -114,7 +119,9 @@ fi
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-docker run -d --rm --name zlink-tutorial-redis -p 127.0.0.1:6379:6379 redis:7-alpine | Out-Null; if ($LASTEXITCODE -eq 0) { while (-not ((docker exec zlink-tutorial-redis redis-cli ping 2>$null) -match 'PONG')) { Start-Sleep -Milliseconds 200 } }
+$locationConfig = Join-Path $PWD "location.json"; '{"data":"/data/store","namespace":"zlink-tutorial-cpp","listen":"0.0.0.0:2379","allowPlaintext":true}' | Set-Content -LiteralPath $locationConfig; $image = (Get-Content -Raw ../location-server-image.txt).Trim(); docker run -d --rm --name zlink-tutorial-location -p 127.0.0.1:2379:2379 --mount "type=bind,source=$locationConfig,target=/etc/zlink-location/location.json,readonly" $image | Out-Null
+for ($i = 0; $i -lt 60; $i++) { if ((docker logs zlink-tutorial-location 2>&1 | Out-String) -match '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') { break }; Start-Sleep -Seconds 1 }
+if ((docker logs zlink-tutorial-location 2>&1 | Out-String) -notmatch '(?m)^\{"version":"[^"]*","listen":"[^"]*"\}\r?$') { throw 'Location server did not become ready' }
 $server = Start-Process -NoNewWindow .\build\Release\tutorial_server.exe -RedirectStandardOutput server.out -RedirectStandardError server.log -PassThru
 $server.Id | Set-Content server.pid
 $client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -RedirectStandardOutput client.out -RedirectStandardError client.log -PassThru
@@ -149,13 +156,13 @@ curl -X POST http://127.0.0.1:5180/rooms -H 'Content-Type: application/json' -d 
 The external client of the STREAM step is the third executable. The HTTP client step is the fourth
 executable. Run both while the Server and Client are up; each completes its own check and exits.
 
-Cleanup stops the two processes and the Redis container.
+Cleanup stops the two processes and the Location server container.
 
 ```powershell
 Get-Content client.pid, server.pid | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
-docker stop zlink-tutorial-redis
+docker stop zlink-tutorial-location
 ```
 
 ```bash
@@ -163,7 +170,7 @@ for pid in "$(cat client.pid)" "$(cat server.pid)"; do
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
 done
-docker stop zlink-tutorial-redis
+docker stop zlink-tutorial-location
 ```
 
 The ports differ from the .NET tutorial so both can run on one machine.
@@ -187,7 +194,7 @@ Examples smoke runs this block exactly as written.
 | `cmake -P bootstrap.cmake` | last line `-- bootstrap complete; build with: cmake --build build ...`; `.zlink/install/lib/cmake/zlink_framework/zlink_frameworkConfig.cmake` exists |
 | Build | the four executables `tutorial_server`, `tutorial_client`, `tutorial_stream_client`, `tutorial_http_client` exist |
 | First request | `curl http://127.0.0.1:5180/players/p1/profile` prints `{"level":1,"nickname":"rookie","playerId":"p1"}` |
-| Spot (Redis) | the request that opens a room prints a room id string (`"9e78fd70-..."`) |
+| Spot (etcd Location server) | the request that opens a room prints a room id string (`"9e78fd70-..."`) |
 | Instance Spot | two requests for the same queue id return `waiting` 1, then 2 |
 | STREAM | `tutorial_stream_client` prints `pushed: speedy, actor: p1`, then the per-handle pushes for p1 and p2, and exits with 0 |
 
@@ -227,7 +234,7 @@ for pid in "$(cat client.pid)" "$(cat server.pid)"; do
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
 done
-docker rm -f zlink-tutorial-redis 2>/dev/null || true
+docker rm -f zlink-tutorial-location 2>/dev/null || true
 ```
 
 **Windows — PowerShell 7**
@@ -238,7 +245,7 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Same as `|| true` in the Linux block: a failed removal does not fail shutdown.
-docker rm -f zlink-tutorial-redis *>$null || $null
+docker rm -f zlink-tutorial-location *>$null || $null
 ```
 
 ## Running from an IDE
@@ -268,24 +275,11 @@ file every time; it is not edited by hand.
 | `error LNK2038: mismatch detected for 'RuntimeLibrary'` | The extracted prefix or build tree does not match the selected toolchain. Delete `.zlink/` and `build`, then bootstrap again |
 | On Windows an executable exits at once with no output (exit code `-1073741515`, `STATUS_DLL_NOT_FOUND`) | `zlink.dll` is not beside the executable. Rerun `cmake --build build --config Release`; the post-build step copies it into `build\Release\` |
 | `docker: error during connect` / `Cannot connect to the Docker daemon` | Docker Desktop is not running. Start it and repeat `docker run ...` |
-| `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:6379 failed` | Another Redis owns 6379. Clear this tutorial's keys as shown below before reusing it, or start with a fresh Redis on 6379 |
-| Server log reports a `Location Store` connection failure | No Redis. The Channel steps still work; the Spot, Actor and Location steps fail |
-| Server is not ready immediately after a stop | The previous owner lease can remain valid for up to 30 seconds ([default owner lease TTL](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)). If startup fails while that lease is live, run the Server again after it expires. A Fixed RID stays `Preparing` for `3·margin` (15 seconds by default) after first observing an invalid or Missing lease, then publishes automatically. This wait also applies after a graceful stop. To clear stale tutorial records, stop earlier tutorial processes and use the command below; deleting keys still leaves the Fixed RID Missing-observation wait |
+| `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:2379 failed` | Another Location server owns 2379. Stop the named tutorial container before restarting it |
+| Server log reports a `Location Store` connection failure | No Location server. The Channel steps still work; the Spot, Actor and Location steps fail |
+| Server is not ready immediately after a stop | The previous owner lease can remain valid for up to 30 seconds ([default owner lease TTL](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)). If startup fails while that lease is live, run the Server again after it expires. A Fixed RID stays `Preparing` for `3·margin` (15 seconds by default) after first observing an invalid or Missing lease, then publishes automatically. This wait also applies after a graceful stop. Each run uses a fresh Location server container with a dedicated namespace, so stop the previous tutorial processes and start the container again. |
 | `bind: Address already in use` / `Only one usage of each socket address` | Another process holds a port from the table above. Check for a `tutorial_server` or `tutorial_client` left from an earlier run |
 | `curl: (7) Failed to connect to 127.0.0.1 port 5180` | The Client is not up yet, or died. Read the Client's stderr |
-
-When reusing Redis, stop any earlier instance of this tutorial before clearing its Location and
-Relocation Store records. Run the command for your shell before the [Run](#run) block, then omit
-only its `docker run` line. These commands delete only keys under this tutorial's
-`zlink-tutorial-cpp:` prefix; they require `redis-cli` connected to the Redis on 6379.
-
-```bash title="linux"
-redis-cli --scan --pattern 'zlink-tutorial-cpp:*' | while IFS= read -r key; do redis-cli DEL "$key" >/dev/null; done
-```
-
-```powershell title="windows"
-redis-cli --scan --pattern 'zlink-tutorial-cpp:*' | ForEach-Object { redis-cli DEL $_ | Out-Null }
-```
 
 ## Project layout
 
@@ -437,7 +431,7 @@ $ curl http://127.0.0.1:5180/rooms/9e78fd70-edee-47b4-8433-d1539862917f
 {"chat":["p1: hello"],"title":"lobby"}
 ```
 
-The Framework creates the id; the Location Store (Redis) records where it lives.
+The Framework creates the id; the etcd Location server records where it lives.
 
 ### 8. Instance Spot -- a queue the first message creates
 
@@ -628,7 +622,7 @@ the page together. Marker names match the .NET tutorial.
 | `weight-runtime` | `Server/ops/channel_weight_handler.hpp` |
 | `spot-contracts` | `Shared/contracts.hpp` |
 | `spot-class` · `spot-handlers` | `Server/spots/game_room.hpp` |
-| `location-store` · `relocation-store` | `Server/main.cpp` |
+| `location-store` | `Server/main.cpp` |
 | `object-server` · `spot-register` | `Server/main.cpp` |
 | `location-store-client` · `spot-client-register` | `Client/main.cpp` |
 | `spot-create-call` · `spot-message-call` · `spot-send-call` · `spot-request-call` | `Client/main.cpp` |
@@ -665,7 +659,7 @@ Places where the meaning changed in the port; renamings alone (`AddRouteMesh` ->
 
 | Topic | .NET | C++ |
 |---|---|---|
-| Location Store for fanout | a Redis store lets subscribers find the publisher | subscribers name the publisher endpoint; the mesh node needs `set_object_role(object_role_t::none)`, otherwise it becomes an Object Server and requires a Location Store |
+| Location Store for fanout | the etcd Location server lets subscribers find the publisher | subscribers name the publisher endpoint; the mesh node needs `set_object_role(object_role_t::none)`, otherwise it becomes an Object Server and requires a Location Store |
 | Fanout handler registration | `AddFanoutChannel(...).AddHandler<...>()` | through a handler group; the channel builder has no direct handler API |
 | ClientServer caller | `IZLinkRouteClient` covers mesh and ClientServer channels | two types: `route_client_t` for the mesh, `channel_client_t` for ClientServer |
 | Fanout publish topic | `Publish("broadcast", notice)` | `publish("broadcast", topic, notice)`; the topic is the event's packet name, the subscriber handler's default |

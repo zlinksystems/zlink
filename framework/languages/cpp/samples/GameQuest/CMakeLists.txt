@@ -38,11 +38,11 @@ endif()
 
 add_executable(sample_cpp_framework_gamequest_game_api Server/GameApi/main.cpp)
 target_link_libraries(sample_cpp_framework_gamequest_game_api PRIVATE
-  zlink::framework zlink::framework_locations_redis zlink::http_client zlink::stream_connector)
+  zlink::framework zlink::framework_locations_etcd zlink::http_client zlink::stream_connector)
 
 add_executable(sample_cpp_framework_gamequest_quest_mission Server/QuestMission/main.cpp)
 target_link_libraries(sample_cpp_framework_gamequest_quest_mission PRIVATE
-  zlink::framework zlink::framework_locations_redis)
+  zlink::framework zlink::framework_locations_etcd)
 
 add_executable(sample_cpp_framework_gamequest_client Client/main.cpp)
 target_link_libraries(sample_cpp_framework_gamequest_client PRIVATE

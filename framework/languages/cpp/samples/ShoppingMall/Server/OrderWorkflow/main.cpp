@@ -5,7 +5,7 @@
 #include "../Configuration/sample_configuration.hpp"
 
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -554,12 +554,9 @@ int main (int argc, char **argv)
       .add_singleton<workflow_instance_topology_t> (
         std::make_unique<workflow_instance_topology_t> (instance))
       .add_singleton<redis_state_store_t, sample_topology_t> ();
-    options.add_location_store<redis::redis_location_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix + "location:");
-    options.add_relocation_store<redis::redis_relocation_store_t> ()
-      .set_connection_string (topology.redis_endpoint)
-      .set_key_prefix (topology.redis_key_prefix + "relocation:");
+    options.add_location_store (std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+      zlink::framework::etcd::etcd_location_options_t{
+        .endpoints = {topology.location_endpoint}, .key_namespace = topology.location_namespace}));
     options.configure_dispatch ().message_flow (message_flow_log_mode_t::normal);
     const auto workflow_channel = sample_names_t::order_workflow_channel;
     // --8<-- [start:doc-sm-workflow-register]

@@ -38,9 +38,13 @@ inline std::uint16_t port_from_tcp_endpoint (const std::string &endpoint)
 
 struct sample_topology_t
 {
+    std::string location_endpoint;
+    std::string location_namespace;
     static sample_topology_t bind (const configuration_section_t &section)
     {
         sample_topology_t topology;
+        topology.location_endpoint = section.require ("locationEndpoint");
+        topology.location_namespace = section.require ("locationNamespace");
         topology.api_endpoint = section.get ("apiEndpoint").value_or (topology.api_endpoint);
         topology.api_a_endpoint = section.get ("apiAEndpoint").value_or (topology.api_a_endpoint);
         topology.api_b_endpoint = section.get ("apiBEndpoint").value_or (topology.api_b_endpoint);

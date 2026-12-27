@@ -12,7 +12,7 @@
 #include "Infrastructure/ZLink/Spots/EntrySpot/tictactoe_entry_spot.hpp"
 #include "Infrastructure/ZLink/Spots/TicTacToeGameSpot/tictactoe_game_spot.hpp"
 
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 #include <memory>
 #include <optional>
@@ -43,12 +43,11 @@ class play_server_host_factory_t
         options.services ().add_singleton<sample_topology_t> (
           std::make_unique<sample_topology_t> (topology));
         options.services ().add_scoped<authenticate_play_session_handler_t, channel_client_t> ();
-        options.add_location_store<redis::redis_location_store_t> ()
-          .set_connection_string (topology.redis_endpoint)
-          .set_key_prefix (topology.redis_key_prefix + "location:");
-        options.add_relocation_store<redis::redis_relocation_store_t> ()
-          .set_connection_string (topology.redis_endpoint)
-          .set_key_prefix (topology.redis_key_prefix + "relocation:");
+        options.add_location_store (
+          std::make_shared<zlink::framework::etcd::etcd_location_store_t> (
+            zlink::framework::etcd::etcd_location_options_t{
+              .endpoints = {topology.location_endpoint},
+              .key_namespace = topology.location_namespace}));
         // --8<-- [start:doc-ttt-play-register]
         /* 수동 endpoint scale-out(공통 sample spec §6/§18): API 두 노드를 직접 연결한다. */
         auto api_peers = options.add_client_server_channel (sample_names_t::api_channel);

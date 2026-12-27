@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../redis-common.sh"
+source "$SCRIPT_DIR/../location-common.sh"
 source "$SCRIPT_DIR/../sample-build-common.sh"
 zlink_cpp_sample_prepare_build
 if [[ ! -x "$BIN_DIR/sample_cpp_framework_shoppingmall_client" && -x "$BIN_DIR/linux-ninja-debug/sample_cpp_framework_shoppingmall_client" ]]; then
@@ -18,6 +19,9 @@ FLOW_LOG_DIR="$RUN_DIR/flow-logs"
 CONFIG_DIR="$RUN_DIR/config"
 mkdir -p "$LOG_DIR" "$FLOW_LOG_DIR" "$CONFIG_DIR"
 PIDS=()
+LOCATION_CONTAINER_ID=""
+LOCATION_ENDPOINT=""
+LOCATION_NAMESPACE=""
 REDIS_CONTAINER_NAME=""
 
 dump_logs() {
@@ -29,6 +33,7 @@ dump_logs() {
 cleanup() {
   local status=${1:-$?}
   zlink_cpp_sample_stop_processes "${PIDS[@]}"
+  if [[ -n "${LOCATION_CONTAINER_ID:-}" ]]; then zlink_location_remove_by_id "$LOCATION_CONTAINER_ID" || true; fi
   [[ -z "$REDIS_CONTAINER_NAME" ]] || zlink_redis_remove_by_id "$REDIS_CONTAINER_NAME" || true
   zlink_sample_close_run_dir "$RUN_DIR" "$status" "ShoppingMall"
   return "$status"
@@ -166,6 +171,10 @@ cmake --build "$BUILD_DIR" --parallel 2 --target \
   sample_cpp_framework_shoppingmall_client
 
 zlink_cpp_sample_log_step "Redis start"
+zlink_sample_start_location "zlink-location-cpp-shoppingmall"
+LOCATION_CONTAINER_ID="$location_container_id"
+LOCATION_ENDPOINT="$location_endpoint"
+LOCATION_NAMESPACE="$location_namespace"
 zlink_redis_start_scoped_assign REDIS_CONTAINER_NAME redis_port \
   "zlink-redis-cpp-sample-shoppingmall" "redis:7-alpine"
 REDIS_ENDPOINT="tcp://127.0.0.1:${redis_port}"
@@ -174,6 +183,8 @@ REDIS_KEY_PREFIX="shoppingmall:cpp:${RUN_ID}:"
 write_role_config() {
   zlink_sample_write_private_file "$CONFIG_DIR/$1.json" <<CONFIG_JSON
 {"sample": {"role": {"name": "$1", "logDir": "$FLOW_LOG_DIR"}, "topology": {
+      "locationEndpoint": "${LOCATION_ENDPOINT}",
+      "locationNamespace": "${LOCATION_NAMESPACE}",
     "redisEndpoint": "$REDIS_ENDPOINT", "redisKeyPrefix": "$REDIS_KEY_PREFIX",
     "apiAHttpUrl": "$API_A_HTTP_URL", "apiBHttpUrl": "$API_B_HTTP_URL",
     "apiARouteEndpoint": "$API_A_ROUTE", "apiBRouteEndpoint": "$API_B_ROUTE",

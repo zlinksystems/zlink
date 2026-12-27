@@ -19,7 +19,7 @@ endpoint에 직접 연결한다.
 - ensure player actor flow
 - create game flow
 - create room flow
-- 공식 Redis location store를 통한 room Spot route 저장과 조회
+- 공식 etcd Location server를 통한 room Spot route 저장과 조회
 - join game response
 - place mark response
 - Play session actor bind
@@ -81,8 +81,8 @@ script 는 CTest sample parity와 actor lifecycle runtime gate를 먼저 실행�
 API 서버 두 개를 별도 process로 실행하고 public client 실행 파일로 full
 client/server self-check 를 수행한다.
 
-script 는 전용 Redis Docker container를 loopback port로 시작하고 self-check가 끝나면 정상·실패와
-관계없이 정리한다. Play 서버는 이 endpoint를 공식 Redis location store에 전달하고, room Spot의
+script 는 etcd Location server와 room route용 Redis container를 시작하고 self-check가 끝나면 정상·실패와
+관계없이 정리한다. Play 서버는 이 endpoint를 공식 etcd Location server에 전달하고, room Spot의
 위치를 저장하고 조회한다. script는 실행마다 고유한 `TICTACTOE_CPP_REDIS_KEY_PREFIX`도 전달하므로
 같은 container 안의 room route key가 다른 실행과 섞이지 않는다. 이미 실행 중인 Redis나 host Redis
 endpoint를 재사용하는 mode는 제공하지 않는다.

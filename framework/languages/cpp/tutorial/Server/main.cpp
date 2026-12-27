@@ -13,8 +13,10 @@
 #include "sessions/game_session.hpp"
 #include "../Shared/host_readiness_handler.hpp"
 
+#include <memory>
+
 #include <zlink/framework.hpp>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 namespace fw = zlink::framework;
 
@@ -29,18 +31,11 @@ int main (int argc, char **argv)
         // Rooms are addressed by id, not by host, so their current location is
         // kept here. Every node reads and writes the same store under the same
         // prefix.
-        options.add_location_store<fw::redis::redis_location_store_t> ()
-          .set_connection_string ("127.0.0.1:6379")
-          .set_key_prefix ("zlink-tutorial-cpp:location:");
+        options.add_location_store (
+          std::make_shared<fw::etcd::etcd_location_store_t> (fw::etcd::etcd_location_options_t{
+            .endpoints = {"http://127.0.0.1:2379"}, .key_namespace = "zlink-tutorial-cpp"}));
         // --8<-- [end:location-store]
 
-        // --8<-- [start:relocation-store]
-        // Registering any Spot factory requires this store, even with relocation
-        // turned off: the registration itself is the condition.
-        options.add_relocation_store<fw::redis::redis_relocation_store_t> ()
-          .set_connection_string ("127.0.0.1:6379")
-          .set_key_prefix ("zlink-tutorial-cpp:relocation:");
-        // --8<-- [end:relocation-store]
 
         // --8<-- [start:filter-register]
         // Registration order is execution order. Filters wrap handlers this node

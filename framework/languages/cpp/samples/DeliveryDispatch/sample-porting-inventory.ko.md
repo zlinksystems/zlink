@@ -12,7 +12,7 @@ CMake sample target과 runner를 둔다.
 |----------------|---------------|------|------|------|
 | `.gitignore` | `.gitignore` | config | done | 실행 산출물을 제외한다. |
 | `README.ko.md` | `README.ko.md`; `feature-map.ko.md` | docs | done | 실행 방법과 검증 항목을 C++ 기준으로 기록한다. |
-| `run_sample.sh` | `run_sample.sh` | runner | done | 필요한 CMake target을 빌드하고 Redis location store, tracking, customer gateway, courier session, courier gateway, courier actor node 2개, dispatch center, dispatch API, probe, client를 실행한다. customer stream과 courier stream endpoint도 분리한다. |
+| `run_sample.sh` | `run_sample.sh` | runner | done | 필요한 CMake target을 빌드하고 etcd Location 서버, tracking, customer gateway, courier session, courier gateway, courier actor node 2개, dispatch center, dispatch API, probe, client를 실행한다. customer stream과 courier stream endpoint도 분리한다. |
 | `Shared/DeliveryDispatch.Shared.csproj` | `framework/languages/cpp/CMakeLists.txt` | build | done | shared header를 각 target include 경로로 사용한다. |
 | `Shared/Contracts/Messages.cs` | `Shared/Contracts/messages.hpp` | shared | done | 상태 문자열은 이름 있는 값을 사용한다. Client request와 response에는 `ActorRef`, owner `NodeRid`와 session route를 넣지 않는다. `DeliveryStatusChangedReq`는 delivery id와 customer id를 함께 전달한다. |
 | `Server/Configuration/DeliveryDispatch.Server.Configuration.csproj` | `framework/languages/cpp/CMakeLists.txt` | build | done | configuration headers를 각 role target에서 include한다. |
@@ -20,7 +20,7 @@ CMake sample target과 runner를 둔다.
 | `Server/Configuration/SampleFlowLog.cs` | `sample_log_dir.hpp`; role `main.cpp` trace option | infrastructure | done | role별 message-flow log 파일 경로를 제공한다. |
 | `Server/Configuration/SampleNames.cs` | `Server/Configuration/sample_names.hpp` | configuration | done | channel, route, actor, spot 이름이 대응한다. |
 | `Server/Configuration/SampleTopology.cs` | `Server/Configuration/sample_topology.hpp` | configuration | done | role endpoint 환경 변수를 해석한다. |
-| `Server/Registry/DeliveryDispatch.Server.Registry.csproj` | not-needed | build | removed | C++ sample은 Redis location store 기반 자동 연결을 사용하므로 registry target을 빌드하지 않는다. |
+| `Server/Registry/DeliveryDispatch.Server.Registry.csproj` | not-needed | build | removed | C++ sample은 etcd Location 서버 기반 자동 연결을 사용하므로 registry target을 빌드하지 않는다. |
 | `Server/Registry/RegistryHostFactory.cs` | not-needed | server-role | removed | registry host factory 역할은 location store 등록으로 대체됐다. |
 | `Server/Registry/Program.cs` | not-needed | server-role | removed | registry role 진입점은 삭제했다. |
 | `Server/Tracking/DeliveryDispatch.Server.Tracking.csproj` | `framework/languages/cpp/CMakeLists.txt` | build | done | tracking target이 대응한다. |

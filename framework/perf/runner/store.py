@@ -1,8 +1,8 @@
 """Docker Store lifecycle for perf runs (§20).
 
-Java, Kotlin, Node and .NET use a cell-dedicated Location Server container (etcd provider,
-`http://127.0.0.1:<port>`) with a cell-dedicated namespace. C++ uses a
-run-owned Redis container (`127.0.0.1:<port>`) with a per-cell namespace.
+Java, Kotlin, Node, .NET and C++ use a cell-dedicated Location Server container (etcd provider,
+`http://127.0.0.1:<port>`) with a cell-dedicated namespace.
+
 Host Store instances are never used.
 """
 from __future__ import annotations
@@ -21,17 +21,16 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
-REDIS_IMAGE = "redis:7-alpine"
-IMAGE = REDIS_IMAGE
 STORE_PROVIDERS = {
     "java": "etcd",
     "kotlin": "etcd",
     "node": "etcd",
     "dotnet": "etcd",
-    "cpp": "redis",
+    "cpp": "etcd",
 }
 LOCATION_IMAGE_FILES = {
     "dotnet": ROOT / "framework/languages/dotnet/location-server-image.txt",
+    "cpp": ROOT / "framework/languages/cpp/location-server-image.txt",
     "java": ROOT / "framework/languages/java/location-server-image.txt",
     "kotlin": ROOT / "framework/languages/java/location-server-image.txt",
     "node": ROOT / "framework/languages/node/location-server-image.txt",
@@ -227,69 +226,12 @@ class RunStore:
         return self.info["containerId"] if self.info else None
 
     def acquire(self, config_hash: str | None = None, cell_dir: Path | None = None) -> dict:
-        """Start (or reuse for Redis) the Store container and wait until it is ready."""
-        if self.provider == "etcd":
-            if not config_hash:
-                raise ValueError("Location server requires a cell config_hash for its dedicated namespace")
-            return self._acquire_location(config_hash, cell_dir)
-        return self._acquire_redis()
-
-    def _acquire_redis(self) -> dict:
-        if self.info is not None:
-            return self.info
-        host_address = "127.0.0.1"
-        name = _container_name(self.run_id)
-        label = f"zlink.perf.store={name}"
-        entry = _TrackedContainer(name=name, label=label, provider="redis", namespace=None,
-                                  config_hash=None, cell_dir=None)
-        self._tracked[name] = entry
-        self._history.append(entry)
-        try:
-            container_id = docker(
-                "run", "-d", "--name", name, "--label", f"zlink.perf.run={self.run_id}",
-                "--label", label, "--tmpfs", "/data", "-p", f"{host_address}::6379", REDIS_IMAGE,
-                timeout=LAUNCH_TIMEOUT_SECONDS,
-            )
-            if not CONTAINER_ID.match(container_id):
-                raise RuntimeError("docker run did not return a container ID: " + container_id)
-            entry.container_id = container_id
-            host_port = _published_port(container_id, "6379/tcp")
-            deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
-            while True:
-                running = _inspect_running(container_id)
-                if running is False:
-                    tail = _container_logs(container_id, tail=LOG_TAIL_LINES)
-                    raise RuntimeError(f"Redis container {container_id} exited before becoming ready.\n{tail}")
-                try:
-                    if _tcp_reachable(host_address, int(host_port)) \
-                            and docker("exec", container_id, "redis-cli", "ping",
-                                       timeout=READINESS_PROBE_TIMEOUT_SECONDS) == "PONG":
-                        break
-                except (RuntimeError, subprocess.TimeoutExpired):
-                    pass
-                if time.monotonic() >= deadline:
-                    tail = _container_logs(container_id, tail=LOG_TAIL_LINES)
-                    raise RuntimeError(f"Redis published endpoint did not become ready within "
-                                       f"{READINESS_TIMEOUT_SECONDS}s: {container_id}\n{tail}")
-                time.sleep(READINESS_POLL_SECONDS)
-            image = json.loads(docker("image", "inspect", REDIS_IMAGE, "--format", "{{json .}}"))
-            entry.info = {
-                "provider": "redis",
-                "containerId": container_id,
-                "containerName": name,
-                "label": label,
-                "image": REDIS_IMAGE,
-                "imageId": image["Id"],
-                "repoDigests": image["RepoDigests"],
-                "hostPort": int(host_port),
-                "endpoint": host_address + ":" + host_port,
-                "version": docker("exec", container_id, "redis-server", "--version"),
-            }
-            self.info = entry.info
-            return self.info
-        except BaseException:
-            self._cleanup_entry(entry)
-            raise
+        """Start the cell-dedicated etcd Location server and wait until it is ready."""
+        if self.provider != "etcd":
+            raise ValueError(f"Unsupported Store provider: {self.provider}")
+        if not config_hash:
+            raise ValueError("Location server requires a cell config_hash for its dedicated namespace")
+        return self._acquire_location(config_hash, cell_dir)
 
     def _acquire_location(self, config_hash: str, cell_dir: Path | None) -> dict:
         existing = self._cell_entries.get(config_hash)
@@ -536,14 +478,11 @@ class RunStore:
         for entry in list(self._tracked.values()):
             self._cleanup_entry(entry)
         self._refresh_removal()
-        if self.provider == "redis" and len(self._history) == 1:
-            payload = self._history[0].record()
-        else:
-            payload = {
-                "provider": self.provider,
-                "stores": [entry.record() for entry in self._history],
-                "removal": self.removal,
-            }
+        payload = {
+            "provider": self.provider,
+            "stores": [entry.record() for entry in self._history],
+            "removal": self.removal,
+        }
         if self._record_errors:
             payload["recordErrors"] = list(self._record_errors)
         self._write_store_json(self.output / "store.json", payload)
