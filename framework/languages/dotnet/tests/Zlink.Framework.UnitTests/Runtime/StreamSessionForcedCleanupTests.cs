@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -1449,6 +1450,305 @@ public sealed partial class StreamSessionForcedCleanupTests
         await session.AdvanceLivenessAsync(time.GetTimestamp(), confirmExpiry: true);
         await socket.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         AssertHeartbeatTimeoutFrame(socket.SentFrames.Last());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(ZLinkReceiveBatchBudget.MaximumRecords + 1)]
+    [InlineData(2 * ZLinkReceiveBatchBudget.MaximumRecords + 1)]
+    public async Task Stream_reader_confirms_expiry_at_the_specified_receive_boundary(int queuedFrames)
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        registration.StreamNodes["expiry"] = new ZLinkStreamNodeRegistration
+        {
+            StreamNodeName = "expiry",
+            HeartbeatInterval = TimeSpan.FromSeconds(4),
+            HeartbeatTimeout = TimeSpan.FromSeconds(5),
+        };
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var time = new ControllableTimeProvider();
+        var socket = new TestStreamSocket();
+        var monitor = new TestSocketMonitor();
+        var runner = new ZLinkRuntimeTaskRunner(
+            runtime.ErrorSink,
+            CancellationToken.None,
+            runtime.ExecutionOwner
+        );
+        await using var node = new ZLinkStreamNodeRuntime(
+            "expiry",
+            provider,
+            socket,
+            monitor,
+            typeof(DrainRaceSession),
+            runner,
+            "expiry",
+            timeProvider: time
+        );
+        var silentRid = RoutingId.From("expiry-silent");
+        var activeRid = RoutingId.From("expiry-active");
+        monitor.Emit(ConnectionReady(silentRid));
+        monitor.Emit(ConnectionReady(activeRid));
+        node.Start();
+        await WaitUntilAsync(() => node.SessionCount == 2);
+        await WaitUntilAsync(() => time.ActiveTimerCount == 2);
+        await WaitUntilAsync(() => socket.PollWaitCount > 0);
+
+        var pollWaitCountBeforeHeartbeat = socket.PollWaitCount;
+        time.Advance(TimeSpan.FromSeconds(4));
+        await WaitUntilAsync(() => socket.RecvPacketCount >= 1);
+        await WaitUntilAsync(() => time.FindTimerDueIn(TimeSpan.FromSeconds(1)) is not null);
+        await WaitUntilAsync(() => socket.PollWaitCount > pollWaitCountBeforeHeartbeat);
+        var receiveAttemptsBeforeExpiry = socket.RecvPacketCount;
+        var receiveEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var pendingFrameReceiveEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var releaseReceive = new ManualResetEventSlim();
+        using var releasePendingFrameReceive = new ManualResetEventSlim();
+        var blockOnce = 1;
+        socket.BeforeRecvPacket = () =>
+        {
+            if (
+                time.GetTimestamp() >= TimeSpan.FromSeconds(5).Ticks
+                && Interlocked.Exchange(ref blockOnce, 0) == 1
+            )
+            {
+                receiveEntered.TrySetResult();
+                releaseReceive.Wait(TimeSpan.FromSeconds(5));
+            }
+            if (
+                queuedFrames == ZLinkReceiveBatchBudget.MaximumRecords + 1
+                && socket.DequeuedPacketCount >= queuedFrames
+            )
+            {
+                pendingFrameReceiveEntered.TrySetResult();
+                releasePendingFrameReceive.Wait(TimeSpan.FromSeconds(5));
+            }
+            return true;
+        };
+        try
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            await receiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            var pong = ZLinkStreamProtocolDefaults.EncodeHeader(
+                new ZlinkStreamHeader(
+                    ZlinkStreamMessageKind.Control,
+                    ZlinkStreamCodec.Raw,
+                    ZlinkStreamHeaderFlags.None,
+                    null,
+                    Systems
+                        .Zlink
+                        .Stream
+                        .Connector
+                        .Runtime
+                        .Protocol
+                        .ZlinkStreamControlProtocol
+                        .HeartbeatPongName,
+                    ZlinkStreamMetadata.Empty
+                )
+            );
+            var framesToQueue =
+                queuedFrames == ZLinkReceiveBatchBudget.MaximumRecords + 1
+                    ? queuedFrames + 1
+                    : queuedFrames;
+            for (var index = 0; index < framesToQueue; index++)
+            {
+                socket.Emit(
+                    activeRid,
+                    Message.From(pong.Span),
+                    Message.From(Array.Empty<byte>())
+                );
+            }
+            releaseReceive.Set();
+
+            if (queuedFrames == ZLinkReceiveBatchBudget.MaximumRecords + 1)
+            {
+                await pendingFrameReceiveEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.Equal(queuedFrames, socket.DequeuedPacketCount);
+                Assert.DoesNotContain(silentRid, socket.DisconnectedPeers);
+                Assert.DoesNotContain(activeRid, socket.DisconnectedPeers);
+                return;
+            }
+
+            await WaitUntilAsync(() => socket.DisconnectedPeers.Contains(silentRid));
+            var expectedSilentDisconnectFrameCount = queuedFrames switch
+            {
+                2 * ZLinkReceiveBatchBudget.MaximumRecords + 1 =>
+                    2 * ZLinkReceiveBatchBudget.MaximumRecords,
+                _ => queuedFrames,
+            };
+            var disconnectedSilent = Assert.Single(
+                socket.DisconnectFrameCounts.Where(item => item.RoutingId == silentRid)
+            );
+            if (queuedFrames == 2 * ZLinkReceiveBatchBudget.MaximumRecords + 1)
+                Assert.True(disconnectedSilent.ReceivedFrameCount >= expectedSilentDisconnectFrameCount);
+            else
+                Assert.Equal(expectedSilentDisconnectFrameCount, disconnectedSilent.ReceivedFrameCount);
+            if (queuedFrames == 0)
+            {
+                Assert.Contains(activeRid, socket.DisconnectedPeers);
+                Assert.True(
+                    Assert.Single(
+                        socket.DisconnectFrameCounts.Where(item => item.RoutingId == silentRid)
+                    ).ReceiveAttemptCount > receiveAttemptsBeforeExpiry
+                );
+            }
+            else
+                Assert.DoesNotContain(activeRid, socket.DisconnectedPeers);
+        }
+        finally
+        {
+            releaseReceive.Set();
+            releasePendingFrameReceive.Set();
+            socket.BeforeRecvPacket = null;
+        }
+
+        static ZLinkBackendSocketMonitorEvent ConnectionReady(RoutingId routingId) =>
+            new(
+                ZLinkSocketNativeEventType.ConnectionReady,
+                routingId,
+                "tcp://local",
+                routingId.ToString(),
+                1,
+                MonitorEventFlags.ConnectionReadyEdge
+            );
+    }
+
+    [Fact]
+    public async Task Stream_permit_resume_preserves_idle_timeout_with_many_sessions()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        registration.StreamNodes["expiry"] = new ZLinkStreamNodeRegistration
+        {
+            StreamNodeName = "expiry",
+            HeartbeatInterval = TimeSpan.FromSeconds(30),
+            HeartbeatTimeout = TimeSpan.FromSeconds(60),
+            IdleTimeout = TimeSpan.FromSeconds(3),
+        };
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var time = new ControllableTimeProvider();
+        var timerChanges = 0;
+        time.TimerChanging = () => Interlocked.Increment(ref timerChanges);
+        var socket = new TestStreamSocket();
+        var monitor = new TestSocketMonitor();
+        var runner = new ZLinkRuntimeTaskRunner(
+            runtime.ErrorSink,
+            CancellationToken.None,
+            runtime.ExecutionOwner
+        );
+        using var applicationJobQueue = new ZLinkApplicationJobQueue(
+            ZLinkApplicationJobQueueCapacityResolver.Resolve(
+                ZLinkApplicationJobQueueProfile.Balanced,
+                1,
+                1
+            )
+        );
+        await using var node = new ZLinkStreamNodeRuntime(
+            "expiry",
+            provider,
+            socket,
+            monitor,
+            typeof(DrainRaceSession),
+            runner,
+            "expiry",
+            applicationJobQueue: applicationJobQueue,
+            timeProvider: time
+        );
+        var silentRid = RoutingId.From("expiry-silent");
+        var activeRid = RoutingId.From("expiry-active-0");
+        monitor.Emit(ConnectionReady(silentRid));
+        for (var index = 0; index < 99; index++)
+            monitor.Emit(ConnectionReady(RoutingId.From($"expiry-active-{index}")));
+        node.Start();
+        await WaitUntilAsync(() => node.SessionCount == 100);
+        await WaitUntilAsync(() => time.ActiveTimerCount == 100);
+        var stableTimerChanges = 0;
+        var previousTimerChanges = Volatile.Read(ref timerChanges);
+        while (stableTimerChanges < 3)
+        {
+            await Task.Delay(10);
+            var currentTimerChanges = Volatile.Read(ref timerChanges);
+            stableTimerChanges = currentTimerChanges == previousTimerChanges
+                ? stableTimerChanges + 1
+                : 0;
+            previousTimerChanges = currentTimerChanges;
+        }
+        var baselineTimerChanges = Volatile.Read(ref timerChanges);
+        var pong = ZLinkStreamProtocolDefaults.EncodeHeader(
+            new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Control,
+                ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.None,
+                null,
+                Systems
+                    .Zlink
+                    .Stream
+                    .Connector
+                    .Runtime
+                    .Protocol
+                    .ZlinkStreamControlProtocol
+                    .HeartbeatPongName,
+                ZlinkStreamMetadata.Empty
+            )
+        );
+        try
+        {
+            for (var cycle = 0; cycle < 4; cycle++)
+            {
+                using var heldPermit = await applicationJobQueue.AcquireAsync(
+                    CancellationToken.None,
+                    ZLinkApplicationJobOrigin.RemoteWithoutPause
+                );
+                var previousPollWaits = socket.PollWaitCount;
+                socket.Emit(activeRid, Message.From(pong.Span), Message.From(Array.Empty<byte>()));
+                await WaitUntilAsync(() => applicationJobQueue.GetStatus().CapacityWaiters == 1);
+                heldPermit.Dispose();
+                await WaitUntilAsync(() => socket.DequeuedPacketCount >= cycle + 1);
+                await WaitUntilAsync(() => socket.PollWaitCount > previousPollWaits);
+                Assert.True(
+                    Volatile.Read(ref timerChanges) - baselineTimerChanges <= cycle + 1,
+                    $"Timer changes after permit resume: {Volatile.Read(ref timerChanges) - baselineTimerChanges}; baseline {baselineTimerChanges}; current {Volatile.Read(ref timerChanges)}."
+                );
+            }
+
+            time.Advance(TimeSpan.FromSeconds(3));
+            await WaitUntilAsync(() => socket.DisconnectedPeers.Contains(silentRid));
+            Assert.Contains(
+                socket.SentFrames,
+                frame =>
+                    ZLinkStreamFrameCodec.TryDecode(frame, out var header, out var payload)
+                    && ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray()).Name
+                        == ZlinkStreamSessionClosingCodec.ControlName
+                    && ZlinkStreamSessionClosingCodec.Decode(payload).Reason
+                        == ZlinkStreamCloseReason.IdleTimeout
+            );
+        }
+        finally
+        {
+            time.TimerChanging = null;
+        }
+
+        static ZLinkBackendSocketMonitorEvent ConnectionReady(RoutingId routingId) =>
+            new(
+                ZLinkSocketNativeEventType.ConnectionReady,
+                routingId,
+                "tcp://local",
+                routingId.ToString(),
+                1,
+                MonitorEventFlags.ConnectionReadyEdge
+            );
     }
 
     [Fact]
@@ -4664,6 +4964,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         private int _recvPacketCount;
         private int _dequeuedPacketCount;
         private int _pullWithoutPermit;
+        private int _pollWaitCount;
         public bool BlockDisconnect { get; init; }
         public bool BlockDispose { get; init; }
         public Exception? DisposeFailure { get; init; }
@@ -4686,6 +4987,12 @@ public sealed partial class StreamSessionForcedCleanupTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public System.Collections.Concurrent.ConcurrentQueue<byte[]> SentFrames { get; } = new();
+        public ConcurrentQueue<RoutingId> DisconnectedPeers { get; } = new();
+        public ConcurrentQueue<(
+            RoutingId RoutingId,
+            int ReceivedFrameCount,
+            int ReceiveAttemptCount
+        )> DisconnectFrameCounts { get; } = new();
 
         public bool BlockSendAsync { get; init; }
 
@@ -4703,6 +5010,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public int RecvPacketCount => Volatile.Read(ref _recvPacketCount);
+
+        public int PollWaitCount => Volatile.Read(ref _pollWaitCount);
 
         public int DequeuedPacketCount => Volatile.Read(ref _dequeuedPacketCount);
 
@@ -4742,7 +5051,11 @@ public sealed partial class StreamSessionForcedCleanupTests
             ?? (
                 _receivePoller = new TestStreamSocketPoller(
                     () => !_receivedPackets.IsEmpty,
-                    () => PollWaitStarted?.Invoke(),
+                    () =>
+                    {
+                        Interlocked.Increment(ref _pollWaitCount);
+                        PollWaitStarted?.Invoke();
+                    },
                     () => PollReceiveTurn?.Invoke(),
                     wake => PollWakeWait?.Invoke(wake) ?? wake
                 )
@@ -4833,6 +5146,8 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public void DisconnectPeer(RoutingId routingId)
         {
+            DisconnectedPeers.Enqueue(routingId);
+            DisconnectFrameCounts.Enqueue((routingId, DequeuedPacketCount, RecvPacketCount));
             DisconnectCount++;
             DisconnectStarted.TrySetResult();
             if (DisconnectCount == 2)

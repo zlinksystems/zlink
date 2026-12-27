@@ -56,6 +56,14 @@ internal sealed class ControllableTimeProvider : TimeProvider
             );
     }
 
+    internal bool IsTimerDueIn(ITimer timer, TimeSpan delay)
+    {
+        lock (_gate)
+            return timer is ControlledTimer controlled
+                && _timers.Contains(controlled)
+                && controlled.IsDueAt(_timestamp + delay.Ticks);
+    }
+
     private event Action<TimeSpan>? TimerCreated;
 
     internal Task WaitForNextTimerAsync(

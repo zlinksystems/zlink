@@ -298,26 +298,63 @@ internal sealed class ZLinkStreamSessionTable(
             {
                 if (_stopping)
                     return;
+                var expiryDeadline = due.Session.ExpiryDeadlineTimestamp;
+                if (
+                    due.RequiresExpiryConfirmation
+                    && !readerLiveness!.IsWaitingForPermit
+                    && expiryDeadline <= timeProvider.GetTimestamp()
+                )
+                    readerLiveness.MarkExpiryDue(
+                        due,
+                        expiryDeadline,
+                        _sessions.Count
+                    );
                 _dueLiveness.Enqueue(due);
                 readerLiveness!.Wake();
             },
             timer
         );
 
-    // Notifications added while the reader consumes this prefix belong to the next wake.
-    public ValueTask<int> TakeDueLivenessWakeAsync() =>
-        _lane.RunAsync(() => readerLiveness!.TakeWake() ? _dueLiveness.Count : 0);
-
-    public ValueTask<ZLinkStreamSessionRuntime.LivenessTimer?> DequeueDueLivenessAsync() =>
-        _lane.RunAsync(static queue => queue.TryDequeue(out var due) ? due : null, _dueLiveness);
-
-    public ValueTask<ZLinkStreamSessionRuntime[]> RestartLivenessAsync() =>
+    public ValueTask<(ZLinkStreamSessionRuntime.LivenessTimer Timer, bool ConfirmExpiry)[]> TakeDueLivenessWakeAsync(
+        bool confirmExpiry
+    ) =>
         _lane.RunAsync(() =>
         {
-            // The permit grant resets receive deadlines for every session on this reader.
+            var woke = readerLiveness!.TakeWake();
+            if (!woke && !confirmExpiry)
+                return [];
+
+            var ready = new List<(
+                ZLinkStreamSessionRuntime.LivenessTimer Timer,
+                bool ConfirmExpiry
+            )>(_dueLiveness.Count);
+            var remaining = _dueLiveness.Count;
+            for (var index = 0; index < remaining; index++)
+            {
+                var timer = _dueLiveness.Dequeue();
+                if (!confirmExpiry)
+                    ready.Add((timer, false));
+                else if (readerLiveness.IsWaitingForPermit)
+                    ready.Add((timer, false));
+                else if (!timer.RequiresExpiryConfirmation)
+                    ready.Add((timer, true));
+                else if (timer.Session.ExpiryDeadlineTimestamp > timeProvider.GetTimestamp())
+                    ready.Add((timer, true));
+                else if (readerLiveness.IsExpiryConfirmed(timer))
+                    ready.Add((timer, true));
+                else
+                    _dueLiveness.Enqueue(timer);
+            }
+            return ready.ToArray();
+        });
+
+    public ValueTask<ZLinkStreamSessionRuntime.LivenessTimer[]> TakeDueLivenessAfterPermitAsync() =>
+        _lane.RunAsync(() =>
+        {
             readerLiveness!.TakeWake();
+            var pending = _dueLiveness.ToArray();
             _dueLiveness.Clear();
-            return _sessions.Values.ToArray();
+            return pending;
         });
 
     public async ValueTask<bool> DrainSessionsAsync(CancellationToken cancellationToken)

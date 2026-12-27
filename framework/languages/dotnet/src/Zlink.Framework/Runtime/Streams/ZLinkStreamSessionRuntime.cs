@@ -474,6 +474,10 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                     timestamp,
                     confirmExpiry
                 );
+                var expiryDeadlineIsNext = _liveness.ExpiryDeadlineIsNext(
+                    _connectionReady.Task.Result.ConnectedAt,
+                    timestamp
+                );
                 if (_markLivenessDue is not null && delay != Timeout.InfiniteTimeSpan)
                 {
                     if (dueTimer is null)
@@ -483,7 +487,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                         _livenessTimer?.Dispose();
                         _livenessTimer = new LivenessTimer(this);
                     }
-                    _livenessTimer!.Arm(timestamp, delay);
+                    _livenessTimer!.Arm(timestamp, delay, expiryDeadlineIsNext);
                 }
                 return next;
             })
@@ -528,6 +532,14 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         }
     }
 
+    internal long ExpiryDeadlineTimestamp =>
+        _connectionReady.Task.IsCompletedSuccessfully
+            ? _liveness.ExpiryDeadlineTimestamp(
+                _connectionReady.Task.Result.ConnectedAt,
+                _timeProvider.GetTimestamp()
+            )
+            : long.MaxValue;
+
     internal sealed class LivenessTimer : IDisposable
     {
         private readonly ITimer _timer;
@@ -556,8 +568,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
         internal void MarkDue() => Session._markLivenessDue!(this);
 
-        internal void Arm(long timestamp, TimeSpan delay)
+        internal bool RequiresExpiryConfirmation { get; private set; }
+
+        internal void Arm(long timestamp, TimeSpan delay, bool requiresExpiryConfirmation)
         {
+            RequiresExpiryConfirmation = requiresExpiryConfirmation;
             // System.Threading.Timer accepts millisecond deadlines up to uint.MaxValue - 1.
             var remaining = delay - Session._timeProvider.GetElapsedTime(timestamp);
             var due = Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 0, uint.MaxValue - 1);
