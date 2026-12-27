@@ -401,6 +401,7 @@
         <Compile Include="Runtime/ActorLeaveStoreFailureTests.cs"/>
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
+        <Compile Include="Runtime/PerActorHostRelocationBackportTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceContext.cs"/>

@@ -2023,30 +2023,42 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 if (
                     source is not ZLinkAuthorityReadResult.Found found
                     || string.IsNullOrWhiteSpace(found.Snapshot.Allocation.StableType)
+                    || !ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                        found.Snapshot.Payload.Span,
+                        out var membership
+                    )
                 )
                     throw DataLost(
                         "Standalone Actor canonical recovery source authority is unavailable."
                     );
                 var stableType = found.Snapshot.Allocation.StableType;
+                if (
+                    membership.ActorId != prepare.Object.ObjectId
+                    || membership.StableType != stableType
+                )
+                    throw DataLost(
+                        "Standalone Actor canonical recovery source identity does not match its authority."
+                    );
                 sourceFence = new ZLinkActorRelocationSourceFence(
                     prepare.Coordinator.OwnerId,
                     prepare.Coordinator.LeaseGeneration,
                     prepare.SourceNodeRid,
                     prepare.SourceNodeGeneration
                 );
-                var target = new ZLinkActorAuthorityPayload(
-                    ZLinkActorAuthorityState.Ready,
-                    stableType,
-                    prepare.Object.ObjectId,
-                    targetNode.EntrySpotId,
-                    prepare.Target.NodeGeneration,
-                    ZLinkSpotKind.Entry,
-                    prepare.Target.OwnerId,
-                    prepare.Target.OwnerLeaseGeneration,
-                    targetNode.Node.MeshStatus().MeshName,
-                    prepare.Target.NodeRid,
-                    prepare.Target.NodeGeneration
-                );
+                var entry = membership.CurrentSpotKind == ZLinkSpotKind.Entry;
+                var target = membership with
+                {
+                    State = ZLinkActorAuthorityState.Ready,
+                    CurrentSpotId = entry ? targetNode.EntrySpotId : membership.CurrentSpotId,
+                    CurrentSpotGeneration = entry
+                        ? prepare.Target.NodeGeneration
+                        : membership.CurrentSpotGeneration,
+                    OwnerId = prepare.Target.OwnerId,
+                    OwnerLeaseGeneration = prepare.Target.OwnerLeaseGeneration,
+                    MeshName = targetNode.Node.MeshStatus().MeshName,
+                    NodeRid = prepare.Target.NodeRid,
+                    NodeGeneration = prepare.Target.NodeGeneration,
+                };
                 var targetAuthorityPayload = ZLinkActorAuthorityPayloadCodec.Encode(target);
                 recovery = new ZLinkCanonicalParticipantRecovery(
                     participant.AuthorityKey,

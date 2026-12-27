@@ -593,10 +593,21 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             );
         //  Spec 28 §4.3: the aggregate envelope arrived over relocationState
         //  chunks and was verified before this call — no store handoff read.
-        var actors = await ReadCanonicalActorInventoryAsync(prepare, cancellationToken)
-            .ConfigureAwait(false);
         var stableType = await ResolveCanonicalSpotStableTypeAsync(prepare, cancellationToken)
             .ConfigureAwait(false);
+        var isInstance = prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot;
+        var isShell =
+            isInstance
+            || registration.SpotNodes.Values.Any(node =>
+                node.EffectiveRoutingId == prepare.Target.NodeRid
+                && node.SpotRelocations.TryGetValue(stableType, out var spot)
+                && node.UserSpotFactoryOptions.TryGetValue(spot.InstanceType, out var options)
+                && options.ExecutionMode == ZLinkUserSpotExecutionMode.PerActor
+            );
+        ZLinkCanonicalSpotActorDescriptor[] actors = isShell
+            ? []
+            : await ReadCanonicalActorInventoryAsync(prepare, cancellationToken)
+                .ConfigureAwait(false);
         var context = new ZLinkCanonicalSpotStageContext(
             envelope.AggregateId,
             envelope.AggregateGeneration,
@@ -612,7 +623,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             prepare.Target.OwnerLeaseGeneration,
             prepare.Object.ObjectId,
             stableType,
-            prepare.Object.Kind == (byte)ServiceWireCodec.StatefulObjectKind.InstanceSpot,
+            isInstance,
             string.Empty,
             prepare.PayloadChecksumCrc32c,
             actors,

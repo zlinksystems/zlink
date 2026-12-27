@@ -4714,7 +4714,8 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
             null,
         string? spotType = null,
         TimeProvider? locationTimeProvider = null,
-        bool registerCaptureInstanceSpot = false
+        bool registerCaptureInstanceSpot = false,
+        ZLinkUserSpotExecutionMode userSpotExecutionMode = ZLinkUserSpotExecutionMode.SpotWide
     )
     {
         var services = new ServiceCollection();
@@ -4782,7 +4783,10 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                     spotType ?? SpotType,
                     factory =>
                     {
-                        if (relocateSpots)
+                        factory.ExecutionMode(userSpotExecutionMode);
+                        if (userSpotExecutionMode == ZLinkUserSpotExecutionMode.PerActor)
+                            factory.RecreateOnRelocation();
+                        else if (relocateSpots)
                             factory.PreserveStateWith<ShutdownBehaviorSpotAdapter>();
                         else
                             factory.DisableRelocation();
