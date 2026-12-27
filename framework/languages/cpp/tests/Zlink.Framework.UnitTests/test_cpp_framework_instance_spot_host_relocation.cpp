@@ -428,6 +428,189 @@ TEST_F (InstanceSpotHostRelocation, SkipsAnInstanceWhoseClosingFenceCommittedFir
     EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (read_authority ()));
 }
 
+class InstanceSpotRelocationLifecycle : public InstanceSpotHostRelocation
+{
+  protected:
+    void close_after_inventory (bool finish_close)
+    {
+        auto restoring_first = std::make_shared<fw::task_completion_source_t<void>> ();
+        auto resume_restore = std::make_shared<fw::task_completion_source_t<void>> ();
+        restoring = [restoring_first, resume_restore] () -> fw::task_t<void> {
+            if (restoring_first->complete (fw::result_t<void>::success ()))
+                co_await resume_restore->task ();
+        };
+        ASSERT_NO_FATAL_FAILURE (start_source ());
+        const auto second = source_spot;
+        constexpr auto first_id = "instance-0";
+        constexpr auto last_id = "instance-z";
+        auto services = source.app.advanced ().services ().build_provider ();
+        auto client = source.app.advanced ().zlink ().route_client (
+          services.get_required<fw::serializer_registry_t> ());
+        for (const auto id : {first_id, last_id}) {
+            const auto activated = client.request_to_spot (id, request_t{})
+                                     .instance_spot (stable_type)
+                                     .timeout (wait_budget)
+                                     .async<reply_t> ()
+                                     .result ();
+            ASSERT_TRUE (activated);
+            ASSERT_NE (second, source_spot);
+        }
+        ASSERT_NO_FATAL_FAILURE (start_target ());
+
+        auto on_closing = std::make_shared<fw::task_completion_source_t<void>> ();
+        auto resume_close = std::make_shared<fw::task_completion_source_t<void>> ();
+        second->closing = [on_closing, resume_close] () -> fw::task_t<void> {
+            on_closing->complete (fw::result_t<void>::success ());
+            co_await resume_close->task ();
+        };
+        const auto moving = source.app.relocate (
+          {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+        fw::test::scope_exit_t release_restore (
+          [resume_restore] { resume_restore->complete (fw::result_t<void>::success ()); });
+        fw::test::scope_exit_t release_close (
+          [resume_close] { resume_close->complete (fw::result_t<void>::success ()); });
+        ASSERT_TRUE (observe ([&] { return restoring_first->task ().await_ready (); }));
+        const auto closing = second->context ().close ();
+        ASSERT_TRUE (observe ([&] { return on_closing->task ().await_ready (); }));
+        const auto current = std::get<fw::authority_snapshot_t> (read_authority ());
+        ASSERT_TRUE (fw::runtime::decode_instance_closing_state (current));
+        if (finish_close) {
+            release_close.run ();
+            const auto closed = closing.result ();
+            ASSERT_TRUE (closed && closed.value ());
+            ASSERT_TRUE (std::holds_alternative<fw::authority_missing_t> (read_authority ()));
+            const auto runtime =
+              fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+            ASSERT_TRUE (runtime);
+            ASSERT_FALSE (runtime->native_node ()->resolve_spot_async (spot_id).result ().value ());
+        }
+
+        release_restore.run ();
+        const auto moved = moving.result ();
+        ASSERT_TRUE (moved);
+        ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+        EXPECT_EQ (restores.load (), 2u);
+        EXPECT_EQ (target_activations.load (), 2u);
+        for (const auto id : {first_id, last_id}) {
+            const auto transferred = services.get_required<fw::location_repository_t> ()
+                                       .read_authority (fw::runtime::spot_authority_key (id))
+                                       .result ();
+            ASSERT_TRUE (transferred);
+            const auto &after = std::get<fw::authority_snapshot_t> (transferred.value ());
+            EXPECT_EQ (after.allocation.target.node_rid.value (), target_rid);
+        }
+        if (!finish_close) {
+            const auto during = std::get<fw::authority_snapshot_t> (read_authority ());
+            EXPECT_EQ (during.store_version, current.store_version);
+            release_close.run ();
+            const auto closed = closing.result ();
+            ASSERT_TRUE (closed && closed.value ());
+        }
+    }
+};
+
+TEST_F (InstanceSpotRelocationLifecycle, CoordinatesActiveCleanup)
+{
+    ASSERT_NO_FATAL_FAILURE (close_after_inventory (false));
+}
+
+TEST_F (InstanceSpotRelocationLifecycle, CoordinatesCompletedCleanup)
+{
+    ASSERT_NO_FATAL_FAILURE (close_after_inventory (true));
+}
+
+TEST_F (InstanceSpotHostRelocation, RespectsSourceSeal)
+{
+    auto started = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto resume = std::make_shared<fw::task_completion_source_t<void>> ();
+    restoring = [started, resume] () -> fw::task_t<void> {
+        started->complete (fw::result_t<void>::success ());
+        co_await resume->task ();
+    };
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    const auto before = std::get<fw::authority_snapshot_t> (read_authority ());
+    const auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    fw::test::scope_exit_t release (
+      [resume] { resume->complete (fw::result_t<void>::success ()); });
+    ASSERT_TRUE (observe ([&] { return started->task ().await_ready (); }));
+    const auto closing = source_spot->context ().close ();
+    ASSERT_TRUE (observe ([&] { return closing.await_ready (); }));
+    const auto closed = closing.result ();
+    ASSERT_FALSE (closed);
+    ASSERT_EQ (closed.error_kind (), fw::framework_error_kind_t::unavailable);
+    ASSERT_TRUE (closed.error ());
+    ASSERT_EQ (fw::detail::failure_code (*closed.error ()),
+               static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
+    const auto sealed = std::get<fw::authority_snapshot_t> (read_authority ());
+    ASSERT_EQ (sealed.allocation.target.node_rid.value (), source_rid);
+    ASSERT_EQ (sealed.object_generation, before.object_generation);
+    ASSERT_EQ (sealed.authority_owner_generation, before.authority_owner_generation);
+    ASSERT_TRUE (sealed.aggregate && sealed.aggregate->relocation);
+    const auto &phase = sealed.aggregate->relocation->phase;
+    ASSERT_TRUE (phase == "preparing" || phase == "captured" || phase == "prepared") << phase;
+    ASSERT_FALSE (moving.await_ready ());
+
+    release.run ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+    const auto after = std::get<fw::authority_snapshot_t> (read_authority ());
+    EXPECT_EQ (after.allocation.target.node_rid.value (), target_rid);
+    EXPECT_EQ (restores.load (), 1u);
+}
+
+TEST_F (InstanceSpotHostRelocation, ValidatesSourceAuthority)
+{
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    auto services = source.app.advanced ().services ().build_provider ();
+    const auto before = std::get<fw::authority_snapshot_t> (read_authority ());
+    const auto removed =
+      services.get_required<fw::location_repository_t> ()
+        .compare_exchange_authority (fw::runtime::spot_authority_key (spot_id),
+                                     before.store_version, fw::authority_delete_t{})
+        .result ();
+    ASSERT_TRUE (removed && std::holds_alternative<fw::authority_deleted_t> (removed.value ()));
+    const auto moved =
+      source.app
+        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
+        .result ();
+    ASSERT_TRUE (moved);
+    EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (moved.value ().reason, fw::relocation_reason_t::relocation_failed);
+    EXPECT_EQ (target_activations.load (), 0u);
+}
+
+TEST_F (InstanceSpotHostRelocation, ValidatesSourceGeneration)
+{
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    auto services = source.app.advanced ().services ().build_provider ();
+    const auto before = std::get<fw::authority_snapshot_t> (read_authority ());
+    auto payload = fw::runtime::decode_instance_spot_authority_payload (before.payload);
+    ASSERT_TRUE (payload);
+    payload->state = fw::runtime::instance_spot_authority_state_t::closing;
+    const auto replaced = services.get_required<fw::location_repository_t> ()
+                            .compare_exchange_authority (
+                              fw::runtime::spot_authority_key (spot_id), before.store_version,
+                              fw::authority_reincarnate_t{
+                                fw::runtime::encode_instance_spot_authority_payload (*payload)})
+                            .result ();
+    ASSERT_TRUE (replaced);
+    const auto other = std::get<fw::authority_stored_t> (replaced.value ()).snapshot;
+    ASSERT_NE (other.object_generation, before.object_generation);
+    const auto moved =
+      source.app
+        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
+        .result ();
+    ASSERT_TRUE (moved);
+    EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (moved.value ().reason, fw::relocation_reason_t::state_incompatible);
+    EXPECT_EQ (target_activations.load (), 0u);
+}
+
 TEST_F (InstanceSpotHostRelocation, MissingAuthorityDuringSettlementFailsRelocation)
 {
     locations->remove_after_prepared = true;
