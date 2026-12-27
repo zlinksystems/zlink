@@ -518,7 +518,7 @@ for (const notConnected of [false, true]) {
           return [
             serviceStatefulWire.encodeStatefulReply(request.correlation, RequestResult.Ok, 0, {
               kind: 'streamBind',
-              bindingGeneration: 1n,
+              bindingGeneration: request.binding.generation,
               authorityOwnerGeneration: 9n
             })
           ];
@@ -682,8 +682,10 @@ test('session Actor bind forwards the resolved Location authority to the native 
     'public-session'
   );
   const bindCalls = [];
+  const bindActor = stream.bindActor.bind(stream);
   stream.bindActor = async (...args) => {
     bindCalls.push(args);
+    await bindActor(...args);
   };
   const actorAuthority = {
     authorityOwnerGeneration: 9n,

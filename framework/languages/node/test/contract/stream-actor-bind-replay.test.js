@@ -106,9 +106,13 @@ function bindFixture(request, initiallyReady = true) {
 }
 
 function successfulBind(attempt) {
-  return [encodeStatefulReply(attempt.record.correlation, RequestResult.Ok, 0, {
-    kind: 'streamBind', bindingGeneration: 11n, authorityOwnerGeneration: 9n
-  })];
+  return [
+    encodeStatefulReply(attempt.record.correlation, RequestResult.Ok, 0, {
+      kind: 'streamBind',
+      bindingGeneration: attempt.record.binding.generation,
+      authorityOwnerGeneration: 9n
+    })
+  ];
 }
 
 for (const wallJumpMs of [60_000, -60_000]) {
@@ -132,7 +136,10 @@ for (const wallJumpMs of [60_000, -60_000]) {
       assert.equal(fixture.attempts.length, 1);
       fixture.checkAttempts();
       fixture.checkDeadlines();
-      assert.deepEqual(fixture.runtime.sessionBindings('session-rid').map(b => b.bindingGeneration), [11n]);
+      assert.deepEqual(
+        fixture.runtime.sessionBindings('session-rid').map((b) => b.bindingGeneration),
+        [fixture.attempts[0].record.binding.generation]
+      );
     } finally { fixture.close(); }
   });
 }

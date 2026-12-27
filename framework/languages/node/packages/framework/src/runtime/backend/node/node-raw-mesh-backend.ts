@@ -106,6 +106,7 @@ import {
   type ServiceStatefulMailboxData,
   type ServiceStatefulPendingOperation,
   type ServiceStatefulResult,
+  type SessionBindingActivation,
   type ServiceUserSpotOperationHandler,
   type ServiceUserSpotOperationResult
 } from '../../foundation/service-stateful-runtime';
@@ -2626,7 +2627,8 @@ class RawStreamSessionService implements StreamSessionService {
       actor: ServiceActorRef
     ) => void,
     actorAuthority?: StreamSessionActorAuthorityFence,
-    close?: () => Promise<void>
+    close?: () => Promise<void>,
+    activation?: SessionBindingActivation
   ): MeshOperationId {
     this.requireStarted();
     const sessionKey = String(sessionRid);
@@ -2641,7 +2643,8 @@ class RawStreamSessionService implements StreamSessionService {
           this.deliver(sessionKey, actor.actorId, payload, channel),
         onBindingReplaced,
         actorAuthority,
-        close
+        close,
+        activation
       )
     );
   }
