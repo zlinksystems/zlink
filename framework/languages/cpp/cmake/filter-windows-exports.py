@@ -32,7 +32,7 @@ def main() -> int:
             if symbol.startswith("?use_metric_provider@app_t@framework@zlink@@"):
                 exports.append(line)
                 continue
-            if re.search(r"boost|protobuf|absl|opentelemetry", symbol, re.IGNORECASE):
+            if re.search(r"boost|protobuf|absl|opentelemetry|grpc", symbol, re.IGNORECASE):
                 continue
             if re.search(r"@zlink@@(?:[A-Z0-9]|@8)", symbol):
                 exports.append(line)

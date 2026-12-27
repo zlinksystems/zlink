@@ -4,14 +4,16 @@ set -euo pipefail
 
 platform=""
 update_lock=0
+test_etcd=0
 output_arg=""
 usage() {
-  echo "usage: $0 [--platform PLATFORM] <output-dir> | --update-lock [--platform PLATFORM]" >&2
+  echo "usage: $0 [--test-etcd] [--platform PLATFORM] <output-dir> | --update-lock [--platform PLATFORM]" >&2
 }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --platform) platform="${2:-}"; shift 2 ;;
     --update-lock) update_lock=1; shift ;;
+    --test-etcd) test_etcd=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
       [[ -z "$output_arg" ]] || { usage; exit 2; }
@@ -450,7 +452,7 @@ cp -aL "$cpp_input/." "$staged_cpp_prefix/"
 configure_args=(
   -G Ninja
   -DCMAKE_BUILD_TYPE=Release
-  -DZLINK_FRAMEWORK_CPP_WITH_ETCD=OFF
+  -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON
   "${compiler_args[@]}"
   -DCMAKE_CXX_STANDARD=20
   -DCMAKE_CXX_STANDARD_REQUIRED=ON
@@ -467,18 +469,32 @@ configure_args=(
   -DZLINK_STREAM_CONNECTOR_BUILD_GODOT=OFF
   -DZLINK_STREAM_CONNECTOR_BUILD_AXMOL=OFF
 )
+if ((test_etcd)); then
+  configure_args+=(-DZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON)
+fi
 cmake -S "$source_dir" -B "$build_dir" "${configure_args[@]}" \
   -DCMAKE_INSTALL_PREFIX="$prefix" \
   -DZLINK_FRAMEWORK_CPP_SHARED=ON \
   ${issuer_args[@]+"${issuer_args[@]}"}
 "$python_command" "$script_dir/verify-conan-protoc.py" \
   "$build_dir" "$conan_generators/zlink-conan-protobuf.json"
-cmake --build "$build_dir" --parallel "$build_jobs"
+if ((test_etcd)); then
+  cmake --build "$build_dir" --parallel "$build_jobs" --target \
+    zlink_framework zlink_framework_locations_redis zlink_framework_locations_etcd \
+    zlink_http_client zlink_stream_connector
+  cmake --build "$build_dir" --parallel "$build_jobs" --target test_cpp_framework_locations_etcd
+  ctest --test-dir "$build_dir" --output-on-failure -R '^test_cpp_framework_locations_etcd$'
+else
+  cmake --build "$build_dir" --parallel "$build_jobs"
+fi
 cmake --install "$build_dir"
 "$python_command" "$script_dir/collect-licenses.py" "$conan_dir/graph.json" "$prefix"
 "$python_command" "$script_dir/write-package-requirements.py" "$platform" "$prefix"
 
-libraries=(zlink_framework zlink_framework_locations_redis zlink_http_client zlink_stream_connector)
+libraries=(
+  zlink_framework zlink_framework_locations_redis zlink_framework_locations_etcd
+  zlink_http_client zlink_stream_connector
+)
 # Check defined exports, not imports from other shipped libraries. A zlink type
 # can also appear in a C++ template instantiation outside the zlink namespace.
 verify_framework_exports() {

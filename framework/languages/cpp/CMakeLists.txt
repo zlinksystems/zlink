@@ -1066,8 +1066,12 @@ if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
   target_link_libraries(zlink_location_store_provider_adapter PRIVATE
     zlink::framework_locations_etcd nlohmann_json::nlohmann_json)
   string(CONCAT ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS
-    "if(EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsEtcdTargets.cmake\")\n"
-    "  find_dependency(gRPC CONFIG)\n"
+    "if(EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsEtcdTargets.cmake\")\n")
+  if(NOT ZLINK_FRAMEWORK_CPP_SHARED)
+    string(APPEND ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS
+      "  find_dependency(gRPC CONFIG)\n")
+  endif()
+  string(APPEND ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS
     "  include(\"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsEtcdTargets.cmake\")\n"
     "endif()")
 endif()
@@ -5230,6 +5234,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       NAME test_cpp_framework_locations_etcd
       COMMAND test_cpp_framework_locations_etcd --gtest_filter=-EtcdLive.*
       LABELS "framework-unit;framework-location"
+      TIER unit
       TIMEOUT 300)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_locations_etcd_live
