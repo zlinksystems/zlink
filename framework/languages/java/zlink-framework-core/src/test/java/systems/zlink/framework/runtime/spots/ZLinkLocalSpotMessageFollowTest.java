@@ -510,7 +510,7 @@ final class ZLinkLocalSpotMessageFollowTest {
                                                     Duration.ofSeconds(30)))
                                     .toCompletableFuture();
                     await(targetCommit.reached);
-                    // 짠4.4: pre-commit staging relay does not depend on MessageFollowDuration.
+                    // §4.4: pre-commit staging relay does not depend on MessageFollowDuration.
                     // A request sent before target commits enters target staging and runs once on
                     // target even when both hosts configure MessageFollowDuration=0.
                     var preCommitReq =
@@ -643,7 +643,7 @@ final class ZLinkLocalSpotMessageFollowTest {
                                     targetRecorder.oneWay("during-2"),
                                     targetRecorder.oneWay("post-1"),
                                     targetRecorder.oneWay("post-2")));
-                    // Spec 04-relocation-flow 짠5.1 does not order relayed arrivals against direct
+                    // Spec 04-relocation-flow §5.1 does not order relayed arrivals against direct
                     // post-relocation arrivals sent over a different route; assert group order and
                     // single delivery for each message.
                     assertEquals(
@@ -718,7 +718,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
                 // 2) Gap: force the pre-relocation source route into LocalInstanceSubmission.
                 // One-way uses command 55 (operation ID 0) and runs once on target; request is
-                // not relayed and ends with Unavailable (relocation flow 짠4.4).
+                // not relayed and ends with Unavailable (relocation flow §4.4).
                 staleOverride.set(oldRoute);
                 try {
                     await(
@@ -733,7 +733,7 @@ final class ZLinkLocalSpotMessageFollowTest {
                     assertEquals(1, targetRecorder.count("inst-gap-one-way"));
                     assertEquals(0, sourceRecorder.count("inst-gap-one-way"));
 
-                    // Request is not relayed (relocation flow 짠4.4): the stale attempt gets
+                    // Request is not relayed (relocation flow §4.4): the stale attempt gets
                     // Unavailable and the caller retries with the same operation ID onto target.
                     staleOverride.set(oldRoute);
                     assertEquals(
@@ -790,7 +790,7 @@ final class ZLinkLocalSpotMessageFollowTest {
 
                 // In the gap with MessageFollowDuration=0: the stale request attempt gets
                 // Unavailable and retries onto target; one-way is dropped rather than executed on
-                // target (location runtime 짠7.3).
+                // target (location runtime §7.3).
                 staleOverride.set(oldRoute);
                 try {
                     assertEquals(
