@@ -393,7 +393,8 @@ internal sealed record EarlyActorIngressAdmission(
     Func<bool> IsCurrent,
     Action Reject,
     Action? OnAccepted,
-    CancellationToken CancellationToken
+    CancellationToken CancellationToken,
+    Func<ZLinkRelocationOrigin?, bool> TryReceive
 );
 
 internal interface IActorMessageFollowIngressTarget
@@ -516,14 +517,28 @@ internal sealed class ZLinkCanonicalRelocationPreparationLease
     internal void MarkPrepared() => Volatile.Write(ref _prepared, 1);
 }
 
-internal readonly record struct SpotRelocationIngress(
+internal readonly record struct ObservedAuthority(
+    ulong TargetNodeGeneration,
+    ulong AuthorityOwnerGeneration,
+    ulong OwnerLeaseGeneration,
+    RoutingId SourceNodeRid = default,
+    ulong SourceNodeGeneration = 0,
+    MeshOperationId OperationId = default
+);
+
+internal sealed record SpotRelocationIngress(
     ZLinkPlacementObjectKind ObjectKind,
     string SpotId,
     ulong SpotGeneration,
     ulong NodeGeneration,
     ulong AuthorityOwnerGeneration,
-    ulong OwnerLeaseGeneration
-);
+    ulong OwnerLeaseGeneration,
+    RoutingId SourceNodeRid,
+    ulong SourceNodeGeneration
+)
+{
+    internal ZLinkRelocationOrigin? ConfirmedOrigin { get; set; }
+}
 
 /// <param name="Reject">
 /// Refuses the record in its own way. Null when it fails as a record without this admission does.
@@ -1175,7 +1190,11 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
         IReadOnlyList<Message>? creationParts = null,
         TimeSpan timeout = default
     );
-    void SetActorAuthority(ActorRef actor, ulong authorityOwnerGeneration);
+    void SetActorAuthority(
+        ActorRef actor,
+        ulong authorityOwnerGeneration,
+        ZLinkRelocationOrigin? origin = null
+    );
     bool ActorLookup(string actorId, out ActorLocation location);
     MeshOperationId DestroyActor(ActorRef actor, TimeSpan timeout = default);
     MeshOperationId JoinSpot(

@@ -2049,11 +2049,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 && stage.Node.Node.RoutingId == target.NodeRid
                 && stage.TargetNodeLifecycleGeneration == ingress.TargetNodeGeneration
                 && stage.TargetOwnerLeaseGeneration == ingress.OwnerLeaseGeneration
-                && stage.ActorTargetAuthorityOwnerGenerations.TryGetValue(
-                    actor.RuntimeActorId,
-                    out var sourceAuthorityGeneration
-                )
-                && ingress.AuthorityOwnerGeneration > sourceAuthorityGeneration
+                && stage.ActorTargetAuthorityOwnerGenerations.ContainsKey(actor.RuntimeActorId)
                 && actor.Handoff.IsKnown(entry.Key.AggregateId.ToString("N"))
             )
                 return stage;
@@ -2085,13 +2081,19 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     ? ConfirmInstanceSpotAsync
                     : ConfirmAuthorityAsync;
 
-                Task<bool> ConfirmAuthorityAsync() =>
-                    MatchesAdmissionAuthorityAsync(
-                        stage,
-                        key,
-                        request.AuthorityOwnerGeneration,
-                        cancellationToken
-                    );
+                async Task<bool> ConfirmAuthorityAsync()
+                {
+                    request.ConfirmedOrigin = await ReadAdmissionOriginAsync(
+                            stage,
+                            key,
+                            request.AuthorityOwnerGeneration,
+                            request.SourceNodeRid,
+                            request.SourceNodeGeneration,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    return request.ConfirmedOrigin is not null;
+                }
 
                 async Task<bool> ConfirmInstanceSpotAsync()
                 {
@@ -2107,23 +2109,25 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         return null;
     }
 
-    internal async Task<bool> MatchesAdmissionAuthorityAsync(
+    internal async Task<ZLinkRelocationOrigin?> ReadAdmissionOriginAsync(
         TargetStage stage,
         ZLinkAuthorityKey key,
         ulong authorityOwnerGeneration,
+        RoutingId sourceNodeRid,
+        ulong sourceNodeGeneration,
         CancellationToken cancellationToken
     )
     {
         if (stage.AbortState != TargetStageAbortState.Staged)
-            return false;
+            return null;
         var participant = stage.Envelope.Participants.Single(item => item.AuthorityKey == key);
         var store =
             registration.Locations.ResolveStore()
             ?? throw new ZLinkConfigurationException("Location Store is not registered.");
         var owner = StageOwner(stage);
         var read = await store.ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
-        return read is ZLinkAuthorityReadResult.Found found
-            && found.Snapshot.AuthorityOwnerGeneration == authorityOwnerGeneration
+        return
+            read is ZLinkAuthorityReadResult.Found found
             && MatchesStageAuthority(
                 stage,
                 participant,
@@ -2132,7 +2136,11 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 Convert.ToHexString(stage.Envelope.InventoryDigest.Span).ToLowerInvariant()
             )
             && runtime.LocationLifecycle?.IsOwnerLeaseValid(owner) == true
-            && stage.AbortState == TargetStageAbortState.Staged;
+            && stage.AbortState == TargetStageAbortState.Staged
+            && stage.OriginFor(participant, found.Snapshot.AuthorityOwnerGeneration) is { } origin
+            && origin.Accepts(sourceNodeRid, sourceNodeGeneration, authorityOwnerGeneration)
+            ? origin
+            : null;
     }
 
     private static bool MatchesStageAuthority(
@@ -2757,6 +2765,30 @@ internal sealed record TargetStage(
         ulong
     > _preparedActorAuthorityOwnerGenerations = ActorTargetAuthorityOwnerGenerations;
     private FrozenDictionary<ZLinkAuthorityKey, ZLinkAuthoritySnapshot>? _authorityPublication;
+    internal TimeSpan FollowDuration { get; init; }
+    private long _followUntilTicks;
+
+    // A staged Store read can observe commit before publication. Repeated reads and
+    // publication retries must keep the same Follow deadline for the entire inventory.
+    private TimeSpan FollowUntil()
+    {
+        var deadline = Stopwatch.GetElapsedTime(0) + FollowDuration;
+        var existing = Interlocked.CompareExchange(ref _followUntilTicks, deadline.Ticks, 0);
+        return existing == 0 ? deadline : TimeSpan.FromTicks(existing);
+    }
+
+    internal ZLinkRelocationOrigin OriginFor(
+        ZLinkRelocationParticipantEnvelope participant,
+        ulong? committedOwner = null
+    ) =>
+        new(
+            SourceNodeRid,
+            SourceNodeLifecycleGeneration,
+            participant.AuthorityOwnerGeneration,
+            committedOwner ?? TargetAuthorityOwnerGenerationFor(participant),
+            committedOwner.HasValue || HasAuthorityPublication ? FollowUntil() : TimeSpan.Zero
+        );
+
     internal bool HasAuthorityPublication => _authorityPublication is not null;
     public ulong TargetAuthorityOwnerGeneration
     {
@@ -2776,11 +2808,26 @@ internal sealed record TargetStage(
         // The local authority admits new binds, so the binding that relocated is committed first,
         // and only once. A repeat after a failure opens the authorities that are still missing.
         _authorityPublication ??= CommitRelocatedBindings(publication.ToFrozenDictionary());
+        InstallActorAuthorities();
+    }
+
+    internal void InstallActorAuthorities()
+    {
         foreach (var actor in ActorStates)
+        {
+            var origin = new ZLinkRelocationOrigin(
+                SourceNodeRid,
+                SourceNodeLifecycleGeneration,
+                _preparedActorAuthorityOwnerGenerations[actor.RuntimeActorId],
+                TargetActorAuthorityOwnerGeneration(actor.RuntimeActorId),
+                HasAuthorityPublication ? FollowUntil() : TimeSpan.Zero
+            );
             Node.Node.SetLocalActorAuthority(
                 actor.NativeActorRef!.Value,
-                GetPublishedActorAuthority(actor.RuntimeActorId).AuthorityOwnerGeneration
+                origin.CommittedOwner,
+                origin
             );
+        }
     }
 
     private FrozenDictionary<ZLinkAuthorityKey, ZLinkAuthoritySnapshot> CommitRelocatedBindings(

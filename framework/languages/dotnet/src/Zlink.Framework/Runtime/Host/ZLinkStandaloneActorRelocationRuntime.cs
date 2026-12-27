@@ -2344,6 +2344,14 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     runtime.ForceStopToken
                 )
                 .ConfigureAwait(false);
+            if (actorState.NativeActorRef is { } nativeRef && created)
+            {
+                var pending = stage.OriginFor(
+                    effectiveTargetAuthorityOwnerGeneration,
+                    TimeSpan.Zero
+                );
+                node.Node.SetLocalActorAuthority(nativeRef, pending.CommittedOwner, pending);
+            }
             if (!slot.TrySetStage(stage))
                 throw new InvalidOperationException(
                     "Standalone Actor target stage owner changed under its attempt gate."
@@ -2444,9 +2452,15 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             stage.TargetAuthority.NodeGeneration,
             stage.TargetAuthority.OwnerLeaseGeneration
         );
+        var followUntil =
+            Stopwatch.GetElapsedTime(0) + registration.Locations.Options.MessageFollowDuration;
         runtime
             .GetSpotNodeRuntime(stage.TargetAuthority.NodeRid)
-            .Node.SetLocalActorAuthority(actorRef, publication.AuthorityOwnerGeneration);
+            .Node.SetLocalActorAuthority(
+                actorRef,
+                publication.AuthorityOwnerGeneration,
+                stage.OriginFor(publication.AuthorityOwnerGeneration, followUntil)
+            );
         if (!stage.ActorState.Handoff.IsAuthorityCommitted(aggregateId))
             stage.ActorState.Handoff.MarkAuthorityCommitted(
                 aggregateId,
@@ -3712,6 +3726,16 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal RoutingId SourceNodeRid { get; } = sourceNodeRid;
         internal ZLinkRelocationEnvelope Envelope { get; } = envelope;
         internal ZLinkRelocationParticipantEnvelope Participant => Envelope.Participants[0];
+
+        internal ZLinkRelocationOrigin OriginFor(ulong owner, TimeSpan until) =>
+            new(
+                SourceNodeRid,
+                Prepare.SourceNodeGeneration,
+                Participant.AuthorityOwnerGeneration,
+                owner,
+                until
+            );
+
         internal ZLinkActorRuntimeState ActorState { get; } = actorState;
         internal (string SpotId, ulong ObjectGeneration)? PreviousMembership { get; } =
             previousMembership;
