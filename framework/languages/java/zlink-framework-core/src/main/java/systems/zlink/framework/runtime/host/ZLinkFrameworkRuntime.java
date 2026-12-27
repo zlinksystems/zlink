@@ -94,6 +94,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 
@@ -1723,17 +1725,18 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             "No eligible relocation target became Ready before the deadline"));
         }
         var targetCheck = new AtomicReference<>(TargetCheck.NOT_STARTED);
-        Supplier<CompletionStage<Void>> targetPreflight =
-                () -> {
-                    targetCheck.set(TargetCheck.CHECKING);
-                    return validateRelocationTargets(mode, targetVersion, deadline)
-                            .thenRun(
-                                    () -> {
-                                        if (!operation.cancellation().isDone()) {
-                                            targetCheck.set(TargetCheck.CONFIRMED);
-                                        }
-                                    });
-                };
+        Function<List<Consumer<List<ZLinkMeshNodeDescriptor>>>, CompletionStage<Void>>
+                targetPreflight =
+                        checks -> {
+                            targetCheck.set(TargetCheck.CHECKING);
+                            return validateRelocationTargets(targetVersion, deadline, checks)
+                                    .thenRun(
+                                            () -> {
+                                                if (!operation.cancellation().isDone()) {
+                                                    targetCheck.set(TargetCheck.CONFIRMED);
+                                                }
+                                            });
+                        };
         Supplier<CompletionStage<Void>> closePlacement = () -> closeRelocationPlacement(operation);
         CompletionStage<Void> attempt =
                 spotRetire == null
@@ -1920,7 +1923,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     }
 
     private CompletionStage<Void> validateRelocationTargets(
-            ZLinkFrameworkRelocationMode mode, long targetVersion, Instant deadline) {
+            long targetVersion,
+            Instant deadline,
+            List<Consumer<List<ZLinkMeshNodeDescriptor>>> checks) {
+        if (!checks.isEmpty()) {
+            return validateRelocationTargetPopulation(targetVersion, deadline, checks);
+        }
         return automaticRouteMeshRetirePreflight()
                 .thenCompose(
                         reason ->
@@ -1931,7 +1939,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         reason ->
                                 reason == ZLinkTerminationReason.NONE
                                         ? validateRelocationTargetPopulation(
-                                                mode, targetVersion, deadline)
+                                                targetVersion, deadline, checks)
                                         : CompletableFuture.failedFuture(
                                                 new RelocationBlockedException(
                                                         toPublicRelocationReason(reason),
@@ -1940,7 +1948,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     }
 
     private CompletionStage<Void> validateRelocationTargetPopulation(
-            ZLinkFrameworkRelocationMode mode, long targetVersion, Instant deadline) {
+            long targetVersion,
+            Instant deadline,
+            List<Consumer<List<ZLinkMeshNodeDescriptor>>> checks) {
         if (storeLocationResolvers == null) {
             return CompletableFuture.failedFuture(
                     new systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime
@@ -1948,37 +1958,31 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             ZLinkFrameworkRelocationReason.STORE_UNAVAILABLE,
                             "Location Store is unavailable"));
         }
+        var snapshot = new ArrayList<ZLinkMeshNodeDescriptor>();
         CompletionStage<Void> result = CompletableFuture.completedFuture(null);
-        for (var registration : this.registration.meshNodes()) {
+        for (var mesh : registration.meshNodes()) {
             result =
                     result.thenCompose(
                             ignored ->
                                     withinRelocationDeadline(
                                                     storeLocationResolvers.listLiveMeshNodes(
-                                                            registration.meshName()),
+                                                            mesh.meshName()),
                                                     deadline)
                                             .thenAccept(
                                                     nodes -> {
-                                                        boolean found =
-                                                                hasRelocationTarget(
-                                                                        registration,
-                                                                        nodes,
-                                                                        targetVersion);
-                                                        if (!found) {
-                                                            throw new systems.zlink.framework
-                                                                    .runtime.spots
-                                                                    .ZLinkUserSpotRetireRuntime
-                                                                    .RelocationBlockedException(
+                                                        if (!hasRelocationTarget(
+                                                                mesh, nodes, targetVersion)) {
+                                                            throw new RelocationBlockedException(
                                                                     ZLinkFrameworkRelocationReason
                                                                             .TARGET_UNAVAILABLE,
                                                                     "No eligible relocation target"
                                                                             + " is Ready in Mesh: "
-                                                                            + registration
-                                                                                    .meshName());
+                                                                            + mesh.meshName());
                                                         }
+                                                        snapshot.addAll(nodes);
                                                     }));
         }
-        return result;
+        return result.thenRun(() -> checks.forEach(check -> check.accept(snapshot)));
     }
 
     private boolean hasRelocationTarget(

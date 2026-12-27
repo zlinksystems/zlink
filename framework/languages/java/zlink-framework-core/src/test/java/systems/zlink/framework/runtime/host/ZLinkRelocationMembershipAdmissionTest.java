@@ -73,6 +73,7 @@ import java.lang.reflect.Proxy;
 import java.net.Socket;
 import java.net.URI;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
@@ -1485,6 +1486,25 @@ final class ZLinkRelocationMembershipAdmissionTest {
     }
 
     @Test
+    void closedPlacementReadsOneTargetSnapshotForOneOrTenActors() throws Exception {
+        for (int count : List.of(1, 10)) {
+            try (var fixture = new TargetWaitFixture(false, false, MESH)) {
+                for (int i = 0; i < count; i++) fixture.createOnSource(Kind.ACTOR, "player");
+                fixture.startTarget(TARGET);
+                fixture.acceptTarget.set(true);
+                awaitCondition(() -> fixture.admitted(TARGET, true));
+                int openAuthorityReadsBeforeRelocation = fixture.openAuthorityReads.get();
+                assertRelocated(fixture.relocateSource(WAIT.multipliedBy(2)).toCompletableFuture());
+                assertTrue(
+                        fixture.openAuthorityReads.get() - openAuthorityReadsBeforeRelocation
+                                >= count);
+                assertEquals(1, fixture.closedDescriptorScans.get());
+                assertEquals(0, fixture.closedAuthorityReads.get());
+            }
+        }
+    }
+
+    @Test
     void hostRelocationSectionFiveInventory() throws Exception {
         try (var fixture = new TargetWaitFixture(false, 1L, MESH)) {
             fixture.createOnOther(Kind.ACTOR, "resident");
@@ -1981,6 +2001,9 @@ final class ZLinkRelocationMembershipAdmissionTest {
         final String controlledMesh;
         final AtomicBoolean everClosedDuringScan = new AtomicBoolean();
         final AtomicBoolean relocatingPublished = new AtomicBoolean();
+        final AtomicInteger closedDescriptorScans = new AtomicInteger();
+        final AtomicInteger closedAuthorityReads = new AtomicInteger();
+        final AtomicInteger openAuthorityReads = new AtomicInteger();
         final AtomicInteger scanCount = new AtomicInteger();
         final AtomicInteger emptyTargetScans = new AtomicInteger();
         final AtomicInteger holdTargetScanAt = new AtomicInteger(-1);
@@ -2061,6 +2084,13 @@ final class ZLinkRelocationMembershipAdmissionTest {
                         @Override
                         public CompletionStage<ZLinkStoreReadResult> read(
                                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+                            if (key.value().startsWith("authority\0")) {
+                                if (inClosedPreflight()) {
+                                    closedAuthorityReads.incrementAndGet();
+                                } else {
+                                    openAuthorityReads.incrementAndGet();
+                                }
+                            }
                             return sharedStore.read(key, cancellation);
                         }
 
@@ -2091,6 +2121,9 @@ final class ZLinkRelocationMembershipAdmissionTest {
                         public CompletionStage<ZLinkStoreScanResult> scan(
                                 ZLinkStoreScanRequest request,
                                 ZLinkStoreCancellation cancellation) {
+                            if (request.prefix().contains("mesh-node") && inClosedPreflight()) {
+                                closedDescriptorScans.incrementAndGet();
+                            }
                             boolean relocationTargetCheck =
                                     request.prefix().contains("mesh-node")
                                             && StackWalker.getInstance()
@@ -2352,6 +2385,10 @@ final class ZLinkRelocationMembershipAdmissionTest {
 
         int activeActorCountOnSource() {
             return ZLinkFrameworkRuntimeTestAccess.actors(source).activeActorCount(MESH);
+        }
+
+        private boolean inClosedPreflight() {
+            return source != null && !relocatingPublished.get() && !allSourceAdmissionsOpen();
         }
 
         boolean allSourceAdmissionsOpen() {

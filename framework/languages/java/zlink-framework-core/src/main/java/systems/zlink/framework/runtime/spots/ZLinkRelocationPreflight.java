@@ -44,7 +44,7 @@ final class ZLinkRelocationPreflight<U> {
     }
 
     private final Workload<U> workload;
-    private final Supplier<CompletionStage<Void>> targetPreflight;
+    private final Function<List<U>, CompletionStage<Void>> targetPreflight;
     private final Function<U, CompletionStage<Void>> check;
     private final CompletionStage<?> cancellationSignal;
     private final Executor executor;
@@ -53,7 +53,7 @@ final class ZLinkRelocationPreflight<U> {
 
     ZLinkRelocationPreflight(
             Workload<U> workload,
-            Supplier<CompletionStage<Void>> targetPreflight,
+            Function<List<U>, CompletionStage<Void>> targetPreflight,
             Function<U, CompletionStage<Void>> check,
             CompletionStage<?> cancellationSignal,
             Executor executor) {
@@ -94,18 +94,16 @@ final class ZLinkRelocationPreflight<U> {
         return settledWorkload()
                 .thenCompose(
                         units -> {
-                            if (units.isEmpty()) return CompletableFuture.completedFuture(units);
-                            return start(targetPreflight)
-                                    .thenRun(() -> targetChecked = true)
-                                    .thenCompose(ignored -> checkAll(units, this::settledWorkload))
-                                    .thenCompose(ignored -> settledWorkload())
-                                    .thenCompose(
-                                            current ->
-                                                    pending(current).isEmpty()
-                                                            ? CompletableFuture.completedFuture(
-                                                                    current)
-                                                            : start(this::closedRound));
+                            var remaining = pending(units);
+                            if (remaining.isEmpty()) return confirmTargets(units);
+                            return checkAll(remaining, this::settledWorkload)
+                                    .thenCompose(ignored -> start(this::closedRound));
                         });
+    }
+
+    private CompletionStage<List<U>> confirmTargets(List<U> current) {
+        if (current.isEmpty()) return CompletableFuture.completedFuture(current);
+        return start(() -> targetPreflight.apply(current)).thenApply(ignored -> current);
     }
 
     private CompletionStage<List<U>> settledWorkload() {
@@ -121,7 +119,7 @@ final class ZLinkRelocationPreflight<U> {
     private CompletionStage<Void> ensureTargetChecked() {
         return targetChecked
                 ? CompletableFuture.completedFuture(null)
-                : start(targetPreflight).thenRun(() -> targetChecked = true);
+                : start(() -> targetPreflight.apply(List.of())).thenRun(() -> targetChecked = true);
     }
 
     private CompletionStage<Void> checkAll(

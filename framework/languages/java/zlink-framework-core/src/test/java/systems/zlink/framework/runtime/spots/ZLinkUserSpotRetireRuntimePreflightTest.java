@@ -154,9 +154,6 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
                         "preflight:spot-a",
                         "preflight:spot-b",
                         "preflight:actor-c",
-                        "preflight:spot-a",
-                        "preflight:spot-b",
-                        "preflight:actor-c",
                         "host-state",
                         "relocate:actor-c",
                         "relocate:spot-a",
@@ -471,7 +468,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
         // The caller's thread runs the whole plan, so the tests read its order without waiting.
         return new ZLinkRelocationPreflight<>(
                         workload,
-                        () -> CompletableFuture.completedFuture(null),
+                        inventory -> CompletableFuture.completedFuture(null),
                         unit ->
                                 plan.actorIds().contains(unit)
                                         ? actorPreflight.apply(unit)
