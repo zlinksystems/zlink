@@ -23,7 +23,7 @@ public sealed class EtcdConnectionTests
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        using var socket = new Socket(System.Net.Sockets.SocketType.Stream, ProtocolType.Tcp);
         await socket.ConnectAsync(listener.LocalEndpoint);
         using var peer = await listener.AcceptSocketAsync();
         var closed = 0;
@@ -166,7 +166,7 @@ public sealed class EtcdConnectionTests
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        using var socket = new Socket(System.Net.Sockets.SocketType.Stream, ProtocolType.Tcp);
         await socket.ConnectAsync(listener.LocalEndpoint);
         using var peer = await listener.AcceptSocketAsync();
         var clock = new ManualClock();
@@ -279,7 +279,7 @@ public sealed class EtcdConnectionTests
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        using var socket = new Socket(System.Net.Sockets.SocketType.Stream, ProtocolType.Tcp);
         await socket.ConnectAsync(listener.LocalEndpoint);
         using var peer = await listener.AcceptSocketAsync();
         using var connection = new EtcdConnection(socket, CancellationToken.None, _ => { });

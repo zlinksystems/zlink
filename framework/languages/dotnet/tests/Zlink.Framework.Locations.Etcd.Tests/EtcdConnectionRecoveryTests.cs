@@ -149,7 +149,7 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
             {
                 using var reservation = new Socket(
                     AddressFamily.InterNetwork,
-                    SocketType.Stream,
+                    System.Net.Sockets.SocketType.Stream,
                     ProtocolType.Tcp
                 );
                 reservation.Bind(new IPEndPoint(IPAddress.Loopback, 0));
