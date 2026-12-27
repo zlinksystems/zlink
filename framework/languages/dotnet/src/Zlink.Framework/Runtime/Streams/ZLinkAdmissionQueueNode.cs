@@ -11,7 +11,7 @@ internal sealed class ZLinkAdmissionQueueNode(
     ZLinkFrameworkComponentState state,
     ZLinkAuthenticationAdmission authentication,
     int localLimit
-)
+) : IAsyncDisposable
 {
     private readonly ZLinkStateLane _lane = new();
     private readonly string _spotId = AdmissionQueueMessages.SpotId(configuration.MeshName);
@@ -21,20 +21,36 @@ internal sealed class ZLinkAdmissionQueueNode(
     private readonly HashSet<AdmissionSession> _used = [];
     private readonly HashSet<AdmissionSession> _ended = [];
     private const int MaxConcurrentEnqueues = 16;
+    private readonly TimeProvider _clock = state.Registration.TimeProvider;
+    private readonly TimeSpan _timeout = state.Registration.DefaultRequestTimeout;
     private readonly LinkedList<PendingEnqueue> _pending = new();
-    private readonly Dictionary<
-        AdmissionSession,
-        HashSet<LinkedListNode<PendingEnqueue>>
-    > _pendingBySession = [];
-    private int _inFlight;
+    private readonly Dictionary<AdmissionSession, PendingEnqueue> _bySession = [];
 
-    private sealed record PendingEnqueue(
-        AdmissionSession Session,
-        AdmissionConnection Connection,
-        CancellationToken Token
-    )
+    // Ordered lane capture and a common timeout keep both waiter lists in deadline order.
+    private readonly LinkedList<Waiter> _deadlines = new();
+    private ITimer? _timer;
+    private int _inFlight;
+    private CancellationTokenRegistration _stopRegistration;
+    private bool _stopRegistered;
+    private bool _disposed;
+
+    private sealed class PendingEnqueue(AdmissionSession session, AdmissionConnection connection)
     {
-        internal TaskCompletionSource<ValueTask<AdmissionEnqueued>> Submission { get; } =
+        internal AdmissionSession Session => session;
+        internal AdmissionConnection Connection => connection;
+        internal LinkedList<Waiter> Waiters { get; } = new();
+        internal LinkedListNode<PendingEnqueue>? Position;
+        internal CancellationTokenSource? Attempt;
+    }
+
+    private sealed class Waiter(PendingEnqueue pending, long arrival, CancellationToken token)
+    {
+        internal PendingEnqueue Pending => pending;
+        internal long Arrival => arrival;
+        internal CancellationToken Token => token;
+        internal LinkedListNode<Waiter> Deadline = null!;
+        internal LinkedListNode<Waiter> Member = null!;
+        internal TaskCompletionSource<AdmissionDelivery> Reply { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -75,100 +91,265 @@ internal sealed class ZLinkAdmissionQueueNode(
         CancellationToken sessionStop = default
     )
     {
+        if (Volatile.Read(ref _disposed))
+            throw new OperationCanceledException(new CancellationToken(true));
+        state.StopTokenSource.Token.ThrowIfCancellationRequested();
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             sessionStop,
             state.StopTokenSource.Token
         );
-        var session = Session(streamName, sessionRid);
-        var pending = new PendingEnqueue(
-            session,
-            Connection(streamName, sessionRid),
-            lifetime.Token
-        );
-        var entry = new LinkedListNode<PendingEnqueue>(pending);
-        await _lane
-            .RunAsync(() =>
-            {
-                _pending.AddLast(entry);
-                if (!_pendingBySession.TryGetValue(session, out var entries))
+        var token = lifetime.Token;
+        token.ThrowIfCancellationRequested();
+        var waiter = await _lane
+            .EnqueueOrderedAsync(
+                _clock.GetTimestamp,
+                arrival =>
                 {
-                    entries = [];
-                    _pendingBySession.Add(session, entries);
-                }
-                entries.Add(entry);
-                SubmitEnqueues();
-            })
-            .ConfigureAwait(false);
-        using var registration = lifetime.Token.Register(() =>
-            _lane.TryPost(() =>
-            {
-                if (entry.List is null)
-                    return;
-                RemovePending(entry, pending.Session);
-                pending.Submission.TrySetCanceled(pending.Token);
-            })
-        );
-        var reply = await pending.Submission.Task.ConfigureAwait(false);
-        try
-        {
-            var response = await reply.ConfigureAwait(false);
-            return response.Delivery;
-        }
-        catch (Exception error) when (IsSpotRequestFailure(error, lifetime.Token))
-        {
-            Volatile.Write(ref _epoch, 0);
-            throw;
-        }
-        finally
-        {
-            await _lane
-                .RunAsync(() =>
-                {
-                    _inFlight--;
+                    ThrowIfDisposed();
+                    EnsureStopRegistered();
+                    token.ThrowIfCancellationRequested();
+                    state.StopTokenSource.Token.ThrowIfCancellationRequested();
+                    var session = Session(streamName, sessionRid);
+                    if (!_bySession.TryGetValue(session, out var pending))
+                    {
+                        pending = new PendingEnqueue(session, Connection(streamName, sessionRid));
+                        _bySession.Add(session, pending);
+                        pending.Position = _pending.AddLast(pending);
+                    }
+
+                    var caller = new Waiter(pending, arrival, token);
+                    caller.Member = pending.Waiters.AddLast(caller);
+                    caller.Deadline = _deadlines.AddLast(caller);
+                    if (_deadlines.First == caller.Deadline)
+                        ScheduleExpiry();
                     SubmitEnqueues();
-                })
-                .ConfigureAwait(false);
+                    return caller;
+                }
+            )
+            .ConfigureAwait(false);
+        using var registration = token.Register(() => _lane.TryPost(() => Cancel(waiter)));
+        return await waiter.Reply.Task.ConfigureAwait(false);
+    }
+
+    private TimeSpan Remaining(Waiter waiter) => _timeout - _clock.GetElapsedTime(waiter.Arrival);
+
+    private void EnsureStopRegistered()
+    {
+        if (_stopRegistered)
+            return;
+
+        _stopRegistration = state.StopTokenSource.Token.Register(() =>
+            _lane.TryPost(CancelPendingEnqueues)
+        );
+        _stopRegistered = true;
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (Volatile.Read(ref _disposed))
+            throw new OperationCanceledException(new CancellationToken(true));
+    }
+
+    private void ScheduleExpiry()
+    {
+        if (_deadlines.First is not { } head)
+        {
+            _timer?.Dispose();
+            _timer = null;
+            return;
+        }
+
+        var due = Remaining(head.Value);
+        if (due < TimeSpan.Zero)
+            due = TimeSpan.Zero;
+        if (_timer is null)
+            _timer = _clock.CreateTimer(
+                _ => _lane.TryPost(Expire),
+                null,
+                due,
+                Timeout.InfiniteTimeSpan
+            );
+        else
+            _timer.Change(due, Timeout.InfiniteTimeSpan);
+    }
+
+    private void Expire()
+    {
+        var expired = new List<(Waiter Waiter, bool Canceled)>();
+        while (_deadlines.First is { } head && Remaining(head.Value) <= TimeSpan.Zero)
+        {
+            var waiter = head.Value;
+            Remove(waiter);
+            expired.Add((waiter, waiter.Token.IsCancellationRequested));
+        }
+        ScheduleExpiry();
+        foreach (var (waiter, canceled) in expired)
+        {
+            if (canceled)
+                waiter.Reply.TrySetCanceled(waiter.Token);
+            else
+                waiter.Reply.TrySetException(
+                    new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.DeadlineExceeded,
+                        "Admission enqueue timed out."
+                    )
+                );
         }
     }
 
-    // Start requests in lane order. Only the caller waits for the Spot reply.
+    private void Cancel(Waiter waiter)
+    {
+        if (waiter.Deadline.List is null)
+            return;
+        Remove(waiter);
+        ScheduleExpiry();
+        waiter.Reply.TrySetCanceled(waiter.Token);
+    }
+
+    private void Remove(Waiter waiter)
+    {
+        _deadlines.Remove(waiter.Deadline);
+        var pending = waiter.Pending;
+        pending.Waiters.Remove(waiter.Member);
+        if (pending.Waiters.Count != 0)
+            return;
+
+        _bySession.Remove(pending.Session);
+        if (pending.Position is { } position)
+            _pending.Remove(position);
+        pending.Attempt?.Cancel();
+    }
+
     private void SubmitEnqueues()
     {
+        if (state.StopTokenSource.IsCancellationRequested)
+        {
+            CancelPendingEnqueues();
+            return;
+        }
+
         while (_inFlight < MaxConcurrentEnqueues && _pending.First is { } first)
         {
-            _pending.RemoveFirst();
             var pending = first.Value;
-            RemovePendingIndex(first, pending.Session);
-            if (pending.Token.IsCancellationRequested)
+            var latest = pending.Waiters.Last!.Value;
+            if (latest.Token.IsCancellationRequested)
             {
-                pending.Submission.TrySetCanceled(pending.Token);
+                Cancel(latest);
+                continue;
+            }
+            var remaining = Remaining(latest);
+            if (remaining <= TimeSpan.Zero)
+            {
+                Expire();
                 continue;
             }
 
+            _pending.RemoveFirst();
+            pending.Position = null;
             _inFlight++;
-            pending.Submission.SetResult(
-                RequestAsync<AdmissionEnqueue, AdmissionEnqueued>(
-                    new AdmissionEnqueue(pending.Connection),
-                    pending.Token
-                )
+            pending.Attempt = CancellationTokenSource.CreateLinkedTokenSource(
+                state.StopTokenSource.Token
             );
+            _ = SubmitAsync(pending, latest.Arrival, remaining, pending.Attempt.Token);
         }
     }
 
-    private void RemovePending(LinkedListNode<PendingEnqueue> entry, AdmissionSession session)
+    private void CancelPendingEnqueues()
     {
-        _pending.Remove(entry);
-        RemovePendingIndex(entry, session);
+        _stopRegistration.Dispose();
+        var canceled = new List<Waiter>();
+        while (_deadlines.First is { } first)
+        {
+            var waiter = first.Value;
+            Remove(waiter);
+            canceled.Add(waiter);
+        }
+        ScheduleExpiry();
+        foreach (var waiter in canceled)
+            waiter.Reply.TrySetCanceled(state.StopTokenSource.Token);
     }
 
-    private void RemovePendingIndex(LinkedListNode<PendingEnqueue> entry, AdmissionSession session)
+    public ValueTask DisposeAsync() =>
+        _lane.RunAsync(() =>
+        {
+            if (_disposed)
+                return;
+            Volatile.Write(ref _disposed, true);
+            CancelPendingEnqueues();
+            _timer?.Dispose();
+            _timer = null;
+        });
+
+    private async Task SubmitAsync(
+        PendingEnqueue pending,
+        long arrival,
+        TimeSpan remaining,
+        CancellationToken token
+    )
     {
-        if (!_pendingBySession.TryGetValue(session, out var entries))
-            return;
-        entries.Remove(entry);
-        if (entries.Count == 0)
-            _pendingBySession.Remove(session);
+        AdmissionEnqueued? reply = null;
+        Exception? failure = null;
+        try
+        {
+            reply = await RequestAsync<AdmissionEnqueue, AdmissionEnqueued>(
+                    new AdmissionEnqueue(pending.Connection),
+                    token,
+                    remaining
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            failure = error;
+        }
+        _lane.TryPost(() => Complete(pending, arrival, reply, failure));
+    }
+
+    private void Complete(
+        PendingEnqueue pending,
+        long arrival,
+        AdmissionEnqueued? reply,
+        Exception? failure
+    )
+    {
+        _inFlight--;
+        var attempt = pending.Attempt!;
+        pending.Attempt = null;
+        if (failure is not null && IsSpotRequestFailure(failure, attempt.Token))
+            Volatile.Write(ref _epoch, 0);
+        attempt.Dispose();
+
+        if (_deadlines.First is { } head && Remaining(head.Value) <= TimeSpan.Zero)
+            Expire();
+        var timedOut =
+            failure
+            is TimeoutException
+                or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DeadlineExceeded };
+        var callers = new List<Waiter>();
+        while (pending.Waiters.First is { } first)
+        {
+            var waiter = first.Value;
+            // A caller joining after submission can outlive this Spot request.
+            if (timedOut && waiter.Arrival > arrival)
+            {
+                pending.Position = _pending.AddFirst(pending);
+                break;
+            }
+            Remove(waiter);
+            callers.Add(waiter);
+        }
+        ScheduleExpiry();
+        foreach (var waiter in callers)
+        {
+            if (waiter.Token.IsCancellationRequested)
+                waiter.Reply.TrySetCanceled(waiter.Token);
+            else if (failure is not null)
+                waiter.Reply.TrySetException(failure);
+            else
+                waiter.Reply.TrySetResult(reply!.Delivery);
+        }
+        SubmitEnqueues();
     }
 
     internal async ValueTask<PermitDecision> AdmitAsync(
@@ -240,13 +421,9 @@ internal sealed class ZLinkAdmissionQueueNode(
         {
             var session = Session(streamName, sessionRid);
             _ended.Add(session);
-            if (!_pendingBySession.Remove(session, out var entries))
-                return;
-            foreach (var entry in entries)
-            {
-                _pending.Remove(entry);
-                entry.Value.Submission.TrySetCanceled(entry.Value.Token);
-            }
+            if (_bySession.TryGetValue(session, out var pending))
+                while (pending.Waiters.First is { } first)
+                    Cancel(first.Value);
         });
 
     internal async ValueTask ReleaseAsync(ulong id)
@@ -340,13 +517,18 @@ internal sealed class ZLinkAdmissionQueueNode(
 
     private async ValueTask<TReply> RequestAsync<TRequest, TReply>(
         TRequest request,
-        CancellationToken cancellationToken
-    ) =>
-        await client
+        CancellationToken cancellationToken,
+        TimeSpan? timeout = null
+    )
+    {
+        var call = client
             .RequestToSpot(_spotId, request)
             .InMesh(configuration.MeshName)
-            .InstanceSpot(AdmissionQueueMessages.SpotType)
-            .Async<TReply>(cancellationToken);
+            .InstanceSpot(AdmissionQueueMessages.SpotType);
+        if (timeout is { } remaining)
+            call = call.Timeout(remaining);
+        return await call.Async<TReply>(cancellationToken);
+    }
 
     private static AdmissionSession Session(string streamName, RoutingId sessionRid) =>
         new(streamName, ZLinkAdmissionTicket.Encode(sessionRid.ToBytes()));
