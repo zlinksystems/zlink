@@ -14,7 +14,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(true)]
     public async Task PreserveAggregateParticipantStoresActorApplicationPayload(bool inMemory)
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ApplyThenThrowLocationStore(new ZLinkInMemoryProviderLocationStore());
         IZLinkLocationRepository repository = inMemory
             ? new ZLinkInMemoryLocationStore()
             : new ZLinkProviderLocationRepository(provider);
@@ -83,13 +83,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await repository.PrepareAggregateAsync(request)
         );
-        Assert.Equal(
-            ZLinkAggregateCommitResult.Committed,
-            await repository.CommitAggregateAsync(prepared.Fence)
-        );
-
         if (inMemory)
         {
+            Assert.Equal(
+                ZLinkAggregateCommitResult.Committed,
+                await repository.CommitAggregateAsync(prepared.Fence)
+            );
             var stored = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await repository.ReadAuthorityAsync(create.Key)
             );
@@ -97,6 +96,31 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         }
         else
         {
+            provider.ThrowAfterNextWrite = true;
+            provider.BlockWritesAfterThrownResponse = true;
+            await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await repository.CommitAggregateAsync(prepared.Fence)
+            );
+            provider.BlockWrites = false;
+            var published = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(
+                    await repository.ReadAuthorityAsync(create.Key)
+                )
+                .Snapshot;
+            Assert.Equal(ready.AuthorityOwnerGeneration, published.AuthorityOwnerGeneration);
+            Assert.True(
+                (
+                    await Assert
+                        .IsType<ZLinkProviderLocationRepository>(repository)
+                        .NormalizeParticipantAsync(
+                            create.Key,
+                            prepared.Fence,
+                            published,
+                            static () => true,
+                            CancellationToken.None
+                        )
+                ).Ready
+            );
             var key = new ZLinkStoreKey($"authority\0actor\0{actorId}");
             var stored = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(key));
             using var record = JsonDocument.Parse(stored.Value.Bytes);
@@ -108,28 +132,30 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Theory]
-    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, false, "current")]
-    [InlineData((int)ZLinkPlacementObjectKind.Actor, false, "current")]
-    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, true, "current")]
-    [InlineData((int)ZLinkPlacementObjectKind.Actor, true, "current")]
-    [InlineData((int)ZLinkPlacementObjectKind.Actor, false, "publication")]
-    [InlineData((int)ZLinkPlacementObjectKind.Actor, true, "publication")]
-    [InlineData((int)ZLinkPlacementObjectKind.Actor, false, "phase")]
-    [InlineData((int)ZLinkPlacementObjectKind.Actor, true, "phase")]
-    [InlineData((int)ZLinkPlacementObjectKind.Actor, false, "canonical")]
-    [InlineData((int)ZLinkPlacementObjectKind.Actor, true, "canonical")]
-    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, false, "canonical")]
-    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, true, "canonical")]
-    [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, false, "canonical")]
-    [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, true, "canonical")]
-    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, false, "publication")]
-    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, true, "publication")]
-    [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, false, "publication")]
-    [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, true, "publication")]
+    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, false, "current", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.Actor, false, "current", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, true, "current", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.Actor, true, "current", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.Actor, false, "publication", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.Actor, true, "publication", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.Actor, false, "phase", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.Actor, true, "phase", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.Actor, false, "canonical", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.Actor, true, "canonical", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, false, "canonical", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, true, "canonical", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, false, "canonical", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, true, "canonical", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, false, "publication", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.UserSpot, true, "publication", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, false, "publication", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.InstanceSpot, true, "publication", false)]
+    [InlineData((int)ZLinkPlacementObjectKind.Actor, false, "current", true)]
     public async Task AggregateParticipantSealsSourceAndCommitsTarget(
         int participantKind,
         bool inMemory,
-        string authorityFormat
+        string authorityFormat,
+        bool retryParticipant
     )
     {
         var kind = (ZLinkPlacementObjectKind)participantKind;
@@ -336,6 +362,91 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(sealedPayload, stillSealed.Bytes.ToArray());
         Assert.Equal(targetFields, await ReadPublishedFieldsAsync(repository));
 
+        if (retryParticipant)
+        {
+            var targetRepository = Assert.IsType<ZLinkProviderLocationRepository>(repository);
+            var published = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(
+                    await repository.ReadAuthorityAsync(create.Key)
+                )
+                .Snapshot;
+            async ValueTask<bool> NormalizeAsync(
+                ZLinkAuthoritySnapshot expected,
+                ZLinkAggregateFence fence
+            ) =>
+                (
+                    await targetRepository.NormalizeParticipantAsync(
+                        create.Key,
+                        fence,
+                        expected,
+                        static () => true,
+                        CancellationToken.None
+                    )
+                ).Ready;
+
+            var retryFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                NormalizeAsync(published, prepared.Fence).AsTask()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, retryFailure.Kind);
+            Assert.IsType<IOException>(retryFailure.InnerException);
+            provider.BlockWrites = false;
+            Assert.False(
+                (
+                    await targetRepository.NormalizeParticipantAsync(
+                        create.Key,
+                        prepared.Fence,
+                        published,
+                        static () => false,
+                        CancellationToken.None
+                    )
+                ).Ready
+            );
+            var attempts = 0;
+            provider.BeforeWrite = _ =>
+            {
+                attempts++;
+                return Task.CompletedTask;
+            };
+            Assert.True(
+                await NormalizeAsync(
+                    published,
+                    prepared.Fence with
+                    {
+                        AggregateGeneration = prepared.Fence.AggregateGeneration + 1,
+                    }
+                )
+            );
+            Assert.True(
+                await NormalizeAsync(
+                    published with
+                    {
+                        AuthorityOwnerGeneration = published.AuthorityOwnerGeneration + 1,
+                    },
+                    prepared.Fence
+                )
+            );
+            Assert.Equal(0, attempts);
+            provider.BeforeWrite = null;
+            provider.RemainingWriteConflicts = 12;
+            for (var attempt = 0; attempt < 12; attempt++)
+                Assert.False(await NormalizeAsync(published, prepared.Fence));
+            provider.ThrowAfterNextWrite = true;
+            var lostResponse = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                NormalizeAsync(published, prepared.Fence).AsTask()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, lostResponse.Kind);
+            Assert.IsType<IOException>(lostResponse.InnerException);
+            provider.BlockWrites = false;
+            Assert.True(await NormalizeAsync(published, prepared.Fence));
+            Assert.Equal(targetFields, await ReadPublishedFieldsAsync(repository));
+            var aggregateKey = new ZLinkStoreKey(AggregatePrefix(prepared.Fence));
+            Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(aggregateKey));
+            await targetRepository.CleanupCommittedInventoryAsync(prepared.Fence, default);
+            Assert.IsType<ZLinkStoreReadResult.Missing>(await provider.ReadAsync(participantKey));
+            Assert.IsType<ZLinkStoreReadResult.Missing>(await provider.ReadAsync(aggregateKey));
+            Assert.Equal(targetFields, await ReadPublishedFieldsAsync(repository));
+            return;
+        }
         provider.BlockWrites = false;
         provider.ThrowAfterNextWrite = true;
         var normalizationFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>

@@ -84,6 +84,8 @@ internal sealed class ZLinkDrainAdmissionGate
 
     internal ZLinkDrainOwner DrainOwner => RunState(() => Owner);
 
+    internal event Action? DrainStarted;
+
     public bool BeginDrain() => BeginDrain(ZLinkDrainOwner.Relocation);
 
     internal bool BeginDrain(ZLinkDrainOwner owner)
@@ -120,6 +122,8 @@ internal sealed class ZLinkDrainAdmissionGate
             }
         });
         result.RollbackLease?.Invalidate();
+        if (result.Started)
+            DrainStarted?.Invoke();
         return result.Started;
     }
 
@@ -241,6 +245,8 @@ internal sealed class ZLinkDrainAdmissionGate
             return (Started: true, ExistingOwner: ZLinkDrainOwner.None);
         });
         existingOwner = result.ExistingOwner;
+        if (result.Started)
+            DrainStarted?.Invoke();
         return result.Started;
     }
 

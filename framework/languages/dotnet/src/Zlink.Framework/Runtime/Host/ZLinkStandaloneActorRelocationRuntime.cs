@@ -2550,22 +2550,19 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     : () => completeTargetLifecycle(committedAuthority),
                 hasAcceptedRequests: stage.AcceptedFrames.Any(static frame =>
                     frame.RelocationReplyRouteId != 0
-                )
+                ),
+                targetOwner: owner,
+                terminal: stage.Terminal
             )
             .ConfigureAwait(false);
 
         // Adopt ownership and invoke OnJoinedActor using the CAS-committed snapshot
         // with zero extra Store reads (#1359). Advance runtime phases and normalize
         // to steady afterwards according to spec §4.2 step 7.
-        async ValueTask AdvanceAndNormalizeAsync()
+        async ValueTask AdvanceAndNormalizeAsync(CancellationToken cleanupToken)
         {
             var observed = await coordinator
-                .ReadOrNormalizedAsync(
-                    stage.Envelope,
-                    owner,
-                    cancellationToken,
-                    registration.Locations.Options.PollingInterval
-                )
+                .ReadOrNormalizedAsync(stage.Envelope, owner, cleanupToken)
                 .ConfigureAwait(false);
             if (observed.Normalized is { } normalized)
             {
@@ -2588,8 +2585,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         Pb.RelocationPhase.Committed,
                         Pb.RelocationPhase.Activating,
                         owner,
-                        cancellationToken,
-                        registration.Locations.Options.PollingInterval
+                        cleanupToken
                     )
                     .ConfigureAwait(false);
             if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Activating)
@@ -2599,17 +2595,11 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         Pb.RelocationPhase.Activating,
                         Pb.RelocationPhase.Activated,
                         owner,
-                        cancellationToken,
-                        registration.Locations.Options.PollingInterval
+                        cleanupToken
                     )
                     .ConfigureAwait(false);
             await coordinator
-                .NormalizeSteadyAsync(
-                    stage.Envelope,
-                    owner,
-                    cancellationToken,
-                    registration.Locations.Options.PollingInterval
-                )
+                .NormalizeSteadyAsync(stage.Envelope, owner, cleanupToken)
                 .ConfigureAwait(false);
         }
     }

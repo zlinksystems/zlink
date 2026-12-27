@@ -5,6 +5,7 @@ using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Channels;
+using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
@@ -21,6 +22,111 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class StandaloneActorRelocationRuntimeTests
 {
+    [Fact]
+    public async Task DrainCanInvokeCapturedCallbackAfterNormalizationEnds()
+    {
+        var drain = new ZLinkDrainAdmissionGate();
+        var store = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        using var release = new ManualResetEventSlim();
+        // Drain snapshots both handlers before the first one lets normalization finish.
+        drain.DrainStarted += () =>
+        {
+            store.SetResult();
+            Assert.True(release.Wait(timeout));
+        };
+        var cleanup = ZLinkFrameworkRuntime
+            .RetryPostCommitNormalizationAsync(
+                null,
+                null,
+                drain,
+                TimeSpan.FromSeconds(1),
+                _ => new ValueTask(store.Task),
+                null,
+                CancellationToken.None,
+                static error => Assert.Fail(error.Message)
+            )
+            .AsTask();
+        var draining = Task.Run(() => drain.BeginDrain());
+        try
+        {
+            await cleanup.WaitAsync(timeout);
+        }
+        finally
+        {
+            release.Set();
+        }
+        Assert.True(await draining.WaitAsync(timeout));
+    }
+
+    [Theory]
+    [InlineData(false, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(true, ZLinkFrameworkErrorKind.ShuttingDown)]
+    public async Task PendingJoinEndsWhenStandaloneActorCleanupStops(
+        bool draining,
+        ZLinkFrameworkErrorKind expected
+    )
+    {
+        await using var locations = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions(),
+            new ZLinkInMemoryLocationStore()
+        );
+        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+        var owner = locations.OwnerToken;
+        var drain = new ZLinkDrainAdmissionGate();
+        var terminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        CancellationToken storeToken = default;
+        ValueTask NormalizeAsync(CancellationToken token)
+        {
+            storeToken = token;
+            return new ValueTask(store.Task);
+        }
+
+        var cleanup = ZLinkFrameworkRuntime
+            .RetryPostCommitNormalizationAsync(
+                locations,
+                owner,
+                drain,
+                TimeSpan.FromSeconds(1),
+                NormalizeAsync,
+                terminal,
+                CancellationToken.None,
+                static error => Assert.Fail(error.Message)
+            )
+            .AsTask();
+        var join = ZLinkActorRemoteJoiner
+            .WaitForTargetCleanupAsync(
+                terminal.Task,
+                () => drain.IsDraining,
+                CancellationToken.None
+            )
+            .AsTask();
+        try
+        {
+            Assert.True(storeToken.CanBeCanceled);
+            Assert.False(join.IsCompleted);
+            if (draining)
+                Assert.True(drain.BeginDrain());
+            else
+                locations.ExecutionRight.LeaseLost(owner);
+
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                join.WaitAsync(timeout)
+            );
+            Assert.Equal(expected, failure.Kind);
+            Assert.True(storeToken.IsCancellationRequested);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                cleanup.WaitAsync(timeout)
+            );
+        }
+        finally
+        {
+            store.TrySetResult();
+        }
+    }
+
     [Fact]
     public void Reconciliation_accepts_only_the_exact_normalized_target_authority()
     {

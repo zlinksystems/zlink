@@ -213,7 +213,8 @@ internal sealed class ZLinkActorRemoteJoiner(
             ?? throw new InvalidOperationException("Actor handoff requires a location store.");
         var authorityRead = await ExecuteWithDeadlineAsync(
                 token =>
-                    authorityStore.ReadAuthorityAsync(
+                    ReadCaptureAuthorityAsync(
+                        authorityStore,
                         ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.Context.ActorId),
                         token
                     ),
@@ -735,8 +736,8 @@ internal sealed class ZLinkActorRemoteJoiner(
             CancellationToken cancellationToken
         )
         {
-            var authorityRecheck = await ReadCaptureAuthorityAsync(
-                    authorityStore,
+            var authorityRecheck = await authorityStore
+                .ReadAuthorityAsync(
                     ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.Context.ActorId),
                     cancellationToken
                 )
@@ -1266,6 +1267,27 @@ internal sealed class ZLinkActorRemoteJoiner(
         }
     }
 
+    internal static async ValueTask WaitForTargetCleanupAsync(
+        Task terminal,
+        Func<bool> shuttingDown,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await terminal.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (terminal.IsCanceled)
+        {
+            throw new ZLinkFrameworkException(
+                shuttingDown()
+                    ? ZLinkFrameworkErrorKind.ShuttingDown
+                    : ZLinkFrameworkErrorKind.Unavailable,
+                "The target stopped before the previous relocation was cleared."
+            );
+        }
+    }
+
     private async ValueTask<ZLinkAuthorityReadResult> ReadCaptureAuthorityAsync(
         IZLinkLocationRepository store,
         ZLinkAuthorityKey key,
@@ -1273,19 +1295,29 @@ internal sealed class ZLinkActorRemoteJoiner(
     )
     {
         var read = await store.ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
-        if (
-            read is not ZLinkAuthorityReadResult.Found found
-            || ZLinkAuthorityRelocation.FinishingTarget(found.Snapshot) is not { } previous
-        )
+        if (read is not ZLinkAuthorityReadResult.Found found)
             return read;
 
-        var terminal =
-            runtime.StandaloneActorRelocationRuntime.FindTargetTerminal(previous, key)
-            ?? services
-                .GetService<ZLinkSpotRetireTargetRuntime>()
-                ?.FindTargetTerminal(previous, key);
+        var target = services.GetService<ZLinkSpotRetireTargetRuntime>();
+        // A member may already be clear while another participant still holds the Join.
+        var terminal = target?.FindPendingTargetTerminal(key, found.Snapshot);
+        if (terminal is null)
+        {
+            if (ZLinkAuthorityRelocation.FinishingTarget(found.Snapshot) is not { } previous)
+                return read;
+            terminal =
+                runtime.StandaloneActorRelocationRuntime.FindTargetTerminal(previous, key)
+                ?? target?.FindTargetTerminal(previous, key);
+        }
         if (terminal is not null)
-            await terminal.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await WaitForTargetCleanupAsync(
+                    terminal,
+                    () =>
+                        runtime.DrainAdmission.IsDraining
+                        || runtime.ShutdownToken.IsCancellationRequested,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
         // Publication may have been cleared between the Store read and the attempt lookup.
