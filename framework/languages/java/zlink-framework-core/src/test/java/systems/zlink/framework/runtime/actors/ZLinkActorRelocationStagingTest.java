@@ -35,7 +35,13 @@ final class ZLinkActorRelocationStagingTest {
 
         var prepared =
                 runtime.prepareRelocatedActor(
-                                "actor-a", "probe", new byte[0], false, null, () -> false, null)
+                                "actor-a",
+                                "probe",
+                                new byte[0],
+                                false,
+                                null,
+                                () -> false,
+                                targetRef("actor-a"))
                         .toCompletableFuture()
                         .join();
 
@@ -59,7 +65,7 @@ final class ZLinkActorRelocationStagingTest {
                                 false,
                                 null,
                                 () -> false,
-                                null)
+                                targetRef("actor-admission-barrier"))
                         .toCompletableFuture()
                         .join();
 
@@ -81,7 +87,13 @@ final class ZLinkActorRelocationStagingTest {
         ZLinkActorRuntime runtime = runtime(destroys);
         var prepared =
                 runtime.prepareRelocatedActor(
-                                "actor-b", "probe", new byte[0], false, null, () -> false, null)
+                                "actor-b",
+                                "probe",
+                                new byte[0],
+                                false,
+                                null,
+                                () -> false,
+                                targetRef("actor-b"))
                         .toCompletableFuture()
                         .join();
 
@@ -308,7 +320,13 @@ final class ZLinkActorRelocationStagingTest {
             ZLinkActorRuntime runtime, String actorId) {
         var prepared =
                 runtime.prepareRelocatedActor(
-                                actorId, "probe", new byte[0], false, null, () -> false, null)
+                                actorId,
+                                "probe",
+                                new byte[0],
+                                false,
+                                null,
+                                () -> false,
+                                targetRef(actorId))
                         .toCompletableFuture()
                         .join();
         runtime.publishPreparedTransferredActor(prepared);
@@ -318,6 +336,10 @@ final class ZLinkActorRelocationStagingTest {
 
     static ZLinkActorRuntime runtime(AtomicInteger destroys) {
         return runtime(destroys, new AtomicInteger());
+    }
+
+    static ZLinkBackendActorRef targetRef(String actorId) {
+        return new ZLinkBackendActorRef(RoutingId.from("node-a"), actorId, 7);
     }
 
     private static ZLinkActorRuntime runtime(AtomicInteger destroys, AtomicInteger closes) {
@@ -335,7 +357,7 @@ final class ZLinkActorRelocationStagingTest {
                                         switch (method.getName()) {
                                             case "routingId" -> RoutingId.from("node-a");
                                             case "createActor" -> {
-                                                ((Message) arguments[1]).close();
+                                                ((Message) arguments[arguments.length - 1]).close();
                                                 yield new ZLinkBackendActorRef(
                                                         RoutingId.from("node-a"),
                                                         (String) arguments[0],

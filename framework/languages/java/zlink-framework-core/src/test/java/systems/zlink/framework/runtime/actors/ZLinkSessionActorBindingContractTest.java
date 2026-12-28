@@ -1261,7 +1261,13 @@ final class ZLinkSessionActorBindingContractTest {
         actors.setMeshName(MESH);
         var prepared =
                 actors.prepareRelocatedActor(
-                                "actor-1", "probe", new byte[0], false, null, () -> false, null)
+                                "actor-1",
+                                "probe",
+                                new byte[0],
+                                false,
+                                null,
+                                () -> false,
+                                ZLinkActorRelocationStagingTest.targetRef("actor-1"))
                         .toCompletableFuture()
                         .join();
         var actor = actors.publishPreparedTransferredActor(prepared);
@@ -1328,7 +1334,13 @@ final class ZLinkSessionActorBindingContractTest {
         actors.setMeshName(MESH);
         var prepared =
                 actors.prepareRelocatedActor(
-                                "actor-1", "probe", new byte[0], false, null, () -> false, null)
+                                "actor-1",
+                                "probe",
+                                new byte[0],
+                                false,
+                                null,
+                                () -> false,
+                                ZLinkActorRelocationStagingTest.targetRef("actor-1"))
                         .toCompletableFuture()
                         .join();
         var actor = actors.publishPreparedTransferredActor(prepared);
@@ -1346,7 +1358,13 @@ final class ZLinkSessionActorBindingContractTest {
             // Publishing another actor holds the owner turn while bindSession waits behind it.
             var other =
                     actors.prepareRelocatedActor(
-                                    "other", "probe", new byte[0], false, null, () -> false, null)
+                                    "other",
+                                    "probe",
+                                    new byte[0],
+                                    false,
+                                    null,
+                                    () -> false,
+                                    ZLinkActorRelocationStagingTest.targetRef("other"))
                             .toCompletableFuture()
                             .join();
             var entered = new CountDownLatch(1);

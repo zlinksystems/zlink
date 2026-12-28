@@ -267,7 +267,7 @@ final class ZLinkActorOutageExecutionTest {
                                         false,
                                         null,
                                         () -> false,
-                                        null)
+                                        ZLinkActorRelocationStagingTest.targetRef("settled"))
                                 .toCompletableFuture()
                                 .join();
                 actors.publishPreparedTransferredActor(prepared);

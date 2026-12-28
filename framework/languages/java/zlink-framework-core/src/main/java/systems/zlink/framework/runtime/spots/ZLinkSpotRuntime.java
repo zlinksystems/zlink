@@ -2827,7 +2827,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             .submitInstanceSpotSend(
                                                     activation.route(),
                                                     activation.stableType(),
-                                                    spotNodeForMesh(meshName).entrySpot().spotId(),
+                                                    activation
+                                                            .source()
+                                                            .spotNode()
+                                                            .entrySpot()
+                                                            .spotId(),
                                                     systems.zlink.framework.runtime.messaging
                                                             .ZLinkApplicationMetadata.copyOf(
                                                                     metadata)
@@ -2930,7 +2934,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 .requestInstanceSpot(
                                                                         activation.route(),
                                                                         activation.stableType(),
-                                                                        spotNodeForMesh(meshName)
+                                                                        activation
+                                                                                .source()
+                                                                                .spotNode()
                                                                                 .entrySpot()
                                                                                 .spotId(),
                                                                         applicationMetadata,
