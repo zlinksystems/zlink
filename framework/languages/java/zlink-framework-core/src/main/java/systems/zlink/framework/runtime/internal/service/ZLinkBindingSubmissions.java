@@ -30,6 +30,7 @@ public final class ZLinkBindingSubmissions {
         private final Object delivery;
         private final CompletableFuture<T> received;
         private boolean decided;
+        private boolean succeeded;
 
         private ResultAttempt(Place place, Object delivery, CompletableFuture<T> received) {
             this.place = place;
@@ -78,8 +79,10 @@ public final class ZLinkBindingSubmissions {
                         };
             }
             // The journal already checked the source lease again for a delivery after ACK timeout.
-            if (place.released()) sendAttempt(currentAttempt(delivery, received), send, null);
-            else sendCurrent(send, received, delivery);
+            if (place.released()) {
+                var attempt = currentAttempt(delivery, received);
+                if (attempt != null) sendAttempt(attempt, send, null);
+            } else sendCurrent(send, received, delivery);
             return received;
         }
 
@@ -138,13 +141,14 @@ public final class ZLinkBindingSubmissions {
             }
         }
 
-        boolean decideResult(ResultAttempt<?> attempt) {
+        boolean decideResult(ResultAttempt<?> attempt, Throwable failure) {
             synchronized (tails) {
                 if (attempt.decided) return true;
                 if (current != attempt.place || activeDelivery != attempt.delivery) {
                     return false;
                 }
                 if (activeAttempt != attempt) return false;
+                attempt.succeeded = failure == null;
                 attempt.decided = true;
                 return true;
             }
@@ -160,7 +164,7 @@ public final class ZLinkBindingSubmissions {
         }
 
         private <T> void finishAttempt(ResultAttempt<T> attempt, T value, Throwable failure) {
-            if (!decideResult(attempt)) return;
+            if (!decideResult(attempt, failure)) return;
             if (failure == null) attempt.received.complete(value);
             else attempt.received.completeExceptionally(failure);
         }
@@ -254,7 +258,8 @@ public final class ZLinkBindingSubmissions {
                             if (owner.equals(key.owner())) {
                                 for (var relay : active) {
                                     if (relay.activeAttempt == null
-                                            || !relay.activeAttempt.decided) {
+                                            || !relay.activeAttempt.decided
+                                            || !relay.activeAttempt.succeeded) {
                                         relay.current = reserve(key);
                                     }
                                 }

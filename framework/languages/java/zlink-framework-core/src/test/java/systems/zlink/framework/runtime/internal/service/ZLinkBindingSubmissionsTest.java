@@ -463,7 +463,7 @@ final class ZLinkBindingSubmissionsTest {
                         .whenComplete((ignored, failure) -> completions.incrementAndGet());
         var attempt = relay.currentAttempt();
 
-        assertTrue(relay.decideResult(attempt));
+        assertTrue(relay.decideResult(attempt, null));
         submissions.disconnect(OWNER, new IllegalStateException("disconnected"));
         var later = submissions.submit(KEY, () -> record("push after disconnect"));
         assertTrue(later.toCompletableFuture().isDone());
@@ -502,7 +502,7 @@ final class ZLinkBindingSubmissionsTest {
         var oldAttempt = relay.currentAttempt();
 
         submissions.disconnect(OWNER, new IllegalStateException("disconnected"));
-        assertFalse(relay.decideResult(oldAttempt));
+        assertFalse(relay.decideResult(oldAttempt, new IllegalStateException("old route failed")));
         submissions.reconnect(OWNER);
         submissions.reconnect(OWNER);
         submissions.submit(KEY, () -> record("push after replay"));
@@ -513,6 +513,43 @@ final class ZLinkBindingSubmissionsTest {
         assertEquals(List.of("old reply attempt", "replayed reply", "push after replay"), observed);
         assertEquals(2, sends.get());
         assertEquals(1, completions.get());
+        relay.discard();
+    }
+
+    @Test
+    void failedDecisionBeforeDisconnectReservesRetryAheadOfPush() {
+        var relay = submissions.reserveRelay(KEY);
+        var oldAcknowledgement = new CompletableFuture<String>();
+        var first =
+                ZLinkBindingSubmissions.submitRelay(
+                        relay,
+                        submitted -> {
+                            observed.add("old reply");
+                            submitted.complete(null);
+                            return oldAcknowledgement;
+                        });
+        var failure = new IllegalStateException("old route failed");
+        var attempt = relay.currentAttempt();
+
+        assertTrue(relay.decideResult(attempt, failure));
+        oldAcknowledgement.completeExceptionally(failure);
+        assertThrows(CompletionException.class, () -> first.toCompletableFuture().join());
+        submissions.disconnect(OWNER, new IllegalStateException("disconnected"));
+        var push = submissions.submit(KEY, () -> record("push after retry"));
+        var retryAcknowledgement = new CompletableFuture<String>();
+        var retry =
+                ZLinkBindingSubmissions.submitRelay(
+                        relay,
+                        submitted -> {
+                            observed.add("retry reply");
+                            if (submitted != null) submitted.complete(null);
+                            return retryAcknowledgement;
+                        });
+
+        assertEquals(List.of("old reply", "retry reply", "push after retry"), observed);
+        retryAcknowledgement.complete("46");
+        assertEquals("46", retry.toCompletableFuture().join());
+        assertTrue(push.toCompletableFuture().isDone());
         relay.discard();
     }
 
@@ -564,10 +601,28 @@ final class ZLinkBindingSubmissionsTest {
                 if (delivery.toCompletableFuture().isDone()) {
                     assertThrows(
                             CompletionException.class, () -> delivery.toCompletableFuture().join());
-                    relay.discard();
-                    var push = submissions.submit(KEY, () -> record("push after failed result"));
+                    var retryAcknowledgement = new CompletableFuture<String>();
+                    var push = submissions.submit(KEY, () -> record("push after retry"));
+                    var retryCompletions = new AtomicInteger();
+                    var retry =
+                            ZLinkBindingSubmissions.submitRelay(
+                                            relay,
+                                            (submitted, current) -> {
+                                                assertTrue(current.getAsBoolean());
+                                                sends.incrementAndGet();
+                                                observed.add("retry reply");
+                                                submitted.complete(null);
+                                                return retryAcknowledgement;
+                                            })
+                                    .whenComplete(
+                                            (ignored, failure) ->
+                                                    retryCompletions.incrementAndGet());
+                    assertEquals(List.of("old reply", "retry reply", "push after retry"), observed);
+                    retryAcknowledgement.complete("46");
+                    assertEquals("46", retry.toCompletableFuture().join());
                     assertTrue(push.toCompletableFuture().isDone());
-                    assertEquals(List.of("old reply", "push after failed result"), observed);
+                    assertEquals(1, retryCompletions.get());
+                    relay.discard();
                 } else {
                     submissions.reconnect(OWNER);
                     var push = submissions.submit(KEY, () -> record("push after replay"));
