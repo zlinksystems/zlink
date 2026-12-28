@@ -143,7 +143,18 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private final Map<String, LocalSpot> localSpots = new ConcurrentHashMap<>();
 
     private void trackLocalSpot(String key, long generation, CompletableFuture<Void> work) {
-        var terminal = work.copy();
+        // Classify disposal at its source. Host stop completes the row directly and never
+        // passes through this callback, even if the application reports ShuttingDown too.
+        CompletableFuture<Void> terminal =
+                work.handle(
+                        (ignored, failure) -> {
+                            if (failure != null)
+                                throw new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                        "The preceding Spot generation has not been released.",
+                                        unwrap(failure));
+                            return null;
+                        });
         var row =
                 localSpots.compute(
                         key,

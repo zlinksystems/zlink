@@ -44,6 +44,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAcce
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
@@ -487,13 +488,71 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             RetainedHost.awaitCondition(
                     "local work remained", () -> f.locations.localSpotCount() == 0);
             if (expected == ZLinkFrameworkErrorKind.SHUTTING_DOWN) {
-                get(f.locations.start(RoutingId.from(f.locations.ownerId())));
-                // This fixture publishes the descriptor on renewal; its scheduler is manual.
-                assertTrue(get(f.locations.renewOwnerLeaseOnce()), f.locations::lastError);
-                assertTrue(f.locations.isOwnerAdmissionOpen(), f.locations::lastError);
+                assertFails(ZLinkFrameworkErrorKind.SHUTTING_DOWN, f.submitCreate(id));
+                assertEquals(before, f.state.roomFactories.get());
+            } else {
+                get(f.submitCreate(id));
+                assertEquals(before + 1, f.state.roomFactories.get());
+            }
+            assertEquals(0, f.locations.localSpotCount());
+        }
+    }
+
+    @Test
+    void aHigherReservationReportsFailedRoomDisposalAsUnavailable() throws Exception {
+        String id = RetainedHost.ROOM;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(id);
+            var old = f.authorityOf(id);
+            var busy = f.holdNext(f.state.handling);
+            var processing = f.start(id, CompletableFuture.completedFuture(null));
+            var cause =
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                            "the application could not close the old room");
+            int factories = f.state.roomFactories.get();
+            try {
+                get(busy.started());
+                var ended = f.locations.currentOwnerToken();
+                f.endLease();
+                var renewal = f.locations.renewOwnerLeaseOnce();
+                RetainedHost.awaitCondition(
+                        "the old room did not start cleanup",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended)
+                                        && f.locations.localSpotCount() == 1);
+                f.reserveHigherRoom(old);
+                var replies = new AtomicInteger();
+                var next =
+                        f.roomTarget(Long.MAX_VALUE)
+                                .whenComplete((reply, failure) -> replies.incrementAndGet());
+                RetainedHost.awaitCondition(
+                        "the higher generation did not wait for cleanup",
+                        () ->
+                                next.toCompletableFuture().isDone()
+                                        || f.locations.hasLocalSpotWaiter(RetainedHost.key(id)));
+                assertFalse(next.toCompletableFuture().isDone());
+                f.state.disposalFailure = cause;
+                busy.release().complete(null);
+                var failure =
+                        assertInstanceOf(
+                                ZLinkFrameworkException.class,
+                                assertThrows(ExecutionException.class, () -> get(next)).getCause());
+                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
+                assertSame(cause, failure.getCause());
+                assertEquals(1, replies.get());
+                f.awaitDiscardedRecord(id);
+                assertEquals(factories, f.state.roomFactories.get());
+                get(processing.handle((reply, lost) -> null));
+                get(renewal.handle((renewed, failed) -> null));
+                assertEquals(0, f.locations.localSpotCount());
+            } finally {
+                f.state.disposalFailure = null;
+                busy.release().complete(null);
             }
             get(f.submitCreate(id));
-            assertEquals(before + 1, f.state.roomFactories.get());
+            assertEquals(factories + 1, f.state.roomFactories.get());
             assertEquals(0, f.locations.localSpotCount());
         }
     }
@@ -1437,6 +1496,53 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     };
         }
 
+        /** A peer can fence out the old authority before its handler has left this host. */
+        void reserveHigherRoom(ZLinkAuthoritySnapshot old) throws Exception {
+            var owner = locations.currentOwnerToken();
+            String key = key(ROOM);
+            assertTrue(get(provider.cleanupDiscarded(key, old, owner, () -> false)));
+            var placement = old.allocation();
+            var descriptor = placement.descriptor();
+            var creating =
+                    new ZLinkServiceAuthorityPayloadCodec()
+                            .encodeUser(
+                                    ZLinkServiceAuthorityPayloadCodec.State.CREATING,
+                                    "room",
+                                    ROOM,
+                                    owner.ownerId(),
+                                    owner.leaseGeneration(),
+                                    descriptor.meshName(),
+                                    descriptor.rid(),
+                                    placement.descriptorLifecycleGeneration());
+            var request =
+                    new ZLinkServiceM6AWireCodec()
+                            .encodeApplicationPayload(
+                                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                            "zlink.user-spot-create",
+                                            "application/json",
+                                            "{}"
+                                                    .getBytes(
+                                                            java.nio.charset.StandardCharsets
+                                                                    .UTF_8)));
+            var reserve =
+                    new ZLinkObjectReservationRequest(
+                            ZLinkPlacementObjectKind.USER_SPOT,
+                            key,
+                            "room",
+                            request,
+                            descriptor,
+                            placement.descriptorLifecycleGeneration(),
+                            owner,
+                            creating,
+                            placement.capacityBundle());
+            pendingRoom =
+                    assertInstanceOf(
+                                    ZLinkObjectReserved.class,
+                                    get(provider.reserve(reserve, () -> false)))
+                            .reservation();
+            assertTrue(pendingRoom.objectGeneration() > old.objectGeneration());
+        }
+
         CompletionStage<?> roomTarget(long deadline) {
             var held = pendingRoom;
             var descriptor = held.targetDescriptor();
@@ -1868,6 +1974,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         final AtomicInteger roomFactories = new AtomicInteger();
         final AtomicInteger failedDisposals = new AtomicInteger();
         volatile boolean failDisposal;
+        volatile RuntimeException disposalFailure;
 
         private static CompletionStage<Void> step(
                 java.util.concurrent.atomic.AtomicReference<HeldAnswer> step) {
@@ -1890,6 +1997,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
 
         void dispose() {
+            if (disposalFailure != null) throw disposalFailure;
             if (!failDisposal) return;
             failedDisposals.incrementAndGet();
             throw new IllegalStateException("the application failed to close");
