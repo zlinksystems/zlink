@@ -248,6 +248,7 @@ internal sealed class ZLinkActorDrainCoordinator(
             var start = shellPlan is null
                 ? (Interlocked.Increment(ref nextTarget) & int.MaxValue) % eligible.Length
                 : 0;
+            var hadRetriableFailure = false;
             for (var attempt = 0; attempt < eligible.Length; attempt++)
             {
                 var candidate = eligible[(start + attempt) % eligible.Length];
@@ -336,6 +337,7 @@ internal sealed class ZLinkActorDrainCoordinator(
                             ZLinkActorRelocationFailureException.MapCommitKnowledge(error),
                             ZLinkActorRelocationFailureException.GetSourceTerminalized(error)
                         );
+                    hadRetriableFailure = true;
                 }
                 catch (ZlinkSubmitException error)
                 {
@@ -344,6 +346,7 @@ internal sealed class ZLinkActorDrainCoordinator(
                     );
                     // A native route request can be temporarily busy. The
                     // next bounded drain pass retries with a refreshed view.
+                    hadRetriableFailure = true;
                 }
                 catch (TimeoutException error)
                 {
@@ -353,6 +356,7 @@ internal sealed class ZLinkActorDrainCoordinator(
                     // Target availability can change during one request. The
                     // global drain deadline, not one request timeout, owns the
                     // terminal DeadlineExceeded decision.
+                    hadRetriableFailure = true;
                 }
                 catch (Exception error)
                 {
@@ -370,11 +374,18 @@ internal sealed class ZLinkActorDrainCoordinator(
                 }
             }
 
-            //  후보를 모두 시도했고 아무도 받지 않았다. 이유 없이 false를
-            //  돌려주면 호출자의 재시도 loop가 빠져나갈 조건이 없어 deadline을
-            //  소진하고 `DeadlineExceeded`로 보고된다. 실제로는 "쓸 수 있는
-            //  target이 없다"이므로 그 이름을 싣는다. 다시 불러도 같은 후보를
-            //  같은 이유로 거부하므로 재시도가 상태를 바꾸지 못한다.
+            if (hadRetriableFailure)
+                return new ZLinkActorDrainResult(
+                    false,
+                    null,
+                    0,
+                    ZLinkRelocationCommitKnowledge.NotCommitted,
+                    true
+                );
+
+            //  후보가 모두 명시적으로 거부했고 일시 실패는 없었다. 이 경우에만
+            //  `TargetUnavailable`을 반환한다. 일시 실패가 있으면 위에서 terminal
+            //  reason 없이 반환해 drain executor가 남은 기한 동안 다시 시도한다.
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"relocation_actor_no_target_accepted actor={actorState.ActorId}"
             );

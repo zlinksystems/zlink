@@ -774,6 +774,26 @@ public sealed class MaintenanceRuntimeTests
     }
 
     [Fact]
+    public async Task Host_outbound_drain_signal_is_cancelled_at_the_Draining_transition()
+    {
+        using var fixture = Create();
+        fixture.Runtime.MarkServing();
+        var outboundDraining = fixture.Drain.OutboundDrainingToken;
+        fixture.Drain.ResetOutboundDrainingSignal();
+        Assert.Equal(outboundDraining, fixture.Drain.OutboundDrainingToken);
+
+        var shutdown = fixture.Runtime.ShutdownAsync().AsTask();
+
+        Assert.Equal(ZLinkFrameworkRuntimeState.Draining, fixture.Runtime.Status.State);
+        Assert.True(outboundDraining.IsCancellationRequested);
+        fixture.Executor.Complete.TrySetResult(null);
+        await shutdown;
+        fixture.Drain.ResetOutboundDrainingSignal();
+        Assert.False(fixture.Drain.OutboundDrainingToken.IsCancellationRequested);
+        Assert.NotEqual(outboundDraining, fixture.Drain.OutboundDrainingToken);
+    }
+
+    [Fact]
     public async Task Shutdown_cancels_only_the_shared_relocation_operation_not_its_waiters()
     {
         var preflightEntered = new TaskCompletionSource(

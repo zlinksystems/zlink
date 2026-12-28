@@ -124,16 +124,17 @@ public sealed class CommittedJoinCallbackTests
     {
         var probe = new JoinProbe { RoomJoined = Joined.Leave, JoinTimeout = Limit };
         var stores = (new ZLinkInMemoryProviderLocationStore(), new SynchronizedRelocationStore());
-        using var target = BuildHost(probe, "target", stores);
+        using var source = BuildHost(probe, "source", stores, registerRoom: false);
+        await source.StartAsync();
+        probe.Observe(source);
+        var actor = await CreateActorAsync(source);
+        Assert.Equal("entry:source", await WhereAsync(source, actor));
+        using var target = BuildHost(probe, "target", stores, peer: source);
         await target.StartAsync();
         probe.Observe(target);
         var room = await CreateRoomAsync(target);
-        using var source = BuildHost(probe, "source", stores, peer: target);
-        await source.StartAsync();
-        probe.Observe(source);
         try
         {
-            var actor = await CreateActorAsync(source);
             using var ready = new CancellationTokenSource(Limit);
             await foreach (
                 var observed in source
@@ -148,6 +149,24 @@ public sealed class CommittedJoinCallbackTests
             await probe.WaitForAsync("target:leave-ended");
             await probe.WaitForAsync("target:room-left");
             await probe.WaitForAsync("source:entry-left");
+            var timeline = probe.Timeline.ToArray();
+            Assert.Equal(
+                new[]
+                {
+                    "target:room-joined",
+                    "target:room-left",
+                    "target:leave-ended",
+                    "source:entry-left",
+                },
+                timeline.Where(static item =>
+                    item
+                        is "target:room-joined"
+                            or "target:leave-ended"
+                            or "target:room-left"
+                            or "source:entry-left"
+                )
+            );
+            Assert.Equal(1, probe.Count("source:entry-left"));
             var owner = probe.Count("target:entry-joined") == 1 ? target : source;
             Assert.Equal(
                 owner == target ? "entry:target" : "entry:source",
@@ -173,7 +192,7 @@ public sealed class CommittedJoinCallbackTests
         await source.StartAsync();
         probe.Observe(source);
         var actor = await CreateActorAsync(source);
-        using var target = BuildHost(probe, "target", stores, peer: source);
+        using var target = BuildHost(probe, "target", stores, peer: source, registerRoom: false);
         await target.StartAsync();
         probe.Observe(target);
         try
@@ -301,14 +320,14 @@ public sealed class CommittedJoinCallbackTests
                     ._serial.ExecuteAsync(
                         (_, _) =>
                         {
-                            probe.Timeline.Enqueue("other-work");
+                            probe.Record("other-work");
                             return ValueTask.CompletedTask;
                         },
                         CancellationToken.None
                     )
                     .AsTask();
                 await Task.Delay(100);
-                probe.Timeline.Enqueue("callback-ends");
+                probe.Record("callback-ends");
             };
             await JoinRoomAsync(app, actor, room);
             Assert.Equal("Accepted", await probe.NextCompletionAsync());
@@ -336,6 +355,7 @@ public sealed class CommittedJoinCallbackTests
         string name,
         (ZLinkInMemoryProviderLocationStore, SynchronizedRelocationStore)? stores = null,
         IHost? peer = null,
+        bool registerRoom = true,
         ZLinkUserSpotExecutionMode mode = ZLinkUserSpotExecutionMode.SpotWide
     )
     {
@@ -362,7 +382,7 @@ public sealed class CommittedJoinCallbackTests
             var objects = mesh.Objects().Server();
             objects.AddEntrySpot<JEntry>();
             objects.AddActorFactory<JActor, JFactory>("actor", f => f.RecreateOnRelocation());
-            if (peer is null)
+            if (registerRoom)
                 objects.AddSpotFactory<JRoom>(
                     "room",
                     f => f.ExecutionMode(mode).RecreateOnRelocation()
@@ -438,6 +458,9 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
     private readonly ConcurrentQueue<string> _completions = new();
     private readonly ConcurrentQueue<string> _logged = new();
     private readonly ConcurrentQueue<string> _reported = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource> _timelineSignals = new(
+        StringComparer.Ordinal
+    );
 
     public TimeSpan JoinTimeout { get; init; } = TimeSpan.FromSeconds(2);
     public CommittedJoinCallbackTests.Joined RoomJoined { get; init; }
@@ -473,14 +496,27 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
 
     public async Task WaitForAsync(string item)
     {
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        while (Count(item) == 0)
-            await Task.Delay(5, limit.Token);
+        if (Count(item) != 0)
+            return;
+        var signal = _timelineSignals.GetOrAdd(
+            item,
+            static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        );
+        if (Count(item) != 0)
+            signal.TrySetResult();
+        await signal.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    public void Record(string item)
+    {
+        Timeline.Enqueue(item);
+        if (_timelineSignals.TryGetValue(item, out var signal))
+            signal.TrySetResult();
     }
 
     public void Complete(ZLinkActorJoinCompletion completion)
     {
-        Timeline.Enqueue("completion");
+        Record("completion");
         _completions.Enqueue(
             completion is ZLinkActorJoinCompletion.Failed failed
                 ? $"Failed({failed.Kind})"
@@ -586,7 +622,7 @@ public sealed class JEntry(IZLinkEntrySpotContext context, JoinProbe probe, Join
 
     public ValueTask OnJoinedActorAsync(JActor actor, CancellationToken ct)
     {
-        probe.Timeline.Enqueue(HostName + ":entry-joined");
+        probe.Record(HostName + ":entry-joined");
         return probe.RunJoinedAsync(probe.EntryJoined, ct);
     }
 
@@ -595,7 +631,7 @@ public sealed class JEntry(IZLinkEntrySpotContext context, JoinProbe probe, Join
 
     public ValueTask OnLeaveActorAsync(JActor actor, CancellationToken ct)
     {
-        probe.Timeline.Enqueue(HostName + ":entry-left");
+        probe.Record(HostName + ":entry-left");
         return ValueTask.CompletedTask;
     }
 }
@@ -647,12 +683,12 @@ public sealed class JRoom(IZLinkSpotContext context, JoinProbe probe, JoinHost h
 
     public async ValueTask OnJoinedActorAsync(JActor actor, CancellationToken ct)
     {
-        probe.Timeline.Enqueue(host.Name + ":room-joined");
+        probe.Record(host.Name + ":room-joined");
         if (probe.RoomJoined == CommittedJoinCallbackTests.Joined.Leave)
         {
             await Task.Yield();
             await Context.LeaveActorAsync(actor, ct);
-            probe.Timeline.Enqueue(host.Name + ":leave-ended");
+            probe.Record(host.Name + ":leave-ended");
             return;
         }
         if (probe.DuringRoomJoined is { } during)
@@ -665,7 +701,7 @@ public sealed class JRoom(IZLinkSpotContext context, JoinProbe probe, JoinHost h
 
     public ValueTask OnLeaveActorAsync(JActor actor, CancellationToken ct)
     {
-        probe.Timeline.Enqueue(host.Name + ":room-left");
+        probe.Record(host.Name + ":room-left");
         return ValueTask.CompletedTask;
     }
 }
