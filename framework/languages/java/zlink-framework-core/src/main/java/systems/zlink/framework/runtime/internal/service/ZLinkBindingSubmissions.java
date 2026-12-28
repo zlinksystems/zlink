@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.service;
 
 import systems.zlink.contracts.core.RoutingId;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -16,10 +17,26 @@ import java.util.function.Supplier;
 
 /** One submission order per physical Session binding. Acknowledgements do not own a place. */
 public final class ZLinkBindingSubmissions {
+    private static final ThreadLocal<CompletionDrain> COMPLETIONS =
+            ThreadLocal.withInitial(CompletionDrain::new);
+
     public record Binding(RoutingId owner, RoutingId session, long generation) {}
 
     private final Map<Binding, Place> tails = new HashMap<>();
     private final Map<Binding, LinkedHashSet<Relay>> awaitingReceipt = new HashMap<>();
+
+    static final class ResultAttempt<T> {
+        private final Place place;
+        private final Object delivery;
+        private final CompletableFuture<T> received;
+        private boolean decided;
+
+        private ResultAttempt(Place place, Object delivery, CompletableFuture<T> received) {
+            this.place = place;
+            this.delivery = delivery;
+            this.received = received;
+        }
+    }
 
     /** Slots are kept only for the lifetime of the journal owner's delivery stage. */
     public Relay reserveRelay(Binding binding) {
@@ -32,8 +49,10 @@ public final class ZLinkBindingSubmissions {
 
     public final class Relay {
         private final Binding binding;
-        private volatile Place current;
+        private Place current;
         private Consumer<Throwable> replay;
+        private Object activeDelivery;
+        private ResultAttempt<?> activeAttempt;
 
         private Relay(Binding binding, Place current) {
             this.binding = binding;
@@ -43,66 +62,120 @@ public final class ZLinkBindingSubmissions {
         private <T> CompletionStage<T> deliver(
                 BiFunction<CompletableFuture<Void>, BooleanSupplier, CompletionStage<T>> send) {
             var received = new CompletableFuture<T>();
+            var delivery = new Object();
             Place place;
             synchronized (tails) {
                 place = current;
+                activeDelivery = delivery;
+                activeAttempt = new ResultAttempt<>(place, delivery, received);
                 replay =
                         failure -> {
-                            if (failure == null) sendCurrent(send, received);
-                            else received.completeExceptionally(failure);
+                            if (failure == null) sendCurrent(send, received, delivery);
+                            else {
+                                var attempt = currentAttempt(delivery, received);
+                                if (attempt != null) finishAttempt(attempt, null, failure);
+                            }
                         };
             }
             // The journal already checked the source lease again for a delivery after ACK timeout.
-            if (place.released()) sendAttempt(place, send, received, null);
-            else sendCurrent(send, received);
+            if (place.released()) sendAttempt(currentAttempt(delivery, received), send, null);
+            else sendCurrent(send, received, delivery);
             return received;
         }
 
         private <T> void sendCurrent(
                 BiFunction<CompletableFuture<Void>, BooleanSupplier, CompletionStage<T>> send,
-                CompletableFuture<T> received) {
-            Place place;
-            synchronized (tails) {
-                if (replay == null || received.isDone()) return;
-                place = current;
-            }
-            place.submit(
+                CompletableFuture<T> received,
+                Object delivery) {
+            var attempt = currentAttempt(delivery, received);
+            if (attempt == null) return;
+            attempt.place
+                    .submit(
                             () -> {
                                 var accepted = new CompletableFuture<Void>();
-                                sendAttempt(place, send, received, accepted);
+                                sendAttempt(attempt, send, accepted);
                                 return accepted;
                             })
                     .whenComplete(
                             (ignored, failure) -> {
-                                if (failure != null && current == place) {
-                                    received.completeExceptionally(failure);
-                                }
+                                if (failure != null) finishAttempt(attempt, null, failure);
                             });
         }
 
         private <T> void sendAttempt(
-                Place place,
+                ResultAttempt<T> attempt,
                 BiFunction<CompletableFuture<Void>, BooleanSupplier, CompletionStage<T>> send,
-                CompletableFuture<T> received,
                 CompletableFuture<Void> accepted) {
-            send.apply(accepted, () -> current == place)
-                    .whenComplete(
-                            (value, failure) -> {
-                                if (current != place) return;
-                                if (failure == null) received.complete(value);
-                                else received.completeExceptionally(failure);
-                            });
+            send.apply(accepted, () -> isCurrent(attempt))
+                    .whenComplete((value, failure) -> finishAttempt(attempt, value, failure));
+        }
+
+        private <T> ResultAttempt<T> currentAttempt(
+                Object delivery, CompletableFuture<T> received) {
+            synchronized (tails) {
+                if (activeDelivery != delivery || received.isDone()) return null;
+                if (activeAttempt != null
+                        && activeAttempt.delivery == delivery
+                        && activeAttempt.decided) {
+                    return null;
+                }
+                if (activeAttempt != null
+                        && activeAttempt.place == current
+                        && activeAttempt.delivery == delivery) {
+                    @SuppressWarnings("unchecked")
+                    var attempt = (ResultAttempt<T>) activeAttempt;
+                    return attempt;
+                }
+                var attempt = new ResultAttempt<>(current, delivery, received);
+                activeAttempt = attempt;
+                return attempt;
+            }
+        }
+
+        ResultAttempt<?> currentAttempt() {
+            synchronized (tails) {
+                return activeAttempt;
+            }
+        }
+
+        boolean decideResult(ResultAttempt<?> attempt) {
+            synchronized (tails) {
+                if (attempt.decided) return true;
+                if (current != attempt.place || activeDelivery != attempt.delivery) {
+                    return false;
+                }
+                if (activeAttempt != attempt) return false;
+                attempt.decided = true;
+                return true;
+            }
+        }
+
+        private <T> boolean isCurrent(ResultAttempt<T> attempt) {
+            synchronized (tails) {
+                return current == attempt.place
+                        && activeDelivery == attempt.delivery
+                        && activeAttempt == attempt
+                        && !attempt.decided;
+            }
+        }
+
+        private <T> void finishAttempt(ResultAttempt<T> attempt, T value, Throwable failure) {
+            if (!decideResult(attempt)) return;
+            if (failure == null) attempt.received.complete(value);
+            else attempt.received.completeExceptionally(failure);
         }
 
         public void discard() {
+            Place place;
             synchronized (tails) {
                 replay = null;
                 var active = awaitingReceipt.get(binding);
                 if (active != null && active.remove(this) && active.isEmpty()) {
                     awaitingReceipt.remove(binding);
                 }
+                place = current;
             }
-            current.discard();
+            place.discard();
         }
     }
 
@@ -137,7 +210,11 @@ public final class ZLinkBindingSubmissions {
                     (key, active) -> {
                         if (owner.equals(key.owner())) {
                             for (var relay : active) {
-                                if (relay.replay != null) actions.add(relay.replay);
+                                if (relay.replay != null
+                                        && (relay.activeAttempt == null
+                                                || !relay.activeAttempt.decided)) {
+                                    actions.add(relay.replay);
+                                }
                             }
                         }
                     });
@@ -162,7 +239,10 @@ public final class ZLinkBindingSubmissions {
             if (owner == null) {
                 for (var rows : awaitingReceipt.values()) {
                     for (var row : rows) {
-                        if (row.replay != null) closing.add(row.replay);
+                        if (row.replay != null
+                                && (row.activeAttempt == null || !row.activeAttempt.decided)) {
+                            closing.add(row.replay);
+                        }
                     }
                 }
                 awaitingReceipt.clear();
@@ -172,7 +252,12 @@ public final class ZLinkBindingSubmissions {
                 awaitingReceipt.forEach(
                         (key, active) -> {
                             if (owner.equals(key.owner())) {
-                                for (var relay : active) relay.current = reserve(key);
+                                for (var relay : active) {
+                                    if (relay.activeAttempt == null
+                                            || !relay.activeAttempt.decided) {
+                                        relay.current = reserve(key);
+                                    }
+                                }
                             }
                         });
             }
@@ -180,7 +265,8 @@ public final class ZLinkBindingSubmissions {
         for (var tail : retiring) {
             for (var place = tail; place != null; ) {
                 var previous = place.previous;
-                place.submitted.completeExceptionally(failure);
+                var retiringPlace = place;
+                drainCompletions(() -> retiringPlace.submitted.completeExceptionally(failure));
                 place = previous;
             }
         }
@@ -231,10 +317,12 @@ public final class ZLinkBindingSubmissions {
                                 return action.apply(() -> !submitted.isDone());
                             })
                     .whenComplete(
-                            (ignored, failure) -> {
-                                if (failure == null) submitted.complete(null);
-                                else submitted.completeExceptionally(failure);
-                            });
+                            (ignored, failure) ->
+                                    drainCompletions(
+                                            () -> {
+                                                if (failure == null) submitted.complete(null);
+                                                else submitted.completeExceptionally(failure);
+                                            }));
             return submitted.minimalCompletionStage();
         }
 
@@ -244,6 +332,27 @@ public final class ZLinkBindingSubmissions {
 
         public void discard() {
             if (!released()) submit(() -> CompletableFuture.completedFuture(null));
+        }
+    }
+
+    private static void drainCompletions(Runnable completion) {
+        COMPLETIONS.get().run(completion);
+    }
+
+    private static final class CompletionDrain {
+        private final ArrayDeque<Runnable> pending = new ArrayDeque<>();
+        private boolean running;
+
+        void run(Runnable completion) {
+            pending.addLast(completion);
+            if (running) return;
+            running = true;
+            try {
+                while (!pending.isEmpty()) pending.removeFirst().run();
+            } finally {
+                pending.clear();
+                running = false;
+            }
         }
     }
 }

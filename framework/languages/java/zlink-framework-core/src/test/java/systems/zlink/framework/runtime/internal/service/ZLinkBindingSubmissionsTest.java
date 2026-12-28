@@ -3,8 +3,10 @@ package systems.zlink.framework.runtime.internal.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -12,6 +14,9 @@ import systems.zlink.contracts.core.RoutingId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
@@ -411,5 +416,172 @@ final class ZLinkBindingSubmissionsTest {
         var stalled = submissions.reserve(KEY);
         submissions.disconnect(null, new IllegalStateException("closed"));
         assertTrue(stalled.released());
+    }
+
+    @Test
+    void drainsOneHundredThousandQueuedPlacesWithoutGrowingTheCallStack() {
+        var gate = new CompletableFuture<Void>();
+        var first = submissions.reserve(KEY);
+        first.submit(() -> gate);
+        var sent = new AtomicInteger();
+        int places = 100_000;
+
+        for (int index = 0; index < places; index++) {
+            var place = submissions.reserve(KEY);
+            if ((index & 1) == 0) {
+                int expected = index / 2;
+                place.submit(
+                        () -> {
+                            assertEquals(expected, sent.getAndIncrement());
+                            return CompletableFuture.completedFuture(null);
+                        });
+            } else {
+                place.discard();
+            }
+        }
+
+        gate.complete(null);
+
+        assertEquals(places / 2, sent.get());
+    }
+
+    @Test
+    void decidedRelayAttemptKeepsItsPlaceAcrossDisconnect() {
+        var relay = submissions.reserveRelay(KEY);
+        var acknowledgement = new CompletableFuture<String>();
+        var sends = new AtomicInteger();
+        var completions = new AtomicInteger();
+        var delivery =
+                ZLinkBindingSubmissions.submitRelay(
+                                relay,
+                                submitted -> {
+                                    sends.incrementAndGet();
+                                    observed.add("reply");
+                                    submitted.complete(null);
+                                    return acknowledgement;
+                                })
+                        .whenComplete((ignored, failure) -> completions.incrementAndGet());
+        var attempt = relay.currentAttempt();
+
+        assertTrue(relay.decideResult(attempt));
+        submissions.disconnect(OWNER, new IllegalStateException("disconnected"));
+        var later = submissions.submit(KEY, () -> record("push after disconnect"));
+        assertTrue(later.toCompletableFuture().isDone());
+        acknowledgement.complete("46");
+
+        assertEquals("46", delivery.toCompletableFuture().join());
+        assertEquals(List.of("reply", "push after disconnect"), observed);
+        assertEquals(1, sends.get());
+        assertEquals(1, completions.get());
+        relay.discard();
+        later.toCompletableFuture().join();
+    }
+
+    @RepeatedTest(20)
+    void disconnectedAttemptLosesAndReplayedReplyStaysBeforePush() {
+        var relay = submissions.reserveRelay(KEY);
+        var oldAcknowledgement = new CompletableFuture<String>();
+        var newAcknowledgement = new CompletableFuture<String>();
+        var sends = new AtomicInteger();
+        var completions = new AtomicInteger();
+        var delivery =
+                ZLinkBindingSubmissions.submitRelay(
+                                relay,
+                                (submitted, current) -> {
+                                    assertTrue(current.getAsBoolean());
+                                    if (sends.incrementAndGet() == 1) {
+                                        observed.add("old reply attempt");
+                                        submitted.complete(null);
+                                        return oldAcknowledgement;
+                                    }
+                                    observed.add("replayed reply");
+                                    submitted.complete(null);
+                                    return newAcknowledgement;
+                                })
+                        .whenComplete((ignored, failure) -> completions.incrementAndGet());
+        var oldAttempt = relay.currentAttempt();
+
+        submissions.disconnect(OWNER, new IllegalStateException("disconnected"));
+        assertFalse(relay.decideResult(oldAttempt));
+        submissions.reconnect(OWNER);
+        submissions.reconnect(OWNER);
+        submissions.submit(KEY, () -> record("push after replay"));
+        oldAcknowledgement.completeExceptionally(new IllegalStateException("old route failed"));
+        newAcknowledgement.complete("46");
+
+        assertEquals("46", delivery.toCompletableFuture().join());
+        assertEquals(List.of("old reply attempt", "replayed reply", "push after replay"), observed);
+        assertEquals(2, sends.get());
+        assertEquals(1, completions.get());
+        relay.discard();
+    }
+
+    @Test
+    void concurrentOldFailureAndDisconnectKeepOneResultAndAnOrderedNewRoute() throws Exception {
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            for (int iteration = 0; iteration < 1_000; iteration++) {
+                observed.clear();
+                var relay = submissions.reserveRelay(KEY);
+                var oldAcknowledgement = new CompletableFuture<String>();
+                var replayAcknowledgement = new CompletableFuture<String>();
+                var sends = new AtomicInteger();
+                var completions = new AtomicInteger();
+                var delivery =
+                        ZLinkBindingSubmissions.submitRelay(
+                                        relay,
+                                        (submitted, current) -> {
+                                            assertTrue(current.getAsBoolean());
+                                            int attempt = sends.incrementAndGet();
+                                            observed.add(
+                                                    attempt == 1 ? "old reply" : "replayed reply");
+                                            submitted.complete(null);
+                                            return attempt == 1
+                                                    ? oldAcknowledgement
+                                                    : replayAcknowledgement;
+                                        })
+                                .whenComplete((ignored, failure) -> completions.incrementAndGet());
+                var start = new CountDownLatch(1);
+                var fail =
+                        workers.submit(
+                                () -> {
+                                    start.await();
+                                    oldAcknowledgement.completeExceptionally(
+                                            new IllegalStateException("transport failed"));
+                                    return null;
+                                });
+                var disconnect =
+                        workers.submit(
+                                () -> {
+                                    start.await();
+                                    submissions.disconnect(
+                                            OWNER, new IllegalStateException("disconnected"));
+                                    return null;
+                                });
+                start.countDown();
+                fail.get();
+                disconnect.get();
+
+                if (delivery.toCompletableFuture().isDone()) {
+                    assertThrows(
+                            CompletionException.class, () -> delivery.toCompletableFuture().join());
+                    relay.discard();
+                    var push = submissions.submit(KEY, () -> record("push after failed result"));
+                    assertTrue(push.toCompletableFuture().isDone());
+                    assertEquals(List.of("old reply", "push after failed result"), observed);
+                } else {
+                    submissions.reconnect(OWNER);
+                    var push = submissions.submit(KEY, () -> record("push after replay"));
+                    assertEquals(
+                            List.of("old reply", "replayed reply", "push after replay"), observed);
+                    replayAcknowledgement.complete("46");
+                    assertEquals("46", delivery.toCompletableFuture().join());
+                    assertTrue(push.toCompletableFuture().isDone());
+                    relay.discard();
+                }
+
+                assertEquals(1, completions.get());
+                assertTrue(sends.get() <= 2);
+            }
+        }
     }
 }
