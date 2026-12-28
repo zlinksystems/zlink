@@ -782,6 +782,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private void RetirePeerConnectionIntent(RoutingId target, ref Action? cleanup)
     {
+        var hasOwner =
+            _peerExpectations.ContainsKey(target)
+            || _peersByIntent.Values.Any(intent =>
+                intent.ResolvedRid == target || intent.ExpectedRid == target
+            );
+        if (hasOwner || target.IsEmpty || _selectedRoutes.GenerationOf(target) != 0)
+            return;
+
         // A removed unresolved endpoint can own a HELLO before any descriptor
         // identifies its RID. Registered inbound peers retain their own exchange.
         var unregisteredTargets = RunInboundOperationState(() =>
@@ -800,16 +808,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 )
             )
                 RetireHelloSubmissions(routingId);
-        var hasOwner =
-            _peerExpectations.ContainsKey(target)
-            || _peersByIntent.Values.Any(intent =>
-                intent.ResolvedRid == target || intent.ExpectedRid == target
-            );
-        if (hasOwner || target.IsEmpty)
-            return;
         RetireHelloSubmissions(target);
-        // The logical owner retires the admitted route in the same decision
-        // as its last intent. Physical route loss never calls this method.
+        // A selected Core route keeps this peer alive. Once the route observer
+        // reports that no route remains, this is the single terminal path.
         // Observe retirement in this turn. Observers publish their existing
         // lifetime signal without running cancellation cleanup on this lane.
         // Record cleanup before transport teardown so the caller's finally
@@ -915,7 +916,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 var intents = _peersByIntent
                     .Values.Where(intent =>
                         lifecycleGeneration == 0
-                            ? intent.ResolvedRid == peerRid || intent.ExpectedRid == peerRid
+                            ? (
+                                intent.ResolvedRid == peerRid || intent.ExpectedRid == peerRid
+                            )
+                                && (
+                                    endpoint is null
+                                    || string.Equals(
+                                        intent.Endpoint,
+                                        endpoint,
+                                        StringComparison.Ordinal
+                                    )
+                                )
                             : endpoint is not null
                                 && string.Equals(
                                     intent.Endpoint,
@@ -927,10 +938,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     .ToArray();
                 foreach (var intent in intents)
                     _peersByIntent.Remove(intent.Id);
-                RetirePeerConnectionIntent(peerRid, ref notify);
                 foreach (var intent in intents)
                     DisconnectTransport(intent);
-                DisconnectAdmittedPeer(peerRid);
+                RetirePeerConnectionIntent(peerRid, ref notify);
+                if (lifecycleGeneration != 0 || endpoint is null)
+                    DisconnectAdmittedPeer(peerRid);
             });
         }
         finally
@@ -11780,16 +11792,29 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     internal void ApplySelectedRoutes(IReadOnlyList<RouterRoute> routes)
     {
-        var (closed, endedRoutes) = RunState(() =>
+        Action? cleanup = null;
+        (List<RoutingId> Closed, int EndedRoutes) result;
+        try
         {
-            var closedRids = new List<RoutingId>();
-            var missing = _selectedRoutes.Apply(routes);
-            foreach (var ended in missing)
-                if (EndRouteAdmissionUnderLock(ended) is { } peerRid)
-                    closedRids.Add(peerRid);
-            SignalChannelSelectionChangedUnderLock();
-            return (closedRids, missing.Count);
-        });
+            result = RunState(() =>
+            {
+                var closedRids = new List<RoutingId>();
+                var missing = _selectedRoutes.Apply(routes);
+                foreach (var ended in missing)
+                {
+                    if (EndRouteAdmissionUnderLock(ended) is { } peerRid)
+                        closedRids.Add(peerRid);
+                    RetirePeerConnectionIntent(ended.RoutingId, ref cleanup);
+                }
+                SignalChannelSelectionChangedUnderLock();
+                return (closedRids, missing.Count);
+            });
+        }
+        finally
+        {
+            cleanup?.Invoke();
+        }
+        var (closed, endedRoutes) = result;
         _selectedRouteCount = routes.Count;
         _endedRouteCount += endedRoutes;
         foreach (var peerRid in closed)
@@ -11896,12 +11921,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (
             !_peersByIntent.Values.Any(intent =>
                 intent.ResolvedRid == routingId || intent.ExpectedRid == routingId
-            )
+            ) && (!retainAdmission || _selectedRoutes.GenerationOf(routingId) == 0)
         )
         {
-            // An inbound peer has no local connect intent. Once its route
-            // ends, remove the peer instead of converting it into a locally
-            // reconnecting candidate.
+            // A liveness expiration explicitly ends this peer. A route change
+            // with another selected route continues through admission below.
             RemovePeer(peer);
             SetPeerLossStateUnderLock();
             return null;
