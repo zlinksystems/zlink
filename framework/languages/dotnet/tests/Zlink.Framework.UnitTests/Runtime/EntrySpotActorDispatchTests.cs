@@ -11071,7 +11071,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             Assert.Equal("actor", observed.Surface);
             Assert.Equal("request", observed.MessageKind);
             Assert.Equal("handler_exception", observed.Reason);
-            Assert.Equal("boom", observed.ErrorMessage);
+            Assert.Equal("boom:boom", observed.ErrorMessage);
             Assert.Equal("reply_error", observed.Action);
             Assert.Equal("throw", observed.PacketName);
             Assert.Equal("actor-a", observed.ActorId);
