@@ -166,7 +166,7 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 var available = proxy.Available;
                 await Success(proxy, reads, start, 2);
                 var accepted = await proxy.Accepted.Task;
-                await attempts.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(4));
+                await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), available, accepted);
                 attempts.AssertSchedule(minimumFailures: 1, available, accepted);
             }
         );
