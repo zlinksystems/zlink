@@ -1438,31 +1438,43 @@ internal abstract partial class ZLinkSpotActivation
         )
             return false;
 
-        return await _serial
-            .ExecuteQuiescentLifecycleAsync(
-                async (activation, ct) =>
-                {
-                    //  Shutdown은 member actor가 남아 있어도 closing callback을
-                    //  알리고 정리해야 한다(spec 28 §178). 가드를 무조건 걸면
-                    //  callback조차 불리지 않는다. Relocate와 일반 close는
-                    //  actor를 옮긴 뒤 닫으므로 가드를 그대로 유지한다.
-                    if (requireNoActors && activation._actors.Count > 0)
-                        return false;
-                    if (
-                        reason == ZLinkSpotCloseReason.IdleEvicted
-                        && activation._serial.HasPendingApplicationWork
-                    )
-                        return false;
+        var entered = false;
+        try
+        {
+            return await _serial
+                .ExecuteQuiescentLifecycleAsync(
+                    async (activation, ct) =>
+                    {
+                        entered = true;
+                        //  Shutdown은 member actor가 남아 있어도 closing callback을
+                        //  알리고 정리해야 한다(spec 28 §178). 가드를 무조건 걸면
+                        //  callback조차 불리지 않는다. Relocate와 일반 close는
+                        //  actor를 옮긴 뒤 닫으므로 가드를 그대로 유지한다.
+                        if (requireNoActors && activation._actors.Count > 0)
+                            return false;
+                        if (
+                            reason == ZLinkSpotCloseReason.IdleEvicted
+                            && activation._serial.HasPendingApplicationWork
+                        )
+                            return false;
 
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (activation.TryBeginClosing())
-                        await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
-                    return true;
-                },
-                cancellationToken,
-                reason
-            )
-            .ConfigureAwait(false);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (activation.TryBeginClosing())
+                            await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
+                        return true;
+                    },
+                    cancellationToken,
+                    reason
+                )
+                .ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException) when (
+            !entered && Volatile.Read(ref _finalization) is { } finalization
+        )
+        {
+            await finalization.ConfigureAwait(false);
+            return true;
+        }
     }
 
     internal ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken) =>

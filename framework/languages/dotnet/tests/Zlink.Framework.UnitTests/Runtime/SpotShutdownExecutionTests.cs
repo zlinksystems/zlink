@@ -14,6 +14,58 @@ namespace Zlink.Framework.UnitTests;
 public sealed class SpotShutdownExecutionTests
 {
     [Fact]
+    public async Task Shutdown_close_waits_for_location_discard_finalization()
+    {
+        using var host = new HostBuilder()
+            .ConfigureServices(services =>
+                services.AddZLinkFramework(options =>
+                {
+                    options.UseTestLocationStore();
+                    options
+                        .AddRouteMesh("shutdown-discard-race")
+                        .Listen("tcp://127.0.0.1:0")
+                        .Objects()
+                        .Server()
+                        .AddSpotFactory<FinalizedSpot>(
+                            "target",
+                            factory => factory.DisableRelocation()
+                        );
+                })
+            )
+            .Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        await host
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate("shutdown-discard-target", "target")
+            .InMesh("shutdown-discard-race")
+            .Async();
+        var node = runtime.GetSpotNodeRuntime("shutdown-discard-race");
+        var activation = Assert.Single(node.Spots);
+        var closeOwnerSelected = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var discardCompleted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        node.Catalog.BeforeShutdownCloseForTest = async owner =>
+        {
+            Assert.Same(activation, owner);
+            closeOwnerSelected.TrySetResult();
+            await runtime.DiscardLocationExecutionAsync(owner).ConfigureAwait(false);
+            discardCompleted.TrySetResult();
+        };
+
+        await runtime.ForceStopAsync(CancellationToken.None).AsTask().WaitAsync(
+            TimeSpan.FromSeconds(5)
+        );
+        await closeOwnerSelected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await discardCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(activation.IsDisposed);
+        Assert.Empty(node.Spots);
+    }
+
+    [Fact]
     public async Task Forced_stop_skips_user_spot_closing_after_active_handler_is_cancelled()
     {
         var probe = new Probe { WaitForCancellation = true };
