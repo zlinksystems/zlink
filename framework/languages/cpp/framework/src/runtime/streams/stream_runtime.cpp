@@ -90,10 +90,13 @@ zlink::message_t stream_error_payload (std::string code, std::string message)
 zlink::message_t stream_error_payload (const result_t<void> &error)
 {
     const auto *failure = error.error ();
+    if (!failure)
+        return stream_error_payload (
+          stream_error_code (framework_error_kind_t::internal_failure),
+          std::string (runtime::messaging::remote_application_failure_message));
     return stream_error_payload (
-      stream_error_code (failure ? failure->kind () : framework_error_kind_t::internal_failure),
-      std::string (failure ? runtime::messaging::remote_failure_message (*failure)
-                           : runtime::messaging::remote_application_failure_message));
+      stream_error_code (failure->kind ()),
+      std::string (runtime::messaging::remote_failure_message (*failure)));
 }
 
 std::string_view stream_content_type (stream_codec_t codec) noexcept
@@ -253,9 +256,12 @@ class stream_write_call_state_t
             try {
                 payload = _compression_codec->compress (payload);
             }
+            catch (const framework_exception_t &) {
+                throw;
+            }
             catch (const std::exception &error) {
-                throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                             error.what ());
+                throw detail::with_cause (
+                  framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
             }
             flags = flags | stream_header_flags_t::payload_compressed;
         }
@@ -448,13 +454,9 @@ class stream_session_dispatcher_t
             catch (const framework_exception_t &error) {
                 finish (detail::result_access_t::failure<void> (error));
             }
-            catch (const std::exception &error) {
-                finish (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                 error.what ()));
-            }
             catch (...) {
-                finish (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                 "stream session callback threw an exception"));
+                finish (detail::result_access_t::failure<void> (
+                  runtime::messaging::application_failure_from_current_exception ()));
             }
         };
         bool posted = false;
@@ -554,14 +556,22 @@ task_t<void> dispatch_packet_session_callback (
                 authentication->finish (succeeded);
         }
     } completion{std::move (authentication)};
-    auto task = [&] {
-        const stream_relay_dispatch_scope_t relay_scope (invocation->header,
-                                                         invocation->reply_submission);
-        if (invocation->ticket_used)
-            invocation->ticket_used ();
-        return session->on_packet (stream, invocation->context, invocation->payload);
-    }();
-    co_await task;
+    try {
+        auto task = [&] {
+            const stream_relay_dispatch_scope_t relay_scope (invocation->header,
+                                                             invocation->reply_submission);
+            if (invocation->ticket_used)
+                invocation->ticket_used ();
+            return session->on_packet (stream, invocation->context, invocation->payload);
+        }();
+        co_await task;
+    }
+    catch (const framework_exception_t &error) {
+        throw runtime::messaging::handler_failure (error);
+    }
+    catch (...) {
+        throw runtime::messaging::application_failure_from_current_exception ();
+    }
     completion.succeeded = true;
 }
 
@@ -1388,9 +1398,12 @@ decompress_stream_payload (const zlink::message_t &payload,
         }
         return result_t<zlink::message_t>::success (std::move (decoded));
     }
+    catch (const framework_exception_t &error) {
+        return detail::result_access_t::failure<zlink::message_t> (error);
+    }
     catch (const std::exception &error) {
-        return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
-                                                    error.what ());
+        return detail::result_access_t::failure<zlink::message_t> (detail::with_cause (
+          framework_exception_t (framework_error_kind_t::protocol_error, error.what ())));
     }
 }
 

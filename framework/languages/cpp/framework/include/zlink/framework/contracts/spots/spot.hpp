@@ -545,8 +545,8 @@ task_t<zlink::message_t> complete_spot_member_call (TResult &&result,
         co_return result_access_t::failure<zlink::message_t> (error);
     }
     catch (const std::exception &error) {
-        co_return result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                       error.what ());
+        co_return detail::result_access_t::failure<zlink::message_t> (detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ())));
     }
 }
 
@@ -1073,14 +1073,16 @@ class spot_context_t
                     }
                     catch (const std::exception &error) {
                         if (!completed->exchange (true)) {
-                            completion->complete (result_t<result_type>::failure (
-                              framework_error_kind_t::internal_failure, error.what ()));
+                            completion->complete (detail::result_access_t::failure<result_type> (
+                              detail::with_cause (framework_exception_t (
+                                framework_error_kind_t::internal_failure, error.what ()))));
                         }
                     }
                     catch (...) {
                         if (!completed->exchange (true)) {
-                            completion->complete (result_t<result_type>::failure (
-                              framework_error_kind_t::internal_failure, "I/O worker failed"));
+                            completion->complete (detail::result_access_t::failure<result_type> (
+                              detail::with_cause (framework_exception_t (
+                                framework_error_kind_t::internal_failure, "I/O worker failed"))));
                         }
                     }
                 });

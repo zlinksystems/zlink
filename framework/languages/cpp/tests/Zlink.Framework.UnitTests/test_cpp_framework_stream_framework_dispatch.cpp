@@ -252,6 +252,44 @@ class throwing_packet_session_t final : public zlink::framework::packet_stream_s
     bool on_error_called = false;
 };
 
+class failing_request_session_t final : public zlink::framework::packet_stream_session_t
+{
+  public:
+    zlink::framework::task_t<void> on_connected (zlink::framework::stream_t &) override
+    {
+        return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+    }
+
+    zlink::framework::task_t<void> on_disconnected (zlink::framework::stream_t &) override
+    {
+        return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+    }
+
+    zlink::framework::task_t<void> on_error (zlink::framework::stream_t &,
+                                             const zlink::framework::stream_error_t &) override
+    {
+        return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+    }
+
+    zlink::framework::task_t<void> on_packet (zlink::framework::stream_t &,
+                                              const zlink::framework::session_message_context_t &,
+                                              const zlink::framework::message_t &body) override
+    {
+        if (body.to_string () == "sync")
+            throw std::runtime_error ("private Session detail");
+        return fail_after_await (body.to_string () == "reject");
+    }
+
+    static zlink::framework::task_t<void> fail_after_await (bool reject)
+    {
+        co_await zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+        if (reject)
+            throw zlink::framework::framework_exception_t (
+              zlink::framework::framework_error_kind_t::rejected, "Join denied");
+        throw std::runtime_error ("private Session detail");
+    }
+};
+
 class delayed_reply_session_t final : public zlink::framework::packet_stream_session_t
 {
   public:
@@ -1277,6 +1315,33 @@ int stream_dispatch_cases (metric_test::provider_t &metric_provider)
     if (handler_failure || handler_failure.error_kind () != framework_error_kind_t::internal_failure
         || throwing_session.on_error_called) {
         return 13;
+    }
+
+    for (const std::string mode : {"sync", "async", "reject"}) {
+        failing_request_session_t session;
+        auto connection = runtime.open_session ("client-stream");
+        const auto terminal = runtime.dispatch_packet (session, connection, request_header,
+                                                       zlink::message_t::from (mode));
+        if (terminal || !terminal.error ())
+            return 201;
+        if (mode != "reject") {
+            auto cause = zlink::framework::detail::cause (*terminal.error ());
+            if (!cause)
+                return 204;
+            try {
+                std::rethrow_exception (cause);
+            }
+            catch (const std::runtime_error &original) {
+                if (std::string_view (original.what ()) != "private Session detail")
+                    return 205;
+            }
+        }
+        const auto payload = zlink::framework::detail::stream_error_payload (terminal).to_string ();
+        const bool rejected = mode == "reject";
+        if (payload.find (rejected ? "rejected" : "internal_failure") == std::string::npos
+            || payload.find (rejected ? "Join denied" : "The request failed.") == std::string::npos
+            || payload.find ("private Session detail") != std::string::npos)
+            return 202;
     }
 
     sample_session_t error_session;

@@ -51,7 +51,8 @@ route_handler_invoker_t::invoke (const route_handler_registry_t::entry_t &handle
         result = result_t<zlink::message_t>::success (std::move (reply));
     }
     catch (const framework_exception_t &error) {
-        result = result_access_t::failure<zlink::message_t> (error);
+        result =
+          result_access_t::failure<zlink::message_t> (runtime::messaging::handler_failure (error));
     }
     catch (...) {
         result =

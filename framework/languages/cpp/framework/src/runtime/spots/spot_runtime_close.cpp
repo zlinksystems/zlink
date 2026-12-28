@@ -637,12 +637,13 @@ void spot_context_state_t::run_serial_task_async (
             completion (detail::result_access_t::failure<void> (error));
         }
         catch (const std::exception &error) {
-            completion (
-              result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ()));
+            completion (detail::result_access_t::failure<void> (detail::with_cause (
+              framework_exception_t (framework_error_kind_t::internal_failure, error.what ()))));
         }
         catch (...) {
-            completion (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                 "spot lifecycle callback failed"));
+            completion (
+              detail::result_access_t::failure<void> (detail::with_cause (framework_exception_t (
+                framework_error_kind_t::internal_failure, "spot lifecycle callback failed"))));
         }
         return;
     }

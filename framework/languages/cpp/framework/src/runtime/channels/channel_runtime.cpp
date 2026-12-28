@@ -1276,8 +1276,8 @@ task_t<void> route_client_t::submit_channel_send_erased (
         return task_t<void> (detail::current_exception_result<void> ());
     }
     catch (const std::exception &error) {
-        return task_t<void> (
-          result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ()));
+        return task_t<void> (detail::result_access_t::failure<void> (detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()))));
     }
 }
 
@@ -1620,7 +1620,8 @@ void route_client_t::submit_request_reply_message_erased (
         throw;
     }
     catch (const std::exception &error) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+        throw detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
     }
 }
 
@@ -1678,7 +1679,8 @@ void route_client_t::submit_channel_request_reply_message_erased (
             throw;
         }
         catch (const std::exception &error) {
-            throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+            throw detail::with_cause (
+              framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
         }
         return;
     }
@@ -1791,7 +1793,8 @@ void route_client_t::submit_channel_request_reply_message_erased (
         throw;
     }
     catch (const std::exception &error) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+        throw detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
     }
 }
 
@@ -1984,7 +1987,8 @@ void route_client_t::submit_spot_request_reply_message_erased (
         throw;
     }
     catch (const std::exception &error) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+        throw detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
     }
 }
 
@@ -2049,7 +2053,8 @@ task_t<void> route_client_t::submit_spot_id_send_erased (
         throw;
     }
     catch (const std::exception &error) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+        throw detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
     }
 }
 

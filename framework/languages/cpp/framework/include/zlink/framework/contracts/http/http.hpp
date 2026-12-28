@@ -726,8 +726,8 @@ class http_options_builder_t
                 co_return detail::result_access_t::failure<http_response_t> (ex);
             }
             catch (const std::exception &ex) {
-                co_return result_t<http_response_t>::failure (
-                  framework_error_kind_t::internal_failure, ex.what ());
+                co_return detail::result_access_t::failure<http_response_t> (detail::with_cause (
+                  framework_exception_t (framework_error_kind_t::internal_failure, ex.what ())));
             }
         };
         _snapshot.routes.push_back (std::move (route));

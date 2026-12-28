@@ -833,10 +833,8 @@ result_t<zlink::message_t> spot_route_internal_dispatcher_t::dispatch_request (
               actor_ref, request.packet_name_value, request.codec,
               zlink::message_t::from (request.payload));
             if (!dispatched) {
-                return result_t<zlink::message_t>::failure (
-                  detail::failure_kind (dispatched), dispatched.error ()
-                                                       ? dispatched.error ()->what ()
-                                                       : "routed actor bound session send failed");
+                return detail::propagate_failure<zlink::message_t> (
+                  dispatched, "routed actor bound session send failed");
             }
             return result_t<zlink::message_t>::success (detail::encoded_payload_to_raw (
               _serializers->get<actor_bound_session_route_reply_t> ().serialize (

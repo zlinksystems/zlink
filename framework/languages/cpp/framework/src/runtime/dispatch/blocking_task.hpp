@@ -29,12 +29,13 @@ template <typename T> task_t<T> run_blocking_step (std::function<task_t<T> ()> s
             completion->complete (detail::result_access_t::failure<T> (error));
         }
         catch (const std::exception &error) {
-            completion->complete (
-              result_t<T>::failure (framework_error_kind_t::internal_failure, error.what ()));
+            completion->complete (detail::result_access_t::failure<T> (detail::with_cause (
+              framework_exception_t (framework_error_kind_t::internal_failure, error.what ()))));
         }
         catch (...) {
-            completion->complete (result_t<T>::failure (framework_error_kind_t::internal_failure,
-                                                        "Framework blocking step failed"));
+            completion->complete (
+              detail::result_access_t::failure<T> (detail::with_cause (framework_exception_t (
+                framework_error_kind_t::internal_failure, "Framework blocking step failed"))));
         }
     };
     if (!detail::submit_blocking_call (std::move (run)))

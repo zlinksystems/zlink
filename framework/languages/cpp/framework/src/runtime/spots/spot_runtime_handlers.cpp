@@ -5,7 +5,6 @@
 #include "runtime/execution/actor_execution_context.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
-#include "runtime/messaging/application_failure.hpp"
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -368,23 +367,6 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                         detail::spot_application_failure (result)));
                   });
             }
-            catch (const framework_exception_t &error) {
-                report_actor_dispatch_stage_trace (
-                  state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                  trace_packet_name, trace_spot_id, trace_actor_id,
-                  "invoke_erased.application_handler", "result=finished success=false");
-                settle_handler_admission_once (admission_terminal);
-                completion->complete (detail::result_access_t::failure<zlink::message_t> (error));
-            }
-            catch (const std::exception &) {
-                report_actor_dispatch_stage_trace (
-                  state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                  trace_packet_name, trace_spot_id, trace_actor_id,
-                  "invoke_erased.application_handler", "result=finished success=false");
-                settle_handler_admission_once (admission_terminal);
-                completion->complete (detail::result_access_t::failure<zlink::message_t> (
-                  runtime::messaging::application_failure_from_current_exception ()));
-            }
             catch (...) {
                 report_actor_dispatch_stage_trace (
                   state->node, message_flow_outcome_t::dispatched, trace_message_kind,
@@ -392,7 +374,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                   "invoke_erased.application_handler", "result=finished success=false");
                 settle_handler_admission_once (admission_terminal);
                 completion->complete (detail::result_access_t::failure<zlink::message_t> (
-                  runtime::messaging::application_failure_from_current_exception ()));
+                  detail::spot_application_failure (
+                    detail::current_exception_result<zlink::message_t> ())));
             }
             return task;
         }
@@ -648,28 +631,14 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                         }
                     });
               }
-              catch (const framework_exception_t &error) {
-                  report_actor_dispatch_stage_trace (
-                    state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                    trace_packet_name, trace_spot_id, trace_actor_id,
-                    "invoke_erased.application_handler", "result=finished success=false");
-                  finish_handler (detail::result_access_t::failure<zlink::message_t> (error));
-              }
-              catch (const std::exception &) {
-                  report_actor_dispatch_stage_trace (
-                    state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                    trace_packet_name, trace_spot_id, trace_actor_id,
-                    "invoke_erased.application_handler", "result=finished success=false");
-                  finish_handler (detail::result_access_t::failure<zlink::message_t> (
-                    runtime::messaging::application_failure_from_current_exception ()));
-              }
               catch (...) {
                   report_actor_dispatch_stage_trace (
                     state->node, message_flow_outcome_t::dispatched, trace_message_kind,
                     trace_packet_name, trace_spot_id, trace_actor_id,
                     "invoke_erased.application_handler", "result=finished success=false");
                   finish_handler (detail::result_access_t::failure<zlink::message_t> (
-                    runtime::messaging::application_failure_from_current_exception ()));
+                    detail::spot_application_failure (
+                      detail::current_exception_result<zlink::message_t> ())));
               }
           };
         work_options.completion = [admission_terminal] (result_t<void> terminal) {

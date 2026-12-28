@@ -369,12 +369,13 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
         settle_after_delivery (detail::result_access_t::failure<void> (error));
     }
     catch (const std::exception &error) {
-        settle_after_delivery (
-          result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ()));
+        settle_after_delivery (detail::result_access_t::failure<void> (detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()))));
     }
     catch (...) {
-        settle_after_delivery (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                        "Actor Join completion callback failed"));
+        settle_after_delivery (
+          detail::result_access_t::failure<void> (detail::with_cause (framework_exception_t (
+            framework_error_kind_t::internal_failure, "Actor Join completion callback failed"))));
     }
 }
 

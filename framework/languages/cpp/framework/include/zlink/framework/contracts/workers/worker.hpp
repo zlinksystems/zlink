@@ -180,11 +180,13 @@ result_t<TResult> run_worker_body (TWork &work, std::stop_token cancellation)
         return detail::result_access_t::failure<TResult> (error);
     }
     catch (const std::exception &error) {
-        return result_t<TResult>::failure (framework_error_kind_t::internal_failure, error.what ());
+        return detail::result_access_t::failure<TResult> (detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ())));
     }
     catch (...) {
-        return result_t<TResult>::failure (framework_error_kind_t::internal_failure,
-                                           "worker task threw an exception");
+        return detail::result_access_t::failure<TResult> (
+          detail::with_cause (framework_exception_t (framework_error_kind_t::internal_failure,
+                                                     "worker task threw an exception")));
     }
 }
 
@@ -330,12 +332,13 @@ template <typename TResult> class worker_call_t
             return task_t<TResult> (detail::result_access_t::failure<TResult> (error));
         }
         catch (const std::exception &error) {
-            return task_t<TResult> (
-              result_t<TResult>::failure (framework_error_kind_t::internal_failure, error.what ()));
+            return task_t<TResult> (detail::result_access_t::failure<TResult> (detail::with_cause (
+              framework_exception_t (framework_error_kind_t::internal_failure, error.what ()))));
         }
         catch (...) {
-            return task_t<TResult> (result_t<TResult>::failure (
-              framework_error_kind_t::internal_failure, "worker executor failed"));
+            return task_t<TResult> (
+              detail::result_access_t::failure<TResult> (detail::with_cause (framework_exception_t (
+                framework_error_kind_t::internal_failure, "worker executor failed"))));
         }
         return detail::apply_worker_deadline (std::move (*task), control, _timeout);
     }

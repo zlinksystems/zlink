@@ -221,7 +221,8 @@ class coroutine_executor_t
             result = co_await work ();
         }
         catch (const framework_exception_t &error) {
-            result = detail::result_access_t::failure<TResult> (error);
+            result = detail::result_access_t::failure<TResult> (
+              runtime::messaging::handler_failure (error));
         }
         catch (...) {
             result = detail::result_access_t::failure<TResult> (
