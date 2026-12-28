@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkBindingSubmissions;
 import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
@@ -89,6 +91,76 @@ final class ZLinkSessionRelocationPeerClientTest {
 
         assertSame(rejection, failure.getCause());
         assertEquals(1, submissions.get());
+    }
+
+    @Test
+    void lastTurnBarrierWaitsForTheSecond43AndAcceptsAnAbsentBinding() {
+        var command = seal();
+        var installed =
+                ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
+                        command, ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED);
+        var submissions = new ZLinkBindingSubmissions();
+        var binding = new ZLinkBindingSubmissions.Binding(SESSION_OWNER, SESSION, 1);
+        var previousTurn = submissions.reserve(binding);
+        var sent = new AtomicInteger();
+        var confirmation =
+                new CompletableFuture<ZLinkServiceM6BWireCodec.SessionRelocationSealed>();
+        var count = new AtomicInteger();
+        var peer =
+                new ZLinkSessionRelocationPeerClient(
+                        proxy(
+                                (method, arguments) -> {
+                                    assertEquals("sealSessionRelocation", method);
+                                    assertSame(command, arguments[1]);
+                                    if (count.incrementAndGet() == 1) {
+                                        return CompletableFuture.completedFuture(installed);
+                                    }
+                                    submissions.submit(
+                                            binding,
+                                            () -> {
+                                                sent.incrementAndGet();
+                                                return CompletableFuture.completedFuture(null);
+                                            });
+                                    return confirmation;
+                                }));
+        var deadline = Duration.ofHours(1);
+        long started = System.nanoTime();
+        var installedRoute = peer.sealRouteUntilAck(command, deadline).toCompletableFuture().join();
+        assertSame(installed, installedRoute);
+        var barrier = peer.confirmSubmission(command, deadline, started).toCompletableFuture();
+        assertEquals(2, count.get());
+        assertEquals(0, sent.get());
+        assertFalse(barrier.isDone());
+        previousTurn.discard();
+        assertEquals(1, sent.get());
+        assertFalse(barrier.isDone());
+        confirmation.complete(
+                ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
+                        command,
+                        ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT));
+        barrier.join();
+        assertEquals(2, count.get());
+    }
+
+    @Test
+    void disconnectedSecondSealCannotBeConfirmedByLate43AfterSameRidReconnect() throws Exception {
+        systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeReconnectionTest
+                .verifySealDisconnectRejectsLateReply();
+    }
+
+    @Test
+    void barrierDeadlineCannotBeRestartedByARepeatedSeal() {
+        var calls = new AtomicInteger();
+        var client =
+                new ZLinkSessionRelocationPeerClient(
+                        proxy(
+                                (method, arguments) -> {
+                                    calls.incrementAndGet();
+                                    throw new AssertionError("expired seal must not be sent");
+                                }));
+        var failed = client.confirmSubmission(seal(), Duration.ofNanos(1), System.nanoTime() - 2);
+        assertThrows(CompletionException.class, () -> failed.toCompletableFuture().join());
+        assertEquals(0, calls.get());
     }
 
     @Test

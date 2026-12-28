@@ -259,7 +259,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                                 return error;
                                             })
                                     .get(15, TimeUnit.SECONDS);
-                    assertEquals(2, sealCommands.size(), "one command 42 per participant");
+                    assertEquals(
+                            4, sealCommands.size(), "two command 42 submissions per participant");
                     var requestFailure =
                             failure instanceof CompletionException completion
                                     ? completion.getCause()
@@ -268,8 +269,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                             ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                             assertInstanceOf(ZLinkFrameworkException.class, requestFailure).kind());
                     assertTrue(System.nanoTime() - dropStarted.get() >= sealDeadline.toNanos());
-                    assertEquals(1, seals.size());
-                    assertEquals(1, routes.size());
+                    assertEquals(3, seals.size());
+                    assertEquals(2, routes.size());
                     var route = routes.getFirst().command();
                     assertEquals(
                             ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.ABORT,
@@ -300,7 +301,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                         request.participants().stream()
                                 .map(ZLinkSpotRetireControl.ParticipantFence::objectId)
                                 .toList());
-                assertEquals(2, seals.size());
+                assertEquals(4, seals.size());
                 assertEquals(
                         Set.of(FIRST_ACTOR_ID, SECOND_ACTOR_ID),
                         seals.stream()
@@ -308,6 +309,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 .collect(Collectors.toSet()));
                 assertEquals(
                         List.of(
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED,
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED,
                                 ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED,
                                 ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED),
                         seals.stream().map(value -> value.result()).toList());
@@ -323,7 +326,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                     ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.ABORT,
                                     submitted.command().action());
                         }
-                        assertEquals(2, sealCommands.size());
+                        assertEquals(4, sealCommands.size());
                         for (var seal : sealCommands) {
                             var session =
                                     host.sessionActors("gateway", seal.session().sessionRid());
@@ -638,7 +641,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                                 arguments[1];
                                 if (sessionHost != null) {
                                     sealCommands.add(seal);
-                                    if (dropSecondSeal && sealCommands.size() == 2) {
+                                    if (dropSecondSeal && sealCommands.size() == 4) {
                                         dropStarted.set(System.nanoTime());
                                         var timeout = (Duration) arguments[2];
                                         return CompletableFuture.supplyAsync(

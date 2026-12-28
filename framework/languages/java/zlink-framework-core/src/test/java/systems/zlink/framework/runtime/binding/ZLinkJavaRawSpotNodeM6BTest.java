@@ -2954,7 +2954,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
     }
 
     @Test
-    void remoteBindingIsPublishedOnlyAfterCommandReplySubmission() throws Exception {
+    void remoteBindingRouteIsInstalledBeforeCommandReplySubmission() throws Exception {
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
             RoutingId nodeRid = RoutingId.from("jvm-m6b-linearized-node");
@@ -3014,7 +3014,12 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                         assertEquals(
                                                 command.bindingGeneration(),
                                                 actorBinding.get().bindingGeneration());
-                                        assertFalse(target.hasRemoteActorBoundSessionRoute(actor));
+                                        assertTrue(target.hasRemoteActorBoundSessionRoute(actor));
+                                        assertEquals(
+                                                command.bindingGeneration(),
+                                                target.boundSessionRoute(actor)
+                                                        .orElseThrow()
+                                                        .bindingGeneration());
                                     })
                             .toCompletableFuture()
                             .join());

@@ -19,6 +19,8 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -45,6 +47,80 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
                     37,
                     CHANNEL);
     private static final ZLinkServiceM6AWireCodec.ApplicationPayload PAYLOAD = payload();
+
+    @Test
+    void pendingBindDefersOnlyItsOwnSealAndMatchingAbortRemovesItWithoutInstalling() {
+        for (boolean abort : List.of(false, true)) {
+            var lane = new ZLinkStateLane();
+            var index = new ZLinkStreamBindingIndex(lane);
+            var session = RoutingId.from("incoming");
+            var stream = new ZLinkStreamRuntimeIngressTest.FakeStream();
+            var owner = new ZLinkSessionActorsRuntime(stream, session, null, null);
+            var routes = index.forSession(owner, () -> true, stream, session);
+            var attempt = routes.attempt();
+            attempt.prepare(COMMAND.actor().actor(), 37).toCompletableFuture().join();
+            var command =
+                    new ZLinkServiceM6BWireCodec.SessionRelocationSeal(
+                            new ZLinkServiceM6BWireCodec.RelocationIdentity(3, 5),
+                            new ZLinkServiceM6BWireCodec.RelocationCoordinatorFence(
+                                    "source", 3, TARGET, TARGET_GENERATION, "v9"),
+                            ZLinkServiceM6BWireCodec.RelocationRole.SOURCE,
+                            COMMAND.actor(),
+                            new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                                    RoutingId.from("owner"), 7, "owner", 3, session, 37),
+                            RoutingId.from("destination"),
+                            11);
+            var installed = new AtomicInteger();
+            var sealed =
+                    ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
+                            command, ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED);
+            var waiting =
+                    lane.runNowOrQueue(
+                                    () ->
+                                            index.deferSeal(
+                                                    command,
+                                                    () -> {
+                                                        installed.incrementAndGet();
+                                                        return CompletableFuture.completedFuture(
+                                                                sealed);
+                                                    }))
+                            .toCompletableFuture()
+                            .join()
+                            .toCompletableFuture();
+            assertFalse(waiting.isDone());
+            routes.publish("independent", 2, 38, 3, 9).toCompletableFuture().join();
+            assertEquals(owner, index.currentOwner("independent"));
+            assertFalse(waiting.isDone());
+            if (abort) {
+                var cancel =
+                        new ZLinkServiceM6BWireCodec.SessionRelocationRoute(
+                                command.relocation(),
+                                command.coordinator(),
+                                ZLinkServiceM6BWireCodec.RelocationRole.SOURCE,
+                                new ZLinkServiceM6BWireCodec.ActorIdentity("actor-a", 3),
+                                command.session(),
+                                ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.ABORT,
+                                0,
+                                29,
+                                null,
+                                0,
+                                0);
+                assertTrue(
+                        lane.runNowOrQueue(() -> index.withdrawSeal(cancel))
+                                .toCompletableFuture()
+                                .join());
+                assertTrue(waiting.isDone());
+            }
+            attempt.publish("actor-a", 3, 37, 1, 17).toCompletableFuture().join();
+            if (abort) {
+                assertEquals(null, waiting.join());
+                assertEquals(0, installed.get());
+            } else {
+                assertTrue(waiting.join().echoes(command));
+                assertEquals(1, installed.get());
+            }
+        }
+    }
 
     @Test
     void rawCommand36RequiresExactlyOneSessionOwner() {
