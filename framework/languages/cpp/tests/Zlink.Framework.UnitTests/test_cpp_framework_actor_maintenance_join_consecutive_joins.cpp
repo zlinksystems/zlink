@@ -92,7 +92,9 @@ TEST (ActorMaintenanceJoin, SettlementFollowsExecutionGateSection13)
     [[maybe_unused]] auto settlement = handler_coroutine_executor ().submit<void> (
       [&authority, &settlement_finished, &fence,
        &participants] () -> boost::asio::awaitable<fw::result_t<void>> {
-          (void) co_await authority.settle_source_relocation (fence, participants, false);
+          (void) (co_await await_task_result (
+                    authority.settle_source_relocation (fence, participants, false)))
+            .value ();
           settlement_finished.set_value ();
           co_return fw::result_t<void>::success ();
       });
