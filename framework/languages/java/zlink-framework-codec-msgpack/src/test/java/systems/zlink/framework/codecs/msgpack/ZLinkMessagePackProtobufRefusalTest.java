@@ -98,7 +98,7 @@ final class ZLinkMessagePackProtobufRefusalTest {
     @Test
     void decodeRefusesAMessageInsideTheValue() {
         assertRefusedDecode(
-                hex("81a4626f647981a576616c7565ad7061796c6f61642d736563726574"),
+                hex("81a4626f647981a576616c7565ae7061796c6f61642d736563726574"),
                 StringField.class,
                 "body");
         assertRefusedDecode(hex("81a56974656d739180"), ListField.class, "items[0]");
@@ -111,7 +111,7 @@ final class ZLinkMessagePackProtobufRefusalTest {
                 IllegalArgumentException.class,
                 () ->
                         decode(
-                                hex("81a56974656d7381ad7061796c6f61642d736563726574a576616c7565"),
+                                hex("81a56974656d7381ae7061796c6f61642d736563726574a576616c7565"),
                                 KeyField.class));
     }
 

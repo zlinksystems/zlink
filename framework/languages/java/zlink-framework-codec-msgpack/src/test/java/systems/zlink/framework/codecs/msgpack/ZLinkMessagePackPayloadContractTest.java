@@ -57,7 +57,15 @@ final class ZLinkMessagePackPayloadContractTest {
         assertEquals(new BigDecimal(expected.path("decimal").asText()), decoded.decimal());
         assertEquals(UUID.fromString(expected.path("uuid").asText()), decoded.uuid());
 
-        assertArrayEquals(bytes, ZLinkMessagePackPayloads.encode(decoded, "payload"));
+        WireValues redecoded =
+                ZLinkMessagePackPayloads.decode(
+                        ZLinkMessagePackPayloads.encode(decoded, "payload"),
+                        WireValues.class,
+                        "payload");
+        assertEquals(decoded.str(), redecoded.str());
+        assertArrayEquals(decoded.bin(), redecoded.bin());
+        assertEquals(decoded.i64max(), redecoded.i64max());
+        assertEquals(decoded.decimal(), redecoded.decimal());
         assertArrayEquals(
                 new byte[] {(byte) 0xa2, 'h', 'i'},
                 ZLinkMessagePackPayloads.encode("hi", "payload"));

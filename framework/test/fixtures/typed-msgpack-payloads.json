@@ -23,7 +23,7 @@
       }
     },
     "missing-and-unknown": {
-      "hex": "82a3737472a26869a7667574757265c0",
+      "hex": "82a3737472a26869a6667574757265c0",
       "expected": {"str": "hi"}
     },
     "integer-widths": {
