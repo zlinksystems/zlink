@@ -233,12 +233,10 @@ test('a send started inside a withdrawal callback is checked during the same dra
 
 test('a new waiter added during notification is rechecked before the channel waits', async () => {
   let h;
-  let submissions = 0;
   let withdrawals = 0;
   let nested;
   h = createOutbound({
     submitSend: () => {
-      submissions += 1;
       const admission = deferred();
       let waiting = true;
       return {
@@ -248,7 +246,7 @@ test('a new waiter added during notification is rechecked before the channel wai
           if (!waiting) return false;
           waiting = false;
           withdrawals += 1;
-          if (submissions === 1)
+          if (withdrawals === 1)
             nested = h.outbound.send('orders', 'Ping3', Buffer.from('send'));
           admission.reject(new DOMException('withdrawn', 'AbortError'));
           return true;

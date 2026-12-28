@@ -260,7 +260,7 @@ export class ZLinkChannelOutboundOperations {
     }
     channel.checking = true;
     try {
-      while (true) {
+      for (;;) {
         const seen = channel.revision;
         const targets = this.sockets.clientServerActiveTargets(channel.channelName);
         if (channel.waiters.size === 0) return;
