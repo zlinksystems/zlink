@@ -117,6 +117,15 @@ metric과 [message flow tracing §4](../06-observability/03-message-flow-tracing
 Framework exception으로 변환하는 경우 원래 예외를 cause로 연결하며 `ErrorKind`는 이 절을
 따른다. 원격 wire 실패에서 원래 예외를 복원하는 동작은 이 보장의 범위에 포함하지 않는다.
 
+<a id="handler-error-message"></a>
+**Application 코드가 던진 일반 예외의 메시지는 원격 호출자에게 보내지 않는다.** Handler, filter, factory, lifecycle과
+Session callback, custom codec이 던진 예외가 다른 node나 STREAM client에 보내는 오류 응답이 될 때, 그 응답에는 해당 경로가
+정한 `ErrorKind`와 고정 문구 `The request failed.`만 담는다. 예외의 type 이름, 메시지와 stack은 담지 않는다. 주소나 파일
+경로처럼 서버 밖으로 나가면 안 되는 내용이 들어 있을 수 있기 때문이다. 원래 예외는 그 코드를 실행한 node의 기록에만
+남긴다. 호출자에게 알릴 내용은 application이 Framework exception이나 거부 결과로 돌려주며, 그 종류와 메시지는 그대로
+전달한다. 같은 process에 있어도 다른 node에 wire로 보내는 응답이면 이 규칙을 따르고, 같은 runtime 안의 호출은 위 규칙대로
+원래 예외를 보존한다.
+
 <a id="bounded-queue-failure"></a>
 **Framework가 소유한 줄이 가득 찼다는 것은 오류가 아니다.** 자리가 날 때까지 기다린다. 들어오는 속도를 늦추는
 수단은 상대에게 알리는 [`PAUSED`](../01-execution/04-application-job-queue-and-backpressure.ko.md#6-pressure-상태와-socket-제어)와,
@@ -199,6 +208,13 @@ wait다.
 **ErrorKind 값과 개수**
 
 - 각 언어의 12개 `ErrorKind`와 숫자가 일치한다.
+
+**원격 호출자에게 보내는 오류 메시지**
+
+- Handler가 메시지 `X`인 일반 예외를 던지면, 다른 node나 STREAM client에서 ClientServer, RouteMesh channel, Spot, Actor,
+  STREAM으로 부른 호출자가 모두 `InternalFailure`와 고정 문구를 받는다. 응답 어디에도 `X`가 없고, handler를 실행한 node의
+  오류 기록에는 `X`가 있다. Session factory가 첫 `Request`에서 던진 예외도 같다.
+- 같은 경로에서 handler가 던진 Framework exception은 그 종류와 메시지가 호출자에게 그대로 간다.
 
 **Send 완료 경계**
 
