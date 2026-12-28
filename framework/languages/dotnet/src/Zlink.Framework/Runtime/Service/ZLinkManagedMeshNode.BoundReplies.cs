@@ -300,7 +300,14 @@ internal sealed partial class ZLinkManagedMeshNode
         if (peer is not null && RunRoutedOperation(() => SubmitAsync(peer)))
             return SubmitResult.Ok;
         wire.Dispose();
-        return complete(RouteFailure);
+        return FailRoute();
+
+        SubmitResult FailRoute()
+        {
+            // The Core terminal is consumed even when its peer has disconnected.
+            complete(RouteFailure);
+            return SubmitResult.Ok;
+        }
 
         async Task SubmitAsync(ZLinkMeshDirectPeer route)
         {
@@ -322,7 +329,7 @@ internal sealed partial class ZLinkManagedMeshNode
                             or ObjectDisposedException
                 )
             {
-                complete(RouteFailure);
+                FailRoute();
                 return;
             }
             complete([]);

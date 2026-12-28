@@ -11,6 +11,39 @@ namespace Zlink.Framework.UnitTests;
 public sealed class RemoteBoundSessionOrderTests
 {
     [Fact]
+    public async Task Disconnected_session_consumes_the_core_terminal_once()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var owner = new ZLinkManagedMeshNode(context, "mesh");
+        owner.SetRoutingId(RoutingId.From("owner"));
+        owner.SetBind($"inproc://owner-{Guid.NewGuid():N}");
+        owner.Start();
+        var completions = 0;
+        var accepted = owner.SubmitBoundReply(
+            RoutingId.From("disconnected"),
+            1,
+            "actor",
+            new(71, 72),
+            new() { SourceBindingGeneration = 5, SourceSessionSequence = 3 },
+            () => [5],
+            parts =>
+            {
+                completions++;
+                var terminal = ZLinkManagedMeshNode.ResolveReplyTerminal(
+                    parts,
+                    RequestResult.Ok,
+                    0
+                );
+                Assert.NotEqual(RequestResult.Ok, terminal.Result);
+                return SubmitResult.NotConnected;
+            },
+            CancellationToken.None
+        );
+        Assert.Equal(SubmitResult.Ok, accepted);
+        Assert.Equal(1, completions);
+    }
+
+    [Fact]
     public void Core_acknowledgement_is_valid_only_for_a_bound_actor_request() => VerifyAck();
 
     private static void VerifyAck()
@@ -520,11 +553,13 @@ public sealed class RemoteBoundSessionOrderTests
         var reserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var relayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var order = new List<int>();
-        node.SetRelocationReplyRelayTarget(new OrderedReplyRelayTarget(() =>
-        {
-            order.Add(33);
-            relayed.TrySetResult();
-        }));
+        node.SetRelocationReplyRelayTarget(
+            new OrderedReplyRelayTarget(() =>
+            {
+                order.Add(33);
+                relayed.TrySetResult();
+            })
+        );
         using var lifetime = new CancellationTokenSource();
         var request = new Pb.ActorRequest
         {

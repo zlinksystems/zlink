@@ -1094,8 +1094,12 @@ public sealed partial class HostRelocationSealStageTests
     {
         var trace = new RelocationBehaviorTrace();
         var received = new ConcurrentQueue<string>();
-        var sourcePush = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var targetPush = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sourcePush = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var targetPush = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         await RunBoundMemberRelocationAsync(
             trace,
             async context =>

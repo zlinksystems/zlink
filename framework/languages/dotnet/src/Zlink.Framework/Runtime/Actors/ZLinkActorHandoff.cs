@@ -172,6 +172,7 @@ internal static class ZLinkActorHandoffFrames
                     Message.From(frame.Body),
                     frame.SourceNodeGeneration,
                     frame.RequestSource,
+                    directReply: frame.BoundTerminal,
                     applicationMetadata: frame.BoundSessionSource is { } bound
                         ? ZLinkActorBoundSessionHandoffMetadata.Encode(bound)
                         : default,
