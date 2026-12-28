@@ -444,7 +444,7 @@ public sealed class SerialExecutorLayerContractTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task HostShutdown_releases_unknown_relocation_captured_reservations(
+    public async Task HostShutdown_releases_unrestored_relocation_reservations(
         bool unknownAfterShutdownStarts
     )
     {
@@ -494,9 +494,23 @@ public sealed class SerialExecutorLayerContractTests
             await sealTask.WaitAsync(TestTimeout)
         );
         Assert.Single(seal.QueueSeal.Captured);
+        var heldStarted = NewSignal();
+        Assert.Equal(
+            ZLinkAcceptedWorkAdmission.Accepted,
+            executor.QueueAccepted(
+                ReadOnlyMemory<byte>.Empty,
+                (_, _) =>
+                {
+                    heldStarted.TrySetResult();
+                    return ValueTask.CompletedTask;
+                },
+                static () => { },
+                out _
+            )
+        );
 
         if (!unknownAfterShutdownStarts)
-            executor.MarkRelocationTerminalWithCapturedReservations(seal);
+            executor.MarkRelocationTerminalWithUnrestoredWork(seal);
         var closing = NewSignal();
         var shutdown = executor
             .ExecuteQuiescentLifecycleAsync(
@@ -524,12 +538,13 @@ public sealed class SerialExecutorLayerContractTests
         if (unknownAfterShutdownStarts)
         {
             Assert.False(closing.Task.IsCompleted);
-            executor.MarkRelocationTerminalWithCapturedReservations(seal);
+            executor.MarkRelocationTerminalWithUnrestoredWork(seal);
         }
 
         await shutdown.WaitAsync(TestTimeout);
         Assert.True(closing.Task.IsCompletedSuccessfully);
         Assert.False(capturedStarted.Task.IsCompleted);
+        Assert.False(heldStarted.Task.IsCompleted);
     }
 
     [Fact]
