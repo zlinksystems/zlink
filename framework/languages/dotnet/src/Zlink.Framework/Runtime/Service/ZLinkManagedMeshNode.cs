@@ -14292,7 +14292,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         try
         {
             if (pending is not null)
-                reservation = await pending.ReserveReplyAsync().ConfigureAwait(false);
+                reservation = await pending
+                    .ReserveReplyAsync(cancellationToken: _stop?.Token ?? CancellationToken.None)
+                    .ConfigureAwait(false);
             var ack = await target
                 .RelayAsync(
                     relay,

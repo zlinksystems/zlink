@@ -60,7 +60,10 @@ internal sealed partial class ZLinkManagedMeshNode
         private bool _ended;
         internal CancellationTokenRegistration Registration { get; set; }
 
-        internal async Task<ReplyReservation?> ReserveReplyAsync(bool relocationRow = false)
+        internal async Task<ReplyReservation?> ReserveReplyAsync(
+            bool relocationRow = false,
+            CancellationToken cancellationToken = default
+        )
         {
             Task? reservation;
             ReplyReservation? replyReservation = null;
@@ -88,7 +91,7 @@ internal sealed partial class ZLinkManagedMeshNode
             }
             try
             {
-                await reservation!.ConfigureAwait(false);
+                await reservation!.WaitAsync(cancellationToken).ConfigureAwait(false);
                 return replyReservation;
             }
             catch
@@ -195,8 +198,7 @@ internal sealed partial class ZLinkManagedMeshNode
             return null;
         if (
             await pending
-                .ReserveReplyAsync(relocationRow: true)
-                .WaitAsync(cancellationToken)
+                .ReserveReplyAsync(relocationRow: true, cancellationToken)
                 .ConfigureAwait(false)
             is not { } reservation
         )
@@ -545,12 +547,13 @@ internal sealed partial class ZLinkManagedMeshNode
             );
         }
 
+        PendingBoundRequest.ReplyReservation? reservation = null;
         try
         {
-            if (
-                await pending.ReserveReplyAsync().WaitAsync(cancellationToken).ConfigureAwait(false)
-                is not { } reservation
-            )
+            reservation = await pending
+                .ReserveReplyAsync(cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            if (reservation is null)
             {
                 complete([]);
                 return SubmitResult.Ok;
@@ -564,11 +567,9 @@ internal sealed partial class ZLinkManagedMeshNode
             var delivery = pending.Deliver(frame, failure).AsTask();
             var finished = complete([]);
             if (finished != SubmitResult.Ok)
-            {
-                reservation.Release();
                 return finished;
-            }
             _ = FinishLocalBoundReplyDeliveryAsync(reservation, delivery);
+            reservation = null;
             return SubmitResult.Ok;
         }
         catch (OperationCanceledException)
@@ -584,6 +585,10 @@ internal sealed partial class ZLinkManagedMeshNode
             RemoveBoundRequest(pending);
             complete(RouteFailure);
             return SubmitResult.Ok;
+        }
+        finally
+        {
+            reservation?.Release();
         }
     }
 
