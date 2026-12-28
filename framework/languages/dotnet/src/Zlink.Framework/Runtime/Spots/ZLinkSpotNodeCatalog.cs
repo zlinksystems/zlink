@@ -598,6 +598,11 @@ internal sealed class ZLinkSpotNodeCatalog(
         }
     }
 
+    internal ValueTask CloseCreationAdmissionAsync() =>
+        _lane.RunAsync(CloseCreationAdmissionLocked);
+
+    private void CloseCreationAdmissionLocked() => _closed = true;
+
     public ValueTask DisposeAsync() =>
         DisposeAsync(
             ZLinkSpotClosingDeadline.After(
@@ -619,7 +624,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                         return _disposeTask;
 
                     Task creationsDrained;
-                    _closed = true;
+                    CloseCreationAdmissionLocked();
                     creationsDrained =
                         _activeCreations == 0
                             ? Task.CompletedTask

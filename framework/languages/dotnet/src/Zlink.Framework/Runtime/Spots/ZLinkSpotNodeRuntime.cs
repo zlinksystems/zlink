@@ -1034,6 +1034,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 catch (OperationCanceledException) when (forceStopToken.IsCancellationRequested)
                 {
                     deferSpotCleanup = true;
+                    await _spots.CloseCreationAdmissionAsync().ConfigureAwait(false);
                     _ = CompleteDeferredSpotCleanupAsync(
                         lifecycleTask,
                         deadline,
