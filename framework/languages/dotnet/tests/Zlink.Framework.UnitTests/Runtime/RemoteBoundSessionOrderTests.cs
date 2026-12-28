@@ -214,6 +214,59 @@ public sealed class RemoteBoundSessionOrderTests
     }
 
     [Fact]
+    public async Task Saved_reply_releases_binding_lane_before_relay_ack_for_push_and_close()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "local-reply-before-ack");
+        node.SetRoutingId(RoutingId.From("local-reply-before-ack"));
+        node.SetBind($"inproc://local-reply-before-ack-{Guid.NewGuid():N}");
+        node.Start();
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var binding = (ActorId: "actor", Generation: 7UL);
+        using var relay = new ZLinkManagedMeshNode.BindingRelay(binding);
+        var order = new ConcurrentQueue<string>();
+        var replyStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var reply = node.ScheduleBindingSubmissionAsync(
+            binding,
+            async token =>
+            {
+                order.Enqueue("reply");
+                replyStarted.TrySetResult();
+                await relay.Submitted.Task.WaitAsync(token);
+            },
+            lifetime.Token
+        );
+        await replyStarted.Task.WaitAsync(lifetime.Token);
+        relay.Submitted.TrySetResult();
+
+        await node.ScheduleBindingSubmissionAsync(
+            binding,
+            _ =>
+            {
+                order.Enqueue("push");
+                return ValueTask.CompletedTask;
+            },
+            lifetime.Token
+        );
+        await node.ScheduleBindingSubmissionAsync(
+            binding,
+            _ =>
+            {
+                order.Enqueue("close");
+                return ValueTask.CompletedTask;
+            },
+            lifetime.Token
+        );
+        await reply.WaitAsync(lifetime.Token);
+
+        Assert.False(relay.Finished);
+        Assert.Equal(new[] { "reply", "push", "close" }, order.ToArray());
+    }
+
+    [Fact]
     public async Task Disconnected_session_consumes_the_core_terminal_once()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
