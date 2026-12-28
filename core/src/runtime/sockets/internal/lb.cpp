@@ -335,7 +335,7 @@ int zlink::lb_t::sendpipe_to (
     if (initial_admission != pipe_message_admission_ready) {
         if (initial_admission == pipe_message_admission_hwm_full)
             pipe_->record_blocked_credit_wait (
-              pipe_t::frame_accounted_bytes (msg_), true);
+              pipe_t::frame_accounted_bytes (msg_));
         deactivate (pipe_);
         if (admission_out_)
             *admission_out_ = initial_admission;
@@ -691,7 +691,7 @@ int zlink::lb_t::sendpipe_weighted_impl (msg_t *msg_,
             record_bytes = pipe_t::frame_accounted_bytes (msg_);
         }
         if (record_bytes != 0)
-            _pipes[0]->record_blocked_credit_wait (record_bytes, true);
+            _pipes[0]->record_blocked_credit_wait (record_bytes);
     }
     if (admission_out_) {
         if (request_limited)
@@ -909,7 +909,7 @@ int zlink::lb_t::sendpipe (
         if (_pipes.size () == 1 && _entries[0].weight > 0
             && _pipes[0]->is_lifecycle_active () && msg_)
             _pipes[0]->record_blocked_credit_wait (
-              pipe_t::frame_accounted_bytes (msg_), true);
+              pipe_t::frame_accounted_bytes (msg_));
         if (admission_out_ && any_hwm_blocked_pipe ())
             *admission_out_ = pipe_message_admission_hwm_full;
         errno = _pipes.empty ()            ? ENOTCONN
