@@ -69,28 +69,51 @@ public sealed class SpotShutdownExecutionTests
         var releaseClose = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        using var forceStop = new CancellationTokenSource();
         var hookCount = 0;
         catalog.BeforeShutdownCloseForTest = async _ =>
         {
             if (Interlocked.Increment(ref hookCount) != 1)
+            {
+                forceStop.Cancel();
                 return;
+            }
             shutdownSnapshotReached.TrySetResult();
             await releaseClose.Task.ConfigureAwait(false);
         };
 
-        using var forceStop = new CancellationTokenSource();
+        var releaseStop = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var stopping = node.ForceStopAsync(forceStop.Token).AsTask();
         try
         {
             await shutdownSnapshotReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await host
+                .Services.GetRequiredService<IZLinkSpotManager>()
+                .GetOrCreate("blocker", "seed")
+                .InMesh("forced-stop-late-spot")
+                .Async();
+            var blocker = Assert.Single(node.Spots, item => item.SpotId == "blocker");
+            var stopEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            // RequestStop has taken its own snapshot. Keep publication open until the
+            // admitted creation finishes so the late Spot retains a live execution queue.
+            using var registration = blocker.StopToken.Register(() =>
+            {
+                stopEntered.TrySetResult();
+                releaseStop.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            });
+            releaseClose.TrySetResult();
+            await stopEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             probe.ReleaseInitialization.TrySetResult();
             Assert.Equal(
                 ZLinkSpotCreateState.Created,
                 (await lateCreate.WaitAsync(TimeSpan.FromSeconds(5))).State
             );
-            forceStop.Cancel();
-            releaseClose.TrySetResult();
-            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            releaseStop.TrySetResult();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                 stopping.WaitAsync(TimeSpan.FromSeconds(5))
             );
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -99,6 +122,7 @@ public sealed class SpotShutdownExecutionTests
         finally
         {
             forceStop.Cancel();
+            releaseStop.TrySetResult();
             probe.ReleaseInitialization.TrySetResult();
             releaseClose.TrySetResult();
             await host.StopAsync();
@@ -122,6 +146,7 @@ public sealed class SpotShutdownExecutionTests
                         .Listen("tcp://127.0.0.1:0")
                         .Objects()
                         .Server()
+                        .AddEntrySpot<MemberEntry>()
                         .AddSpotFactory<LateClosingSpot>(
                             "late",
                             factory => factory.DisableRelocation()
@@ -193,7 +218,7 @@ public sealed class SpotShutdownExecutionTests
                 Assert.False(await explicitClose.WaitAsync(TimeSpan.FromSeconds(5)));
             });
             Assert.True(closeFailure is null or OperationCanceledException);
-            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                 stopping!.WaitAsync(TimeSpan.FromSeconds(5))
             );
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -827,6 +852,21 @@ public sealed class SpotShutdownExecutionTests
             return ValueTask.CompletedTask;
         }
 
+    }
+
+    public sealed class MemberEntry(IZLinkEntrySpotContext context) : IZLinkEntrySpot<MemberActor>
+    {
+        public IZLinkEntrySpotContext Context { get; } = context;
+
+        public ValueTask OnJoinedActorAsync(
+            MemberActor actor,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask OnLeaveActorAsync(
+            MemberActor actor,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
     }
 
     public sealed class MemberActor(IZLinkActorContext context) : IZLinkActor
