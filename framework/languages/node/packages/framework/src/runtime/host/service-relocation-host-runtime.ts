@@ -2485,6 +2485,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       throw new Error(`Authority '${key.value}' is missing.`);
     }
+    if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin, signal)) {
+      return 'skipped';
+    }
     if (!retainSourceForActorJoin && this.isLocalClosingAuthority(read, meshName, state, 'actor')) {
       return 'skipped';
     }

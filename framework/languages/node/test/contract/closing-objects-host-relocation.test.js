@@ -413,6 +413,23 @@ test('Actor whose authority is missing after standalone_actor.begin is skipped o
   assert.deepEqual(events, []);
 });
 
+test('Standalone Actor destroyed during authority read is skipped after Closing is returned', async () => {
+  const closingActor = createActorState('actor-destroyed-during-read');
+  const { runtime, actorMap, events } = createRuntimeHarness({
+    actorStates: [closingActor],
+    storeRead: async () => {
+      await Promise.resolve();
+      closingActor.clearAfterDestroy(true);
+      actorMap.delete('actor-destroyed-during-read');
+      return actorSnapshot('actor-destroyed-during-read', 'closing');
+    }
+  });
+
+  await runtime.relocateStandaloneActor(MESH, closingActor, targetDescriptor(), 1n);
+
+  assert.deepEqual(events, []);
+});
+
 test('PerActor Spot member Actor destroyed during shell batch is skipped before reading spot authority', async () => {
   const member = createActorState('member-closing', 'Worker', 'per-actor-spot');
   const shell = createSpotActivationFixture('per-actor-spot', ZLinkUserSpotExecutionMode.PerActor);
