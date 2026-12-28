@@ -1170,10 +1170,14 @@ TEST (SessionActorBinding, PendingPushClosePushPreservesOrder)
       owner_rid.to_bytes (), 11, "session-owner", 23, client_rid.to_bytes (), 42};
     const runtime::protocol::bound_session_close_t close{0, actor.key, actor.object_generation,
                                                          fence};
-    auto pending_close = sessions.close_current (close, fence);
-    auto close_done =
-      std::async (std::launch::async,
-                  [close = std::move (pending_close)] () mutable { return close.result (); });
+    auto close_admission = sessions.admit_close_current (close, fence);
+    auto close_handle = std::move (close_admission).result ();
+    ASSERT_TRUE (close_handle);
+    auto pending_close = std::move (*close_handle.value ());
+    auto close_done = std::async (std::launch::async,
+                                  [close = std::move (pending_close)] () mutable {
+                                      return close.result ();
+                                  });
     ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
       sessions, 2, deadline));
     const auto second_submit = push ("push-2");
@@ -1363,6 +1367,75 @@ TEST (SessionActorBinding, AbortDropsPendingSealBeforeBind)
     EXPECT_EQ (sealed.value ().seal_result,
                runtime::protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT);
     EXPECT_FALSE (sessions.remote_route_sealed (actor.key));
+}
+
+TEST (SessionActorBinding, PendingCloseAdmissionDoesNotBlockAnotherSession)
+{
+    using namespace zlink::framework;
+    namespace st = runtime::stateful;
+    const auto owner_rid = zlink::routing_id_t::from ("parallel-close-owner");
+    const auto first_rid = zlink::routing_id_t::from ("parallel-close-first");
+    const auto second_rid = zlink::routing_id_t::from ("parallel-close-second");
+    const st::object_ref_t first_actor{st::object_kind_t::actor,
+                                       "parallel-close-first-actor",
+                                       7,
+                                       13,
+                                       "parallel-close-first",
+                                       "actor-owner"};
+    const st::object_ref_t second_actor{st::object_kind_t::actor,
+                                        "parallel-close-second-actor",
+                                        8,
+                                        14,
+                                        "parallel-close-second",
+                                        "actor-owner"};
+    std::atomic_uint32_t first_close_count = 0;
+    std::atomic_uint32_t second_close_count = 0;
+    st::stream_session_registry_t sessions (
+      [first_actor, second_actor] (const std::string &key) -> std::optional<st::object_ref_t> {
+          if (key == first_actor.key)
+              return first_actor;
+          return key == second_actor.key ? std::optional (second_actor) : std::nullopt;
+      });
+    const auto first_connection = sessions.open (first_rid.to_hex (), {}, owner_rid, 11, [&] {
+        first_close_count.fetch_add (1, std::memory_order_relaxed);
+        return task_t<void> (result_t<void>::success ());
+    });
+    const auto second_connection = sessions.open (second_rid.to_hex (), {}, owner_rid, 11, [&] {
+        second_close_count.fetch_add (1, std::memory_order_relaxed);
+        return task_t<void> (result_t<void>::success ());
+    });
+    ASSERT_EQ (sessions.begin_bind (first_connection, first_actor.key,
+                                    first_actor.object_generation, 65),
+               st::stateful_error_t::none);
+    const auto [second_error, second_binding] = sessions.bind (
+      second_connection, second_actor, 17, 19);
+    ASSERT_EQ (second_error, st::stateful_error_t::none);
+    const runtime::protocol::retired_bound_session_route_fence_t first_fence{
+      owner_rid.to_bytes (), 11, "session-owner", 23, first_rid.to_bytes (), 65};
+    auto first_admission = sessions.admit_close_current (
+      runtime::protocol::bound_session_close_t{0, first_actor.key,
+                                               first_actor.object_generation, first_fence},
+      first_fence);
+    auto first_handle = std::move (first_admission).result ();
+    ASSERT_TRUE (first_handle);
+    auto first_close = std::move (*first_handle.value ());
+    EXPECT_EQ (first_close_count.load (std::memory_order_relaxed), 0);
+
+    const runtime::protocol::retired_bound_session_route_fence_t second_fence{
+      owner_rid.to_bytes (), 11, "session-owner", 23, second_rid.to_bytes (),
+      second_binding.binding_generation};
+    auto second_close = sessions.close_current (
+      runtime::protocol::bound_session_close_t{0, second_actor.key,
+                                               second_actor.object_generation, second_fence},
+      second_fence);
+    ASSERT_TRUE (second_close.result ());
+    EXPECT_EQ (second_close_count.load (std::memory_order_relaxed), 1);
+
+    const auto [first_error, first_binding] = sessions.bind_remote (
+      first_connection, first_actor, 17, 19, {}, 65);
+    ASSERT_EQ (first_error, st::stateful_error_t::none);
+    EXPECT_TRUE (first_close.result ());
+    EXPECT_EQ (first_close_count.load (std::memory_order_relaxed), 1);
 }
 
 TEST (SessionActorBinding, PendingCloseDoesNotNeedHandlerExecutor)

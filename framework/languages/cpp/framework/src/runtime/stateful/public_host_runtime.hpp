@@ -1031,6 +1031,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       location_owner_token_t owner,
       std::vector<std::uint8_t> response_routing_id,
       std::function<void (const std::vector<std::uint8_t> &)> reconcile);
+    task_t<void> complete_bound_session_close (mesh::service_mailbox_record_t record,
+                                               task_t<void> close);
     template <typename Parts> bool reply_parts (const reply_token_t &token, Parts &&parts);
     mesh::service_node_descriptor_t
     expected_peer_descriptor (const std::string &endpoint,

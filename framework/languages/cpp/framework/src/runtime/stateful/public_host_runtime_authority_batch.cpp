@@ -203,6 +203,24 @@ task_t<void> public_host_runtime_t::complete_session_relocation_seal (
                                                                     *immediate);
 }
 
+task_t<void> public_host_runtime_t::complete_bound_session_close (
+  mesh::service_mailbox_record_t record,
+  task_t<void> close)
+{
+    const auto result = co_await runtime::await_result (std::move (close));
+    const auto failure = result
+                           ? std::optional<messaging::request_wire_failure_t>{}
+                           : messaging::request_failure_mapper_t{}.target_failure_reply (
+                               *result.error ());
+    _transport->reply_bound_session_bind (
+      record,
+      failure ? failure->terminal_result
+              : static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+      failure ? failure->failure_code
+              : static_cast<std::uint32_t> (
+                  protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
+}
+
 task_t<std::pair<std::size_t, receive_batch_budget_t>>
 public_host_runtime_t::dispatch_user_spot_batch (
   std::shared_ptr<location_repository_t> store,
@@ -445,16 +463,30 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     const foundation::call_id_t operation{local.lifecycle_generation (),
                                                           request.correlation};
                     const auto operations = _transport->operation_registry ();
-                    closed = co_await runtime::await_result (_sessions.close_current (
-                      request, {local.routing_id ().to_bytes (),
-                                local.lifecycle_generation (),
-                                owner->owner_id,
-                                static_cast<std::uint64_t> (owner->lease_generation),
-                                {},
-                                0},
+                    auto close = co_await _sessions.admit_close_current (
+                      request,
+                      {local.routing_id ().to_bytes (), local.lifecycle_generation (),
+                       owner->owner_id, static_cast<std::uint64_t> (owner->lease_generation), {}, 0},
                       [operations, operation, same_host_request] {
                           return !same_host_request || operations->contains (operation);
-                      }));
+                      });
+                    auto rejected_record = mailbox_record;
+                    if (!track_owned_infrastructure_task (
+                          complete_bound_session_close (std::move (mailbox_record),
+                                                        std::move (*close)))) {
+                        const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (
+                          framework_exception_t (framework_error_kind_t::unavailable,
+                                                 "Session host is shutting down"));
+                        _transport->reply_bound_session_bind (
+                          rejected_record,
+                          failure ? failure->terminal_result
+                                  : static_cast<std::uint32_t> (
+                                      protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                          failure ? failure->failure_code
+                                  : static_cast<std::uint32_t> (
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
+                    }
+                    continue;
                 }
                 const auto failure = closed
                                        ? std::optional<messaging::request_wire_failure_t>{}

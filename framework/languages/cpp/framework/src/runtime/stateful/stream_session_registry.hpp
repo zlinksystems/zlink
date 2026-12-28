@@ -129,6 +129,10 @@ class stream_session_registry_t
     task_t<void> close_current (protocol::bound_session_close_t request,
                                 protocol::retired_bound_session_route_fence_t owner,
                                 std::function<bool ()> request_pending = [] { return true; });
+    task_t<std::shared_ptr<task_t<void>>> admit_close_current (
+      protocol::bound_session_close_t request,
+      protocol::retired_bound_session_route_fence_t owner,
+      std::function<bool ()> request_pending = [] { return true; });
 
     std::vector<stream_binding_t> bindings (const stream_connection_t &connection) const;
     std::pair<stateful_error_t, stream_binding_t> bind (const stream_connection_t &connection,
@@ -315,6 +319,16 @@ class stream_session_registry_t
     session_binding_aggregate_t *current_aggregate_unlocked (const std::string &actor_id);
     close_step_t close_step_unlocked (const protocol::bound_session_close_t &request,
                                       const protocol::retired_bound_session_route_fence_t &owner);
+    task_t<close_step_t> request_close_step (
+      protocol::bound_session_close_t request,
+      protocol::retired_bound_session_route_fence_t owner,
+      std::string session_rid,
+      std::function<bool ()> request_pending);
+    task_t<void> finish_close_current (protocol::bound_session_close_t request,
+                                       protocol::retired_bound_session_route_fence_t owner,
+                                       std::string session_rid,
+                                       std::function<bool ()> request_pending,
+                                       close_step_t step);
     const session_binding_aggregate_t *
     current_aggregate_unlocked (const std::string &actor_id) const;
     static std::vector<stream_held_relay_t>

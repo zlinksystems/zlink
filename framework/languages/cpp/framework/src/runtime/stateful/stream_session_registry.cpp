@@ -109,75 +109,107 @@ stream_session_registry_t::close_current (protocol::bound_session_close_t reques
                                           protocol::retired_bound_session_route_fence_t owner,
                                           std::function<bool ()> request_pending)
 {
+    auto terminal = co_await admit_close_current (std::move (request), std::move (owner),
+                                                  std::move (request_pending));
+    co_await *terminal;
+}
+
+task_t<std::shared_ptr<task_t<void>>> stream_session_registry_t::admit_close_current (
+  protocol::bound_session_close_t request,
+  protocol::retired_bound_session_route_fence_t owner,
+  std::function<bool ()> request_pending)
+{
     const auto session_rid =
       connection_key (zlink::routing_id_t::from (request.session.session_routing_id));
-    for (;;) {
-        auto step = co_await _lane.run_task ([this, request, owner, session_rid,
-                                              request_pending] () mutable {
-            if (!request_pending ()) {
-                throw framework_exception_t (framework_error_kind_t::unavailable,
-                                             "Session close request is no longer pending");
-            }
-            const auto &session = request.session;
-            const auto found = _connections.find (session_rid);
-            const auto indexed = _actor_bindings.find (request.actor_id);
-            if (!protocol::same_session_owner_identity (session, owner)
-                || found == _connections.end () || indexed == _actor_bindings.end ()
-                || indexed->second.connection != found->second.connection
-                || indexed->second.binding_generation != session.retired_binding_generation
-                || !found->second.physical_close) {
-                const auto pending = _pending_bindings.find (
-                  std::make_pair (request.actor_id, session.retired_binding_generation));
-                if (protocol::same_session_owner_identity (session, owner)
-                    && found != _connections.end () && found->second.physical_close
-                    && pending != _pending_bindings.end ()
-                    && pending->second.connection == found->second.connection
-                    && pending->second.object_generation == request.object_generation) {
-                    auto completion = std::make_shared<
-                      task_completion_source_t<std::shared_ptr<pending_close_result_t>>> ();
-                    pending->second.operations.emplace_back (pending_submission_t::operation_record_t{
-                      [this, request, owner, completion,
-                       request_pending] (const stream_binding_t *binding,
-                                         pending_submission_t::completion_list_t &completions) {
-                          auto result = std::make_shared<pending_close_result_t> ();
-                          if (binding == nullptr) {
-                              try {
-                                  throw framework_exception_t (
-                                    framework_error_kind_t::unavailable,
-                                    "Session binding is no longer current");
-                              }
-                              catch (...) {
-                                  result->failure = std::current_exception ();
-                              }
-                          } else if (!request_pending ()) {
-                              result->failure = std::make_exception_ptr (framework_exception_t (
+    auto step = co_await request_close_step (request, owner, session_rid, request_pending);
+    co_return std::make_shared<task_t<void>> (finish_close_current (
+      std::move (request), std::move (owner), session_rid, std::move (request_pending),
+      std::move (step)));
+}
+
+task_t<stream_session_registry_t::close_step_t> stream_session_registry_t::request_close_step (
+  protocol::bound_session_close_t request,
+  protocol::retired_bound_session_route_fence_t owner,
+  std::string session_rid,
+  std::function<bool ()> request_pending)
+{
+    co_return co_await _lane.run_task ([this, request = std::move (request), owner = std::move (owner),
+                                        session_rid = std::move (session_rid),
+                                        request_pending = std::move (request_pending)] () mutable {
+        if (!request_pending ()) {
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Session close request is no longer pending");
+        }
+        const auto &session = request.session;
+        const auto found = _connections.find (session_rid);
+        const auto indexed = _actor_bindings.find (request.actor_id);
+        if (!protocol::same_session_owner_identity (session, owner)
+            || found == _connections.end () || indexed == _actor_bindings.end ()
+            || indexed->second.connection != found->second.connection
+            || indexed->second.binding_generation != session.retired_binding_generation
+            || !found->second.physical_close) {
+            const auto pending = _pending_bindings.find (
+              std::make_pair (request.actor_id, session.retired_binding_generation));
+            if (protocol::same_session_owner_identity (session, owner)
+                && found != _connections.end () && found->second.physical_close
+                && pending != _pending_bindings.end ()
+                && pending->second.connection == found->second.connection
+                && pending->second.object_generation == request.object_generation) {
+                auto completion = std::make_shared<
+                  task_completion_source_t<std::shared_ptr<pending_close_result_t>>> ();
+                pending->second.operations.emplace_back (pending_submission_t::operation_record_t{
+                  [this, request, owner, completion,
+                   request_pending] (const stream_binding_t *binding,
+                                     pending_submission_t::completion_list_t &completions) {
+                      auto result = std::make_shared<pending_close_result_t> ();
+                      if (binding == nullptr) {
+                          try {
+                              throw framework_exception_t (
                                 framework_error_kind_t::unavailable,
-                                "Session close request is no longer pending"));
-                          } else {
-                              try {
-                                  result->step = close_step_unlocked (request, owner);
-                              }
-                              catch (...) {
-                                  result->failure = std::current_exception ();
-                              }
+                                "Session binding is no longer current");
                           }
-                          completions.emplace_back ([completion, result] {
-                              completion->complete (
-                                result_t<std::shared_ptr<pending_close_result_t>>::success (
-                                  result));
-                          });
-                      },
-                      std::nullopt});
-                    notify_changed ();
-                    close_step_t step;
-                    step.pending = std::move (completion);
-                    return step;
-                }
+                          catch (...) {
+                              result->failure = std::current_exception ();
+                          }
+                      } else if (!request_pending ()) {
+                          result->failure = std::make_exception_ptr (framework_exception_t (
+                            framework_error_kind_t::unavailable,
+                            "Session close request is no longer pending"));
+                      } else {
+                          try {
+                              result->step = close_step_unlocked (request, owner);
+                          }
+                          catch (...) {
+                              result->failure = std::current_exception ();
+                          }
+                      }
+                      completions.emplace_back ([completion, result] {
+                          completion->complete (
+                            result_t<std::shared_ptr<pending_close_result_t>>::success (result));
+                      });
+                  },
+                  std::nullopt});
+                notify_changed ();
+                close_step_t step;
+                step.pending = std::move (completion);
+                return step;
             }
-            return close_step_unlocked (request, owner);
-        });
+        }
+        return close_step_unlocked (request, owner);
+    });
+}
+
+task_t<void> stream_session_registry_t::finish_close_current (
+  protocol::bound_session_close_t request,
+  protocol::retired_bound_session_route_fence_t owner,
+  std::string session_rid,
+  std::function<bool ()> request_pending,
+  close_step_t step)
+{
+    for (;;) {
         if (step.active) {
             co_await *step.active;
+            step = co_await request_close_step (request, owner, session_rid, request_pending);
             continue;
         }
         if (step.pending) {
@@ -185,6 +217,7 @@ stream_session_registry_t::close_current (protocol::bound_session_close_t reques
             if (pending->failure)
                 std::rethrow_exception (pending->failure);
             step = *pending->step;
+            continue;
         }
         if (step.close) {
             auto close_task = std::move (*step.close);
@@ -204,6 +237,7 @@ stream_session_registry_t::close_current (protocol::bound_session_close_t reques
             }
             co_return;
         }
+        co_return;
     }
 }
 
