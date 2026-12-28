@@ -33,30 +33,6 @@ public final class ZLinkLocationRuntimeTestAccess {
         return runtime.pendingCreations();
     }
 
-    static java.util.Map<?, ?> localSpots(ZLinkLocationRuntime runtime) {
-        try {
-            var table = ZLinkLocationRuntime.class.getDeclaredField("localSpots");
-            table.setAccessible(true);
-            return (java.util.Map<?, ?>) table.get(runtime);
-        } catch (NoSuchFieldException absent) {
-            return java.util.Map.of();
-        } catch (IllegalAccessException inaccessible) {
-            throw new AssertionError(inaccessible);
-        }
-    }
-
-    static boolean hasLocalSpotWaiter(ZLinkLocationRuntime runtime, String key) {
-        var row = localSpots(runtime).get(key);
-        if (row == null) return false;
-        try {
-            var settled = row.getClass().getDeclaredField("settled");
-            settled.setAccessible(true);
-            return ((CompletableFuture<?>) settled.get(row)).getNumberOfDependents() > 1;
-        } catch (ReflectiveOperationException failure) {
-            throw new AssertionError(failure);
-        }
-    }
-
     public static boolean hasCleanupRetry(ZLinkLocationRuntime runtime) {
         return runtime.hasCleanupRetry();
     }

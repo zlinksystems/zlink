@@ -396,7 +396,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                         .actor()
                                         .objectGeneration();
                 assertEquals(nextGeneration, created);
-                assertEquals(0, ZLinkLocationRuntimeTestAccess.localSpots(f.locations).size());
+                assertEquals(0, f.locations.localSpotCount());
             } finally {
                 oldReady.release().complete(null);
                 parked.release().complete(null);
@@ -426,12 +426,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                         "the new Instance Spot did not wait",
                         () ->
                                 next.isDone()
-                                        || ZLinkLocationRuntimeTestAccess.hasLocalSpotWaiter(
-                                                f.locations, RetainedHost.key(id)));
+                                        || f.locations.hasLocalSpotWaiter(RetainedHost.key(id)));
                 assertFalse(next.isDone());
                 registration.release().complete(null);
                 assertEquals(1, get(next).handled());
-                assertEquals(0, ZLinkLocationRuntimeTestAccess.localSpots(f.locations).size());
+                assertEquals(0, f.locations.localSpotCount());
             } finally {
                 registration.release().complete(null);
             }
@@ -461,8 +460,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                         "the higher generation did not wait",
                         () ->
                                 next.toCompletableFuture().isDone()
-                                        || ZLinkLocationRuntimeTestAccess.hasLocalSpotWaiter(
-                                                f.locations, RetainedHost.key(id)));
+                                        || f.locations.hasLocalSpotWaiter(RetainedHost.key(id)));
                 assertFalse(next.toCompletableFuture().isDone());
                 if (loseLease) f.replaceLease();
                 assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, next);
@@ -472,7 +470,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             }
             RetainedHost.awaitCondition(
                     "local work remained",
-                    () -> ZLinkLocationRuntimeTestAccess.localSpots(f.locations).size() == 0);
+                    () -> f.locations.localSpotCount() == 0);
         }
     }
 

@@ -724,6 +724,15 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     /** Admission is checked here as well: a closed host starts no creation (§5). */
+    boolean hasLocalSpotWaiter(String key) {
+        var slot = localSpots.get(key);
+        return slot != null && slot.settled().getNumberOfDependents() > 1;
+    }
+
+    int localSpotCount() {
+        return localSpots.size();
+    }
+
     int pendingCreations() {
         return creations.size();
     }
