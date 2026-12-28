@@ -5,6 +5,7 @@
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_actors.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
@@ -30,8 +31,8 @@ namespace zlink::framework::test::actor_maintenance_join
 class gated_authority_repository_t final : public fw::runtime::in_memory_location_repository_t
 {
   public:
-    fw::task_t<fw::runtime::authority_read_result_t>
-    read_authority_core (fw::runtime::authority_key_t,
+    fw::task_t<fw::authority_read_result_t>
+    read_authority_core (fw::authority_key_t,
                          fw::location_store_cancellation_t = {}) override
     {
         read_started.complete (fw::result_t<void>::success ());
@@ -39,7 +40,7 @@ class gated_authority_repository_t final : public fw::runtime::in_memory_locatio
     }
 
     fw::task_completion_source_t<void> read_started;
-    fw::task_completion_source_t<fw::runtime::authority_read_result_t> read_release;
+    fw::task_completion_source_t<fw::authority_read_result_t> read_release;
 };
 
 class consecutive_join_state_t final : public fw::actor_relocation_adapter_t<actor_t>
@@ -100,8 +101,8 @@ TEST (ActorMaintenanceJoin, SettlementFollowsExecutionGateSection13)
     const bool queued_work_ran_before_store_reply =
       queued_work.wait_for (250ms) == std::future_status::ready;
 
-    store.read_release.complete (fw::runtime::authority_read_result_t{
-      fw::runtime::authority_missing_t{std::chrono::system_clock::now ()}});
+    store.read_release.complete (fw::authority_read_result_t{
+      fw::authority_missing_t{std::chrono::system_clock::now ()}});
     const bool settlement_completed =
       settlement_result.wait_for (5s) == std::future_status::ready;
     EXPECT_TRUE (settlement_completed);
