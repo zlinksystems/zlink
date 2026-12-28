@@ -4,6 +4,7 @@
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
 #include "runtime/stateful/maintenance_runtime.hpp"
 #include <functional>
+#include <stop_token>
 
 namespace zlink::framework::runtime
 {
@@ -12,6 +13,8 @@ inline std::function<void (stateful::relocation_result_t &)> actor_settlement_pr
 inline std::function<void ()> source_retirement_probe;
 inline std::function<bool ()> reject_boundary_probe;
 inline std::function<bool ()> source_authority_lost_probe;
+inline std::function<std::stop_token ()> settlement_wait_owner_source;
+inline std::function<void (std::stop_token)> settlement_wait_owner_observer;
 inline void (*before_shutdown_worker_start) () = nullptr;
 } // namespace zlink::framework::runtime
 #endif
