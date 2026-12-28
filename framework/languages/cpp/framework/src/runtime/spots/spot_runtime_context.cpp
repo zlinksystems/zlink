@@ -587,8 +587,8 @@ send_call_t spot_context_t::send_to_erased (node_rid_t node_rid,
           try {
               state->ensure_relocation_turn_open ();
           }
-          catch (const framework_exception_t &error) {
-              throw error;
+          catch (const framework_exception_t &) {
+              throw;
           }
           if (auto route_channel_name = optional_spot_route_channel_name (state)) {
               detail::channel_runtime_manager_t manager (state->channel_runtime);
@@ -634,8 +634,8 @@ send_call_t spot_context_t::send_to_erased (node_rid_t node_rid,
               }
               co_return;
           }
-          catch (const framework_exception_t &error) {
-              throw error;
+          catch (const framework_exception_t &) {
+              throw;
           }
           catch (const std::exception &error) {
               throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());

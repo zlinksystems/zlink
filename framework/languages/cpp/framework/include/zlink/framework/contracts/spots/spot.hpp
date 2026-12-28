@@ -1065,10 +1065,10 @@ class spot_context_t
                               }
                           });
                     }
-                    catch (const framework_exception_t &error) {
+                    catch (const framework_exception_t &) {
                         if (!completed->exchange (true)) {
-                            completion->complete (
-                              detail::result_access_t::failure<result_type> (error));
+                            completion->complete (detail::result_access_t::failure<result_type> (
+                              std::current_exception ()));
                         }
                     }
                     catch (const std::exception &error) {

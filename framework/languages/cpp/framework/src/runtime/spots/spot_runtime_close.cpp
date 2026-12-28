@@ -736,11 +736,11 @@ void spot_context_state_t::run_serial_task_async (
                     complete (std::move (finish));
                 });
           }
-          catch (const framework_exception_t &error) {
-              complete ([owner, settle, error] () mutable {
+          catch (const framework_exception_t &) {
+              complete ([owner, settle, failure = std::current_exception ()] () mutable {
                   owner->leave_callback ();
-                  settle (detail::result_access_t::failure<void> (error));
-                  throw error;
+                  settle (detail::result_access_t::failure<void> (failure));
+                  std::rethrow_exception (failure);
               });
           }
           catch (const std::exception &error) {
