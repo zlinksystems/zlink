@@ -12,6 +12,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
+
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Files;
@@ -159,6 +162,88 @@ final class ZLinkMessagePackPayloadContractTest {
                                 new byte[] {(byte) 0xd2, 0, 1, 0, 0}, Short.class, "payload"));
     }
 
+    @Test
+    void rejectsOutOfRangeIntegerValuesForPrimitiveBoxedAndListTargets() throws IOException {
+        JsonNode vectors = fixture().path("vectors").path("typed-failures");
+
+        assertDecodeFails(Long.class, vector(vectors, "unsigned-64-max"));
+        assertDecodeFails(long.class, vector(vectors, "unsigned-64-high-bit"));
+        assertDecodeFails(Integer.class, vector(vectors, "unsigned-32-over-int"));
+        assertDecodeFails(int.class, vector(vectors, "signed-64-max-over-int"));
+        assertDecodeFails(LongList.class, vector(vectors, "unsigned-64-max-in-list-field"));
+        assertDecodeFails(LongValue.class, wrapValue(vector(vectors, "unsigned-64-max")));
+        assertDecodeFails(IntegerValue.class, wrapValue(vector(vectors, "unsigned-32-over-int")));
+    }
+
+    @Test
+    void rejectsMismatchedScalarAndBinaryTypesAtRootAndInFields() throws IOException {
+        JsonNode vectors = fixture().path("vectors").path("typed-failures");
+
+        for (String key : List.of(
+                "integer-for-string", "float-for-string", "boolean-for-string", "bin-for-string")) {
+            assertDecodeFails(String.class, vector(vectors, key));
+        }
+        assertDecodeFails(byte[].class, vector(vectors, "str-for-bytes"));
+        for (String key : List.of(
+                "nested-integer-for-string",
+                "nested-float-for-string",
+                "nested-boolean-for-string",
+                "nested-bin-for-string")) {
+            assertDecodeFails(StringValue.class, vector(vectors, key));
+        }
+        assertDecodeFails(BytesValue.class, vector(vectors, "nested-str-for-bytes"));
+    }
+
+    @Test
+    void missingPrimitiveRecordFieldsUseLanguageDefaultsButExplicitNilFails() throws IOException {
+        JsonNode vectors = fixture().path("vectors").path("missing-primitives");
+        PrimitiveValues decoded =
+                ZLinkMessagePackPayloads.decode(
+                        vector(vectors, "hex"), PrimitiveValues.class, "payload");
+
+        assertEquals(0, decoded.intValue());
+        assertEquals(false, decoded.boolValue());
+        assertDecodeFails(PrimitiveValues.class, vector(vectors, "explicit-nil"));
+    }
+
+    @Test
+    void refusesFrameworkMessageValuesAndUsesRoutingIdHexString() throws IOException {
+        JsonNode vectors = fixture().path("vectors");
+        try (Message message = Message.from(new byte[] {1, 2, 3})) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> ZLinkMessagePackPayloads.encode(message, "payload"));
+        }
+        assertDecodeFails(Message.class, vector(vectors.path("message-object"), "hex"));
+
+        RoutingValue routing = new RoutingValue(RoutingId.from(new byte[] {0, 0x41, 0x42}));
+        byte[] expected = vector(vectors.path("routing-id"), "hex");
+        assertArrayEquals(expected, ZLinkMessagePackPayloads.encode(routing, "payload"));
+        assertEquals(
+                routing,
+                ZLinkMessagePackPayloads.decode(expected, RoutingValue.class, "payload"));
+    }
+
+    private static byte[] vector(JsonNode object, String key) {
+        return HEX.parseHex(object.path(key).asText());
+    }
+
+    private static byte[] wrapValue(byte[] value) {
+        byte[] key = "value".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] result = new byte[2 + key.length + value.length];
+        result[0] = (byte) 0x81;
+        result[1] = (byte) (0xa0 | key.length);
+        System.arraycopy(key, 0, result, 2, key.length);
+        System.arraycopy(value, 0, result, 2 + key.length, value.length);
+        return result;
+    }
+
+    private static <T> void assertDecodeFails(Class<T> type, byte[] bytes) {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ZLinkMessagePackPayloads.decode(bytes, type, "payload"));
+    }
+
     private static JsonNode fixture() throws IOException {
         Path root = Path.of("").toAbsolutePath();
         while (root != null && !Files.isDirectory(root.resolve("framework/test/fixtures"))) {
@@ -212,4 +297,18 @@ final class ZLinkMessagePackPayloadContractTest {
     record OptionalValues(String str, String missing) {}
 
     record IntegerWidths(List<Long> values) {}
+
+    record LongList(List<Long> values) {}
+
+    record LongValue(long value) {}
+
+    record IntegerValue(int value) {}
+
+    record StringValue(String value) {}
+
+    record BytesValue(byte[] value) {}
+
+    record PrimitiveValues(int intValue, boolean boolValue) {}
+
+    record RoutingValue(RoutingId routingId) {}
 }

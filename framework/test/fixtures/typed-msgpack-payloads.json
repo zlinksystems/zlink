@@ -38,6 +38,34 @@
       "hex": "d3000000012a05f200",
       "expected": "5000000000"
     },
+    "typed-failures": {
+      "unsigned-64-max": "cfffffffffffffffff",
+      "unsigned-64-high-bit": "cf8000000000000000",
+      "unsigned-32-over-int": "ce80000000",
+      "signed-64-max-over-int": "d37fffffffffffffff",
+      "unsigned-64-max-in-list": "91cfffffffffffffffff",
+      "unsigned-64-max-in-list-field": "81a676616c75657391cfffffffffffffffff",
+      "integer-for-string": "2a",
+      "float-for-string": "cb3ff8000000000000",
+      "boolean-for-string": "c3",
+      "bin-for-string": "c401ff",
+      "str-for-bytes": "a26869",
+      "nested-integer-for-string": "81a576616c75652a",
+      "nested-float-for-string": "81a576616c7565cb3ff8000000000000",
+      "nested-boolean-for-string": "81a576616c7565c3",
+      "nested-bin-for-string": "81a576616c7565c401ff",
+      "nested-str-for-bytes": "81a576616c7565a26869"
+    },
+    "missing-primitives": {
+      "hex": "80",
+      "explicit-nil": "82a8696e7456616c7565c0a9626f6f6c56616c7565c0"
+    },
+    "message-object": {
+      "hex": "81a5656d707479c2"
+    },
+    "routing-id": {
+      "hex": "81a9726f7574696e674964a6303034313432"
+    },
     "trailing-value": {
       "hex": "c0c0"
     },
