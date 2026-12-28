@@ -440,8 +440,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void aHigherReservationEndsWhileWaitingForTheOldSpot(boolean loseLease) throws Exception {
+    @org.junit.jupiter.params.provider.EnumSource(
+            value = ZLinkFrameworkErrorKind.class,
+            names = {"UNAVAILABLE", "DEADLINE_EXCEEDED", "SHUTTING_DOWN"})
+    void aHigherReservationEndsWhileWaitingForTheOldSpot(ZLinkFrameworkErrorKind expected)
+            throws Exception {
         String id = RetainedHost.ROOM;
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
             var old = f.holdReadyAnswer(id);
@@ -460,15 +463,18 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 get(held.started());
                 var slot =
                         f.roomTarget(
-                                loseLease ? Long.MAX_VALUE : System.currentTimeMillis() + 2000);
+                                expected == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
+                                        ? System.currentTimeMillis() + 2000
+                                        : Long.MAX_VALUE);
                 RetainedHost.awaitCondition(
                         "the higher generation did not wait",
                         () ->
                                 slot.toCompletableFuture().isDone()
                                         || f.locations.hasLocalSpotWaiter(RetainedHost.key(id)));
                 assertFalse(slot.toCompletableFuture().isDone());
-                if (loseLease) f.replaceLease();
-                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, slot);
+                if (expected == ZLinkFrameworkErrorKind.UNAVAILABLE) f.replaceLease();
+                if (expected == ZLinkFrameworkErrorKind.SHUTTING_DOWN) get(f.locations.stop());
+                assertFails(expected, slot);
                 f.awaitDiscardedRecord(id);
                 assertEquals(before, f.state.roomFactories.get());
                 held.release().complete(null);
@@ -480,6 +486,12 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             }
             RetainedHost.awaitCondition(
                     "local work remained", () -> f.locations.localSpotCount() == 0);
+            if (expected == ZLinkFrameworkErrorKind.SHUTTING_DOWN) {
+                get(f.locations.start(RoutingId.from(f.locations.ownerId())));
+                // This fixture publishes the descriptor on renewal; its scheduler is manual.
+                assertTrue(get(f.locations.renewOwnerLeaseOnce()), f.locations::lastError);
+                assertTrue(f.locations.isOwnerAdmissionOpen(), f.locations::lastError);
+            }
             get(f.submitCreate(id));
             assertEquals(before + 1, f.state.roomFactories.get());
             assertEquals(0, f.locations.localSpotCount());

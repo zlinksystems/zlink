@@ -159,7 +159,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     private void stopSpotWaiters() {
         right.stopWaiters();
-        localSpots.values().forEach(row -> row.settled().completeExceptionally(rightLost()));
+        localSpots.values().forEach(row -> row.settled().completeExceptionally(ownerStopped()));
     }
 
     private final Set<Creation> creations = ConcurrentHashMap.newKeySet();
@@ -591,10 +591,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         } else if (status == ZLinkExecutionRight.WaitResult.OPEN) {
                             result.complete(null);
                         } else if (status == ZLinkExecutionRight.WaitResult.STOPPED) {
-                            result.completeExceptionally(
-                                    new ZLinkFrameworkException(
-                                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                                            "Owner admission is closed"));
+                            result.completeExceptionally(ownerStopped());
                         } else {
                             result.completeExceptionally(rightLost());
                         }
@@ -653,20 +650,20 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         private CompletionStage<Void> awaitLocalRelease(LocalSpot previous, long deadlineUnixMs) {
             var waiting = new CompletableFuture<Void>();
-            Runnable unavailable =
-                    () ->
-                            waiting.completeExceptionally(
-                                    new ZLinkFrameworkException(
-                                            ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                            "The preceding Spot generation has not been released."));
             if (deadlineUnixMs != Long.MAX_VALUE)
                 ZLinkExecutionSubmission.scheduleAt(
-                        Instant.ofEpochMilli(deadlineUnixMs), waiting, unavailable);
+                        Instant.ofEpochMilli(deadlineUnixMs),
+                        waiting,
+                        () ->
+                                waiting.completeExceptionally(
+                                        ZLinkObjectCreationDeadline.exceeded(null)));
             previous.settled()
                     .whenCompleteAsync(
                             (ignored, failure) -> {
-                                if (failure != null || System.currentTimeMillis() >= deadlineUnixMs)
-                                    unavailable.run();
+                                if (failure != null) waiting.completeExceptionally(unwrap(failure));
+                                else if (System.currentTimeMillis() >= deadlineUnixMs)
+                                    waiting.completeExceptionally(
+                                            ZLinkObjectCreationDeadline.exceeded(null));
                                 else waiting.complete(null);
                             },
                             ZLinkExecutionSubmission.infrastructureExecutor());
@@ -750,6 +747,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         // The term may have ended before the creation became visible to the lane.
         creation.endIfLost();
         return creation;
+    }
+
+    private static ZLinkFrameworkException ownerStopped() {
+        return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Owner admission is closed");
     }
 
     private static ZLinkFrameworkException rightLost() {
