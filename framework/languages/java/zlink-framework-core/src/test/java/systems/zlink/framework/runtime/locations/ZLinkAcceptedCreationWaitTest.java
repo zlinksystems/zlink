@@ -429,6 +429,49 @@ final class ZLinkAcceptedCreationWaitTest {
     }
 
     @Test
+    void aLocalActorWaitingForAdmissionObservesLossBeforeAbortReplies() throws Exception {
+        try (var fixture = startRuntime("waiting-actor-term")) {
+            String id = "unsent-paused-actor";
+            var key = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(id)).value();
+            var gate = fixture.store().hold(key);
+            var abortReply = new CompletableFuture<Void>();
+            gate.abortReply = abortReply;
+            var call =
+                    fixture.runtime()
+                            .actorManager()
+                            .create(id, "member")
+                            .timeout(Duration.ofSeconds(30))
+                            .submit()
+                            .toCompletableFuture();
+            try {
+                await(gate.entered());
+                fixture.store().available = false;
+                assertFalse(
+                        await(
+                                ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(
+                                        fixture.runtime())));
+                fixture.time().advance(INTERVAL.plus(RENEW_TIMEOUT).plusNanos(1));
+                assertFalse(fixture.locationRuntime().isOwnerAdmissionOpen());
+                fixture.store().available = true;
+                gate.release().complete(null);
+                ZLinkLocationRuntimeTestAccess.replaceStore(fixture.locationRuntime());
+                await(gate.abortEntered);
+                var error =
+                        org.junit.jupiter.api.Assertions.assertThrows(
+                                ExecutionException.class, () -> call.get(5, TimeUnit.SECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        assertInstanceOf(ZLinkFrameworkException.class, error.getCause()).kind());
+                assertFalse(abortReply.isDone());
+            } finally {
+                gate.release().complete(null);
+                abortReply.complete(null);
+            }
+            await(gate.aborted);
+        }
+    }
+
+    @Test
     void acceptedActorDeadlineAbortsAReservationHeldUntilAdmissionCloses() throws Exception {
         ACTOR_FACTORIES.set(0);
         try (var fixture = startRuntime("accepted-creation-deadline-owner")) {
@@ -874,6 +917,16 @@ final class ZLinkAcceptedCreationWaitTest {
                                                             && delete.key()
                                                                     .value()
                                                                     .equals(current.key()));
+            if (aborting && current.abortReply != null) {
+                current.abortEntered.complete(null);
+                return current.abortReply
+                        .thenCompose(ignored -> inner.write(request, cancellation))
+                        .whenComplete(
+                                (result, failure) -> {
+                                    if (result instanceof ZLinkStoreWriteApplied)
+                                        current.aborted.complete(null);
+                                });
+            }
             if (aborting
                     && current.abortAttempts.incrementAndGet() == 1
                     && current.failFirstAbort) {
@@ -920,6 +973,8 @@ final class ZLinkAcceptedCreationWaitTest {
         private final AtomicInteger claimed = new AtomicInteger();
         private final CompletableFuture<Void> entered = new CompletableFuture<>();
         private final CompletableFuture<Void> aborted = new CompletableFuture<>();
+        private volatile CompletableFuture<Void> abortReply;
+        private final CompletableFuture<Void> abortEntered = new CompletableFuture<>();
         private volatile boolean failFirstAbort;
         private final AtomicInteger abortAttempts = new AtomicInteger();
         private final CompletableFuture<Void> failedAbort = new CompletableFuture<>();

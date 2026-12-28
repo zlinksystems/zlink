@@ -472,6 +472,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private final long term;
         private final CompletableFuture<Void> lost = new CompletableFuture<>();
         private volatile ZLinkObjectReservation reservation;
+        private volatile boolean dispatched;
         private volatile boolean ended;
 
         private Creation(long term) {
@@ -487,21 +488,20 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         : CompletableFuture.failedFuture(rightLost());
             }
             reservedAs(held);
-            return awaitOpen(deadline);
+            return awaitOpen(deadline).thenRun(() -> dispatched = true);
         }
 
         /** A placement exclusion returns the choice to the original host. */
         public void resumeSelection() {
-            reservation = null;
+            dispatched = false;
             creations.add(this);
             endIfLost();
             if (ended) throw rightLost();
         }
 
         /**
-         * The requester owns selection. Once a local reservation is held, admission and the target
-         * already observe the term. The requester must still settle the submitted result (section
-         * 7).
+         * The requester observes term loss while selecting a target and waiting for admission. Once
+         * dispatched, the target observes the term and the requester settles its reply (section 7).
          */
         public <T> CompletionStage<T> untilDispatch(CompletionStage<T> submission) {
             return track(submission, true);
@@ -566,8 +566,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     });
             lost.whenComplete(
                     (ignored, failure) -> {
-                        if (!requester || reservation == null)
-                            result.completeExceptionally(failure);
+                        if (!requester || !dispatched) result.completeExceptionally(failure);
                     });
             step.whenComplete(
                     (value, failure) -> {
