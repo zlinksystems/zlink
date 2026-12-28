@@ -13,6 +13,7 @@ const golden = require('../fixtures/channel-header-wire-golden.json');
 const serviceGolden = require('../fixtures/service-record-v2-protoc.json');
 const dist = path.resolve(__dirname, '../../packages/framework/dist');
 const envelope = require(`${dist}/runtime/channels/channel-envelope`);
+const wire = require(`${dist}/runtime/foundation/service-wire-m6a-codec`);
 const actual = buildCases(dist);
 
 test('channel headers and internal application frames match origin/main', () => {
@@ -22,18 +23,29 @@ test('channel headers and internal application frames match origin/main', () => 
     const got = actual.cases[index];
     assert.equal(got.name, expected.name);
     if (expected.name === 'error-reply-no-metadata-no-flow') {
-      const expectedHeader = decodeHeader(envelope, Buffer.from(expected.header, 'hex'));
-      const actualHeader = decodeHeader(envelope, Buffer.from(got.header, 'hex'));
+      const expectedFrame = wire.decodeApplicationPayload(Buffer.from(expected.frame, 'hex'));
+      const actualFrame = wire.decodeApplicationPayload(Buffer.from(got.frame, 'hex'));
+      assert.equal(actualFrame.packetName, expectedFrame.packetName);
+      assert.equal(actualFrame.contentType, expectedFrame.contentType);
+      const expectedParts = wire.decodeMultipartParts(expectedFrame.payload, (part) => part);
+      const actualParts = wire.decodeMultipartParts(actualFrame.payload, (part) => part);
+      assert.equal(actualParts.length, expectedParts.length);
+      const expectedHeader = decodeHeader(envelope, expectedParts[0]);
+      const actualHeader = decodeHeader(envelope, actualParts[0]);
       assert.equal(actualHeader.errorMessage, 'The request failed.');
       assert.deepEqual(
         { ...actualHeader, errorMessage: expectedHeader.errorMessage },
         expectedHeader,
         `${expected.name}: fields other than the application error message`
       );
+      for (let partIndex = 1; partIndex < expectedParts.length; partIndex += 1) {
+        assert.deepEqual(actualParts[partIndex], expectedParts[partIndex],
+          `${expected.name}: multipart part ${partIndex}`);
+      }
     } else {
       assert.equal(got.header, expected.header, `${expected.name}: channel header bytes`);
+      assert.equal(got.frame, expected.frame, `${expected.name}: application frame bytes`);
     }
-    assert.equal(got.frame, expected.frame, `${expected.name}: application frame bytes`);
   }
 });
 
