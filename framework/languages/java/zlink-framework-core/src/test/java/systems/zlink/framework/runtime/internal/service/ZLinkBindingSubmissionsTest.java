@@ -232,6 +232,31 @@ final class ZLinkBindingSubmissionsTest {
     }
 
     @Test
+    void endingReplyWriterLeaseReleasesUnusedReplyPlace() {
+        var replyLease = submissions.reserveRelay(KEY);
+        submissions.submit(KEY, () -> record("36 push"));
+        submissions.submit(KEY, () -> record("54 close"));
+
+        assertTrue(observed.isEmpty());
+        replyLease.discard();
+
+        assertEquals(List.of("36 push", "54 close"), observed);
+    }
+
+    @Test
+    void abandoningBackpressuredReplyReleasesLaterClose() {
+        var reply = submissions.reserve(KEY);
+        var streamSubmission = new CompletableFuture<Void>();
+        reply.submit(() -> streamSubmission);
+        submissions.submit(KEY, () -> record("54 close"));
+
+        assertTrue(observed.isEmpty());
+        streamSubmission.completeExceptionally(new IllegalStateException("reply abandoned"));
+
+        assertEquals(List.of("54 close"), observed);
+    }
+
+    @Test
     void ackFailureCannotReleaseAnInFlightSubmission() {
         var lease = submissions.reserveRelay(KEY);
         var admission = new CompletableFuture<Void>();

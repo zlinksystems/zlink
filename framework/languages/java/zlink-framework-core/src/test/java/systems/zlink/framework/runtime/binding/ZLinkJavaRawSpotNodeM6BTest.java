@@ -3241,16 +3241,22 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var receiptCount = new AtomicInteger();
             var forwardedDone = new CompletableFuture<Void>();
             try (Message reply = Message.from("forwarded reply")) {
-                node.submitBoundTerminal(
-                        forwardedBinding,
-                        forwardedRequest,
-                        List.of(reply),
-                        null,
-                        () -> {
-                            receiptCount.incrementAndGet();
-                            forwardedDone.complete(null);
-                        },
-                        forwardedDone::completeExceptionally);
+                target.stateLane
+                        .runAsync(
+                                () -> {
+                                    node.submitBoundTerminal(
+                                            forwardedBinding,
+                                            forwardedRequest,
+                                            List.of(reply),
+                                            null,
+                                            () -> {
+                                                receiptCount.incrementAndGet();
+                                                forwardedDone.complete(null);
+                                            },
+                                            forwardedDone::completeExceptionally);
+                                })
+                        .toCompletableFuture()
+                        .get(2, TimeUnit.SECONDS);
                 forwardedDone.get(2, TimeUnit.SECONDS);
             }
             assertTrue(forwardedCaller.isDone());
@@ -3371,7 +3377,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
     }
 
     @RepeatedTest(20)
-    void localStoredReplyReservationKeepsLaterPushBehindCommand33Handoff() throws Exception {
+    void localStoredReplyReservationWaitsForStateLaneBeforeLaterPushAndClose() throws Exception {
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
             var nodeRid = RoutingId.from("jvm-m6b-local-replay-owner");
@@ -3425,7 +3431,59 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                         zlink.framework.service.v1.ServiceWireV1.SessionSealResult
                                                 .SESSION_SEAL_RESULT_SEALED));
                     });
+            var laneStarted = new CompletableFuture<Void>();
+            var releaseLane = new CompletableFuture<Void>();
+            var laneTurn =
+                    target.stateLane.runAsync(
+                            () -> {
+                                laneStarted.complete(null);
+                                releaseLane.join();
+                            });
+            laneStarted.get(2, TimeUnit.SECONDS);
             try (Message push = Message.from("after replay")) {
+                var expectedSource =
+                        new ZLinkServiceRelocationWireCodec.RequestSourceFence(
+                                localOwner.ownerId(),
+                                localOwner.ownerLeaseGeneration(),
+                                nodeRid,
+                                lifecycle);
+                var relay =
+                        new ZLinkServiceRelocationWireCodec.ReplyRelay(
+                                new ZLinkServiceRelocationWireCodec.Operation(7, 9),
+                                1,
+                                new ZLinkServiceRelocationWireCodec.RelocationId(2, 3),
+                                1,
+                                new ZLinkServiceRelocationWireCodec.CoordinatorFence(
+                                        localOwner.ownerId(),
+                                        localOwner.ownerLeaseGeneration(),
+                                        nodeRid,
+                                        lifecycle,
+                                        "store-v5"),
+                                4,
+                                1,
+                                RequestResult.OK.value(),
+                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
+                var stored = new ZLinkServiceRelocationWireCodec.StoredReply(relay, null, null);
+                var acceptedBySession = new CompletableFuture<Void>();
+                var delivery =
+                        ZLinkBindingSubmissions.submitRelay(
+                                reservation,
+                                (accepted, current) -> {
+                                    accepted.whenComplete(
+                                            (ignored, failure) -> {
+                                                if (failure == null) {
+                                                    events.add("33 accepted by Session");
+                                                    acceptedBySession.complete(null);
+                                                }
+                                            });
+                                    return node.requestRelocationReplyRelay(
+                                            nodeRid,
+                                            expectedSource,
+                                            stored,
+                                            Duration.ofSeconds(1),
+                                            accepted,
+                                            current);
+                                });
                 node.sendBoundSession(
                         localSessionBinding(actor, nodeRid, lifecycle, localOwner, sessionRid),
                         List.of(push),
@@ -3444,76 +3502,25 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                 sessionRid,
                                                 5)),
                                 Duration.ofSeconds(2));
-                var seal =
-                        new ZLinkServiceM6BWireCodec.SessionRelocationSeal(
-                                new ZLinkServiceM6BWireCodec.RelocationIdentity(2, 4),
-                                new ZLinkServiceM6BWireCodec.RelocationCoordinatorFence(
-                                        localOwner.ownerId(),
-                                        localOwner.ownerLeaseGeneration(),
-                                        nodeRid,
-                                        lifecycle,
-                                        "store-v5"),
-                                ZLinkServiceM6BWireCodec.RelocationRole.SOURCE,
-                                route,
-                                new ZLinkServiceM6BWireCodec.SessionOwnerFence(
-                                        nodeRid,
-                                        lifecycle,
-                                        localOwner.ownerId(),
-                                        localOwner.ownerLeaseGeneration(),
-                                        sessionRid,
-                                        5),
-                                RoutingId.from("jvm-m6b-local-replay-target"),
-                                2);
-                var sealed = node.sealSessionRelocation(nodeRid, seal, Duration.ofSeconds(2));
-                var coordinator =
-                        new ZLinkServiceRelocationWireCodec.CoordinatorFence(
-                                localOwner.ownerId(),
-                                localOwner.ownerLeaseGeneration(),
-                                nodeRid,
-                                lifecycle,
-                                "store-v5");
-                var expectedSource =
-                        new ZLinkServiceRelocationWireCodec.RequestSourceFence(
-                                localOwner.ownerId(),
-                                localOwner.ownerLeaseGeneration(),
-                                nodeRid,
-                                lifecycle);
-                var relay =
-                        new ZLinkServiceRelocationWireCodec.ReplyRelay(
-                                new ZLinkServiceRelocationWireCodec.Operation(7, 9),
-                                1,
-                                new ZLinkServiceRelocationWireCodec.RelocationId(2, 3),
-                                1,
-                                coordinator,
-                                4,
-                                1,
-                                RequestResult.OK.value(),
-                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
-                var stored = new ZLinkServiceRelocationWireCodec.StoredReply(relay, null, null);
-                ZLinkBindingSubmissions.submitRelay(
-                                reservation,
-                                (submitted, current) -> {
-                                    events.add("33 handoff");
-                                    return node.requestRelocationReplyRelay(
-                                            nodeRid,
-                                            expectedSource,
-                                            stored,
-                                            Duration.ofSeconds(1),
-                                            submitted,
-                                            current);
-                                })
-                        .toCompletableFuture()
-                        .join();
-                close.toCompletableFuture().join();
-                sealed.toCompletableFuture().join();
+                assertEquals(List.of(), events);
+                assertFalse(delivery.toCompletableFuture().isDone());
+                releaseLane.complete(null);
+                laneTurn.toCompletableFuture().get(2, TimeUnit.SECONDS);
+                delivery.toCompletableFuture().get(2, TimeUnit.SECONDS);
+                close.toCompletableFuture().get(2, TimeUnit.SECONDS);
+                acceptedBySession.get(2, TimeUnit.SECONDS);
+            } finally {
+                releaseLane.complete(null);
             }
 
-            assertEquals(List.of("33 handoff", "36 push", "54 close", "42 seal"), events);
+            assertEquals(3, events.size());
+            assertTrue(
+                    events.containsAll(List.of("33 accepted by Session", "36 push", "54 close")));
         }
     }
 
     @RepeatedTest(20)
-    void expiredLocalSessionRequestReplyDoesNotHoldLaterPushOrClose() throws Exception {
+    void expiredOrCancelledLocalSessionRequestReplyDoesNotHoldLaterPushOrClose() throws Exception {
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
             var nodeRid = RoutingId.from("jvm-m6b-expired-reply-owner");
@@ -3557,6 +3564,20 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     caller));
             assertThrows(ExecutionException.class, () -> caller.get(2, TimeUnit.SECONDS));
 
+            UUID cancelledOperation = UUID.randomUUID();
+            var cancelledCaller =
+                    new ZLinkServiceOperationRegistry.OrderedSessionRequest<List<Message>>(
+                            cancelledOperation, 5, 4);
+            ZLinkCompletionBridge.await(
+                    node.operationRegistry()
+                            .<List<Message>>submitTerminal(
+                                    cancelledOperation,
+                                    Duration.ofMinutes(1),
+                                    ignored -> null,
+                                    frames -> frames.forEach(Message::close),
+                                    cancelledCaller));
+            assertTrue(cancelledCaller.cancel(false));
+
             var events = new CopyOnWriteArrayList<String>();
             node.setBoundSessionSendHandler(
                     (source, sourceGeneration, command, payload, traceDrops) -> {
@@ -3583,6 +3604,19 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 } catch (java.util.concurrent.CompletionException failure) {
                     lateReplyFailure = failure.getCause();
                 }
+                Throwable cancelledReplyFailure = null;
+                try {
+                    target.submitTransferredBoundSessionReply(
+                                    actor,
+                                    cancelledOperation.getMostSignificantBits(),
+                                    cancelledOperation.getLeastSignificantBits(),
+                                    new ZLinkServiceM6BWireCodec.BoundSessionTail(sessionRid, 5, 4),
+                                    List.of(reply))
+                            .toCompletableFuture()
+                            .join();
+                } catch (java.util.concurrent.CompletionException failure) {
+                    cancelledReplyFailure = failure.getCause();
+                }
                 node.sendBoundSession(
                                 localSessionBinding(
                                         actor, nodeRid, lifecycle, localOwner, sessionRid),
@@ -3591,6 +3625,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         .toCompletableFuture()
                         .join();
                 assertNull(lateReplyFailure);
+                assertNull(cancelledReplyFailure);
             }
             node.requestBoundSessionClose(
                             new ZLinkServiceM6BWireCodec.BoundSessionClose(
