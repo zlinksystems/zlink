@@ -825,12 +825,8 @@ final class ZLinkCreationAdmissionErrorKindTest {
     }
 
     private static int pendingRequests(Fixture hosts) {
-        try {
-            return ZLinkLocationRuntimeTestAccess.pendingCreations(
-                    ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source));
-        } catch (ReflectiveOperationException failure) {
-            throw new AssertionError(failure);
-        }
+        return ZLinkLocationRuntimeTestAccess.pendingCreations(
+                ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source));
     }
 
     @Test
