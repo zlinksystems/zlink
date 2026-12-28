@@ -17,11 +17,12 @@ public sealed class SpotShutdownExecutionTests
     [Fact]
     public async Task Host_relocation_14_shutdown_cleanup_A()
     {
-        var probe = new LateSpotProbe();
+        var probe = new LateSpotProbe { HoldInitialization = true };
         using var host = new HostBuilder()
             .ConfigureServices(services =>
             {
                 services.AddSingleton(probe);
+                services.AddScoped<LateSpotLifetime>();
                 services.AddZLinkFramework(options =>
                 {
                     options.UseTestLocationStore();
@@ -49,7 +50,11 @@ public sealed class SpotShutdownExecutionTests
             .GetOrCreate("seed", "seed")
             .InMesh("forced-stop-late-spot")
             .Async();
-        var lateCreated = new TaskCompletionSource(
+        var lateCreate = catalog
+            .CreateAsync(typeof(LateClosingSpot), ZLinkMessage.Empty, CancellationToken.None)
+            .AsTask();
+        await probe.InitializationEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var shutdownSnapshotReached = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var releaseClose = new TaskCompletionSource(
@@ -60,11 +65,7 @@ public sealed class SpotShutdownExecutionTests
         {
             if (Interlocked.Increment(ref hookCount) != 1)
                 return;
-            var created = await catalog
-                .CreateAsync(typeof(LateClosingSpot), ZLinkMessage.Empty, CancellationToken.None)
-                .ConfigureAwait(false);
-            Assert.Equal(ZLinkSpotCreateState.Created, created.State);
-            lateCreated.TrySetResult();
+            shutdownSnapshotReached.TrySetResult();
             await releaseClose.Task.ConfigureAwait(false);
         };
 
@@ -72,12 +73,14 @@ public sealed class SpotShutdownExecutionTests
         var stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
         try
         {
-            await lateCreated.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await shutdownSnapshotReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            probe.ReleaseInitialization.TrySetResult();
+            Assert.Equal(ZLinkSpotCreateState.Created, (await lateCreate).State);
             forceStop.Cancel();
+            releaseClose.TrySetResult();
             await Assert.ThrowsAsync<OperationCanceledException>(() =>
                 stopping.WaitAsync(TimeSpan.FromSeconds(5))
             );
-            releaseClose.TrySetResult();
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(0, probe.ClosingCount);
         }
@@ -97,6 +100,7 @@ public sealed class SpotShutdownExecutionTests
             .ConfigureServices(services =>
             {
                 services.AddSingleton(probe);
+                services.AddScoped<LateSpotLifetime>();
                 services.AddZLinkFramework(options =>
                 {
                     options.UseTestLocationStore();
@@ -138,7 +142,7 @@ public sealed class SpotShutdownExecutionTests
                 stopping.WaitAsync(TimeSpan.FromSeconds(5))
             );
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0, probe.ClosingCount);
+            Assert.Equal(0, probe.HostShutdownClosingCount);
         }
         finally
         {
@@ -667,16 +671,42 @@ public sealed class SpotShutdownExecutionTests
 
     public sealed class LateSpotProbe
     {
+        public bool HoldInitialization { get; init; }
         public int ClosingCount;
+        public int HostShutdownClosingCount;
+        public TaskCompletionSource InitializationEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseInitialization { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Disposed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    public sealed class LateClosingSpot(IZLinkSpotContext context, LateSpotProbe probe)
-        : IZLinkSpot,
-            IAsyncDisposable
+    public sealed class LateSpotLifetime(LateSpotProbe probe) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            probe.Disposed.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    public sealed class LateClosingSpot(
+        IZLinkSpotContext context,
+        LateSpotProbe probe,
+        LateSpotLifetime lifetime
+    ) : IZLinkSpot
     {
         public IZLinkSpotContext Context { get; } = context;
+        public LateSpotLifetime Lifetime { get; } = lifetime;
+
+        public async ValueTask OnInitializeAsync(CancellationToken cancellationToken)
+        {
+            if (!probe.HoldInitialization)
+                return;
+            probe.InitializationEntered.TrySetResult();
+            await probe.ReleaseInitialization.Task.ConfigureAwait(false);
+        }
 
         public ValueTask OnClosingAsync(
             ZLinkSpotClosingContext context,
@@ -684,12 +714,8 @@ public sealed class SpotShutdownExecutionTests
         )
         {
             Interlocked.Increment(ref probe.ClosingCount);
-            return ValueTask.CompletedTask;
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            probe.Disposed.TrySetResult();
+            if (context.Reason == ZLinkSpotCloseReason.HostShutdown)
+                Interlocked.Increment(ref probe.HostShutdownClosingCount);
             return ValueTask.CompletedTask;
         }
     }
