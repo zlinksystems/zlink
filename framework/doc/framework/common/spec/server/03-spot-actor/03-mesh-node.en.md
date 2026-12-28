@@ -395,11 +395,11 @@ and [Session and Actor Binding §8.1](../04-session/02-session-actor-binding.en.
   the peer. Whether an endpoint is being replaced is judged in exactly one place.
 - **Removing an intent doesn't close a connection that the peer made.** The peer's intent
   owns that connection. While it remains, this node is in the same state as one that never had
-  the intent and only accepted the peer's connection. The peer stays admitted and still
-  appears in target selection and observation. If the selected route hasn't changed, the node
-  neither removes the admission record nor repeats the handshake, and it keeps processing the
-  records it receives on that route. If removing the intent changed the selected route, the
-  selected-route rules above apply.
+  the intent and only accepted the peer's connection. If the selected route hasn't changed, the
+  node keeps the peer's admission progress as it is and keeps processing the records it
+  receives on that route under the rules above. If removing the intent changed the selected
+  route, both sides complete admission again on the remaining route under the selected-route
+  rules above.
 - **A removed intent is terminal.** A late READY for the same endpoint and RID is a
   leftover observation of an earlier attempt, not a new intention to connect, so it doesn't
   reactivate the removed intent; only a new intent is activated. No separate generation or
@@ -606,10 +606,11 @@ runtime snapshot and event).
   admitted, reconnecting to that endpoint with a new RID makes the remote node receive the
   new RID's Hello and complete admission.
 - When two nodes connect to each other and one removes its own intent, the connection the peer
-  made isn't closed, and each node still sees the other as admitted. If the peer's connection
-  was the selected route, every request the peer sends during the removal reaches the handler
-  once and gets its reply. If the removed connection was the selected route, requests in both
-  directions succeed after admission completes on the remaining connection.
+  made isn't closed. Two runs, each with a different node removing its intent, cover both the
+  case where the selected route stays and the case where it changes. When it stays, every
+  request the peer sends during the removal reaches the handler once and gets its reply. When
+  it changes, requests in both directions succeed after admission completes again on the
+  remaining route.
 - A late READY arriving for the endpoint and RID of a peer whose intent was removed
   doesn't report that peer as admitted again.
 - While the receiving node has admitted the peer's HELLO but hasn't yet received the peer's ADMIT for
