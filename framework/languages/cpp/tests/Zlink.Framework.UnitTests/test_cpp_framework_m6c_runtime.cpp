@@ -138,6 +138,11 @@ int main (int argc, char **argv)
         std::cerr << "Source authority wait cases=1 failures=" << test.failures << '\n';
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--source-authority-turn-wait") {
+        test_source_relocation_settles_by_authority (test, false, false, false, false, false, true);
+        std::cerr << "Source authority turn wait cases=1 failures=" << test.failures << '\n';
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--source-management-cancel") {
         test_source_relocation_settles_by_authority (test, true);
         std::cerr << "Source management cancellation cases=3 failures=" << test.failures << '\n';

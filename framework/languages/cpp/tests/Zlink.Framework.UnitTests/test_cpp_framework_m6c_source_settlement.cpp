@@ -6,8 +6,10 @@
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
 #include "../support/m6c_task.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include "runtime/timers/async_delay.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -25,12 +27,60 @@ namespace m6c_test
 
 using namespace zlink::framework::runtime::stateful;
 
+class settlement_test_turn_t final : public zlink::framework::detail::serial_turn_t
+{
+  public:
+    explicit settlement_test_turn_t (std::stop_token cancellation) : _cancellation (cancellation) {}
+
+    bool release () override { return _released = true; }
+    bool released () const override { return _released; }
+    void cancel_waits () noexcept override {}
+    std::stop_token wait_cancellation () const override
+    {
+        ++_wait_cancellation_calls;
+        return _cancellation;
+    }
+    zlink::framework::detail::task_scheduler_t resume_scheduler () override
+    {
+        return [] (std::function<void ()> work) {
+            if (work)
+                work ();
+        };
+    }
+    bool belongs_to (const void *owner) const noexcept override { return owner == this; }
+    bool is_after_active_phase () const noexcept override { return false; }
+    bool allows_yield () const noexcept override { return true; }
+    bool claim_yield () override { return false; }
+    zlink::framework::result_t<void>
+    defer (std::function<zlink::framework::task_t<void> ()>,
+           std::function<void ()>,
+           std::shared_ptr<zlink::framework::detail::deferred_barrier_t>) override
+    {
+        return zlink::framework::result_t<void>::success ();
+    }
+    void cancel_deferred () noexcept override {}
+    bool finish_handler (std::function<void ()> completion, bool) override
+    {
+        if (completion)
+            completion ();
+        return release ();
+    }
+
+    int wait_cancellation_calls () const noexcept { return _wait_cancellation_calls; }
+
+  private:
+    std::stop_token _cancellation;
+    bool _released = false;
+    mutable int _wait_cancellation_calls = 0;
+};
+
 void test_source_relocation_settles_by_authority (test_context_t &test,
                                                   bool cancel_management_delay,
                                                   bool cancel_cutover_submit,
                                                   bool cancel_pending_wait,
                                                   bool expired_teardown,
-                                                  bool wait_owner_probe)
+                                                  bool wait_owner_probe,
+                                                  bool turn_wait_probe = false)
 {
     using namespace std::chrono_literals;
     namespace framework = zlink::framework;
@@ -55,7 +105,7 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
     /* One unit whose cutover submit first misses the connection; `settle`
      * scripts the Store after that submit terminal. */
     const auto run = [&test, cancel_management_delay, cancel_cutover_submit, cancel_pending_wait,
-                      expired_teardown, wait_owner_probe] (
+                      expired_teardown, wait_owner_probe, turn_wait_probe] (
                        std::chrono::milliseconds restore_after,
                        const std::function<void (settlement_authority_t &)> &settle,
                        bool expire_source_lease = false, bool inject_late = false,
@@ -84,7 +134,7 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
             authority->observed_authority = relocation_authority_t::unsettled;
             authority->settle_after_observes = 0;
         }
-        if (wait_owner_probe) {
+        if (wait_owner_probe || turn_wait_probe) {
             authority->observed_authority = relocation_authority_t::target_committed;
             authority->settle_after_calls = 32;
         }
@@ -169,7 +219,15 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
                 return std::pair{std::uint64_t{changed ? 2u : 1u}, true};
             },
           .abort_target_before_cutover = [] { return true; }};
+        std::stop_source turn_cancellation;
+        turn_cancellation.request_stop ();
+        auto turn = std::make_shared<settlement_test_turn_t> (turn_cancellation.get_token ());
         auto moving = [&] {
+            if (turn_wait_probe) {
+                const framework::detail::serial_turn_scope_t scope (turn);
+                return relocation.relocate (actor, "target-node", {"target-owner", 9},
+                                            1024 * 1024, digest_with (0x41), wire);
+            }
             if (!wait_owner_probe)
                 return relocation.relocate (actor, "target-node", {"target-owner", 9},
                                             1024 * 1024, digest_with (0x41), wire);
@@ -180,10 +238,13 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
             return relocation.relocate (actor, "target-node", {"target-owner", 9}, 1024 * 1024,
                                         digest_with (0x41), wire);
         } ();
-        if (wait_owner_probe) {
+        if (wait_owner_probe || turn_wait_probe) {
             std::lock_guard lock (authority->mutex);
             test.require (authority->settlement_calls == 1 && !moving.await_ready (),
                           "source authority remains pending after its first observation");
+            if (turn_wait_probe)
+                test.require (turn->released () && turn->wait_cancellation_calls () == 0,
+                              "source settlement wait releases its turn without binding its cancellation");
             authority->settle_after_calls = 1;
         }
         if (cancel_pending_wait) {
@@ -218,8 +279,30 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
         return outcome;
     };
 
-    if (wait_owner_probe) {
+    if (wait_owner_probe || turn_wait_probe) {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        std::atomic_bool stopped_owner_reached_wait{false};
+        std::stop_source settlement_owner;
+        settlement_owner.request_stop ();
+        if (wait_owner_probe) {
+            zlink::framework::runtime::settlement_wait_owner_source =
+              [token = settlement_owner.get_token ()] { return token; };
+            zlink::framework::runtime::settlement_wait_owner_observer =
+              [&stopped_owner_reached_wait] (std::stop_token token) {
+                  stopped_owner_reached_wait.store (token.stop_requested (),
+                                                    std::memory_order_release);
+              };
+        }
+#endif
         const auto settled = run (10s, [] (settlement_authority_t &) {});
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (wait_owner_probe) {
+            zlink::framework::runtime::settlement_wait_owner_source = {};
+            zlink::framework::runtime::settlement_wait_owner_observer = {};
+            test.require (stopped_owner_reached_wait.load (std::memory_order_acquire),
+                          "stopped thread-local owner reaches the settlement wait");
+        }
+#endif
         test.require (!settled.operation_error
                         && settled.result.terminal == relocation_terminal_t::completed
                         && settled.result.settlement.outcome
