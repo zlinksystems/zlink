@@ -30,6 +30,25 @@ bool admit_ingress_unlocked (stream_ingress_drain_t &drain,
     return drain.active.try_emplace (std::make_pair (binding_generation, sequence)).second;
 }
 
+using retired_ingress_t = std::vector<task_completion_source_t<void>>;
+
+void retire_ingress_unlocked (stream_ingress_drain_t &drain, retired_ingress_t &retired)
+{
+    drain.accepts_ingress = false;
+    drain.accepts_completion = false;
+    for (auto &[_, completion] : drain.active)
+        retired.emplace_back (std::move (completion));
+    drain.active.clear ();
+}
+
+// Completing the drain can resume a close that enters the registry again.
+void settle_retired_ingress (retired_ingress_t retired)
+{
+    for (auto &completion : retired)
+        completion.complete (result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                      "Session binding is no longer current"));
+}
+
 std::exception_ptr
 invoke_route_terminal (const stream_session_registry_t::route_terminal_commit_t &hook,
                        const stream_route_admission_t &admission)
@@ -252,10 +271,11 @@ stream_session_registry_t::open (std::string connection_id,
         throw std::invalid_argument ("stream connection id is empty");
     }
     auto diagnostic_id = std::make_shared<const std::string> (connection_id);
+    retired_ingress_t retired;
     std::vector<std::function<void ()>> pending_resume;
     auto [connection, displaced] = _lane.run_sync (
       [this, connection_id = std::move (connection_id), diagnostic_id = std::move (diagnostic_id),
-       &pending_resume, close_connection = std::move (close_connection),
+       &pending_resume, &retired, close_connection = std::move (close_connection),
        physical_close = std::move (physical_close), owner_node_rid = std::move (owner_node_rid),
        owner_node_generation] () mutable {
           std::vector<stream_held_relay_t> displaced;
@@ -265,8 +285,7 @@ stream_session_registry_t::open (std::string connection_id,
           const auto previous = _connections.find (connection.connection_id);
           if (previous != _connections.end ()) {
               for (auto &[actor_id, aggregate] : previous->second.bindings) {
-                  aggregate.ingress_drain->accepts_ingress = false;
-                  aggregate.ingress_drain->accepts_completion = false;
+                  retire_ingress_unlocked (*aggregate.ingress_drain, retired);
                   const auto indexed = _actor_bindings.find (actor_id);
                   if (indexed != _actor_bindings.end ()
                       && indexed->second.connection == aggregate.binding.connection
@@ -293,6 +312,7 @@ stream_session_registry_t::open (std::string connection_id,
           notify_changed ();
           return std::make_pair (std::move (connection), std::move (displaced));
       });
+    settle_retired_ingress (std::move (retired));
     settle_held_relays (std::move (displaced), message_flow_reason_t::stale_target);
     for (auto &resume : pending_resume)
         resume ();
@@ -301,8 +321,9 @@ stream_session_registry_t::open (std::string connection_id,
 
 stream_close_result_t stream_session_registry_t::close (const stream_connection_t &connection)
 {
+    retired_ingress_t retired;
     std::vector<std::function<void ()>> pending_resume;
-    auto [result, discarded] = _lane.run_sync ([this, &connection, &pending_resume] {
+    auto [result, discarded] = _lane.run_sync ([this, &connection, &pending_resume, &retired] {
         std::vector<stream_held_relay_t> discarded;
         stream_close_result_t result;
         const auto current = _connections.find (connection.connection_id);
@@ -313,8 +334,7 @@ stream_close_result_t stream_session_registry_t::close (const stream_connection_
         for (const auto &[_, aggregate] : current->second.bindings)
             result.bindings.push_back (aggregate.binding);
         for (auto &[actor_id, aggregate] : current->second.bindings) {
-            aggregate.ingress_drain->accepts_ingress = false;
-            aggregate.ingress_drain->accepts_completion = false;
+            retire_ingress_unlocked (*aggregate.ingress_drain, retired);
             const auto indexed = _actor_bindings.find (actor_id);
             if (indexed != _actor_bindings.end ()
                 && indexed->second.connection == aggregate.binding.connection
@@ -336,6 +356,7 @@ stream_close_result_t stream_session_registry_t::close (const stream_connection_
         result.closed = true;
         return std::make_pair (std::move (result), std::move (discarded));
     });
+    settle_retired_ingress (std::move (retired));
     settle_held_relays (std::move (discarded), message_flow_reason_t::target_closed);
     for (auto &resume : pending_resume)
         resume ();
@@ -568,7 +589,8 @@ stream_session_registry_t::bind_verified (const stream_connection_t &connection,
 std::pair<stateful_error_t, std::optional<stream_binding_t>>
 stream_session_registry_t::unbind (const stream_binding_t &binding)
 {
-    auto [result, discarded] = _lane.run_sync ([this, &binding] {
+    retired_ingress_t retired;
+    auto [result, discarded] = _lane.run_sync ([this, &binding, &retired] {
         std::vector<stream_held_relay_t> discarded;
         const auto current = _connections.find (binding.connection.connection_id);
         if (current == _connections.end () || current->second.connection != binding.connection
@@ -583,8 +605,7 @@ stream_session_registry_t::unbind (const stream_binding_t &binding)
         }
         auto &aggregate = current->second.bindings.at (binding.actor.key);
         auto removed = aggregate.binding;
-        aggregate.ingress_drain->accepts_ingress = false;
-        aggregate.ingress_drain->accepts_completion = false;
+        retire_ingress_unlocked (*aggregate.ingress_drain, retired);
         for (auto &settle : take_held_relays_unlocked (aggregate))
             discarded.push_back (std::move (settle));
         current->second.bindings.erase (binding.actor.key);
@@ -597,6 +618,7 @@ stream_session_registry_t::unbind (const stream_binding_t &binding)
           std::make_pair (stateful_error_t::none, std::make_optional (std::move (removed))),
           std::move (discarded));
     });
+    settle_retired_ingress (std::move (retired));
     settle_held_relays (std::move (discarded), message_flow_reason_t::target_closed);
     return result;
 }
@@ -997,9 +1019,10 @@ bool stream_session_registry_t::remote_route_seal_ready (const stream_barrier_t 
 
 bool stream_session_registry_t::close_remote_route_seal (const stream_barrier_t &barrier)
 {
+    retired_ingress_t retired;
     auto [closed, discarded, close_connection] = _lane.run_sync (
-      [this,
-       &barrier] () -> std::tuple<bool, std::vector<stream_held_relay_t>, std::function<void ()>> {
+      [this, &barrier,
+       &retired] () -> std::tuple<bool, std::vector<stream_held_relay_t>, std::function<void ()>> {
           const auto found = _barriers.find (barrier.token);
           if (found == _barriers.end () || !exact_actor (found->second, barrier.actor))
               return {false, {}, {}};
@@ -1015,8 +1038,7 @@ bool stream_session_registry_t::close_remote_route_seal (const stream_barrier_t 
           auto close_connection = std::move (connection_found->second.close_connection);
           std::vector<stream_held_relay_t> discarded;
           for (auto &[actor_id, binding] : connection_found->second.bindings) {
-              binding.ingress_drain->accepts_ingress = false;
-              binding.ingress_drain->accepts_completion = false;
+              retire_ingress_unlocked (*binding.ingress_drain, retired);
               _actor_bindings.erase (actor_id);
               for (auto &settle : take_held_relays_unlocked (binding))
                   discarded.push_back (std::move (settle));
@@ -1033,6 +1055,7 @@ bool stream_session_registry_t::close_remote_route_seal (const stream_barrier_t 
       });
     if (!closed)
         return false;
+    settle_retired_ingress (std::move (retired));
     settle_held_relays (std::move (discarded), message_flow_reason_t::target_closed);
     if (close_connection)
         close_connection ();
@@ -1413,15 +1436,15 @@ void stream_session_registry_t::release_all () noexcept
 
 void stream_session_registry_t::force_close_all () noexcept
 {
-    auto closed = _lane.run_sync ([this] {
+    retired_ingress_t retired;
+    auto closed = _lane.run_sync ([this, &retired] {
         decltype (_connections) closed;
         _all_sealed = true;
         _barriers.clear ();
         _actor_bindings.clear ();
         for (auto &[_, connection] : _connections) {
             for (auto &[__, aggregate] : connection.bindings) {
-                aggregate.ingress_drain->accepts_ingress = false;
-                aggregate.ingress_drain->accepts_completion = false;
+                retire_ingress_unlocked (*aggregate.ingress_drain, retired);
             }
         }
         closed.swap (_connections);
@@ -1430,6 +1453,7 @@ void stream_session_registry_t::force_close_all () noexcept
         notify_changed ();
         return std::make_pair (std::move (closed), std::move (pending));
     });
+    settle_retired_ingress (std::move (retired));
     std::vector<std::function<void ()>> pending_completions;
     for (auto &[_, pending] : closed.second)
         for (auto &operation : pending.operations)

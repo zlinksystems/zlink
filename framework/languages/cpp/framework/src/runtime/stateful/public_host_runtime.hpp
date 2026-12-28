@@ -1027,7 +1027,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::shared_ptr<void> reserve_owned_infrastructure_task ();
     void observe_owned_infrastructure_task (task_t<void> task);
     void release_owned_infrastructure_task () noexcept;
-    void drain_owned_infrastructure_tasks () noexcept;
+    void drain_owned_infrastructure_tasks (
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt) noexcept;
     task_t<void> complete_session_relocation_seal (
       protocol::session_relocation_seal_t seal,
       location_owner_token_t owner,
@@ -1236,6 +1237,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                 std::string actor_type,
                                 const mesh::service_mailbox_t::application_dispatch_t &dispatch);
     task_t<bool> dispatch_bound_session_send (mesh::service_mailbox_record_t &record);
+    task_t<void> complete_bound_session_send (mesh::service_mailbox_record_t record,
+                                              std::shared_ptr<void> reservation);
 
     host_options_t _options;
     // A local admission can report a drop after the host is gone; its callbacks share

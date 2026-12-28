@@ -114,6 +114,12 @@ struct public_host_runtime_test_access_t
         host.drain_owned_infrastructure_tasks ();
     }
 
+    static std::size_t owned_infrastructure_tasks (public_host_runtime_t &host)
+    {
+        const std::lock_guard lock (host._owned_infrastructure_mutex);
+        return host._owned_infrastructure_task_count;
+    }
+
     static void wait_for_infrastructure_closing (public_host_runtime_t &host)
     {
         std::unique_lock lock (host._owned_infrastructure_mutex);

@@ -184,7 +184,8 @@ void public_host_runtime_t::release_owned_infrastructure_task () noexcept
     _owned_infrastructure_changed.notify_all ();
 }
 
-void public_host_runtime_t::drain_owned_infrastructure_tasks () noexcept
+void public_host_runtime_t::drain_owned_infrastructure_tasks (
+  std::optional<std::chrono::steady_clock::time_point> deadline) noexcept
 {
     {
         const std::lock_guard lock (_owned_infrastructure_mutex);
@@ -193,8 +194,11 @@ void public_host_runtime_t::drain_owned_infrastructure_tasks () noexcept
     _owned_infrastructure_changed.notify_all ();
     _sessions.force_close_all ();
     std::unique_lock lock (_owned_infrastructure_mutex);
-    _owned_infrastructure_changed.wait (lock,
-                                        [this] { return _owned_infrastructure_task_count == 0; });
+    const auto drained = [this] { return _owned_infrastructure_task_count == 0; };
+    if (deadline)
+        (void) _owned_infrastructure_changed.wait_until (lock, *deadline, drained);
+    else
+        _owned_infrastructure_changed.wait (lock, drained);
 }
 
 task_t<void> public_host_runtime_t::complete_session_relocation_seal (
@@ -206,7 +210,11 @@ task_t<void> public_host_runtime_t::complete_session_relocation_seal (
 {
     const auto [accepted, immediate] =
       co_await admit_session_relocation_seal (seal, owner, response_routing_id, {}, reconcile);
-    if (accepted && immediate)
+    if (!accepted)
+        detail::trace_session_binding_control_drop (_options.mesh.dispatch, response_routing_id,
+                                                    seal.actor.actor_id, "sessionRelocationSeal",
+                                                    message_flow_reason_t::stale_target);
+    else if (immediate)
         (void) co_await _transport->send_session_relocation_sealed (response_routing_id,
                                                                     *immediate);
     reservation.reset ();

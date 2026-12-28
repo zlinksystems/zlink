@@ -666,7 +666,7 @@ void public_host_runtime_t::close (
             _options.mesh.runtime_failures->report (std::current_exception ());
         }
     }
-    drain_owned_infrastructure_tasks ();
+    drain_owned_infrastructure_tasks (shutdown_deadline);
     const auto already_sealed =
       _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire);
     auto target_terminal = seal_relocation_targets ();
@@ -842,6 +842,14 @@ stateful::stateful_object_runtime_t &public_host_runtime_t::objects () noexcept
 stateful::stream_session_registry_t &public_host_runtime_t::sessions () noexcept
 {
     return _sessions;
+}
+
+task_t<void>
+public_host_runtime_t::complete_bound_session_send (mesh::service_mailbox_record_t record,
+                                                    std::shared_ptr<void> reservation)
+{
+    (void) co_await dispatch_bound_session_send (record);
+    reservation.reset ();
 }
 
 task_t<bool>
@@ -2007,27 +2015,15 @@ public_host_runtime_t::dispatch_application_claim (
                 // The outbound stream delivery is a transport handoff, not an application handler.
                 mailbox_record.before_application_handler = {};
                 mailbox_record.application_permit.reset ();
-                const auto deliver =
-                  [] (std::shared_ptr<public_host_runtime_t> self,
-                      std::shared_ptr<application_claim_batch_t> batch, task_t<bool> delivery,
-                      mesh::service_mailbox_settlement_t release) -> task_t<std::size_t> {
-                    std::exception_ptr failure;
-                    try {
-                        (void) co_await delivery;
-                        ++batch->count;
-                        if (!batch->entries[batch->index].retained.load (std::memory_order_acquire))
-                            release ();
-                        ++batch->index;
-                    }
-                    catch (...) {
-                        failure = std::current_exception ();
-                    }
-                    co_return co_await self->continue_application_claim (batch,
-                                                                         std::move (failure));
-                };
-                return deliver (shared_from_this (), batch,
-                                dispatch_bound_session_send (mailbox_record),
-                                std::move (release_mailbox_reservation));
+                // submit_outbound takes its binding position before its first suspension.
+                // Retain the record in the admitted task, not the entire receive claim.
+                if (auto reservation = reserve_owned_infrastructure_task ())
+                    observe_owned_infrastructure_task (complete_bound_session_send (
+                      std::move (mailbox_record), std::move (reservation)));
+                ++batch->count;
+                if (!entry.retained.load (std::memory_order_acquire))
+                    release_mailbox_reservation ();
+                continue;
             }
             const auto wire_kind = mailbox_record.application_kind ();
             if (!wire_kind)
