@@ -57,7 +57,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
             _callerRegistration.Dispose();
             _source.Dispose();
         }
@@ -454,8 +455,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
         }
         catch (OperationCanceledException)
-            when (
-                submissionCancellation.DrainWon
+            when (submissionCancellation.DrainWon
                 || cancellationToken.IsCancellationRequested
                 || _stopToken.IsCancellationRequested
             )
@@ -478,7 +478,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         Task? terminal = null
     )
     {
-        if (admitted.IsCompleted) return false;
+        if (admitted.IsCompleted)
+            return false;
         TrackBackpressuredSubmission(submissionCancellation, outboundDrainingToken);
         try
         {
@@ -502,8 +503,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         SubmissionCancellation submissionCancellation
     )
     {
-        if (TryRemoveBackpressuredSubmission(submissionCancellation)) return false;
-        if (!submissionCancellation.DrainWon) return false;
+        if (TryRemoveBackpressuredSubmission(submissionCancellation))
+            return false;
+        if (!submissionCancellation.DrainWon)
+            return false;
         await submissionCancellation.DrainCancellation.ConfigureAwait(false);
         return true;
     }
@@ -522,7 +525,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 _hasOutboundDrainingSignal = true;
             }
             _backpressuredSubmissions.Add(submissionCancellation);
-            if (_checkingOutboundDrain) _outboundDrainRevision++;
+            if (_checkingOutboundDrain)
+                _outboundDrainRevision++;
             if (!_hasOutboundDrainingRegistration && outboundDrainingToken.CanBeCanceled)
             {
                 _outboundDrainingSignal = outboundDrainingToken;
@@ -539,15 +543,18 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 check = true;
             }
         }
-        if (check) CheckOutboundDrainWaiters();
+        if (check)
+            CheckOutboundDrainWaiters();
     }
 
     private bool TryRemoveBackpressuredSubmission(SubmissionCancellation submissionCancellation)
     {
         lock (_outboundDrainGate)
         {
-            if (!_backpressuredSubmissions.Remove(submissionCancellation)) return false;
-            if (_backpressuredSubmissions.Count == 0) StopOutboundDrainObservationUnderLock();
+            if (!_backpressuredSubmissions.Remove(submissionCancellation))
+                return false;
+            if (_backpressuredSubmissions.Count == 0)
+                StopOutboundDrainObservationUnderLock();
             return true;
         }
     }
@@ -556,7 +563,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     {
         lock (_outboundDrainGate)
         {
-            if (_backpressuredSubmissions.Count == 0) return;
+            if (_backpressuredSubmissions.Count == 0)
+                return;
             StartOutboundDrainObservationUnderLock();
         }
         CheckOutboundDrainWaiters();
@@ -564,14 +572,16 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private void StartOutboundDrainObservationUnderLock()
     {
-        if (_observingOutboundDrain) return;
+        if (_observingOutboundDrain)
+            return;
         _observingOutboundDrain = true;
         StateChanged += OnClientServerStateChanged;
     }
 
     private void StopOutboundDrainObservationUnderLock()
     {
-        if (!_observingOutboundDrain) return;
+        if (!_observingOutboundDrain)
+            return;
         _observingOutboundDrain = false;
         StateChanged -= OnClientServerStateChanged;
     }
@@ -617,7 +627,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 SubmissionCancellation[] drained;
                 lock (_outboundDrainGate)
                 {
-                    if (_outboundDrainRevision != seen) continue;
+                    if (_outboundDrainRevision != seen)
+                        continue;
                     if (_backpressuredSubmissions.Count == 0 || hasReadyWeightedServer)
                     {
                         _checkingOutboundDrain = false;
@@ -626,10 +637,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     }
                     drained = [.. _backpressuredSubmissions];
                     _backpressuredSubmissions.Clear();
-                    foreach (var submission in drained) submission.MarkDrainWon();
+                    foreach (var submission in drained)
+                        submission.MarkDrainWon();
                     StopOutboundDrainObservationUnderLock();
                 }
-                foreach (var submission in drained) submission.CancelForDrain();
+                foreach (var submission in drained)
+                    submission.CancelForDrain();
 
                 lock (_outboundDrainGate)
                 {
@@ -646,7 +659,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         finally
         {
             if (!finished)
-                lock (_outboundDrainGate) _checkingOutboundDrain = false;
+                lock (_outboundDrainGate)
+                    _checkingOutboundDrain = false;
         }
     }
 

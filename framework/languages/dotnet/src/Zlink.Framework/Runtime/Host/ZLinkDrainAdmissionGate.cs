@@ -188,7 +188,8 @@ internal sealed class ZLinkDrainAdmissionGate
         while (true)
         {
             var current = Volatile.Read(ref _outboundDraining);
-            if (!current.IsCancellationRequested) return;
+            if (!current.IsCancellationRequested)
+                return;
             var replacement = new CancellationTokenSource();
             if (
                 ReferenceEquals(
