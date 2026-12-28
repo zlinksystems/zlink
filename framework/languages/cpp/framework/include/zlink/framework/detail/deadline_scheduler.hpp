@@ -65,7 +65,7 @@ class deadline_scheduler_t
         }
     };
 
-    deadline_scheduler_t () : _worker ([this] (std::stop_token stop) { run (stop); }) {}
+    deadline_scheduler_t ();
 
     ~deadline_scheduler_t ()
     {

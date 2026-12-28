@@ -3,6 +3,7 @@
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/diagnostics/mesh_request_metrics.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 #include "runtime/execution/task_result.hpp"
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
@@ -30,6 +31,11 @@ deadline_scheduler_t::instance ()
     // Keep the worker and pending callbacks alive through CRT teardown.
     static auto *scheduler = new deadline_scheduler_t ();
     return *scheduler;
+}
+
+deadline_scheduler_t::deadline_scheduler_t () :
+    _worker (runtime::framework_thread_entry ([this] (std::stop_token stop) { run (stop); }))
+{
 }
 
 } // namespace zlink::framework::detail
