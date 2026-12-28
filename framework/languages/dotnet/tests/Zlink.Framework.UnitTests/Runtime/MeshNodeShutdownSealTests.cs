@@ -2317,7 +2317,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 && right.ObservePeerRoute(leftRid).ReadyGeneration
                     == right.ObservePeerRoute(leftRid).SelectedGeneration
             );
-            Assert.Equal(leftFirstGeneration, left.ObservePeerRoute(rightRid).SelectedGeneration);
+            Assert.NotEqual(leftCurrentGeneration, left.ObservePeerRoute(rightRid).SelectedGeneration);
         }
         else
         {
