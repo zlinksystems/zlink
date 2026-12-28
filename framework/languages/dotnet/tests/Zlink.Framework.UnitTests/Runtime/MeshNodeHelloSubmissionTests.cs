@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Google.Protobuf;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
@@ -10,6 +11,62 @@ public sealed class MeshNodeHelloSubmissionTests
 {
     private const string MeshName = "hello-submission";
     private static readonly TimeSpan ObservationTimeout = TimeSpan.FromSeconds(2);
+
+    [Fact]
+    public async Task IntentRemovalDuringAdmissionWaitEndsRequestBeforeRouteRemoval()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var peer = context.CreateRouterSocket();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        var suffix = Guid.NewGuid().ToString("N");
+        var peerRid = RoutingId.From($"admission-wait-peer-{suffix}");
+        var endpoint = $"inproc://admission-wait-peer-{suffix}";
+        peer.SetRoutingId(peerRid);
+        peer.Bind(endpoint);
+        poller.Add(peer, PollEventFlags.PollIn, 1);
+        node.SetRoutingId(RoutingId.From($"admission-wait-local-{suffix}"));
+        node.Start();
+        var intent = node.ConnectPeer(endpoint, peerRid);
+        Assert.Equal(WireCommand.Hello, ReceiveAdmission(peer, poller).Command);
+        await CompleteSubmissions(node);
+        var route = node.ObservePeerRoute(peerRid);
+        Assert.NotEqual(0UL, route.SelectedGeneration);
+        Assert.Equal(0UL, route.ReadyGeneration);
+
+        var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ZLinkStateLane.WorkObserver.Value = (stage, _) =>
+        {
+            if (stage == "registered")
+                registered.TrySetResult();
+        };
+        using var payload = Message.From("waiting-for-admit");
+        var request = node
+            .RequestToNodeDirectAsync(
+                peerRid,
+                [payload],
+                SendFlags.None,
+                null,
+                ObservationTimeout,
+                CancellationToken.None
+            )
+            .AsTask();
+        try
+        {
+            await registered.Task.WaitAsync(ObservationTimeout);
+        }
+        finally
+        {
+            ZLinkStateLane.WorkObserver.Value = null;
+        }
+
+        node.RemovePeerConnection(intent);
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            request.WaitAsync(ObservationTimeout)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.Equal(0, node.PendingOperationCount);
+    }
 
     [Theory]
     [InlineData(false)]

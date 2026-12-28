@@ -206,8 +206,8 @@ public sealed class RequestSubmissionTurnTests
                     );
                 else if (winner == "intent")
                     Assert.Equal(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        Assert.IsType<ZLinkFrameworkException>(terminal).Kind
+                        ZlinkRequestException.ErrorCode.NotConnected,
+                        Assert.IsType<ZlinkRequestException>(terminal).Result
                     );
                 else if (winner == "deadline")
                     Assert.Equal(

@@ -98,6 +98,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal readonly Dictionary<RoutingId, Peer> _peersByRid;
     private readonly Dictionary<RoutingId, ZLinkMeshPeerExpectation> _peerExpectations = new();
     private readonly Dictionary<RoutingId, EndedAdmission> _endedAdmissions = new();
+    // Intent removals wait here until the single route observer sees no route.
+    private readonly HashSet<RoutingId> _retirePeerWhenRouteEnds = new();
 
     internal event Func<RoutingId, Action?>? PeerConnectionIntentRemoved;
     internal readonly ZLinkMeshSelectedRoutes _selectedRoutes = new();
@@ -782,12 +784,41 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private void RetirePeerConnectionIntent(RoutingId target, ref Action? cleanup)
     {
+        if (target.IsEmpty)
+            return;
+        var routeRemains = _selectedRoutes.GenerationOf(target) != 0;
+        if (routeRemains)
+            _retirePeerWhenRouteEnds.Add(target);
         var hasOwner =
             _peerExpectations.ContainsKey(target)
             || _peersByIntent.Values.Any(intent =>
                 intent.ResolvedRid == target || intent.ExpectedRid == target
             );
-        if (hasOwner || target.IsEmpty || _selectedRoutes.GenerationOf(target) != 0)
+        if (hasOwner)
+            return;
+
+        // Requests not yet admitted to the binding fail on target intent removal;
+        // submitted requests keep the binding's own terminal result.
+        cleanup += RunOperation(() =>
+        {
+            Action? deliver = null;
+            foreach (var operation in _operations.Values)
+                if (
+                    operation.LogicalTarget == target
+                    && operation.RequestAdmission is { IsAdmitted: false }
+                )
+                    deliver += TakeEndedNativeRequest(
+                        operation,
+                        default,
+                        new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            "Durable request target lifecycle ended."
+                        )
+                    );
+            return deliver;
+        });
+
+        if (routeRemains)
             return;
 
         // A removed unresolved endpoint can own a HELLO before any descriptor
@@ -815,21 +846,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         // lifetime signal without running cancellation cleanup on this lane.
         // Record cleanup before transport teardown so the caller's finally
         // delivers the taken terminal even when that teardown throws.
-        cleanup += RunOperation(() =>
-        {
-            Action? deliver = null;
-            foreach (var operation in _operations.Values)
-                if (operation.LogicalTarget == target)
-                    deliver += TakeEndedNativeRequest(
-                        operation,
-                        default,
-                        new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.Unavailable,
-                            "Durable request target lifecycle ended."
-                        )
-                    );
-            return deliver;
-        });
         if (PeerConnectionIntentRemoved is { } listeners)
             foreach (Func<RoutingId, Action?> listener in listeners.GetInvocationList())
                 cleanup += listener(target);
@@ -2079,7 +2095,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     async (operation, terminal) =>
                     {
                         using var lifetime = await _lane
-                            .RunAsync(() => new NativeDurableRequestLifetime(this, targetNodeRid))
+                            .RunAsync(() =>
+                                new NativeDurableRequestLifetime(
+                                    this,
+                                    targetNodeRid,
+                                    requestAdmission
+                                )
+                            )
                             .ConfigureAwait(false);
                         lifetime.Bind(() =>
                             TakeEndedNativeRequest(
@@ -4571,6 +4593,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             _selectedRoutes.Clear();
             _endedAdmissions.Clear();
+            _retirePeerWhenRouteEnds.Clear();
             _connectionAttempts = Array.Empty<ConnectionAttempt>();
         });
         RunInboundOperationState(() =>
@@ -6692,6 +6715,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ZLinkManagedMeshNode? operationOwner = null
     )
     {
+        requestAdmission ??= pending.RequestAdmission ?? new ZLinkRequestAdmission();
+        pending.RequestAdmission = requestAdmission;
         complete ??=
             pending.Kind == MeshOperationKind.ActorJoin
                 ? CompleteNativeActorJoinRequest
@@ -6702,7 +6727,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         try
         {
             var pendingToken = pending.Token;
-            lifetime = RunState(() => new NativeDurableRequestLifetime(this, targetRid));
+            lifetime = RunState(() =>
+                new NativeDurableRequestLifetime(this, targetRid, requestAdmission)
+            );
             scheduled = RunInboundOperation(async () =>
             {
                 using (lifetime)
@@ -11804,7 +11831,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 {
                     if (EndRouteAdmissionUnderLock(ended) is { } peerRid)
                         closedRids.Add(peerRid);
-                    RetirePeerConnectionIntent(ended.RoutingId, ref cleanup);
+                    if (
+                        _selectedRoutes.GenerationOf(ended.RoutingId) == 0
+                        && _retirePeerWhenRouteEnds.Remove(ended.RoutingId)
+                    )
+                        RetirePeerConnectionIntent(ended.RoutingId, ref cleanup);
                 }
                 SignalChannelSelectionChangedUnderLock();
                 return (closedRids, missing.Count);
@@ -12918,16 +12949,22 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal sealed class NativeDurableRequestLifetime : IDisposable
     {
         private readonly ZLinkManagedMeshNode _node;
+        private readonly ZLinkRequestAdmission _requestAdmission;
         private readonly CancellationTokenSource _lifecycle = new();
         private readonly Func<RoutingId, Action?> _onIntentRemoved;
         private Func<Action?>? _receiver;
 
-        public NativeDurableRequestLifetime(ZLinkManagedMeshNode node, RoutingId target)
+        public NativeDurableRequestLifetime(
+            ZLinkManagedMeshNode node,
+            RoutingId target,
+            ZLinkRequestAdmission requestAdmission
+        )
         {
             _node = node;
+            _requestAdmission = requestAdmission;
             _onIntentRemoved = removed =>
             {
-                if (removed != target)
+                if (removed != target || _requestAdmission.IsAdmitted)
                     return null;
                 // Publish the lifecycle end and claim its original terminal
                 // before transport retirement. Delivery runs outside this turn.
@@ -13126,15 +13163,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
             else
             {
+                requestAdmission ??= new ZLinkRequestAdmission();
                 using var ownedLifetime =
                     suppliedLifetime is null
                     && timeout > _deadlineTimeProvider.GetElapsedTime(started)
                         ? await _lane
-                            .RunAsync(() => new NativeDurableRequestLifetime(this, target))
+                            .RunAsync(() =>
+                                new NativeDurableRequestLifetime(this, target, requestAdmission)
+                            )
                             .ConfigureAwait(false)
                         : null;
                 var lifetime = suppliedLifetime ?? ownedLifetime;
-                requestAdmission ??= new ZLinkRequestAdmission();
                 if (ownerOperation is not null)
                     reply = DecodePhysicalReply(
                         await ProduceAsync(ownerOperation, null, pendingToken).ConfigureAwait(false)
