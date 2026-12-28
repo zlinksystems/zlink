@@ -256,6 +256,12 @@ class throwing_packet_session_t final : public zlink::framework::packet_stream_s
 class failing_request_session_t final : public zlink::framework::packet_stream_session_t
 {
   public:
+    explicit failing_request_session_t (std::string mode) : mode (std::move (mode)) {}
+
+  private:
+    std::string mode;
+
+  public:
     zlink::framework::task_t<void> on_connected (zlink::framework::stream_t &) override
     {
         return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
@@ -274,9 +280,8 @@ class failing_request_session_t final : public zlink::framework::packet_stream_s
 
     zlink::framework::task_t<void> on_packet (zlink::framework::stream_t &,
                                               const zlink::framework::session_message_context_t &,
-                                              const zlink::framework::message_t &body) override
+                                              const zlink::framework::message_t &) override
     {
-        const auto mode = body.to_raw ().to_string ();
         if (mode == "sync")
             throw std::runtime_error ("private Session detail");
         return fail_after_await (mode == "reject");
@@ -1328,7 +1333,7 @@ int stream_dispatch_cases (metric_test::provider_t &metric_provider)
     }
 
     for (const std::string mode : {"sync", "async", "reject"}) {
-        failing_request_session_t session;
+        failing_request_session_t session (mode);
         auto connection = runtime.open_session ("client-stream");
         const auto terminal = runtime.dispatch_packet (session, connection, request_header,
                                                        zlink::message_t::from (mode));
