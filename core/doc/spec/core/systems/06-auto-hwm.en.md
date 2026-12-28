@@ -537,7 +537,7 @@ This section collects the items that workers must verify. These behaviors are ob
 **Admission (byte accounting)**
 - Frame, multipart, and oversize admission verification refer to [Message Processing Sequence](#message-processing-sequence); pending work and count verification refer to [Pending-request admission](#pending-request-admission).
 - When a multipart that exceeds HWM arrives at an inbound queue that still holds an earlier message, the record is not admitted while an earlier message remains. After every earlier message is received, that record and the messages behind it are received in order. The same holds when the frames before the final one already exceed HWM in total.
-- A record sent to one peer whose charge equals [the limit](#record-limit) is received. Submitting a record above the limit ends with `ZLINK_SUBMIT_INVALID_ARGUMENT` and `EMSGSIZE`, and the connection stays up. The same holds when HWM is `0`.
+- A record sent to one peer that is within the payload limit and whose charge equals [the limit](#record-limit) is received. Submitting a record above the limit ends with `ZLINK_SUBMIT_INVALID_ARGUMENT` and `EMSGSIZE`, and the connection stays up. The same holds when HWM is `0`.
 - When empty frames alone are sent on the wire without the sender's check until they exceed the limit, the receiving side terminates the connection and does not receive the record. The `value` of `DISCONNECTED` on the receiver's monitor is `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE`. The same holds when HWM is `0`, and on the Completion lane.
 - Even while earlier messages fill the HWM, a first frame whose header exceeds the receiver's payload limit terminates the connection with the same result, without waiting for a receive.
 

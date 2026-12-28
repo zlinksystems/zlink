@@ -667,7 +667,7 @@ admission 결과, errno)만으로 관찰할 수 있는 동작이며, 각 항목�
 **admission (byte 회계)**
 - Frame·multipart·oversize 수용 검증은 [Message 처리 순서](#message-처리-순서), pending work·count 검증은 [Pending request 수용](#pending-request-수용)을 참조한다.
 - 앞의 message가 남은 inbound queue에 HWM을 넘는 multipart가 도착하면, 앞의 message가 남아 있는 동안에는 그 record를 받지 않는다. 앞의 message를 모두 recv하면 그 record와 뒤의 message를 차례로 recv한다. 가운데 frame까지의 합이 이미 HWM을 넘는 record도 같다.
-- 상대 하나에게 보낸 record의 charge가 [상한](#record-limit)과 같으면 recv되고, 상한을 넘는 record의 제출은 `ZLINK_SUBMIT_INVALID_ARGUMENT`+`EMSGSIZE`로 끝나며 연결은 유지된다. HWM이 `0`이어도 같다.
+- 상대 하나에게 보낸 record가 payload 상한을 지키고 charge가 [상한](#record-limit)과 같으면 recv되고, 상한을 넘는 record의 제출은 `ZLINK_SUBMIT_INVALID_ARGUMENT`+`EMSGSIZE`로 끝나며 연결은 유지된다. HWM이 `0`이어도 같다.
 - 보내는 쪽의 검사를 거치지 않고 빈 frame만 이어 wire로 보내 상한을 넘기면, 받는 쪽은 연결을 끝내고 그 record를 recv하지 않는다. 받는 쪽 monitor의 `DISCONNECTED` value는 `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE`다. HWM이 `0`이어도, Completion lane에서도 같다.
 - 앞의 message가 HWM을 채운 채 남아 있어도, 첫 frame의 header가 받는 쪽의 payload 상한을 넘으면 recv를 기다리지 않고 같은 결과로 연결을 끝낸다.
 
