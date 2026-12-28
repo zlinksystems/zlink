@@ -297,8 +297,7 @@ namespace zlink::framework {
 
 // The lifetime owner of the process completion dispatcher, provided by
 // provider-abstractions. Construction acquires a shared dispatcher reference.
-// At most one dispatcher is active at a time. Hosts and apps internally retain
-// this same type, so existing host/app calling code does not change.
+// At most one dispatcher is active at a time. Apps internally retain this type.
 // A standalone caller constructs an owner before registering asynchronous
 // callbacks and keeps a live owner through the registrations and provider
 // result publications it starts. task_t, task_completion_source_t wait
@@ -316,8 +315,8 @@ public:
  completion_owner_t(completion_owner_t &&) = delete;
  completion_owner_t &operator=(completion_owner_t &&) = delete;
 
- // Equivalent to close. Destroying a live owner in a dispatcher completion
- // turn violates the execution-context condition below; an exception from
+ // Equivalent to close. Destroying a live owner on a thread created by the
+ // Framework violates the execution-context condition below; an exception from
  // this noexcept destructor ends in std::terminate.
  ~completion_owner_t() noexcept;
 
@@ -329,17 +328,20 @@ public:
  // of accepted turns, joins workers, then returns. Another owner shares an
  // active dispatcher. When a new dispatcher is needed, construction waits
  // for the previous dispatcher's join to finish.
- // Construction and close of a live owner must run outside a dispatcher
- // completion turn. A construction or close violating this context fails with
- // invalid_operation. A failed close leaves the owner open so that it can be
- // closed again outside the completion turn.
+ // Construction and close of a live owner must run outside a thread created by
+ // the Framework. Handlers, completion callbacks, timer work, and offload work
+ // all run on such threads. A construction or close violating this context
+ // fails immediately with invalid_operation. A failed close leaves the owner
+ // open so that it can be closed again outside such a thread.
  void close();
 };
 
 } // namespace zlink::framework
 ```
 
-These lifetime rules apply to both internal host/app owners and standalone owners.
+So calling app_t::run in a handler or callback fails before the host starts. run records invalid_operation, returns 1, and leaves the app state unchanged.
+
+These lifetime rules apply to both an app's internal owner and standalone owners.
 Normal destructor execution alone completes the same drain and join. The caller
 closes or destroys owners before terminating the process. If the process ends
 without releasing an owner, there is no implicit global drain and completion of

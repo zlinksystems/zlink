@@ -145,7 +145,7 @@ Calling `close()` from a runtime context (a Framework runtime's handler turn, co
 the same context in which synchronous `submit_sync()` is `InvalidOperation`, [channel messaging](channel-messaging.en.md))
 would block the lane and may wait for its own termination, so it fails immediately with `IllegalStateException`
 without waiting and does not close the runtime
-(the same rule as the completion-turn rule for C++ `close()`,
+(the same rule as the execution-context rule for C++ `close()`,
 [C++ common runtime](../../cpp/interfaces/01-common-runtime.en.md)). Use the `CompletionStage` from `shutdown()` there.
 
 `ZLinkFrameworkRuntime` owns one monitoring view each for RouteMesh,
