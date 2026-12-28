@@ -488,39 +488,50 @@ TEST (EtcdCounterTransaction, SharedApplyHonorsEachDeadline)
 
 TEST (EtcdCounterTransaction, ExpiredQueuedAddDoesNotChangeLaterSum)
 {
+    std::binary_semaphore first_entered (0), first_resume (0);
+    std::binary_semaphore read_entered (0), read_resume (0);
+    std::atomic<int> applies{0};
+    std::atomic<bool> block_next_read{false};
     fake_etcd_t backend;
     auto options = backend.options ();
-    options.operation_timeout = 800ms;
+    options.operation_timeout = 1200ms;
     etcd_location_store_t store (options);
-    std::promise<void> entered;
-    std::promise<void> release;
-    auto gate = release.get_future ();
-    std::atomic<bool> blocked{false};
     backend.txn_fault = [&] (auto *, const auto &request, auto *response) {
-        if (applying (request) && !blocked.exchange (true)) {
-            entered.set_value ();
-            gate.wait ();
+        if (applying (request)) {
+            if (++applies == 1) {
+                first_entered.release ();
+                first_resume.acquire ();
+            }
+        } else if (block_next_read.exchange (false, std::memory_order_acq_rel)) {
+            read_entered.release ();
+            read_resume.acquire ();
         }
         return backend.transact (request, response);
     };
     auto first = store.write ({{}, {store_add_t{{"seed"}, 1}}});
-    if (entered.get_future ().wait_for (5s) != std::future_status::ready) {
-        release.set_value ();
+    if (!first_entered.try_acquire_for (5s)) {
+        first_resume.release ();
+        read_resume.release ();
         FAIL () << "First apply did not start";
     }
     auto expired = store.write ({{}, {store_add_t{{"capacity"}, 10}}});
-    const auto expired_result = expired.result_for (2s);
-    const auto first_result = first.result_for (2s);
-    if (!expired_result || !first_result) {
-        release.set_value ();
-        FAIL () << "Queued writes did not expire while the first apply was blocked";
-    }
+    EXPECT_FALSE (expired.result_for (500ms));
     auto fresh = store.write (
       {{store_sum_at_most_condition_t{{{"capacity"}}, 1, 1}}, {store_add_t{{"capacity"}, 1}}});
-    release.set_value ();
-    EXPECT_FALSE (*first_result);
+    block_next_read.store (true, std::memory_order_release);
+    first_resume.release ();
+    if (!read_entered.try_acquire_for (5s)) {
+        read_resume.release ();
+        FAIL () << "Queued metadata read did not start";
+    }
+    const auto expired_result = expired.result_for (2s);
+    EXPECT_FALSE (fresh.result_for (0ms));
+    read_resume.release ();
+    ASSERT_TRUE (expired_result);
+    EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (first.result ().value ()));
     EXPECT_FALSE (*expired_result);
     EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (fresh.result ().value ()));
+    EXPECT_EQ (applies.load (), 2);
     const auto payload = backend.get (key ("test", 'p', "capacity"));
     ASSERT_TRUE (payload);
     EXPECT_EQ (payload->value (), "1");
