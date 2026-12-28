@@ -333,13 +333,12 @@ TEST (SessionActorBinding, OwnedInfrastructureTaskReservationDrainsOnClose)
         .descriptor = {"owned-infrastructure-drain", {'a'}, 1, 1, "tcp://127.0.0.1:0", {}},
         .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
     host_runtime->start ();
-    auto reservation = host::public_host_runtime_test_access_t::reserve_owned_infrastructure_task (
-      *host_runtime);
+    auto reservation =
+      host::public_host_runtime_test_access_t::reserve_owned_infrastructure_task (*host_runtime);
     ASSERT_TRUE (reservation);
     auto release = std::make_shared<task_completion_source_t<void>> ();
     host::public_host_runtime_test_access_t::observe_owned_infrastructure_task (
-      *host_runtime,
-      wait_for_infrastructure_release (std::move (reservation), release->task ()));
+      *host_runtime, wait_for_infrastructure_release (std::move (reservation), release->task ()));
 
     std::atomic_bool drained = false;
     std::thread closer ([&] {
@@ -347,8 +346,8 @@ TEST (SessionActorBinding, OwnedInfrastructureTaskReservationDrainsOnClose)
         drained.store (true, std::memory_order_release);
     });
     host::public_host_runtime_test_access_t::wait_for_infrastructure_closing (*host_runtime);
-    EXPECT_FALSE (host::public_host_runtime_test_access_t::reserve_owned_infrastructure_task (
-      *host_runtime));
+    EXPECT_FALSE (
+      host::public_host_runtime_test_access_t::reserve_owned_infrastructure_task (*host_runtime));
     EXPECT_FALSE (drained.load (std::memory_order_acquire));
     release->complete (result_t<void>::success ());
     closer.join ();
@@ -1095,9 +1094,9 @@ TEST (SessionActorBinding, BindingLaneSubmitsPendingBeforeConcurrentPush)
             co_return;
         };
     };
-    const auto late_submit = [&order_mutex, &order] (
-                               const st::stream_binding_t &,
-                               st::stream_push_diagnostics_t *) -> task_t<void> {
+    const auto late_submit = [&order_mutex,
+                              &order] (const st::stream_binding_t &,
+                                       st::stream_push_diagnostics_t *) -> task_t<void> {
         std::lock_guard lock (order_mutex);
         order.push_back ("new-push");
         co_return;
@@ -1213,10 +1212,9 @@ TEST (SessionActorBinding, PendingPushClosePushPreservesOrder)
     auto close_handle = std::move (close_admission).result ();
     ASSERT_TRUE (close_handle);
     auto pending_close = std::move (*close_handle.value ());
-    auto close_done = std::async (std::launch::async,
-                                  [close = std::move (pending_close)] () mutable {
-                                      return close.result ();
-                                  });
+    auto close_done =
+      std::async (std::launch::async,
+                  [close = std::move (pending_close)] () mutable { return close.result (); });
     ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
       sessions, 2, deadline));
     const auto second_submit = push ("push-2");
@@ -1246,12 +1244,8 @@ TEST (SessionActorBinding, PendingCloseThatExpiresBeforeBindDoesNotCloseSession)
     namespace st = runtime::stateful;
     const auto owner_rid = zlink::routing_id_t::from ("expired-close-owner");
     const auto client_rid = zlink::routing_id_t::from ("expired-close-client");
-    const st::object_ref_t actor{st::object_kind_t::actor,
-                                 "expired-close-actor",
-                                 7,
-                                 13,
-                                 "expired-close",
-                                 "actor-owner"};
+    const st::object_ref_t actor{st::object_kind_t::actor, "expired-close-actor", 7, 13,
+                                 "expired-close",          "actor-owner"};
     st::stream_session_registry_t sessions (
       [actor] (const std::string &key) -> std::optional<st::object_ref_t> {
           return key == actor.key ? std::optional (actor) : std::nullopt;
@@ -1260,11 +1254,10 @@ TEST (SessionActorBinding, PendingCloseThatExpiresBeforeBindDoesNotCloseSession)
     std::atomic_uint32_t physical_close_count = 0;
     std::atomic_uint32_t push_count = 0;
     std::atomic_uint32_t completion_count = 0;
-    const auto connection = sessions.open (
-      client_rid.to_hex (), {}, owner_rid, 11, [&] {
-          physical_close_count.fetch_add (1, std::memory_order_relaxed);
-          return task_t<void> (result_t<void>::success ());
-      });
+    const auto connection = sessions.open (client_rid.to_hex (), {}, owner_rid, 11, [&] {
+        physical_close_count.fetch_add (1, std::memory_order_relaxed);
+        return task_t<void> (result_t<void>::success ());
+    });
     ASSERT_EQ (sessions.begin_bind (connection, actor.key, actor.object_generation, 62),
                st::stateful_error_t::none);
     const runtime::protocol::retired_bound_session_route_fence_t fence{
@@ -1272,12 +1265,12 @@ TEST (SessionActorBinding, PendingCloseThatExpiresBeforeBindDoesNotCloseSession)
     auto close = sessions.close_current (
       runtime::protocol::bound_session_close_t{0, actor.key, actor.object_generation, fence}, fence,
       [&request_pending] { return request_pending.load (std::memory_order_acquire); });
-    auto close_done = std::async (std::launch::async,
-                                  [close = std::move (close), &completion_count] () mutable {
-                                      auto result = close.result ();
-                                      completion_count.fetch_add (1, std::memory_order_relaxed);
-                                      return result;
-                                  });
+    auto close_done =
+      std::async (std::launch::async, [close = std::move (close), &completion_count] () mutable {
+          auto result = close.result ();
+          completion_count.fetch_add (1, std::memory_order_relaxed);
+          return result;
+      });
     const auto deadline = std::chrono::steady_clock::now () + 2s;
     ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
       sessions, 1, deadline));
@@ -1293,8 +1286,8 @@ TEST (SessionActorBinding, PendingCloseThatExpiresBeforeBindDoesNotCloseSession)
         push_count.fetch_add (1, std::memory_order_relaxed);
         co_return;
     };
-    auto submitted = sessions.submit_outbound (actor.key, actor.object_generation, 62,
-                                               dispatch_options_t{}, push);
+    auto submitted =
+      sessions.submit_outbound (actor.key, actor.object_generation, 62, dispatch_options_t{}, push);
     const auto pushed = std::move (submitted).result ();
     ASSERT_TRUE (pushed);
     EXPECT_TRUE (pushed.value ());
@@ -1307,12 +1300,8 @@ TEST (SessionActorBinding, PendingCloseThatIsCancelledBeforeBindDoesNotCloseSess
     namespace st = runtime::stateful;
     const auto owner_rid = zlink::routing_id_t::from ("cancelled-close-owner");
     const auto client_rid = zlink::routing_id_t::from ("cancelled-close-client");
-    const st::object_ref_t actor{st::object_kind_t::actor,
-                                 "cancelled-close-actor",
-                                 7,
-                                 13,
-                                 "cancelled-close",
-                                 "actor-owner"};
+    const st::object_ref_t actor{
+      st::object_kind_t::actor, "cancelled-close-actor", 7, 13, "cancelled-close", "actor-owner"};
     st::stream_session_registry_t sessions (
       [actor] (const std::string &key) -> std::optional<st::object_ref_t> {
           return key == actor.key ? std::optional (actor) : std::nullopt;
@@ -1321,11 +1310,10 @@ TEST (SessionActorBinding, PendingCloseThatIsCancelledBeforeBindDoesNotCloseSess
     std::atomic_uint32_t physical_close_count = 0;
     std::atomic_uint32_t push_count = 0;
     std::atomic_uint32_t completion_count = 0;
-    const auto connection = sessions.open (
-      client_rid.to_hex (), {}, owner_rid, 11, [&] {
-          physical_close_count.fetch_add (1, std::memory_order_relaxed);
-          return task_t<void> (result_t<void>::success ());
-      });
+    const auto connection = sessions.open (client_rid.to_hex (), {}, owner_rid, 11, [&] {
+        physical_close_count.fetch_add (1, std::memory_order_relaxed);
+        return task_t<void> (result_t<void>::success ());
+    });
     ASSERT_EQ (sessions.begin_bind (connection, actor.key, actor.object_generation, 66),
                st::stateful_error_t::none);
     const runtime::protocol::retired_bound_session_route_fence_t fence{
@@ -1333,12 +1321,12 @@ TEST (SessionActorBinding, PendingCloseThatIsCancelledBeforeBindDoesNotCloseSess
     auto close = sessions.close_current (
       runtime::protocol::bound_session_close_t{0, actor.key, actor.object_generation, fence}, fence,
       [&request_pending] { return request_pending.load (std::memory_order_acquire); });
-    auto close_done = std::async (std::launch::async,
-                                  [close = std::move (close), &completion_count] () mutable {
-                                      auto result = close.result ();
-                                      completion_count.fetch_add (1, std::memory_order_relaxed);
-                                      return result;
-                                  });
+    auto close_done =
+      std::async (std::launch::async, [close = std::move (close), &completion_count] () mutable {
+          auto result = close.result ();
+          completion_count.fetch_add (1, std::memory_order_relaxed);
+          return result;
+      });
     const auto deadline = std::chrono::steady_clock::now () + 2s;
     ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
       sessions, 1, deadline));
@@ -1354,8 +1342,8 @@ TEST (SessionActorBinding, PendingCloseThatIsCancelledBeforeBindDoesNotCloseSess
         push_count.fetch_add (1, std::memory_order_relaxed);
         co_return;
     };
-    auto submitted = sessions.submit_outbound (actor.key, actor.object_generation, 66,
-                                               dispatch_options_t{}, push);
+    auto submitted =
+      sessions.submit_outbound (actor.key, actor.object_generation, 66, dispatch_options_t{}, push);
     const auto pushed = std::move (submitted).result ();
     ASSERT_TRUE (pushed);
     EXPECT_TRUE (pushed.value ());
@@ -1394,31 +1382,29 @@ TEST (SessionActorBinding, PendingPushCloseSealPreservesOrder)
         order.push_back ("push");
         co_return;
     };
-    auto pending_push = sessions.submit_outbound (actor.key, actor.object_generation, 63,
-                                                  dispatch_options_t{}, push);
-    auto push_done = std::async (std::launch::async,
-                                 [pending = std::move (pending_push)] () mutable {
-                                     return std::move (pending).result ();
-                                 });
+    auto pending_push =
+      sessions.submit_outbound (actor.key, actor.object_generation, 63, dispatch_options_t{}, push);
+    auto push_done =
+      std::async (std::launch::async, [pending = std::move (pending_push)] () mutable {
+          return std::move (pending).result ();
+      });
     ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
       sessions, 1, deadline));
     const runtime::protocol::retired_bound_session_route_fence_t fence{
       owner_rid.to_bytes (), 11, "session-owner", 23, client_rid.to_bytes (), 63};
     auto pending_close = sessions.close_current (
-      runtime::protocol::bound_session_close_t{0, actor.key, actor.object_generation, fence}, fence);
-    auto close_done = std::async (std::launch::async,
-                                  [close = std::move (pending_close)] () mutable {
-                                      return close.result ();
-                                  });
+      runtime::protocol::bound_session_close_t{0, actor.key, actor.object_generation, fence},
+      fence);
+    auto close_done =
+      std::async (std::launch::async,
+                  [close = std::move (pending_close)] () mutable { return close.result (); });
     ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
       sessions, 2, deadline));
-    auto pending_seal = sessions.seal_remote_route (
-      connection.connection_id, 63, actor.key, actor.object_generation, 23,
-      runtime::protocol::relocation_id_t{17, 29});
-    auto seal_done = std::async (std::launch::async,
-                                 [seal = std::move (pending_seal)] () mutable {
-                                     return seal.result ();
-                                 });
+    auto pending_seal =
+      sessions.seal_remote_route (connection.connection_id, 63, actor.key, actor.object_generation,
+                                  23, runtime::protocol::relocation_id_t{17, 29});
+    auto seal_done = std::async (
+      std::launch::async, [seal = std::move (pending_seal)] () mutable { return seal.result (); });
     ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
       sessions, 3, deadline));
 
@@ -1440,12 +1426,8 @@ TEST (SessionActorBinding, AbortDropsPendingSealBeforeBind)
     namespace st = runtime::stateful;
     const auto owner_rid = zlink::routing_id_t::from ("aborted-seal-owner");
     const auto client_rid = zlink::routing_id_t::from ("aborted-seal-client");
-    const st::object_ref_t actor{st::object_kind_t::actor,
-                                 "aborted-seal-actor",
-                                 7,
-                                 13,
-                                 "aborted-seal",
-                                 "actor-owner"};
+    const st::object_ref_t actor{st::object_kind_t::actor, "aborted-seal-actor", 7, 13,
+                                 "aborted-seal",           "actor-owner"};
     st::stream_session_registry_t sessions (
       [actor] (const std::string &key) -> std::optional<st::object_ref_t> {
           return key == actor.key ? std::optional (actor) : std::nullopt;
@@ -1453,13 +1435,11 @@ TEST (SessionActorBinding, AbortDropsPendingSealBeforeBind)
     const auto connection = sessions.open (client_rid.to_hex (), {}, owner_rid, 11);
     ASSERT_EQ (sessions.begin_bind (connection, actor.key, actor.object_generation, 64),
                st::stateful_error_t::none);
-    auto pending_seal = sessions.seal_remote_route (
-      connection.connection_id, 64, actor.key, actor.object_generation, 23,
-      runtime::protocol::relocation_id_t{31, 37});
-    auto seal_done = std::async (std::launch::async,
-                                 [seal = std::move (pending_seal)] () mutable {
-                                     return seal.result ();
-                                 });
+    auto pending_seal =
+      sessions.seal_remote_route (connection.connection_id, 64, actor.key, actor.object_generation,
+                                  23, runtime::protocol::relocation_id_t{31, 37});
+    auto seal_done = std::async (
+      std::launch::async, [seal = std::move (pending_seal)] () mutable { return seal.result (); });
     const auto deadline = std::chrono::steady_clock::now () + 2s;
     ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
       sessions, 1, deadline));
@@ -1510,17 +1490,17 @@ TEST (SessionActorBinding, PendingCloseAdmissionDoesNotBlockAnotherSession)
         second_close_count.fetch_add (1, std::memory_order_relaxed);
         return task_t<void> (result_t<void>::success ());
     });
-    ASSERT_EQ (sessions.begin_bind (first_connection, first_actor.key,
-                                    first_actor.object_generation, 65),
-               st::stateful_error_t::none);
-    const auto [second_error, second_binding] = sessions.bind (
-      second_connection, second_actor, 17, 19);
+    ASSERT_EQ (
+      sessions.begin_bind (first_connection, first_actor.key, first_actor.object_generation, 65),
+      st::stateful_error_t::none);
+    const auto [second_error, second_binding] =
+      sessions.bind (second_connection, second_actor, 17, 19);
     ASSERT_EQ (second_error, st::stateful_error_t::none);
     const runtime::protocol::retired_bound_session_route_fence_t first_fence{
       owner_rid.to_bytes (), 11, "session-owner", 23, first_rid.to_bytes (), 65};
     auto first_admission = sessions.admit_close_current (
-      runtime::protocol::bound_session_close_t{0, first_actor.key,
-                                               first_actor.object_generation, first_fence},
+      runtime::protocol::bound_session_close_t{0, first_actor.key, first_actor.object_generation,
+                                               first_fence},
       first_fence);
     auto first_handle = std::move (first_admission).result ();
     ASSERT_TRUE (first_handle);
@@ -1528,17 +1508,18 @@ TEST (SessionActorBinding, PendingCloseAdmissionDoesNotBlockAnotherSession)
     EXPECT_EQ (first_close_count.load (std::memory_order_relaxed), 0);
 
     const runtime::protocol::retired_bound_session_route_fence_t second_fence{
-      owner_rid.to_bytes (), 11, "session-owner", 23, second_rid.to_bytes (),
-      second_binding.binding_generation};
+      owner_rid.to_bytes (),  11,
+      "session-owner",        23,
+      second_rid.to_bytes (), second_binding.binding_generation};
     auto second_close = sessions.close_current (
-      runtime::protocol::bound_session_close_t{0, second_actor.key,
-                                               second_actor.object_generation, second_fence},
+      runtime::protocol::bound_session_close_t{0, second_actor.key, second_actor.object_generation,
+                                               second_fence},
       second_fence);
     ASSERT_TRUE (second_close.result ());
     EXPECT_EQ (second_close_count.load (std::memory_order_relaxed), 1);
 
-    const auto [first_error, first_binding] = sessions.bind_remote (
-      first_connection, first_actor, 17, 19, {}, 65);
+    const auto [first_error, first_binding] =
+      sessions.bind_remote (first_connection, first_actor, 17, 19, {}, 65);
     ASSERT_EQ (first_error, st::stateful_error_t::none);
     EXPECT_TRUE (first_close.result ());
     EXPECT_EQ (first_close_count.load (std::memory_order_relaxed), 1);

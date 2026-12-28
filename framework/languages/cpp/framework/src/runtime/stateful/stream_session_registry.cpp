@@ -114,26 +114,27 @@ stream_session_registry_t::close_current (protocol::bound_session_close_t reques
     co_await *terminal;
 }
 
-task_t<std::shared_ptr<task_t<void>>> stream_session_registry_t::admit_close_current (
-  protocol::bound_session_close_t request,
-  protocol::retired_bound_session_route_fence_t owner,
-  std::function<bool ()> request_pending)
+task_t<std::shared_ptr<task_t<void>>>
+stream_session_registry_t::admit_close_current (protocol::bound_session_close_t request,
+                                                protocol::retired_bound_session_route_fence_t owner,
+                                                std::function<bool ()> request_pending)
 {
     const auto session_rid =
       connection_key (zlink::routing_id_t::from (request.session.session_routing_id));
     auto step = co_await request_close_step (request, owner, session_rid, request_pending);
-    co_return std::make_shared<task_t<void>> (finish_close_current (
-      std::move (request), std::move (owner), session_rid, std::move (request_pending),
-      std::move (step)));
+    co_return std::make_shared<task_t<void>> (
+      finish_close_current (std::move (request), std::move (owner), session_rid,
+                            std::move (request_pending), std::move (step)));
 }
 
-task_t<stream_session_registry_t::close_step_t> stream_session_registry_t::request_close_step (
-  protocol::bound_session_close_t request,
-  protocol::retired_bound_session_route_fence_t owner,
-  std::string session_rid,
-  std::function<bool ()> request_pending)
+task_t<stream_session_registry_t::close_step_t>
+stream_session_registry_t::request_close_step (protocol::bound_session_close_t request,
+                                               protocol::retired_bound_session_route_fence_t owner,
+                                               std::string session_rid,
+                                               std::function<bool ()> request_pending)
 {
-    co_return co_await _lane.run_task ([this, request = std::move (request), owner = std::move (owner),
+    co_return co_await _lane.run_task ([this, request = std::move (request),
+                                        owner = std::move (owner),
                                         session_rid = std::move (session_rid),
                                         request_pending = std::move (request_pending)] () mutable {
         if (!request_pending ()) {
@@ -143,8 +144,8 @@ task_t<stream_session_registry_t::close_step_t> stream_session_registry_t::reque
         const auto &session = request.session;
         const auto found = _connections.find (session_rid);
         const auto indexed = _actor_bindings.find (request.actor_id);
-        if (!protocol::same_session_owner_identity (session, owner)
-            || found == _connections.end () || indexed == _actor_bindings.end ()
+        if (!protocol::same_session_owner_identity (session, owner) || found == _connections.end ()
+            || indexed == _actor_bindings.end ()
             || indexed->second.connection != found->second.connection
             || indexed->second.binding_generation != session.retired_binding_generation
             || !found->second.physical_close) {
@@ -164,17 +165,16 @@ task_t<stream_session_registry_t::close_step_t> stream_session_registry_t::reque
                       auto result = std::make_shared<pending_close_result_t> ();
                       if (binding == nullptr) {
                           try {
-                              throw framework_exception_t (
-                                framework_error_kind_t::unavailable,
-                                "Session binding is no longer current");
+                              throw framework_exception_t (framework_error_kind_t::unavailable,
+                                                           "Session binding is no longer current");
                           }
                           catch (...) {
                               result->failure = std::current_exception ();
                           }
                       } else if (!request_pending ()) {
-                          result->failure = std::make_exception_ptr (framework_exception_t (
-                            framework_error_kind_t::unavailable,
-                            "Session close request is no longer pending"));
+                          result->failure = std::make_exception_ptr (
+                            framework_exception_t (framework_error_kind_t::unavailable,
+                                                   "Session close request is no longer pending"));
                       } else {
                           try {
                               result->step = close_step_unlocked (request, owner);
@@ -830,18 +830,17 @@ stateful_error_t stream_session_registry_t::commit_barrier (const stream_barrier
     return result;
 }
 
-stream_route_seal_admission_t stream_session_registry_t::seal_remote_route (
-  const std::string &connection_id,
-  std::uint64_t binding_generation,
-  const std::string &actor_id,
-  std::uint64_t object_generation,
-  std::uint64_t expected_owner_lease_generation)
+stream_route_seal_admission_t
+stream_session_registry_t::seal_remote_route (const std::string &connection_id,
+                                              std::uint64_t binding_generation,
+                                              const std::string &actor_id,
+                                              std::uint64_t object_generation,
+                                              std::uint64_t expected_owner_lease_generation)
 {
     return _lane.run_sync ([this, &connection_id, binding_generation, &actor_id, object_generation,
                             expected_owner_lease_generation] {
         return seal_remote_route_unlocked (connection_id, binding_generation, actor_id,
-                                           object_generation,
-                                           expected_owner_lease_generation);
+                                           object_generation, expected_owner_lease_generation);
     });
 }
 
@@ -857,31 +856,38 @@ stream_session_registry_t::seal_remote_route (const std::string &connection_id,
     std::shared_ptr<completion_t> pending;
     const auto admitted = co_await _lane.run_task ([&] {
         if (current_aggregate_unlocked (actor_id) != nullptr)
-            return std::optional (seal_remote_route_unlocked (
-              connection_id, binding_generation, actor_id, object_generation,
-              expected_owner_lease_generation));
+            return std::optional (seal_remote_route_unlocked (connection_id, binding_generation,
+                                                              actor_id, object_generation,
+                                                              expected_owner_lease_generation));
         const auto key = std::make_pair (actor_id, binding_generation);
         const auto binding = _pending_bindings.find (key);
         const auto connection = _connections.find (connection_id);
         if (binding == _pending_bindings.end () || connection == _connections.end ()
             || binding->second.object_generation != object_generation
             || binding->second.connection != connection->second.connection)
-            return std::optional (stream_route_seal_admission_t{
-              stateful_error_t::none, std::nullopt, {}, 0,
-              protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT});
+            return std::optional (
+              stream_route_seal_admission_t{stateful_error_t::none,
+                                            std::nullopt,
+                                            {},
+                                            0,
+                                            protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT});
         pending = std::make_shared<completion_t> ();
         binding->second.operations.emplace_back (pending_submission_t::operation_record_t{
           [this, connection_id, binding_generation, actor_id, object_generation,
-           expected_owner_lease_generation, pending] (
-            const stream_binding_t *resolved, pending_submission_t::completion_list_t &completions) {
+           expected_owner_lease_generation,
+           pending] (const stream_binding_t *resolved,
+                     pending_submission_t::completion_list_t &completions) {
               auto result = std::make_shared<result_t<stream_route_seal_admission_t>> (
                 result_t<stream_route_seal_admission_t>::success (stream_route_seal_admission_t{}));
               try {
                   *result = result_t<stream_route_seal_admission_t>::success (
                     resolved == nullptr
-                      ? stream_route_seal_admission_t{
-                          stateful_error_t::none, std::nullopt, {}, 0,
-                          protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT}
+                      ? stream_route_seal_admission_t{stateful_error_t::none,
+                                                      std::nullopt,
+                                                      {},
+                                                      0,
+                                                      protocol::pb::
+                                                        SESSION_SEAL_RESULT_BINDING_ABSENT}
                       : seal_remote_route_unlocked (connection_id, binding_generation, actor_id,
                                                     object_generation,
                                                     expected_owner_lease_generation));
@@ -909,20 +915,21 @@ stream_session_registry_t::seal_remote_route (const std::string &connection_id,
     co_return co_await pending->task ();
 }
 
-void stream_session_registry_t::abort_remote_route_seal (
-  const std::string &connection_id,
-  std::uint64_t binding_generation,
-  const std::string &actor_id,
-  std::uint64_t object_generation,
-  protocol::relocation_id_t relocation)
+void stream_session_registry_t::abort_remote_route_seal (const std::string &connection_id,
+                                                         std::uint64_t binding_generation,
+                                                         const std::string &actor_id,
+                                                         std::uint64_t object_generation,
+                                                         protocol::relocation_id_t relocation)
 {
     std::vector<std::function<void ()>> completions;
     _lane.run_sync ([&] {
         const auto pending = _pending_bindings.find (std::make_pair (actor_id, binding_generation));
-        if (pending == _pending_bindings.end () || pending->second.object_generation != object_generation)
+        if (pending == _pending_bindings.end ()
+            || pending->second.object_generation != object_generation)
             return;
         const auto connection = _connections.find (connection_id);
-        if (connection == _connections.end () || connection->second.connection != pending->second.connection)
+        if (connection == _connections.end ()
+            || connection->second.connection != pending->second.connection)
             return;
         auto &operations = pending->second.operations;
         for (auto operation = operations.begin (); operation != operations.end (); ++operation) {
@@ -947,7 +954,10 @@ stream_route_seal_admission_t stream_session_registry_t::seal_remote_route_unloc
 {
     auto *aggregate = current_aggregate_unlocked (actor_id);
     if (aggregate == nullptr)
-        return {stateful_error_t::none, std::nullopt, {}, 0,
+        return {stateful_error_t::none,
+                std::nullopt,
+                {},
+                0,
                 protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT};
     const auto connection = _connections.find (connection_id);
     if (connection == _connections.end ()
@@ -968,8 +978,8 @@ stream_route_seal_admission_t stream_session_registry_t::seal_remote_route_unloc
     const stream_barrier_t barrier{token, aggregate->binding.actor};
     aggregate->barrier_token = token;
     _barriers.emplace (token, aggregate->binding.actor);
-    return {active ? stateful_error_t::backpressured : stateful_error_t::none,
-            aggregate->binding, barrier, last_sequence};
+    return {active ? stateful_error_t::backpressured : stateful_error_t::none, aggregate->binding,
+            barrier, last_sequence};
 }
 
 bool stream_session_registry_t::remote_route_seal_ready (const stream_barrier_t &barrier) const
@@ -1069,35 +1079,37 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                     pending_completion =
                       std::make_shared<task_completion_source_t<pending_push_result_t>> ();
                     auto *diagnostics = &push_diagnostics;
-                    pending->second.operations.emplace_back (pending_submission_t::operation_record_t{
-                      [this, actor_id, context, submit, diagnostics, trace_transport_drop,
-                       pending_completion] (const stream_binding_t *binding,
-                                            pending_submission_t::completion_list_t &completions) {
-                          auto result = std::make_shared<pending_push_result_t> ();
-                          if (binding == nullptr) {
-                              result->stale = true;
-                          } else {
-                              if (trace_transport_drop) {
-                                  const auto found =
-                                    _connections.find (binding->connection.connection_id);
-                                  if (found != _connections.end ()
-                                      && found->second.connection == binding->connection)
-                                      result->matched_session = found->second.diagnostic_id;
-                              }
-                              try {
-                                  result->submitted = std::make_shared<task_t<void>> (
-                                    submit (context, *binding, diagnostics));
-                              }
-                              catch (...) {
-                                  result->failure = std::current_exception ();
-                              }
-                          }
-                          completions.emplace_back ([pending_completion, result] () mutable {
-                              pending_completion->complete (
-                                result_t<pending_push_result_t>::success (std::move (*result)));
-                          });
-                      },
-                      std::nullopt});
+                    pending->second.operations.emplace_back (
+                      pending_submission_t::operation_record_t{
+                        [this, actor_id, context, submit, diagnostics, trace_transport_drop,
+                         pending_completion] (
+                          const stream_binding_t *binding,
+                          pending_submission_t::completion_list_t &completions) {
+                            auto result = std::make_shared<pending_push_result_t> ();
+                            if (binding == nullptr) {
+                                result->stale = true;
+                            } else {
+                                if (trace_transport_drop) {
+                                    const auto found =
+                                      _connections.find (binding->connection.connection_id);
+                                    if (found != _connections.end ()
+                                        && found->second.connection == binding->connection)
+                                        result->matched_session = found->second.diagnostic_id;
+                                }
+                                try {
+                                    result->submitted = std::make_shared<task_t<void>> (
+                                      submit (context, *binding, diagnostics));
+                                }
+                                catch (...) {
+                                    result->failure = std::current_exception ();
+                                }
+                            }
+                            completions.emplace_back ([pending_completion, result] () mutable {
+                                pending_completion->complete (
+                                  result_t<pending_push_result_t>::success (std::move (*result)));
+                            });
+                        },
+                        std::nullopt});
                     queued = true;
                     notify_changed ();
                 }

@@ -126,9 +126,10 @@ class stream_session_registry_t
                               std::uint64_t owner_node_generation = 0,
                               std::function<task_t<void> ()> physical_close = {});
     stream_close_result_t close (const stream_connection_t &connection);
-    task_t<void> close_current (protocol::bound_session_close_t request,
-                                protocol::retired_bound_session_route_fence_t owner,
-                                std::function<bool ()> request_pending = [] { return true; });
+    task_t<void> close_current (
+      protocol::bound_session_close_t request,
+      protocol::retired_bound_session_route_fence_t owner,
+      std::function<bool ()> request_pending = [] { return true; });
     task_t<std::shared_ptr<task_t<void>>> admit_close_current (
       protocol::bound_session_close_t request,
       protocol::retired_bound_session_route_fence_t owner,
@@ -319,11 +320,10 @@ class stream_session_registry_t
     session_binding_aggregate_t *current_aggregate_unlocked (const std::string &actor_id);
     close_step_t close_step_unlocked (const protocol::bound_session_close_t &request,
                                       const protocol::retired_bound_session_route_fence_t &owner);
-    task_t<close_step_t> request_close_step (
-      protocol::bound_session_close_t request,
-      protocol::retired_bound_session_route_fence_t owner,
-      std::string session_rid,
-      std::function<bool ()> request_pending);
+    task_t<close_step_t> request_close_step (protocol::bound_session_close_t request,
+                                             protocol::retired_bound_session_route_fence_t owner,
+                                             std::string session_rid,
+                                             std::function<bool ()> request_pending);
     task_t<void> finish_close_current (protocol::bound_session_close_t request,
                                        protocol::retired_bound_session_route_fence_t owner,
                                        std::string session_rid,
@@ -337,12 +337,12 @@ class stream_session_registry_t
     stream_route_admission_t finish_remote_route (const std::string &actor_id,
                                                   stream_route_admission_t admission,
                                                   std::exception_ptr hook_error);
-    stream_route_seal_admission_t seal_remote_route_unlocked (
-      const std::string &connection_id,
-      std::uint64_t binding_generation,
-      const std::string &actor_id,
-      std::uint64_t object_generation,
-      std::uint64_t expected_owner_lease_generation);
+    stream_route_seal_admission_t
+    seal_remote_route_unlocked (const std::string &connection_id,
+                                std::uint64_t binding_generation,
+                                const std::string &actor_id,
+                                std::uint64_t object_generation,
+                                std::uint64_t expected_owner_lease_generation);
     task_t<void> drain_held_relays (std::string actor_id, std::uint64_t barrier_token);
     void notify_changed () noexcept;
 

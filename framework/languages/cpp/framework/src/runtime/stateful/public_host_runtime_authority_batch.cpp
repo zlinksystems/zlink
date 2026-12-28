@@ -161,7 +161,7 @@ std::shared_ptr<void> public_host_runtime_t::reserve_owned_infrastructure_task (
     auto *const host_pointer = host.get ();
     return std::shared_ptr<void> (host_pointer, [host = std::move (host)] (void *) {
         host->release_owned_infrastructure_task ();
-      });
+    });
 }
 
 void public_host_runtime_t::observe_owned_infrastructure_task (task_t<void> task)
@@ -193,9 +193,8 @@ void public_host_runtime_t::drain_owned_infrastructure_tasks () noexcept
     _owned_infrastructure_changed.notify_all ();
     _sessions.force_close_all ();
     std::unique_lock lock (_owned_infrastructure_mutex);
-    _owned_infrastructure_changed.wait (lock, [this] {
-        return _owned_infrastructure_task_count == 0;
-    });
+    _owned_infrastructure_changed.wait (lock,
+                                        [this] { return _owned_infrastructure_task_count == 0; });
 }
 
 task_t<void> public_host_runtime_t::complete_session_relocation_seal (
@@ -205,8 +204,8 @@ task_t<void> public_host_runtime_t::complete_session_relocation_seal (
   std::function<void (const std::vector<std::uint8_t> &)> reconcile,
   std::shared_ptr<void> reservation)
 {
-    const auto [accepted, immediate] = co_await admit_session_relocation_seal (
-      seal, owner, response_routing_id, {}, reconcile);
+    const auto [accepted, immediate] =
+      co_await admit_session_relocation_seal (seal, owner, response_routing_id, {}, reconcile);
     if (accepted && immediate)
         (void) co_await _transport->send_session_relocation_sealed (response_routing_id,
                                                                     *immediate);
@@ -214,22 +213,18 @@ task_t<void> public_host_runtime_t::complete_session_relocation_seal (
 }
 
 task_t<void> public_host_runtime_t::complete_bound_session_close (
-  mesh::service_mailbox_record_t record,
-  task_t<void> close,
-  std::shared_ptr<void> reservation)
+  mesh::service_mailbox_record_t record, task_t<void> close, std::shared_ptr<void> reservation)
 {
     const auto result = co_await runtime::await_result (std::move (close));
-    const auto failure = result
-                           ? std::optional<messaging::request_wire_failure_t>{}
-                           : messaging::request_failure_mapper_t{}.target_failure_reply (
-                               *result.error ());
+    const auto failure =
+      result ? std::optional<messaging::request_wire_failure_t>{}
+             : messaging::request_failure_mapper_t{}.target_failure_reply (*result.error ());
     _transport->reply_bound_session_bind (
       record,
       failure ? failure->terminal_result
               : static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
       failure ? failure->failure_code
-              : static_cast<std::uint32_t> (
-                  protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
+              : static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
     reservation.reset ();
 }
 
@@ -472,9 +467,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (owner && owner->lease_generation > 0) {
                     auto reservation = reserve_owned_infrastructure_task ();
                     if (!reservation) {
-                        const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (
-                          framework_exception_t (framework_error_kind_t::unavailable,
-                                                 "Session host is shutting down"));
+                        const auto failure =
+                          messaging::request_failure_mapper_t{}.target_failure_reply (
+                            framework_exception_t (framework_error_kind_t::unavailable,
+                                                   "Session host is shutting down"));
                         _transport->reply_bound_session_bind (
                           mailbox_record,
                           failure ? failure->terminal_result
@@ -485,17 +481,20 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                       protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
                         continue;
                     }
-                    const auto same_host_request = mailbox_record.source_routing_id
-                                                   == local.routing_id ().to_bytes ();
+                    const auto same_host_request =
+                      mailbox_record.source_routing_id == local.routing_id ().to_bytes ();
                     const foundation::call_id_t operation{local.lifecycle_generation (),
                                                           request.correlation};
                     const auto operations = _transport->operation_registry ();
-                    auto admitted_close = co_await runtime::await_result (
-                      _sessions.admit_close_current (
+                    auto admitted_close =
+                      co_await runtime::await_result (_sessions.admit_close_current (
                         request,
-                        {local.routing_id ().to_bytes (), local.lifecycle_generation (),
+                        {local.routing_id ().to_bytes (),
+                         local.lifecycle_generation (),
                          owner->owner_id,
-                         static_cast<std::uint64_t> (owner->lease_generation), {}, 0},
+                         static_cast<std::uint64_t> (owner->lease_generation),
+                         {},
+                         0},
                         [operations, operation, same_host_request] {
                             return !same_host_request || operations->contains (operation);
                         }));
@@ -514,23 +513,21 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         continue;
                     }
                     auto close = std::move (admitted_close.value ());
-                    observe_owned_infrastructure_task (
-                      complete_bound_session_close (std::move (mailbox_record), std::move (*close),
-                                                    std::move (reservation)));
+                    observe_owned_infrastructure_task (complete_bound_session_close (
+                      std::move (mailbox_record), std::move (*close), std::move (reservation)));
                     continue;
                 }
-                const auto failure = closed
-                                       ? std::optional<messaging::request_wire_failure_t>{}
-                                       : messaging::request_failure_mapper_t{}.target_failure_reply (
-                                           *closed.error ());
+                const auto failure =
+                  closed
+                    ? std::optional<messaging::request_wire_failure_t>{}
+                    : messaging::request_failure_mapper_t{}.target_failure_reply (*closed.error ());
                 _transport->reply_bound_session_bind (
                   mailbox_record,
                   failure ? failure->terminal_result
-                          : static_cast<std::uint32_t> (
-                              protocol::pb::REQUEST_TERMINAL_RESULT_OK),
-                  failure ? failure->failure_code
-                          : static_cast<std::uint32_t> (
-                              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
+                          : static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+                  failure
+                    ? failure->failure_code
+                    : static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
                 continue;
             }
             if (wire.kind == protocol::service_command_t::kBoundSessionReplaced) {
@@ -917,9 +914,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     continue;
                 }
                 observe_owned_infrastructure_task (
-                  complete_session_relocation_seal (seal, *owner,
-                                                    mailbox_record.source_routing_id, reconcile,
-                                                    std::move (reservation)));
+                  complete_session_relocation_seal (seal, *owner, mailbox_record.source_routing_id,
+                                                    reconcile, std::move (reservation)));
                 continue;
             }
 

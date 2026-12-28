@@ -117,9 +117,8 @@ struct public_host_runtime_test_access_t
     static void wait_for_infrastructure_closing (public_host_runtime_t &host)
     {
         std::unique_lock lock (host._owned_infrastructure_mutex);
-        host._owned_infrastructure_changed.wait (lock, [&host] {
-            return host._owned_infrastructure_closing;
-        });
+        host._owned_infrastructure_changed.wait (
+          lock, [&host] { return host._owned_infrastructure_closing; });
     }
 
     static void admit_local (public_host_runtime_t &host,

@@ -402,8 +402,8 @@ public_host_runtime_t::seal_session_remote (zlink::routing_id_t session_owner_no
         const auto local_completion = [response] (auto terminal, auto sealed) {
             (*response) (terminal, std::move (sealed));
         };
-        auto [accepted, immediate] = co_await admit_session_relocation_seal (
-          seal, *owner, {}, local_completion, reconcile);
+        auto [accepted, immediate] =
+          co_await admit_session_relocation_seal (seal, *owner, {}, local_completion, reconcile);
         if (!accepted)
             co_return false;
         if (immediate)
