@@ -409,6 +409,9 @@ name resolver(§5)는 둘 다 connector 생성 option으로 주입한다.** oper
 이름 규칙을 사용하며, 주입점의 타입 이름은 언어 문서가 소유한다. Raw encoded payload는 외부
 protocol 연동을 위해 payload가 지정한 codec 번호를 그대로 사용할 수 있다.
 
+MessagePack payload의 형식은 [Framework API §12.1](../server/00-foundation/06-framework-api.ko.md#messagepack-payload)이
+정한다.
+
 TypeScript package root는 browser-safe `ZlinkStreamPayloadCodec`을 내보내며 connector를 만들 때
 `codec` option으로 주입한다. Node framework serializer 등록은 같은 package의 `./framework` subpath를
 사용한다. 두 진입점은 `stream-wire`가 소유하는 같은 codec 번호를 사용하지만 browser module graph가

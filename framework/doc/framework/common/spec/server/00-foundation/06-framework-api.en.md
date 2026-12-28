@@ -756,6 +756,38 @@ name, routing, correlation, and handler selection are owned by Framework. Applic
 metadata and payload ownership follow the [Message Contract](05-message-model.en.md). The
 internal multipart structure isn't exposed in the public Framework API.
 
+<a id="messagepack-payload"></a>
+### 12.1 MessagePack payload
+
+The MessagePack codec uses the following format with the content type `application/x-msgpack`, on the server and in
+Stream Connector. All four languages write and read the same format.
+
+| Value | MessagePack format |
+|---|---|
+| DTO | A `map` whose keys are field names. A key is a `str`, and the name is the DTO's [framework-json-v1](05-message-model.en.md#5-framework-json-v1-typed-payload-profile) name |
+| String | `str` |
+| Byte sequence | `bin` |
+| Integer, including 64-bit | The shortest integer format that holds the value |
+| Floating point | `float 32` or `float 64` |
+| Enum | A `str` with the name declared in the contract |
+| List, map | `array`, `map` |
+| No value | `nil` |
+
+- A payload is one value from this table. A payload that is only a string or a byte sequence is also written as `str`
+  or `bin`. A `Message` that holds already encoded bytes is sent unchanged by the codec.
+- Date, decimal, UUID, and language-specific custom types are represented as a contract-defined string or DTO, as in
+  framework-json-v1.
+- The reader doesn't rely on key order and skips unknown keys. A missing key isn't an error, and the field gets its
+  default value. A floating-point field also accepts an integer format.
+- When a format doesn't match the table, decode fails with the same error as a JSON decode failure. The payload isn't
+  read again as JSON.
+- Node.js returns an integer from `Number.MIN_SAFE_INTEGER` through `Number.MAX_SAFE_INTEGER` as a `number` and any other
+  64-bit integer as a `bigint`. It can also send a `bigint`. It doesn't round values.
+- The application defines the shape of a .NET DTO with MessagePack attributes, and the Framework neither changes nor
+  checks it. A DTO exchanged with other languages uses `[Key("name")]` or
+  `[MessagePackObject(keyAsPropertyName: true)]`, and its enum fields use a formatter that writes the name as a string.
+  Other languages can't read a DTO that is written as an array, such as one with `[Key(0)]`.
+
 The codec registration surface for each language's server root and
 [Stream Connector](02-glossary.en.md#stream-connector) is owned by the following
 language-specific interfaces.
@@ -1306,6 +1338,12 @@ conditions this section summarizes.
 - A declared type with no registered extension completes with the JSON codec on send.
 - If multiple codec registrations match the same declared type simultaneously, the one
   registered later takes priority.
+- The MessagePack codec of all four languages reads a shared fixture with every format in
+  [§12.1](#messagepack-payload) as the same values, and writing the same values produces the
+  fixture's formats apart from key order. The smallest and largest 64-bit integers also
+  round-trip unchanged.
+- When JSON bytes arrive where a DTO is expected, the MessagePack codec fails to decode them
+  and the handler doesn't run.
 
 ---
 

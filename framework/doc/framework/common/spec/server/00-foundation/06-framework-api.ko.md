@@ -661,6 +661,35 @@ Codec은 업무 객체와 payload bytes 사이의 변환만 담당한다. Packet
 [메시지 계약](05-message-model.ko.md)을 따른다. 내부 multipart 구조는 public Framework API에 노출하지
 않는다.
 
+<a id="messagepack-payload"></a>
+### 12.1 MessagePack payload
+
+MessagePack codec은 서버와 Stream Connector에서 content-type `application/x-msgpack`으로 다음 형식을 쓴다. 네 언어가
+같은 형식을 쓰고 읽는다.
+
+| 값 | MessagePack 형식 |
+|---|---|
+| DTO | field 이름을 key로 쓰는 `map`. Key는 `str`이고 이름은 그 DTO의 [framework-json-v1](05-message-model.ko.md#5-framework-json-v1-typed-payload-profile) 이름과 같다 |
+| 문자열 | `str` |
+| Byte sequence | `bin` |
+| 정수(64-bit 포함) | 정수 형식 가운데 값을 담는 가장 짧은 것 |
+| 소수 | `float 32` 또는 `float 64` |
+| Enum | 계약에 선언한 이름의 `str` |
+| 목록, map | `array`, `map` |
+| 값이 없음 | `nil` |
+
+- Payload는 이 표의 값 하나다. 문자열이나 byte sequence 하나만 보낼 때도 `str`이나 `bin`으로 쓴다. 이미 encode한
+  bytes를 담은 `Message`는 codec이 바꾸지 않고 그대로 보낸다.
+- 날짜, decimal, UUID와 언어별 custom type은 framework-json-v1과 같이 계약이 정한 문자열이나 DTO로 표현한다.
+- 읽는 쪽은 key의 순서에 기대지 않고 모르는 key는 건너뛴다. 누락된 key는 오류가 아니며 그 field의 기본값을 쓴다.
+  소수 field는 정수 형식도 받는다.
+- 표와 맞지 않는 형식이 오면 decode는 실패하고 JSON decode 실패와 같은 오류로 끝난다. JSON으로 다시 읽지 않는다.
+- Node.js는 `Number.MIN_SAFE_INTEGER`부터 `Number.MAX_SAFE_INTEGER`까지의 정수를 `number`로, 그 밖의 64-bit 정수를
+  `bigint`로 돌려준다. `bigint`를 보낼 수도 있다. 값을 반올림하지 않는다.
+- .NET DTO의 모양은 application이 MessagePack attribute로 정하며 Framework는 바꾸거나 검사하지 않는다. 다른 언어와
+  주고받는 DTO는 `[Key("이름")]`이나 `[MessagePackObject(keyAsPropertyName: true)]`를 쓰고, enum field에는
+  이름을 문자열로 쓰는 formatter를 지정한다. `[Key(0)]`처럼 배열로 나가는 DTO는 다른 언어가 읽지 못한다.
+
 언어별 server root와 [Stream Connector](02-glossary.ko.md#stream-connector)의 codec 등록 표면은 다음 언어별 interface가 소유한다.
 
 이 표는 요약이며 실제 심볼은 각 언어의 언어별 interface가 최종 기준이다.
@@ -1135,6 +1164,9 @@ filter 실행 순서와 codec registry의 송수신 결과만으로 다음을 �
   재해석하지 않고 `ProtocolError`로 완료한다.
 - 송신 시 등록된 extension이 없는 declared type은 JSON codec으로 완료된다.
 - 같은 declared type에 여러 codec 등록이 동시에 맞으면 등록 순서가 늦은 것을 우선한다.
+- [§12.1](#messagepack-payload)의 모든 형식을 담은 공통 fixture를 네 언어의 MessagePack codec이 같은 값으로 읽고, 같은 값을
+  쓰면 key 순서를 뺀 형식이 fixture와 같다. 64-bit 정수의 최솟값과 최댓값도 그대로 돌아온다.
+- DTO 자리에 JSON bytes가 오면 MessagePack codec의 decode가 실패하고 handler를 실행하지 않는다.
 
 ---
 
