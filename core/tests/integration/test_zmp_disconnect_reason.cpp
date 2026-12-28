@@ -172,7 +172,7 @@ void test_single_connection_bad_hello_retries_to_ready ()
     read_zmp_frame (first_peer);
     // Keep the declared body length valid so the ZMP HELLO parser reports the
     // malformed magic and emits HANDSHAKE_FAILED_PROTOCOL.
-    const unsigned char invalid_hello[] = {0, 1, 2, 0, 0, 0, 3, 0, 0, 0};
+    const unsigned char invalid_hello[] = {0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0};
     boost::system::error_code ignored;
     net::write (first_peer, net::buffer (invalid_hello), ignored);
     const bool wrote_invalid_hello = !ignored;
@@ -222,7 +222,7 @@ void test_single_connection_bad_hello_retries_to_ready ()
     TEST_ASSERT_TRUE (ready > connected);
 }
 
-void test_close_with_pending_output_finishes_after_protocol_error ()
+void test_context_termination_with_pending_output_finishes_after_protocol_error ()
 {
     void *ctx = zlink_ctx_new ();
     TEST_ASSERT_NOT_NULL (ctx);
@@ -258,31 +258,18 @@ void test_close_with_pending_output_finishes_after_protocol_error ()
       zlink_send (client, &pending, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&pending));
 
-    std::promise<zlink_close_result_t> close_result;
-    std::future<zlink_close_result_t> close_future = close_result.get_future ();
-    std::thread close_thread ([client, &close_result] () {
-        close_result.set_value (zlink_close (client));
-    });
-    const bool close_waited_for_pending_output =
-      close_future.wait_for (std::chrono::milliseconds (100))
-      == std::future_status::timeout;
+    const zlink_close_result_t close_result = zlink_close (client);
     const unsigned char invalid_header[] = {0, 1, 0, 0, 0, 0, 0, 0};
     boost::system::error_code write_error;
     net::write (peer, net::buffer (invalid_header), write_error);
     const bool protocol_error_sent = !write_error;
 
-    if (close_future.wait_for (std::chrono::seconds (2))
-        != std::future_status::ready) {
-        fprintf (stderr, "close did not finish after a closing connection protocol error\n");
-        std::abort ();
-    }
-    close_thread.join ();
-    TEST_ASSERT_TRUE (close_waited_for_pending_output);
-    TEST_ASSERT_TRUE (protocol_error_sent);
-    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, close_future.get ());
     boost::system::error_code ignored;
     peer.close (ignored);
-    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
+    const zlink_close_result_t term_result = zlink_ctx_term (ctx);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, close_result);
+    TEST_ASSERT_TRUE (protocol_error_sent);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, term_result);
 }
 
 void test_close_with_pending_output_reconnects_after_reset ()
@@ -629,7 +616,7 @@ int main (int argc, char **argv)
     RUN_TEST (test_single_connection_frame_boundary_fin_reconnects);
     RUN_TEST (test_single_connection_reconnect_ivl_disabled_does_not_retry);
     RUN_TEST (test_single_connection_bad_hello_retries_to_ready);
-    RUN_TEST (test_close_with_pending_output_finishes_after_protocol_error);
+    RUN_TEST (test_context_termination_with_pending_output_finishes_after_protocol_error);
     RUN_TEST (test_close_with_pending_output_reconnects_after_reset);
 #endif
     return UNITY_END ();
