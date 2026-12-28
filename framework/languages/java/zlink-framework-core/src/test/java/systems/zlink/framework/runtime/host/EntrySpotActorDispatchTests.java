@@ -649,11 +649,13 @@ final class EntrySpotActorDispatchTests {
                     sourceRuntime,
                     sourceSendActor,
                     targetActors.currentRef(targetSendActor),
+                    "entry",
                     backend.entrySpot.spotId());
             retainMessageFollow(
                     sourceRuntime,
                     sourceRequestActor,
                     targetActors.currentRef(targetRequestActor),
+                    "entry",
                     backend.entrySpot.spotId());
             sourceRuntime.setMessageFollowNoticeSender(
                     (target, notice) -> CompletableFuture.completedFuture(null));
@@ -1461,6 +1463,7 @@ final class EntrySpotActorDispatchTests {
             ZLinkActorRuntime sourceRuntime,
             ZLinkActor sourceActor,
             ZLinkBackendActorRef targetActorRef,
+            String targetMeshName,
             String targetSpotId) {
         var address =
                 new SpotTransportAddress(
@@ -1486,6 +1489,7 @@ final class EntrySpotActorDispatchTests {
                 sourceRuntime.currentRef(sourceActor),
                 targetActorRef,
                 address,
+                targetMeshName,
                 targetRoute);
     }
 

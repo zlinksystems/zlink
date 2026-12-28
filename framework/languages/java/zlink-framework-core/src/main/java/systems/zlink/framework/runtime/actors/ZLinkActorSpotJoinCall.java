@@ -277,7 +277,9 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                                                                         context.meshName()));
                                     }
                                     return services.actors()
-                                            .isActorRelocationDisabled(context.actorRef().actorId())
+                                            .isActorRelocationDisabled(
+                                                    context.actorRef().actorId(),
+                                                    context.meshName())
                                             .thenCompose(
                                                     disabled -> {
                                                         if (disabled) {

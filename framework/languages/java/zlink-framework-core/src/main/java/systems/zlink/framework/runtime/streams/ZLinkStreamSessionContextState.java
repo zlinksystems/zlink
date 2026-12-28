@@ -257,12 +257,12 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
     }
 
     CompletionStage<Void> applyRelocationRouteCommand(
-            ZLinkServiceM6BWireCodec.SessionRelocationRoute command) {
+            String targetMeshName, ZLinkServiceM6BWireCodec.SessionRelocationRoute command) {
         if (!(actors instanceof ZLinkSessionActorsRuntime runtime)) {
             return CompletableFuture.failedFuture(
                     new ZLinkConfigurationException("Session is not attached to Actor routing"));
         }
-        return runtime.applyRelocationRouteCommand(command);
+        return runtime.applyRelocationRouteCommand(targetMeshName, command);
     }
 
     CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed> applyRelocationSealCommand(

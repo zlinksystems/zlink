@@ -11,6 +11,7 @@ import systems.zlink.framework.actors.ZLinkActorRelocationAdapter;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.actors.ZLinkActorClientRuntime;
+import systems.zlink.framework.runtime.actors.ZLinkActorCreationCoordinator;
 import systems.zlink.framework.runtime.actors.ZLinkActorEntrySpotRoutePackets;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkStoreActorDirectory;
@@ -30,6 +31,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
+import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntime;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
@@ -100,36 +102,7 @@ final class ZLinkFrameworkActorSubsystem {
                                 ? Map.<String, Class<? extends ZLinkActorFactory>>of()
                                 : meshActorNode.actorFactories();
         Map<String, Class<? extends ZLinkActorRelocationAdapter<?>>> transferAdapters =
-                new LinkedHashMap<>();
-        if (meshActorNode != null) {
-            meshActorNode
-                    .relocatableActorFactories()
-                    .forEach(
-                            (stableType, factory) -> {
-                                if (factory.relocationPolicy()
-                                        instanceof
-                                        systems.zlink.framework.runtime.internal.configuration
-                                                        .ZLinkObjectFactoryRegistration
-                                                        .RelocationPolicy.PreserveState
-                                                preserveState) {
-                                    @SuppressWarnings("unchecked")
-                                    Class<
-                                                    ? extends
-                                                            systems.zlink.framework.actors
-                                                                            .ZLinkActorRelocationAdapter<
-                                                                    ?>>
-                                            adapter =
-                                                    (Class<
-                                                                    ? extends
-                                                                            systems.zlink.framework
-                                                                                            .actors
-                                                                                            .ZLinkActorRelocationAdapter<
-                                                                                    ?>>)
-                                                            preserveState.adapterClass();
-                                    transferAdapters.put(stableType, adapter);
-                                }
-                            });
-        }
+                meshActorNode == null ? Map.of() : actorTransferAdapters(meshActorNode);
         ZLinkActorRuntime actors =
                 spots != null && actorNodeName != null
                         ? new ZLinkActorRuntime(
@@ -155,29 +128,34 @@ final class ZLinkFrameworkActorSubsystem {
         if (actors != null) {
             actors.setMeshName(actorNodeName);
             if (legacyActorNode == null && meshActorNode != null) {
-                actors.setActorRelocationPolicy(meshActorNode::isActorRelocationDisabled);
+                actors.setActorRelocationPolicy(
+                        (name, stableType) -> {
+                            return registration.meshNodes().stream()
+                                    .filter(mesh -> mesh.meshName().equals(name))
+                                    .anyMatch(mesh -> mesh.isActorRelocationDisabled(stableType));
+                        });
             }
             actors.setMetadataPolicy(
                     registration.metadataPolicy().sessionToActorKeys(),
                     registration.metadataPolicy().actorToSessionKeys());
-            if (meshActorNode != null && locationStore != null) {
-                var meshNode = meshNodes.get(meshActorNode.meshName());
-                if (meshNode != null) {
+            if (locationStore != null) {
+                for (var mesh : registration.meshNodes()) {
+                    if (!mesh.objectRoleEnabled()) continue;
+                    String name = mesh.meshName();
+                    var node = meshNodes.get(name);
                     var creation =
-                            new systems.zlink.framework.runtime.actors
-                                    .ZLinkActorCreationCoordinator(
-                                    meshActorNode.meshName(),
-                                    meshNode,
+                            new ZLinkActorCreationCoordinator(
+                                    name,
+                                    node,
                                     channels.spotRequestOperations(),
                                     locationStore,
                                     storeLocationResolvers,
                                     actors,
                                     serializer,
-                                    spots.activationAdmission(meshActorNode.meshName()),
-                                    meshActorNode::acceptsNewActor);
-                    meshNode.setActorCreateOperationHandler(creation);
-                    actors.setCreationSubmitter(creation);
-                    actors.setEntrySpotTargetSelector(creation::selectEntrySpotTarget);
+                                    spots.activationAdmission(name),
+                                    mesh::acceptsNewActor);
+                    node.setActorCreateOperationHandler(creation);
+                    actors.registerCreationMesh(mesh, node, creation, actorTransferAdapters(mesh));
                 }
             }
         }
@@ -195,7 +173,8 @@ final class ZLinkFrameworkActorSubsystem {
                                 serializer,
                                 registration.defaultRequestTimeout(),
                                 runtimeReady,
-                                flowTracer::captureEnabled)
+                                flowTracer::captureEnabled,
+                                spots.nodesByName())
                         : null;
         if (actorClient != null) actorClient.setFlowTracer(flowTracer);
         registerActorServices(runtimeHandlers, actorClient, actorDirectory, actors);
@@ -243,6 +222,29 @@ final class ZLinkFrameworkActorSubsystem {
         }
     }
 
+    private static Map<String, Class<? extends ZLinkActorRelocationAdapter<?>>>
+            actorTransferAdapters(MeshNodeRegistration mesh) {
+        Map<String, Class<? extends ZLinkActorRelocationAdapter<?>>> adapters =
+                new LinkedHashMap<>();
+        mesh.relocatableActorFactories()
+                .forEach(
+                        (stableType, factory) -> {
+                            if (factory.relocationPolicy()
+                                    instanceof
+                                    systems.zlink.framework.runtime.internal.configuration
+                                                    .ZLinkObjectFactoryRegistration.RelocationPolicy
+                                                    .PreserveState
+                                            preserveState) {
+                                @SuppressWarnings("unchecked")
+                                Class<? extends ZLinkActorRelocationAdapter<?>> adapter =
+                                        (Class<? extends ZLinkActorRelocationAdapter<?>>)
+                                                preserveState.adapterClass();
+                                adapters.put(stableType, adapter);
+                            }
+                        });
+        return Map.copyOf(adapters);
+    }
+
     private static void wireActorRuntime(
             ZLinkFrameworkRegistration registration,
             ZLinkHandlerActivator handlerFactory,
@@ -260,16 +262,6 @@ final class ZLinkFrameworkActorSubsystem {
             return;
         }
 
-        var meshActorNode =
-                registration.meshNodes().stream()
-                        .filter(node -> !node.actorFactories().isEmpty())
-                        .findFirst()
-                        .orElseGet(
-                                () ->
-                                        registration.meshNodes().stream()
-                                                .filter(node -> node.objectRoleEnabled())
-                                                .findFirst()
-                                                .orElse(null));
         actors.setLocationLifecycle(locationLifecycle);
         actors.setStoreLocationResolvers(storeLocationResolvers);
         meshNodes
@@ -278,54 +270,62 @@ final class ZLinkFrameworkActorSubsystem {
                         node ->
                                 node.setApplicationStreamCodecResolver(
                                         registration.codecs()::streamCodecForReceivedContentType));
-        if (meshActorNode != null) {
-            var meshNode = meshNodes.get(meshActorNode.meshName());
-            if (meshNode != null) {
-                actors.setMessageFollowNoticeSender(meshNode::sendMessageFollow);
-                actors.setActorJoinCanonicalMeshNode(meshNode);
-                try {
-                    meshNode.spotNode()
-                            .setMessageFollowRelayHandler(
-                                    new ZLinkInternalSpotNode.MessageFollowRelayHandler() {
-                                        @Override
-                                        public boolean hasSource(String actorId) {
-                                            return actors.hasMessageFollowSource(actorId);
-                                        }
+        var meshNode = meshNodes.get(actors.meshName());
+        actors.setActorSpotNodeResolver(
+                name -> {
+                    var actorMeshNode = meshNodes.get(name);
+                    return actorMeshNode == null ? null : actorMeshNode.spotNode();
+                });
+        if (meshNode != null) {
+            actors.setMessageFollowNoticeSender(meshNode::sendMessageFollow);
+            actors.setActorJoinCanonicalMeshNode(meshNode);
+            var relayHandler =
+                    new ZLinkInternalSpotNode.MessageFollowRelayHandler() {
+                        @Override
+                        public boolean hasSource(String actorId) {
+                            return actors.hasMessageFollowSource(actorId);
+                        }
 
-                                        @Override
-                                        public ZLinkServiceM6BWireCodec.ActorRouteFence sourceFence(
-                                                ZLinkBackendActorRef actor) {
-                                            return actors.messageFollowSourceFence(actor);
-                                        }
+                        @Override
+                        public ZLinkServiceM6BWireCodec.ActorRouteFence sourceFence(
+                                ZLinkBackendActorRef actor) {
+                            return actors.messageFollowSourceFence(actor);
+                        }
 
-                                        @Override
-                                        public boolean handle(
-                                                RoutingId sourceNodeRid,
-                                                long sourceNodeGeneration,
-                                                ZLinkServiceM6BWireCodec.ActorMessage header,
-                                                WireRecord acceptedJournalRecord,
-                                                List<Message> parts,
-                                                String contentType,
-                                                Consumer<List<Message>> reply,
-                                                Consumer<Throwable> failure,
-                                                Runnable terminalRelease) {
-                                            return actors.relayMessageFollow(
-                                                    sourceNodeRid,
-                                                    sourceNodeGeneration,
-                                                    header,
-                                                    acceptedJournalRecord,
-                                                    parts,
-                                                    contentType,
-                                                    reply,
-                                                    failure,
-                                                    terminalRelease);
-                                        }
-                                    });
-                } catch (UnsupportedOperationException ignored) {
-                    // Alternate backends can expose actor runtime without the
-                    // raw M6B service relay boundary.
-                }
-            }
+                        @Override
+                        public boolean handle(
+                                RoutingId sourceNodeRid,
+                                long sourceNodeGeneration,
+                                ZLinkServiceM6BWireCodec.ActorMessage header,
+                                WireRecord acceptedJournalRecord,
+                                List<Message> parts,
+                                String contentType,
+                                Consumer<List<Message>> reply,
+                                Consumer<Throwable> failure,
+                                Runnable terminalRelease) {
+                            return actors.relayMessageFollow(
+                                    sourceNodeRid,
+                                    sourceNodeGeneration,
+                                    header,
+                                    acceptedJournalRecord,
+                                    parts,
+                                    contentType,
+                                    reply,
+                                    failure,
+                                    terminalRelease);
+                        }
+                    };
+            meshNodes
+                    .values()
+                    .forEach(
+                            node -> {
+                                try {
+                                    node.spotNode().setMessageFollowRelayHandler(relayHandler);
+                                } catch (UnsupportedOperationException ignored) {
+                                    // Alternate backends can expose actor runtime without the
+                                    // raw M6B service relay boundary.
+                                }
+                            });
         }
         if (storeLocationResolvers != null) {
             meshNodes

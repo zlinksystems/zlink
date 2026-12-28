@@ -521,7 +521,7 @@ final class ZLinkBoundActorReturnTest {
                             oldAuthority + 1,
                             ownerLease);
             runtime.stageRelocationMessageFollowAsync(
-                            source, targetRef, CompletableFuture.completedFuture(target))
+                            "mesh-b", source, targetRef, CompletableFuture.completedFuture(target))
                     .toCompletableFuture()
                     .join();
             var route =

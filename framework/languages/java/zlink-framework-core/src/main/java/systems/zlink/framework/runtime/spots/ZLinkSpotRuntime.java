@@ -2683,6 +2683,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return primaryNode;
     }
 
+    private ZLinkInternalSpotNode spotNodeForMesh(String meshName) {
+        ZLinkInternalMeshNode meshNode =
+                meshName == null ? null : routeMeshNodesByName.get(meshName);
+        if (meshNode != null) return meshNode.spotNode();
+        if (routeMeshNodesByName.isEmpty()) return primaryNode;
+        throw new ZLinkConfigurationException("Spot Mesh is not configured: " + meshName);
+    }
+
     private volatile Runnable beforeInstanceRegistrationForTest = () -> {};
 
     void setBeforeInstanceRegistrationForTest(Runnable callback) {
@@ -2727,13 +2735,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 this::notifySpotActorDisconnected,
                 this::spotFor,
                 this::meshNameForSpot);
-        ZLinkInternalMeshNode relocationMesh = routeMeshNodesByName.get(primaryNodeSourceName);
-        var sessionRelocationPeer =
-                relocationMesh == null
-                        ? null
-                        : new systems.zlink.framework.runtime.actors
-                                .ZLinkSessionRelocationPeerClient(relocationMesh);
-        actorAdmissions.attach(actorRuntime, this::isDraining, sessionRelocationPeer);
+        actorAdmissions.attach(actorRuntime, this::isDraining);
         actorRuntime.setLocalActorJoiner((ZLinkLocalActorJoiner) this::joinLocalActor);
     }
 
@@ -2825,7 +2827,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             .submitInstanceSpotSend(
                                                     activation.route(),
                                                     activation.stableType(),
-                                                    primaryNode.entrySpot().spotId(),
+                                                    spotNodeForMesh(meshName).entrySpot().spotId(),
                                                     systems.zlink.framework.runtime.messaging
                                                             .ZLinkApplicationMetadata.copyOf(
                                                                     metadata)
@@ -2928,7 +2930,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 .requestInstanceSpot(
                                                                         activation.route(),
                                                                         activation.stableType(),
-                                                                        primaryNode
+                                                                        spotNodeForMesh(meshName)
                                                                                 .entrySpot()
                                                                                 .spotId(),
                                                                         applicationMetadata,
@@ -4648,7 +4650,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         try {
             submission =
                     sendActorBoundSessionWithRetry(
-                            primaryNode,
+                            nodeByRid(targetActorRef.nodeRid()),
                             targetActorRef,
                             targetActorRef.actorId(),
                             frameBytes,
@@ -5006,9 +5008,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             int flags,
             boolean noBindRequest,
             byte[] frameBytes) {
+        ZLinkInternalSpotNode actorNode = nodeByRid(actorRef.nodeRid());
         if (noBindRequest) {
             try (Message frame = Message.from(frameBytes)) {
-                primaryNode.replyActorNoBind(
+                actorNode.replyActorNoBind(
                         actorRef,
                         sourceNodeRid,
                         sourceSessionRid,
@@ -5019,7 +5022,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             return CompletableFuture.completedFuture(null);
         }
         return sendActorBoundSessionWithRetry(
-                primaryNode, actorRef, actorId, frameBytes, "Actor bound Session reply failed");
+                actorNode, actorRef, actorId, frameBytes, "Actor bound Session reply failed");
     }
 
     private ZLinkStreamCodec streamCodecFor(Class<?> payloadType) {
@@ -5410,7 +5413,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         try {
             var target = join.getTargetSpot();
             RoutingId targetNode = RoutingId.from(target.getTargetNodeRid().toByteArray());
-            if (!targetNode.equals(primaryNode.routingId())) {
+            boolean localTargetMesh =
+                    routeMeshNodes.stream().anyMatch(node -> targetNode.equals(node.routingId()));
+            if (!localTargetMesh) {
                 admission.close();
                 return CompletableFuture.failedFuture(
                         new ZLinkFrameworkException(
@@ -6292,7 +6297,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         } catch (ZLinkFrameworkException refused) {
             return CompletableFuture.failedFuture(refused);
         }
-        EntrySpotActivation entry = entrySpotActivationFor(primaryNode.entrySpot().spotId());
+        EntrySpotActivation entry =
+                entrySpotActivationFor(
+                        spotNodeForMesh(actor.context().meshName()).entrySpot().spotId());
         if (entry == null) {
             admission.close();
             return CompletableFuture.failedFuture(

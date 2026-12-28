@@ -234,7 +234,36 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
     ZLinkBackendActorBindOperation bindActor(
             RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration);
 
+    default ZLinkBackendActorBindOperation bindActor(
+            RoutingId sessionRid,
+            ZLinkBackendActorRef actor,
+            int actorSlot,
+            int udpGeneration,
+            ZLinkInternalSpotNode actorSpotNode) {
+        return bindActor(sessionRid, actor, actorSlot, udpGeneration);
+    }
+
     ZLinkBackendActorUnbindOperation unbindActor(RoutingId sessionRid, String actorId);
+
+    default ZLinkBackendActorUnbindOperation unbindActor(
+            RoutingId sessionRid, String actorId, long expectedBindingGeneration) {
+        return new ZLinkBackendActorUnbindOperation() {
+            @Override
+            public CompletionStage<Void> submit(Duration timeout) {
+                return submit(timeout, null);
+            }
+
+            @Override
+            public CompletionStage<Void> submit(
+                    Duration timeout,
+                    java.util.concurrent.CompletableFuture<Void> requestAdmission) {
+                if (boundActorBindingGeneration(sessionRid, actorId) != expectedBindingGeneration) {
+                    return java.util.concurrent.CompletableFuture.completedFuture(null);
+                }
+                return unbindActor(sessionRid, actorId).submit(timeout, requestAdmission);
+            }
+        };
+    }
 
     boolean sendBoundActor(
             RoutingId sessionRid, String actorId, List<Message> parts, SendFlags flags);
@@ -373,5 +402,16 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
                     });
         }
         return reply;
+    }
+
+    /** Sends an internal request through the SpotNode that owns the Actor's Mesh. */
+    default CompletionStage<List<Message>> requestExactActor(
+            ZLinkBackendActorRef actor,
+            ZLinkStreamHeader header,
+            List<Message> parts,
+            Duration timeout,
+            ZLinkInternalSpotNode actorSpotNode,
+            CompletableFuture<Void> requestAdmission) {
+        return requestExactActor(actor, header, parts, timeout, requestAdmission);
     }
 }

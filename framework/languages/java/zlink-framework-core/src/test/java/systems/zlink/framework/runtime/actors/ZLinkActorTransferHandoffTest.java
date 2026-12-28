@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.actors;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,7 +52,7 @@ final class ZLinkActorTransferHandoffTest {
             var target =
                     new java.util.concurrent.CompletableFuture<
                             ZLinkServiceM6BWireCodec.ActorRouteFence>();
-            handoff.stageRelocationRouteAsync(source, ref("node-b", 7), target)
+            handoff.stageRelocationRouteAsync("mesh-b", source, ref("node-b", 7), target)
                     .toCompletableFuture()
                     .orTimeout(10, TimeUnit.SECONDS)
                     .join();
@@ -80,6 +81,7 @@ final class ZLinkActorTransferHandoffTest {
                 "first",
                 ref("source", 1),
                 ref("target", 2),
+                "game",
                 Duration.ofMinutes(1),
                 source -> {
                     removed.add("first");
@@ -89,6 +91,7 @@ final class ZLinkActorTransferHandoffTest {
                 "second",
                 ref("source", 3),
                 ref("target", 4),
+                "game",
                 Duration.ofMinutes(1),
                 source -> {
                     removed.add("second");
@@ -112,6 +115,7 @@ final class ZLinkActorTransferHandoffTest {
                 "source",
                 ref("source", 1),
                 ref("target", 2),
+                "game",
                 Duration.ofMinutes(1),
                 source -> {
                     throw removalFailure;
@@ -203,6 +207,7 @@ final class ZLinkActorTransferHandoffTest {
                 "actor",
                 ref("source", 1),
                 ref("target", 2),
+                "game",
                 Duration.ofMillis(25),
                 ignored -> removed.countDown());
 
@@ -217,7 +222,7 @@ final class ZLinkActorTransferHandoffTest {
         ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
         var source = route("node-a", 11, 3);
         var target = route("node-b", 12, 5);
-        handoff.stageRelocationRoute(source, target, rawRoute(target));
+        handoff.stageRelocationRoute("mesh-b", source, target, rawRoute(target));
 
         Thread.sleep(60);
         assertTrue(
@@ -244,7 +249,7 @@ final class ZLinkActorTransferHandoffTest {
         ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
         var source = route("node-a", 11, 3);
         var target = route("node-b", 12, 5);
-        handoff.stageRelocationRoute(source, target, rawRoute(target));
+        handoff.stageRelocationRoute("mesh-b", source, target, rawRoute(target));
 
         handoff.commitRelocationRoute(source, Duration.ZERO);
 
@@ -260,9 +265,9 @@ final class ZLinkActorTransferHandoffTest {
         var firstTarget = route("node-b", 12, 5);
         var secondSource = route("node-b", 13, 7);
         var secondTarget = route("node-a", 14, 9);
-        handoff.stageRelocationRoute(firstSource, firstTarget, rawRoute(firstTarget));
+        handoff.stageRelocationRoute("mesh-b", firstSource, firstTarget, rawRoute(firstTarget));
         handoff.commitRelocationRoute(firstSource, Duration.ofMillis(25));
-        handoff.stageRelocationRoute(secondSource, secondTarget, rawRoute(secondTarget));
+        handoff.stageRelocationRoute("mesh-a", secondSource, secondTarget, rawRoute(secondTarget));
         handoff.commitRelocationRoute(secondSource, Duration.ofMinutes(1));
 
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
@@ -282,9 +287,9 @@ final class ZLinkActorTransferHandoffTest {
         var routeA = route("node-a", 11, 3);
         var routeB = route("node-b", 12, 5);
         var routeC = route("node-c", 13, 7);
-        firstOwner.stageRelocationRoute(routeA, routeB, rawRoute(routeB));
+        firstOwner.stageRelocationRoute("mesh-b", routeA, routeB, rawRoute(routeB));
         firstOwner.commitRelocationRoute(routeA, Duration.ofMinutes(1));
-        secondOwner.stageRelocationRoute(routeB, routeC, rawRoute(routeC));
+        secondOwner.stageRelocationRoute("mesh-c", routeB, routeC, rawRoute(routeC));
         secondOwner.commitRelocationRoute(routeB, Duration.ofMinutes(1));
 
         assertEquals(routeB, firstOwner.messageFollowSource(routeA).orElseThrow().targetRoute());
@@ -302,6 +307,7 @@ final class ZLinkActorTransferHandoffTest {
                 "actor",
                 ref("source", 1),
                 ref("target", 2),
+                "game",
                 Duration.ofMillis(30),
                 source -> {
                     removedTargets.add(source.targetActorRef().generation());
@@ -311,6 +317,7 @@ final class ZLinkActorTransferHandoffTest {
                 "actor",
                 ref("source", 3),
                 ref("target", 4),
+                "game",
                 Duration.ofMillis(60),
                 source -> {
                     removedTargets.add(source.targetActorRef().generation());
@@ -335,6 +342,7 @@ final class ZLinkActorTransferHandoffTest {
                 "actor",
                 ref("source", 1),
                 ref("target", 2),
+                "game",
                 Duration.ofMinutes(1),
                 source -> removedTargets.add(source.targetActorRef().generation()));
 
@@ -382,7 +390,12 @@ final class ZLinkActorTransferHandoffTest {
     void committedMessageFollowRouteHasNoVolumeBound() {
         ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
         handoff.retain(
-                "actor", ref("source", 7), ref("target", 7), Duration.ofMinutes(1), ignored -> {});
+                "actor",
+                ref("source", 7),
+                ref("target", 7),
+                "game",
+                Duration.ofMinutes(1),
+                ignored -> {});
         List<CompletableFuture<Void>> pending = new ArrayList<>();
         for (int index = 0; index < 2048; index++) {
             CompletableFuture<Void> operation = new CompletableFuture<>();
@@ -397,7 +410,12 @@ final class ZLinkActorTransferHandoffTest {
     void messageFollowRejectsDifferentObjectGeneration() {
         ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
         handoff.retain(
-                "actor", ref("source", 7), ref("target", 7), Duration.ofMinutes(1), ignored -> {});
+                "actor",
+                ref("source", 7),
+                ref("target", 7),
+                "game",
+                Duration.ofMinutes(1),
+                ignored -> {});
 
         CompletionException failure =
                 assertThrows(
@@ -515,6 +533,7 @@ final class ZLinkActorTransferHandoffTest {
                 ref("source", 7),
                 ref("target", 7),
                 targetAddress,
+                "second",
                 sourceRoute,
                 targetRoute,
                 Duration.ofMinutes(1),
@@ -522,6 +541,8 @@ final class ZLinkActorTransferHandoffTest {
 
         ZLinkActorTransferHandoff.MessageFollowSource source =
                 handoff.messageFollowSource("actor").orElseThrow();
+        assertEquals("second", source.targetMeshName());
+        assertNotEquals(source.targetAddress().routerChannelId(), source.targetMeshName());
         ZLinkServiceMessageFollowWireCodec.ActorRoute newerSourceRoute =
                 new ZLinkServiceMessageFollowWireCodec.ActorRoute(
                         "actor", 7, RoutingId.from("source"), 2, 4, 4);
@@ -541,7 +562,12 @@ final class ZLinkActorTransferHandoffTest {
     void messageFollowQueueSnapshotSurvivesCompletionRelease() {
         ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
         handoff.retain(
-                "actor", ref("source", 7), ref("target", 7), Duration.ofMinutes(1), ignored -> {});
+                "actor",
+                ref("source", 7),
+                ref("target", 7),
+                "game",
+                Duration.ofMinutes(1),
+                ignored -> {});
         CompletableFuture<String> operation = new CompletableFuture<>();
 
         CompletionStage<ZLinkActorTransferHandoff.FollowResult<String>> result =
@@ -570,6 +596,7 @@ final class ZLinkActorTransferHandoffTest {
                     "actor",
                     ref("same-node", 7),
                     ref("same-node", 7),
+                    "same-mesh",
                     Duration.ofMinutes(1),
                     ignored -> {});
             var failure =
@@ -623,6 +650,7 @@ final class ZLinkActorTransferHandoffTest {
                     "actor",
                     ref("same-node", 7),
                     ref("same-node", 7),
+                    "same-mesh",
                     Duration.ofMinutes(1),
                     ignored -> {});
             var rejection =
@@ -687,6 +715,7 @@ final class ZLinkActorTransferHandoffTest {
                 ref("source", 7),
                 ref("target", 7),
                 targetAddress,
+                "second",
                 sourceRoute,
                 targetRoute,
                 Duration.ofMinutes(1),
@@ -719,6 +748,7 @@ final class ZLinkActorTransferHandoffTest {
                                 ref("source", 7),
                                 ref("target", 7),
                                 targetAddress,
+                                "second",
                                 null,
                                 null,
                                 Duration.ofMinutes(1),

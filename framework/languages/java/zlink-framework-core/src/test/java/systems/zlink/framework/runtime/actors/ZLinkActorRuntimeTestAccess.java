@@ -21,9 +21,10 @@ public final class ZLinkActorRuntimeTestAccess {
             ZLinkBackendActorRef sourceActorRef,
             ZLinkBackendActorRef targetActorRef,
             SpotTransportAddress targetAddress,
+            String targetMeshName,
             ZLinkServiceMessageFollowWireCodec.ActorRoute targetRoute) {
         runtime.retainMessageFollowSource(
-                actor, sourceActorRef, targetActorRef, targetAddress, targetRoute);
+                actor, sourceActorRef, targetActorRef, targetAddress, targetMeshName, targetRoute);
     }
 
     public static ZLinkServiceMessageFollowWireCodec.ActorRoute messageFollowSourceRoute(
@@ -82,6 +83,11 @@ public final class ZLinkActorRuntimeTestAccess {
 
     public static ZLinkActor actor(ZLinkActorRuntime runtime, String actorId) {
         return runtime.actorRegistry.actor(actorId);
+    }
+
+    public static ZLinkBackendActorRef actorRef(ZLinkActorRuntime runtime, String actorId) {
+        ZLinkActor actor = runtime.actorRegistry.actor(actorId);
+        return actor == null ? null : runtime.actorRegistry.context(actor).actorRef();
     }
 
     public static void requireDeferredJoinRegistration(ZLinkActorRuntime runtime, String actorId) {

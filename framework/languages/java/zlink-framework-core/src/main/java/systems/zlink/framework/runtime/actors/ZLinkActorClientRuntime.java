@@ -53,6 +53,7 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
 
     private final ZLinkActorClientCalls callFactories = new ZLinkActorClientCalls(() -> this);
     final Supplier<ZLinkInternalSpotNode> spotNode;
+    private final Map<String, ZLinkInternalSpotNode> nodesByName;
     private final ZLinkStoreLocationResolvers locations;
     private final ZLinkMessageSerializer serializer;
     private final Duration defaultTimeout;
@@ -95,6 +96,25 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
             Duration defaultTimeout,
             CompletionStage<Void> runtimeReady,
             BooleanSupplier flowCaptureEnabled) {
+        this(
+                spotNode,
+                locations,
+                serializer,
+                defaultTimeout,
+                runtimeReady,
+                flowCaptureEnabled,
+                Map.of());
+    }
+
+    public ZLinkActorClientRuntime(
+            Supplier<ZLinkInternalSpotNode> spotNode,
+            ZLinkStoreLocationResolvers locations,
+            ZLinkMessageSerializer serializer,
+            Duration defaultTimeout,
+            CompletionStage<Void> runtimeReady,
+            BooleanSupplier flowCaptureEnabled,
+            Map<String, ZLinkInternalSpotNode> nodesByName) {
+        this.nodesByName = nodesByName;
         this.spotNode = Objects.requireNonNull(spotNode, "spotNode");
         this.locations = Objects.requireNonNull(locations, "locations");
         this.serializer = Objects.requireNonNull(serializer, "serializer");
@@ -135,7 +155,8 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
         ZLinkFlowContext.State operationFlow = ZLinkFlowContext.current();
         Duration requestTimeout = timeout == null ? defaultTimeout : timeout;
         var node = spotNode.get();
-        var operations = Objects.requireNonNull(node.operationRegistry(), "Actor operation owner");
+        var initialOperations =
+                Objects.requireNonNull(node.operationRegistry(), "Actor operation owner");
         var result =
                 ZLinkServiceOperationRegistry.<TReply, TReply>prepareRequestOperation(
                         ZLinkServiceOperationIds.next(),
@@ -183,7 +204,7 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
                                         });
                             }
                         });
-        operations.<TReply>submitTerminal(
+        initialOperations.submitTerminal(
                 result.id(),
                 requestTimeout,
                 terminal -> {
@@ -192,22 +213,24 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
                             (ignored, failure) -> route.toCompletableFuture().cancel(false));
                     route.whenComplete(
                             (row, error) -> {
-                                if (!operations.isPending(result.id())) return;
+                                if (!initialOperations.isPending(result.id())) return;
                                 if (error != null) {
                                     terminal.accept(null, unwrap(error));
                                     return;
                                 }
                                 try {
+                                    ZLinkInternalSpotNode targetNode = routeNode(row, node);
                                     ZLinkFlowContext.call(
                                             operationFlow,
                                             () -> {
                                                 submitRequest(
-                                                        node,
+                                                        targetNode,
                                                         actorRouteFence(row, actorId),
                                                         packetName,
                                                         request,
                                                         metadata,
-                                                        operations.remainingTimeout(result.id()),
+                                                        initialOperations.remainingTimeout(
+                                                                result.id()),
                                                         replyType,
                                                         requestAdmission,
                                                         result);
@@ -251,6 +274,10 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
         return route;
     }
 
+    private ZLinkInternalSpotNode routeNode(ActorRoute route, ZLinkInternalSpotNode source) {
+        return route == null ? source : nodesByName.getOrDefault(route.meshName(), source);
+    }
+
     private ZLinkServiceM6BWireCodec.ActorRouteFence actorRouteFence(
             ActorRoute row, String actorId) {
         if (row == null || row.actorRef() == null) {
@@ -292,7 +319,7 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
                                                                     ZLinkDispatchMessageKind
                                                                             .ACTOR_SEND,
                                                                     actorId);
-                                                    ZLinkInternalSpotNode node = spotNode.get();
+                                                    var node = routeNode(row, spotNode.get());
                                                     CompletionStage<Void> submission;
                                                     try {
                                                         submission =
@@ -374,9 +401,11 @@ public final class ZLinkActorClientRuntime implements ZLinkActorClient {
                     failure -> mapActorFailure(actor, failure, "Actor request"),
                     completion);
         } catch (RuntimeException error) {
-            node.operationRegistry()
-                    .completeExceptionally(
-                            completion.id(), mapActorFailure(actor, error, "Actor request"));
+            var owner = completion.registeredOwner();
+            if (owner != null) {
+                owner.completeExceptionally(
+                        completion.id(), mapActorFailure(actor, error, "Actor request"));
+            }
         } finally {
             closeAll(parts);
         }

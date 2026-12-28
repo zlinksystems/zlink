@@ -1022,7 +1022,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     @FunctionalInterface
     interface SessionRelocationSealHandler {
         CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed> handle(
-                RoutingId sourceNodeRid, ZLinkServiceM6BWireCodec.SessionRelocationSeal command);
+                RoutingId receivingNodeRid,
+                RoutingId sourceNodeRid,
+                ZLinkServiceM6BWireCodec.SessionRelocationSeal command);
     }
 
     @FunctionalInterface

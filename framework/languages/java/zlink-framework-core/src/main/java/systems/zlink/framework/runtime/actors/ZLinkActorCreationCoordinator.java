@@ -533,7 +533,9 @@ public final class ZLinkActorCreationCoordinator
                         intent.deadlineUnixMs(),
                         () ->
                                 actors.awaitReservedActorRetirement(
-                                        intent.actorId(), intent.reservation().objectGeneration()))
+                                        meshName,
+                                        intent.actorId(),
+                                        intent.reservation().objectGeneration()))
                 .handle((ignored, failure) -> failure)
                 .thenCompose(failure -> executeReserved(request, operation, creation, failure));
     }
@@ -638,6 +640,7 @@ public final class ZLinkActorCreationCoordinator
         return ZLinkHandlerStages.fromStageSupplier(
                         () ->
                                 actors.createReservedActor(
+                                        meshName,
                                         intent.actorId(),
                                         intent.stableType(),
                                         createRequest,
@@ -779,7 +782,9 @@ public final class ZLinkActorCreationCoordinator
                                         .thenCompose(ignored -> response(envelope));
                             }
                             return actors.discardReservedActor(
-                                            actor.actorId(), reservation.objectGeneration())
+                                            meshName,
+                                            actor.actorId(),
+                                            reservation.objectGeneration())
                                     .thenCompose(
                                             ignored ->
                                                     replayAfterConflict(
@@ -845,7 +850,9 @@ public final class ZLinkActorCreationCoordinator
         return ZLinkHandlerStages.fromStageSupplier(
                         () ->
                                 actors.discardReservedActor(
-                                        request.intent().actorId(), reservation.objectGeneration()))
+                                        meshName,
+                                        request.intent().actorId(),
+                                        reservation.objectGeneration()))
                 .handle(
                         (ignored, cleanupFailure) -> {
                             var cause = unwrap(failure);
@@ -889,7 +896,7 @@ public final class ZLinkActorCreationCoordinator
                         envelope,
                         request.intent().deadlineUnixMs());
         return actors.discardReservedActor(
-                        request.intent().actorId(), reservation.objectGeneration())
+                        meshName, request.intent().actorId(), reservation.objectGeneration())
                 .thenCompose(ignored -> locations.abort(reservation, terminal, OPEN))
                 .thenCompose(ignored -> response(envelope));
     }

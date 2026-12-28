@@ -13,6 +13,8 @@ import systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions;
 import systems.zlink.framework.configuration.ZLinkMessageFlowControl;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationReadiness;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkLocationRuntimeQuery;
@@ -126,9 +128,17 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         return value;
     }
 
-    private ZLinkActorRuntime callActors() {
+    private ZLinkActorRuntime callActors(String selectedMesh) {
         var value = admitCall().actors();
-        if (value == null) throw new ZLinkConfigurationException("Actor runtime is not configured");
+        if (value == null) {
+            throw new ZLinkFrameworkException(
+                    selectedMesh == null
+                            ? ZLinkFrameworkErrorKind.NOT_CONFIGURED
+                            : ZLinkFrameworkErrorKind.NOT_FOUND,
+                    selectedMesh == null
+                            ? "Actor runtime is not configured"
+                            : "Actor Mesh was not found: " + selectedMesh);
+        }
         return value;
     }
 
@@ -688,16 +698,22 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             // Spot·Actor service 등록을 마친 catalog로 STREAM 시작 전에 생성 절차를 준비한다.
             prepareConstruction(runtimeHandlers);
             this.streams = streamSubsystem.streams();
+            if (actors != null && this.streams != null) {
+                actors.setLocalSessionBindingDestroyer(this.streams::unbindActorForDestroy);
+            }
             if (this.streams != null) {
                 this.streams.attachAdmissionQueue(channelCalls, this.locationRuntime);
 
                 this.meshNodes
                         .nodesByName()
-                        .values()
                         .forEach(
-                                node ->
+                                (meshName, node) ->
                                         node.setSessionRelocationRouteHandler(
-                                                this.streams::handleSessionRelocationRoute));
+                                                (transportSource, command) ->
+                                                        this.streams.handleSessionRelocationRoute(
+                                                                meshName,
+                                                                transportSource,
+                                                                command)));
                 this.meshNodes
                         .nodesByName()
                         .values()

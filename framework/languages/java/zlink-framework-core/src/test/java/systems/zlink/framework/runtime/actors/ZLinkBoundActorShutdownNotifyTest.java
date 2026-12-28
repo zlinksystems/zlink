@@ -22,6 +22,7 @@ import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -309,9 +310,7 @@ final class ZLinkBoundActorShutdownNotifyTest {
                         (proxy, method, args) -> {
                             if ("requestExactActor".equals(method.getName())) {
                                 events.add("disconnect:submit");
-                                @SuppressWarnings("unchecked")
-                                CompletableFuture<Void> admission =
-                                        (CompletableFuture<Void>) args[4];
+                                CompletableFuture<Void> admission = findAdmission(args);
                                 if (admission != null) {
                                     if (acceptDisconnectImmediately) {
                                         admission.complete(null);
@@ -360,6 +359,15 @@ final class ZLinkBoundActorShutdownNotifyTest {
                             }
                             throw new UnsupportedOperationException(method.getName());
                         });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static CompletableFuture<Void> findAdmission(Object[] arguments) {
+        return (CompletableFuture<Void>)
+                Arrays.stream(arguments)
+                        .filter(CompletableFuture.class::isInstance)
+                        .findFirst()
+                        .orElse(null);
     }
 
     private static final class UnusedSerializer implements ZLinkMessageSerializer {

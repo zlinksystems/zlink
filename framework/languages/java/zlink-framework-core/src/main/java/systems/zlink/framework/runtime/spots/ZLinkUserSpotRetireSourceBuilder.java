@@ -1615,7 +1615,8 @@ final class ZLinkUserSpotRetireSourceBuilder {
                 for (Owned actor : captured.inventory().actors()) {
                     var actorSource = actorRoute(actor, false, targetOwnerGenerations);
                     var actorTarget = actorRoute(actor, true, targetOwnerGenerations);
-                    actors.stageRelocationMessageFollow(actorSource, actorTarget);
+                    actors.stageRelocationMessageFollow(
+                            stageRequest.meshName(), actorSource, actorTarget);
                     stagedActors.add(Map.entry(actorSource, actorTarget));
                 }
             } catch (RuntimeException | Error failure) {

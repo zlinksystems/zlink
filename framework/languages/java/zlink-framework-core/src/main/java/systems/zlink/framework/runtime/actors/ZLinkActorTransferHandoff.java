@@ -157,9 +157,10 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
             String actorId,
             ZLinkBackendActorRef sourceActorRef,
             ZLinkBackendActorRef targetActorRef,
+            String targetMeshName,
             Duration duration,
             Consumer<MessageFollowSource> removal) {
-        retain(actorId, sourceActorRef, targetActorRef, null, duration, removal);
+        retain(actorId, sourceActorRef, targetActorRef, null, targetMeshName, duration, removal);
     }
 
     void retain(
@@ -167,6 +168,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
             ZLinkBackendActorRef sourceActorRef,
             ZLinkBackendActorRef targetActorRef,
             SpotTransportAddress targetAddress,
+            String targetMeshName,
             Duration duration,
             Consumer<MessageFollowSource> removal) {
         retain(
@@ -174,6 +176,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
                 sourceActorRef,
                 targetActorRef,
                 targetAddress,
+                targetMeshName,
                 null,
                 null,
                 duration,
@@ -185,10 +188,14 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
             ZLinkBackendActorRef sourceActorRef,
             ZLinkBackendActorRef targetActorRef,
             SpotTransportAddress targetAddress,
+            String targetMeshName,
             ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute,
             ZLinkServiceMessageFollowWireCodec.ActorRoute targetRoute,
             Duration duration,
             Consumer<MessageFollowSource> removal) {
+        if (targetMeshName == null || targetMeshName.isBlank()) {
+            throw new IllegalArgumentException("Message Follow target Mesh name is required");
+        }
         RetainState retainedState =
                 inStateLane(
                         () -> {
@@ -204,6 +211,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
                                             sourceActorRef,
                                             targetActorRef,
                                             targetAddress,
+                                            targetMeshName,
                                             sourceRoute,
                                             targetRoute,
                                             null,
@@ -275,6 +283,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
     }
 
     void stageRelocationRoute(
+            String targetMeshName,
             ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute,
             ZLinkServiceMessageFollowWireCodec.ActorRoute targetRoute,
             systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
@@ -283,6 +292,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
         inStateLane(
                         () ->
                                 stageRelocationRouteOnLane(
+                                        targetMeshName,
                                         sourceRoute,
                                         actorRef(targetRoute),
                                         targetRoute,
@@ -291,6 +301,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
     }
 
     private StageRouteState stageRelocationRouteOnLane(
+            String targetMeshName,
             ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute,
             ZLinkBackendActorRef targetActor,
             ZLinkServiceMessageFollowWireCodec.ActorRoute targetRoute,
@@ -312,6 +323,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
                         actorRef(sourceRoute),
                         targetActor,
                         null,
+                        targetMeshName,
                         sourceRoute,
                         targetRoute,
                         rawTargetRoute,
@@ -323,6 +335,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
     }
 
     CompletionStage<Void> stageRelocationRouteAsync(
+            String targetMeshName,
             ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute,
             ZLinkBackendActorRef targetActor,
             CompletionStage<
@@ -333,7 +346,11 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
                 .runNowOrQueue(
                         () ->
                                 stageRelocationRouteOnLane(
-                                        sourceRoute, targetActor, null, new CompletableFuture<>()))
+                                        targetMeshName,
+                                        sourceRoute,
+                                        targetActor,
+                                        null,
+                                        new CompletableFuture<>()))
                 .thenApply(StageRouteState::releasePrevious)
                 .thenAccept(
                         staged ->
@@ -812,6 +829,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
         private final ZLinkBackendActorRef sourceActorRef;
         private final ZLinkBackendActorRef targetActorRef;
         private final SpotTransportAddress targetAddress;
+        private final String targetMeshName;
         private final ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute;
         private ZLinkServiceMessageFollowWireCodec.ActorRoute targetRoute;
         private CompletableFuture<
@@ -832,6 +850,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
                 ZLinkBackendActorRef sourceActorRef,
                 ZLinkBackendActorRef targetActorRef,
                 SpotTransportAddress targetAddress,
+                String targetMeshName,
                 ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute,
                 ZLinkServiceMessageFollowWireCodec.ActorRoute targetRoute,
                 CompletableFuture<
@@ -844,6 +863,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
             this.sourceActorRef = Objects.requireNonNull(sourceActorRef, "sourceActorRef");
             this.targetActorRef = Objects.requireNonNull(targetActorRef, "targetActorRef");
             this.targetAddress = targetAddress;
+            this.targetMeshName = targetMeshName;
             this.sourceRoute = sourceRoute;
             this.targetRoute = targetRoute;
             this.rawTargetRoute = rawTargetRoute;
@@ -862,6 +882,10 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
 
         SpotTransportAddress targetAddress() {
             return targetAddress;
+        }
+
+        String targetMeshName() {
+            return targetMeshName;
         }
 
         ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute() {

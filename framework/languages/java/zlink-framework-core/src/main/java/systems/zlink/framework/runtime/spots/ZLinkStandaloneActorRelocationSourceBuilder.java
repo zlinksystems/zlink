@@ -1560,6 +1560,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                 return targetRoute(snapshot.authorityOwnerGeneration());
                             });
             return actors.stageRelocationMessageFollowAsync(
+                            stageRequest.meshName(),
                             sourceRoute(),
                             new systems.zlink.framework.runtime.internal.backend
                                     .ZLinkBackendActorRef(

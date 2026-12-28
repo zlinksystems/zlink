@@ -14,18 +14,58 @@ import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshApplicationReceiver;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.testsupport.CommonPoolOccupation;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkJavaPeerLifecycleNotificationTest {
+    @Test
+    void lateActorRequestObserverCompletesOnceAfterLifecycleEnds() throws Exception {
+        assertLateRequestObserverCompletesOnce("late-actor-request");
+    }
+
+    @Test
+    void lateSpotRequestObserverCompletesOnceAfterLifecycleEnds() throws Exception {
+        assertLateRequestObserverCompletesOnce("late-spot-request");
+    }
+
+    private static void assertLateRequestObserverCompletesOnce(String meshName) throws Exception {
+        try (var context = Zlink.createContext();
+                var source = new ZLinkJavaRawMeshNode(context, meshName)) {
+            start(source);
+            var target = RoutingId.from(meshName + "-target");
+            source.close();
+
+            var completed = new CompletableFuture<Throwable>();
+            var completions = new AtomicInteger();
+            var caller =
+                    ZLinkServiceOperationRegistry.<List<byte[]>>prepareRequestOperation(
+                            UUID.randomUUID());
+            Runnable ended =
+                    () -> {
+                        if (completed.complete(
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE, "peer ended")))
+                            completions.incrementAndGet();
+                    };
+            try (var observer = source.waitForPeer(target, caller, () -> {}, ended)) {
+                assertTrue(completed.isDone(), "a late observer must see the closed node");
+                source.signalLifecycleEnded(target).toCompletableFuture().get(3, TimeUnit.SECONDS);
+                assertEquals(1, completions.get(), "duplicate lifecycle signals have one result");
+            }
+        }
+    }
+
     @Test
     void routeEndNotificationProgressesWhileCommonPoolIsOccupied() throws Exception {
         try (var context = Zlink.createContext();

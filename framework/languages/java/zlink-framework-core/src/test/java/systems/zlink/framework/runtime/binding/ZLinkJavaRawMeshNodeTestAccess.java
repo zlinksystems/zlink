@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.RequestOperation;
 import systems.zlink.contracts.messaging.RequestSubmission;
@@ -111,6 +112,10 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
 
     public static ZLinkServiceOperationRegistry operationRegistry(ZLinkInternalMeshNode node) {
         return ((ZLinkJavaRawMeshNode) node).operationRegistry();
+    }
+
+    public static boolean observesPeer(ZLinkInternalMeshNode node, RoutingId target) {
+        return ((ZLinkJavaRawMeshNode) node).observesPeerForTest(target);
     }
 
     /** What the application holds while a request is sent for it. */

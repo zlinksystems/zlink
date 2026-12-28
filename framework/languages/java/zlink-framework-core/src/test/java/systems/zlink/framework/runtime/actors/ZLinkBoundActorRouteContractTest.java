@@ -692,6 +692,7 @@ final class ZLinkBoundActorRouteContractTest {
                         CompletionException.class,
                         () ->
                                 actor.prepareNativeActorRoute(
+                                                "game",
                                                 new ZLinkBackendActorRef(
                                                         RoutingId.from("actor-node-b"),
                                                         "actor-1",
@@ -757,6 +758,7 @@ final class ZLinkBoundActorRouteContractTest {
 
         CompletionStage<Void> preparation =
                 actor.prepareNativeActorRoute(
+                        "game",
                         new ZLinkBackendActorRef(RoutingId.from("actor-node-b"), "actor-1", 7),
                         0L,
                         12,
