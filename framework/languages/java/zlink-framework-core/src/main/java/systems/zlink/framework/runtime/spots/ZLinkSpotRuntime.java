@@ -93,7 +93,9 @@ import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosin
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.UserSpotCloseFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -4849,6 +4851,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkBackendActorRef targetActorRef,
             ZLinkStreamHeader requestHeader,
             ZLinkActorReplyRoute replyRoute,
+            ZLinkServiceFrozenRecordCodec.WireRecord acceptedJournalRecord,
             Optional<LocalActorReply> reply) {
         if (replyRoute == null || reply.isEmpty()) {
             return CompletableFuture.completedFuture(reply);
@@ -4881,6 +4884,37 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             requestHeader.packetName(),
                             Map.of());
             frameBytes = ZLinkStreamFrameCodec.encode(responseHeader, payload.toByteArray());
+        }
+        if (requestHeader.requestSequence().isPresent() && acceptedJournalRecord != null) {
+            var accepted = ZLinkServiceFrozenRecordCodec.decodeActor(acceptedJournalRecord);
+            if (accepted.sourceSessionRid() != null
+                    && accepted.sourceBindingGeneration() > 0
+                    && accepted.sourceSessionSequence() > 0) {
+                var tail =
+                        new ZLinkServiceM6BWireCodec.BoundSessionTail(
+                                accepted.sourceSessionRid(),
+                                accepted.sourceBindingGeneration(),
+                                accepted.sourceSessionSequence());
+                if (primaryNode.hasRemoteActorBoundSessionRoute(targetActorRef)) {
+                    CompletionStage<Void> orderedReply;
+                    try (Message frame = Message.from(frameBytes)) {
+                        orderedReply =
+                                primaryNode.submitTransferredBoundSessionReply(
+                                        targetActorRef,
+                                        accepted.operationHigh(),
+                                        accepted.operationLow(),
+                                        tail,
+                                        List.of(frame));
+                    }
+                    return orderedReply.thenApply(ignored -> Optional.empty());
+                }
+                if (!primaryNode.hasLocalActorBoundSessionRoute(targetActorRef)) {
+                    return CompletableFuture.failedFuture(
+                            new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                    "handoff bound Session reply route is unavailable"));
+                }
+            }
         }
         CompletionStage<Void> submission;
         try {
@@ -5106,6 +5140,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return stage.handle(
                         (reply, error) -> {
                             if (error != null) {
+                                boolean remoteBoundRequest =
+                                        actorIsRequest
+                                                && isRemoteBoundActorRequest(
+                                                        packetHeader, headerPart);
                                 reportDispatchError(
                                         DispatchFailureReport.of(
                                                         ZLinkDispatchErrorSurface.SPOT_ACTOR,
@@ -5126,6 +5164,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                 .error(error));
                                 if (!actorIsRequest) {
                                     return Optional.<ActorDispatchReply>empty();
+                                }
+                                if (remoteBoundRequest) {
+                                    throw new CompletionException(unwrapCompletion(error));
                                 }
                                 return Optional.of(
                                         new ActorDispatchReply(
@@ -6265,18 +6306,43 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return channels != null && channels.dispatchSpotRouteBridgePacket(received);
     }
 
-    void replyActorDispatchError(
+    CompletionStage<Void> replyActorDispatchError(
             SpotDispatchLine dispatchLine,
             ActorPacketFrames.Header packetHeader,
             ZLinkBackendActorReceived headerPart,
             String actorId,
             Throwable error) {
-        replyActorDispatch(
+        return replyActorDispatchError(
+                dispatchLine, packetHeader, headerPart, actorId, error, false);
+    }
+
+    private CompletionStage<Void> replyActorDispatchError(
+            SpotDispatchLine dispatchLine,
+            ActorPacketFrames.Header packetHeader,
+            ZLinkBackendActorReceived headerPart,
+            String actorId,
+            Throwable error,
+            boolean actorTurnEntered) {
+        if (isRemoteBoundActorRequest(packetHeader, headerPart)) {
+            Throwable terminal = actorTurnEntered ? error : new ZLinkPreTurnRequestException(error);
+            headerPart.close();
+            return CompletableFuture.failedFuture(terminal);
+        }
+        return replyActorDispatch(
                 dispatchLine,
                 packetHeader,
                 headerPart,
                 actorId,
                 () -> ActorPacketFrames.encodeError(packetHeader, error));
+    }
+
+    private boolean isRemoteBoundActorRequest(
+            ActorPacketFrames.Header packetHeader, ZLinkBackendActorReceived headerPart) {
+        return packetHeader.requestSeq().isPresent()
+                && headerPart.requestId() != 0
+                && headerPart.sourceSessionRid() != null
+                && !headerPart.sourceNodeRid().equals(primaryNode.routingId())
+                && !isNoBindActorRequest(packetHeader, headerPart);
     }
 
     /** A dropped disconnect notification still succeeds, with no body (binding §7). */
@@ -6301,7 +6367,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 });
     }
 
-    private void replyActorDispatch(
+    private CompletionStage<Void> replyActorDispatch(
             SpotDispatchLine dispatchLine,
             ActorPacketFrames.Header packetHeader,
             ZLinkBackendActorReceived headerPart,
@@ -6312,9 +6378,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             frameBytes = frame.toByteArray();
         } catch (RuntimeException ex) {
             headerPart.close();
-            return;
+            return CompletableFuture.failedFuture(ex);
         }
-        dispatchLine.enqueueDispatch(
+        return dispatchLine.enqueueDispatch(
                 () ->
                         ZLinkHandlerStages.fromStageSupplier(
                                         () ->
@@ -8059,8 +8125,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         actor.context().actorId(),
                                         headerCopy.sourceNodeRid(),
                                         null);
+                                if (registered != null) {
+                                    registered.completeLocal();
+                                }
                                 if (request) {
-                                    replyActorDispatchError(
+                                    return replyActorDispatchError(
                                             currentDispatchLine,
                                             packetHeader,
                                             copyActorReceived(headerCopy),
@@ -8069,10 +8138,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                     "No SPOT actor request handler is registered"
                                                             + " for '"
                                                             + packetHeader.packetName()
-                                                            + "'."));
-                                }
-                                if (registered != null) {
-                                    registered.completeLocal();
+                                                            + "'."),
+                                            true);
                                 }
                                 return CompletableFuture.completedFuture(null);
                             }
@@ -8151,19 +8218,25 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         if (packetHeader.requestSeq().isEmpty()) {
                                             return CompletableFuture.completedFuture(null);
                                         }
-                                        return failActorReply(
-                                                actorId,
+                                        return replyActorDispatchError(
+                                                dispatchLine,
                                                 packetHeader,
-                                                headerCopy.actor(),
-                                                headerCopy.sourceNodeRid(),
-                                                headerCopy.sourceSessionRid(),
-                                                headerCopy.requestId(),
-                                                headerCopy.flags(),
-                                                isNoBindActorRequest(packetHeader, headerCopy),
+                                                headerCopy,
+                                                actorId,
                                                 sealed);
                                     })
                             .toCompletableFuture();
             ZLinkCompletionBridge.forwardCancellation(settled, queued);
+            if (noBindRequest && headerCopy.sourceSessionRid() != null && registered != null) {
+                // An unstarted item is also released on a rejected enqueue. Only a successful
+                // transfer of ownership may acknowledge the original Core request.
+                queued.thenRun(
+                        () -> {
+                            if (registered.releaseTransferredRoute()) {
+                                primaryNode.releaseTransferredBoundRequest(headerCopy.requestId());
+                            }
+                        });
+            }
             return settled;
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);

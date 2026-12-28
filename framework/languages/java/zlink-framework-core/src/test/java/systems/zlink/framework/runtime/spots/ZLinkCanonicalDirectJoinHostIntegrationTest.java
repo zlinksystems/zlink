@@ -142,6 +142,14 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             new AtomicReference<>();
     private static final AtomicReference<CompletableFuture<Void>> RESTORE_GATE =
             new AtomicReference<>();
+    private static final AtomicInteger SESSION_SEAL_COUNT = new AtomicInteger();
+    private static final AtomicReference<CompletableFuture<Void>> SECOND_SESSION_SEAL_SENT =
+            new AtomicReference<>();
+    private static final AtomicReference<
+                    CompletableFuture<ZLinkServiceM6BWireCodec.SessionRelocationSealed>>
+            SECOND_SESSION_SEAL = new AtomicReference<>();
+    private static final AtomicReference<ZLinkServiceM6BWireCodec.SessionRelocationSeal>
+            SESSION_SEAL = new AtomicReference<>();
 
     private static final String NEXT_SPOT_ID = "canonical-next-room";
     private static CompletableFuture<Void> nextJoined;
@@ -460,6 +468,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         LEAVE_SUBMISSION_ENTERED.set(new CompletableFuture<>());
         RESTORE_ENTERED.set(new CompletableFuture<>());
         RESTORE_GATE.set(CompletableFuture.completedFuture(null));
+        SESSION_SEAL_COUNT.set(0);
+        SECOND_SESSION_SEAL_SENT.set(new CompletableFuture<>());
+        SECOND_SESSION_SEAL.set(null);
+        SESSION_SEAL.set(null);
         var locationStore = new ZLinkInMemoryLocationStore();
         var missingAuthority = new MissingAuthorityReadGate();
         var missingDeadline =
@@ -942,7 +954,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                 && (raceExpiry
                                                         || delayTargetLane
                                                         || !Boolean.FALSE.equals(latePrepare)))
-                                        || scenario == Scenario.SHUTDOWN_DURING_RESTORE) {
+                                        || scenario == Scenario.SHUTDOWN_DURING_RESTORE
+                                        || scenario == Scenario.SESSION_SEAL_DISCONNECT) {
                                     EVENTS.add("source.replay:B1");
                                     return CompletableFuture.completedFuture(null);
                                 }
@@ -1152,6 +1165,28 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             }
             activeTurn.complete(null);
             blocker.toCompletableFuture().get(1, TimeUnit.SECONDS);
+            if (scenario == Scenario.SESSION_SEAL_DISCONNECT) {
+                SECOND_SESSION_SEAL_SENT.get().get(4, TimeUnit.SECONDS);
+                var pendingSeal = SECOND_SESSION_SEAL.get();
+                assertNotNull(pendingSeal);
+                assertFalse(pendingSeal.isDone());
+                long chunksBeforeFailure = EVENTS.stream().filter("canonical.data"::equals).count();
+                pendingSeal.completeExceptionally(new IllegalStateException("peer disconnected"));
+                assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> moved.get(4, TimeUnit.SECONDS));
+                b1Accepted.toCompletableFuture().get(4, TimeUnit.SECONDS);
+                assertEquals(
+                        chunksBeforeFailure,
+                        EVENTS.stream().filter("canonical.data"::equals).count());
+                assertTrue(EVENTS.contains("source.replay:B1"));
+                assertTrue(EVENTS.contains("source.queue.restored"));
+                assertBefore("source.queue.restored", "command44.abort");
+                assertFalse(EVENTS.contains("canonical.cutover"));
+                assertFalse(EVENTS.contains("target.open"));
+                assertEquals(0, targetCommits.get());
+                return;
+            }
             if (expiry != null && !Boolean.FALSE.equals(latePrepare)) {
                 try {
                     captureStarted.get(4, TimeUnit.SECONDS);
@@ -2172,6 +2207,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         JOINED_GENERIC_FAILURE(LeaveMode.DELIVER),
         COMPLETION_FAILURE(LeaveMode.DELIVER),
         SHUTDOWN_DURING_RESTORE(LeaveMode.DELIVER),
+        SESSION_SEAL_DISCONNECT(LeaveMode.DELIVER),
         BINDING_ABSENT(LeaveMode.DELIVER);
 
         private final LeaveMode leaveMode;
@@ -2634,6 +2670,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             var seal =
                                                     (ZLinkServiceM6BWireCodec.SessionRelocationSeal)
                                                             arguments[1];
+                                            SESSION_SEAL.set(seal);
                                             assertEquals(TARGET_RID, seal.targetNodeRid());
                                             assertEquals(
                                                     target.status().lifecycleGeneration(),
@@ -2645,6 +2682,16 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                             + seal.session()
                                                                     .ownerLeaseGeneration());
                                             EVENTS.add("command42");
+                                            if (scenario == Scenario.SESSION_SEAL_DISCONNECT
+                                                    && SESSION_SEAL_COUNT.incrementAndGet() == 2) {
+                                                var pending =
+                                                        new CompletableFuture<
+                                                                ZLinkServiceM6BWireCodec
+                                                                        .SessionRelocationSealed>();
+                                                SECOND_SESSION_SEAL.set(pending);
+                                                SECOND_SESSION_SEAL_SENT.get().complete(null);
+                                                yield pending;
+                                            }
                                             yield CompletableFuture.completedFuture(
                                                     new ZLinkServiceM6BWireCodec
                                                             .SessionRelocationSealed(
@@ -2665,11 +2712,25 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                     (ZLinkServiceM6BWireCodec
                                                                     .SessionRelocationRoute)
                                                             arguments[1];
-                                            if (scenario == Scenario.SHUTDOWN_DURING_RESTORE) {
+                                            if (scenario == Scenario.SHUTDOWN_DURING_RESTORE
+                                                    || scenario
+                                                            == Scenario.SESSION_SEAL_DISCONNECT) {
                                                 assertEquals(
                                                         ZLinkServiceM6BWireCodec
                                                                 .SessionRelocationRouteAction.ABORT,
                                                         route.action());
+                                                var seal = SESSION_SEAL.get();
+                                                assertNotNull(seal);
+                                                assertEquals(seal.relocation(), route.relocation());
+                                                assertEquals(
+                                                        seal.coordinator(), route.coordinator());
+                                                assertEquals(
+                                                        seal.actor().actor().actorId(),
+                                                        route.actor().actorId());
+                                                assertEquals(
+                                                        seal.actor().actor().generation(),
+                                                        route.actor().generation());
+                                                assertEquals(seal.session(), route.session());
                                                 assertNull(
                                                         systems.zlink.framework.execution
                                                                 .ZLinkSerialExecutionQueueTestAccess

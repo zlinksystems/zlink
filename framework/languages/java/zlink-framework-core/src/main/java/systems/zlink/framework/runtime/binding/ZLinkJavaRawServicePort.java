@@ -4,6 +4,7 @@ import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.errors.ZlinkRecvException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.ReplyToken;
@@ -38,6 +39,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -213,9 +215,27 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                 router, target, copyMessages(frames, "service multipart must not be empty"));
     }
 
+    CompletionStage<Void> send(
+            RouterSocket router, RoutingId target, List<byte[]> frames, BooleanSupplier current) {
+        return sendMessages(
+                router,
+                target,
+                copyMessages(frames, "service multipart must not be empty"),
+                current);
+    }
+
     /** Consumes every message on every return or throw path. */
     CompletionStage<Void> sendMessages(
             RouterSocket router, RoutingId target, List<Message> messages) {
+        return sendMessages(router, target, messages, () -> true);
+    }
+
+    CompletionStage<Void> sendMessages(
+            RouterSocket router,
+            RoutingId target,
+            List<Message> messages,
+            BooleanSupplier current) {
+        Objects.requireNonNull(current, "current");
         List<Message> ownedMessages = claimMessages(messages);
         boolean completionOwns = false;
         try {
@@ -227,6 +247,10 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                                 if (ownedMessages.isEmpty()) {
                                     throw new IllegalArgumentException(
                                             "service multipart must not be empty");
+                                }
+                                if (!current.getAsBoolean()) {
+                                    return CompletableFuture.failedFuture(
+                                            new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
                                 }
                                 var send = router.send(target);
                                 var submit = send.message(ownedMessages.getFirst());

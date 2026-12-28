@@ -137,7 +137,7 @@ public final class ZLinkServiceM6AWireCodec {
         return ServiceWireValidator.validate(candidate, context) == null;
     }
 
-    static int terminalResult(RequestTerminalResult value) {
+    public static int terminalResult(RequestTerminalResult value) {
         return TERMINALS.read(value);
     }
 
@@ -469,6 +469,55 @@ public final class ZLinkServiceM6AWireCodec {
                     .setPacketName("ZLinkFrameworkMultipart")
                     .setContentType("application/x-zlink-multipart")
                     .build();
+
+    public static byte[] encodeBoundSessionReplied(long correlation) {
+        var tail =
+                ServiceWireV1.RequestSpecificTail.newBuilder()
+                        .setOtherwiseCase(
+                                ServiceWireV1.RequestSpecificTail.OtherwiseCase.newBuilder()
+                                        .setBoundSessionReplied(
+                                                ServiceWireV1.BoundSessionReplied
+                                                        .getDefaultInstance()))
+                        .build();
+        return encodeReplyRecord(
+                correlation,
+                RequestResult.OK.value(),
+                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
+                tail,
+                null,
+                ByteBuffer.allocate(0),
+                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST_VALUE);
+    }
+
+    public static boolean boundSessionReplied(ServiceWireV1.Reply reply) {
+        return reply.getTail().getOtherwiseCase().hasBoundSessionReplied();
+    }
+
+    public static byte[] encodeBoundSessionReply(
+            ZLinkServiceM6BWireCodec.ActorMessage request,
+            List<Message> parts,
+            int terminal,
+            int failure) {
+        var session = Objects.requireNonNull(request.boundSession());
+        if (parts != null && parts.size() != 1) {
+            throw new IllegalArgumentException("bound reply requires one STREAM frame");
+        }
+        var body =
+                ServiceWireV1.BoundSessionReply.newBuilder()
+                        .setOperation(
+                                ServiceWireV1.OperationId.newBuilder()
+                                        .setHigh(request.operationHigh())
+                                        .setLow(request.operationLow()))
+                        .setSourceBindingGeneration(session.sourceBindingGeneration())
+                        .setSourceSessionSequence(session.sourceSessionSequence())
+                        .setTerminalResult(protobufTerminal(terminal));
+        if (failure != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) body.setFailureCodeValue(failure);
+        if (parts != null) body.setPayloadDescriptor(MULTIPART_DESCRIPTOR);
+        var record = ServiceWireV1.ServiceRecord.newBuilder().setBoundSessionReply(body).build();
+        return parts == null
+                ? encodeRecord(record, ByteBuffer.allocate(0))
+                : encodeMultipartRecord(record, parts);
+    }
 
     public static byte[] encodeGenericReply(long correlation, int terminal, int failure) {
         return encodeReplyRecord(

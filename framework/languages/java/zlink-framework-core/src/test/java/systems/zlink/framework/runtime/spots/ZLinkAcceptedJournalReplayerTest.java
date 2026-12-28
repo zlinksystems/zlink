@@ -12,6 +12,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkBindingSubmissions;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -28,6 +29,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 
 final class ZLinkAcceptedJournalReplayerTest {
     @ParameterizedTest
@@ -375,6 +377,247 @@ final class ZLinkAcceptedJournalReplayerTest {
             observed.getLast().toCompletableFuture().join();
             assertEquals(List.of("reply:11"), replies, "only the next owner replies");
         }
+    }
+
+    @Test
+    void replayReplyOwnsBindingSubmissionBeforeStorePublishAndDoesNotHoldActorTurn()
+            throws Exception {
+        var binding =
+                new ZLinkBindingSubmissions.Binding(
+                        RoutingId.from("session-owner"), RoutingId.from("session"), 1);
+        var submissions = new ZLinkBindingSubmissions();
+        var storePublish = new CompletableFuture<Void>();
+        var events = new ArrayList<String>();
+        var replayer =
+                new ZLinkAcceptedJournalReplayer(
+                        record -> CompletableFuture.completedFuture(List.of()),
+                        record -> CompletableFuture.completedFuture(Optional.of(new byte[] {7})),
+                        new ZLinkAcceptedJournalReplayer.ReplyRelay() {
+                            public ZLinkBindingSubmissions.Relay reserveActorReply(
+                                    ZLinkActorAcceptedJournal.Record record) {
+                                return submissions.reserveRelay(binding);
+                            }
+
+                            public CompletionStage<Void> completeSpot(
+                                    ZLinkSpotAcceptedJournal.Record record,
+                                    long sequence,
+                                    List<byte[]> reply,
+                                    Throwable failure) {
+                                throw new AssertionError();
+                            }
+
+                            public CompletionStage<Void> completeActor(
+                                    ZLinkActorAcceptedJournal.Record record,
+                                    long sequence,
+                                    Optional<byte[]> reply,
+                                    Throwable failure) {
+                                throw new AssertionError(
+                                        "replay must use its reserved reply place");
+                            }
+
+                            public CompletionStage<Void> completeActor(
+                                    ZLinkActorAcceptedJournal.Record record,
+                                    long sequence,
+                                    Optional<byte[]> reply,
+                                    Throwable failure,
+                                    ZLinkBindingSubmissions.Relay place) {
+                                return storePublish.thenCompose(
+                                        ignored ->
+                                                ZLinkBindingSubmissions.submitRelay(
+                                                        place,
+                                                        submitted -> {
+                                                            events.add("reply");
+                                                            submitted.complete(null);
+                                                            return CompletableFuture
+                                                                    .completedFuture(null);
+                                                        }));
+                            }
+                        });
+        var queued =
+                new ZLinkQueuedWireRecord(
+                        11,
+                        ZLinkAcceptedJournalTestRecords.actor(
+                                "actor-a", 41, "probe", Map.of(), new byte[] {3}));
+        var terminal = new CompletableFuture<Void>();
+        var observed = new ArrayList<CompletionStage<Void>>();
+        var dispatch = replayer.prepareReplay("actor:actor-a", queued, terminal, observed::add);
+
+        dispatch.get().toCompletableFuture().get();
+        var boundPush =
+                submissions.submit(
+                        binding,
+                        () -> {
+                            events.add("bound push");
+                            return CompletableFuture.completedFuture(null);
+                        });
+        terminal.complete(null);
+        assertTrue(terminal.isDone(), "the Actor turn must finish while Store publish is pending");
+        assertFalse(boundPush.toCompletableFuture().isDone());
+
+        storePublish.complete(null);
+        boundPush.toCompletableFuture().get();
+        assertEquals(List.of("reply", "bound push"), events);
+    }
+
+    @Test
+    void handlerPushThatItAwaitsRunsBeforeItsReplayReply() throws Exception {
+        var binding =
+                new ZLinkBindingSubmissions.Binding(
+                        RoutingId.from("owner"), RoutingId.from("session"), 1);
+        var submissions = new ZLinkBindingSubmissions();
+        var storePublish = new CompletableFuture<Void>();
+        var events = new ArrayList<String>();
+        var pushSubmitted = new CompletableFuture<Void>();
+        var replayer =
+                orderedReplayer(
+                        binding,
+                        submissions,
+                        events,
+                        record -> storePublish,
+                        record -> {
+                            var handlerPush =
+                                    submissions.submit(
+                                            binding,
+                                            () -> {
+                                                events.add("handler push");
+                                                return CompletableFuture.completedFuture(null);
+                                            });
+                            pushSubmitted.complete(null);
+                            return handlerPush.thenApply(ignored -> Optional.of(new byte[] {7}));
+                        });
+        var terminal = new CompletableFuture<Void>();
+        var observed = new ArrayList<CompletionStage<Void>>();
+        var queued = queuedActor(11);
+        var dispatch = replayer.prepareReplay("actor:actor-a", queued, terminal, observed::add);
+
+        var actorTurn = dispatch.get();
+        pushSubmitted.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(
+                events.contains("handler push"),
+                "the handler's bound push must not wait behind its own reply reservation");
+        actorTurn.toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+        terminal.complete(null);
+        var laterPush =
+                submissions.submit(
+                        binding,
+                        () -> {
+                            events.add("later push");
+                            return CompletableFuture.completedFuture(null);
+                        });
+        assertFalse(laterPush.toCompletableFuture().isDone());
+
+        storePublish.complete(null);
+        observed.getFirst().toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+        laterPush.toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(List.of("handler push", "reply:11", "later push"), events);
+    }
+
+    @Test
+    void preparedReplayRepliesFollowEachHandlersBoundPushes() throws Exception {
+        var binding =
+                new ZLinkBindingSubmissions.Binding(
+                        RoutingId.from("owner"), RoutingId.from("session"), 1);
+        var submissions = new ZLinkBindingSubmissions();
+        var events = new ArrayList<String>();
+        var replayer =
+                orderedReplayer(
+                        binding,
+                        submissions,
+                        events,
+                        record -> CompletableFuture.completedFuture(null),
+                        record -> {
+                            long sequence = record.header().requestSequence().orElseThrow();
+                            submissions.submit(
+                                    binding,
+                                    () -> {
+                                        events.add("push:" + sequence);
+                                        return CompletableFuture.completedFuture(null);
+                                    });
+                            return CompletableFuture.completedFuture(
+                                    Optional.of(new byte[] {(byte) sequence}));
+                        });
+        var firstTerminal = new CompletableFuture<Void>();
+        var secondTerminal = new CompletableFuture<Void>();
+        var observed = new ArrayList<CompletionStage<Void>>();
+        var first =
+                replayer.prepareReplay(
+                        "actor:actor-a", queuedActor(11), firstTerminal, observed::add);
+        var second =
+                replayer.prepareReplay(
+                        "actor:actor-a", queuedActor(12), secondTerminal, observed::add);
+
+        first.get().toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+        firstTerminal.complete(null);
+        observed.getFirst().toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+        second.get().toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+        secondTerminal.complete(null);
+        observed.getLast().toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+
+        assertEquals(List.of("push:11", "reply:11", "push:12", "reply:12"), events);
+    }
+
+    private static ZLinkAcceptedJournalReplayer orderedReplayer(
+            ZLinkBindingSubmissions.Binding binding,
+            ZLinkBindingSubmissions submissions,
+            List<String> events,
+            Function<ZLinkActorAcceptedJournal.Record, CompletionStage<Void>> storePublish,
+            ZLinkAcceptedJournalReplayer.ActorDispatch actorDispatch) {
+        return new ZLinkAcceptedJournalReplayer(
+                record -> CompletableFuture.completedFuture(List.of()),
+                actorDispatch,
+                new ZLinkAcceptedJournalReplayer.ReplyRelay() {
+                    @Override
+                    public ZLinkBindingSubmissions.Relay reserveActorReply(
+                            ZLinkActorAcceptedJournal.Record record) {
+                        return submissions.reserveRelay(binding);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> completeSpot(
+                            ZLinkSpotAcceptedJournal.Record record,
+                            long sequence,
+                            List<byte[]> reply,
+                            Throwable failure) {
+                        throw new AssertionError("unexpected Spot reply");
+                    }
+
+                    @Override
+                    public CompletionStage<Void> completeActor(
+                            ZLinkActorAcceptedJournal.Record record,
+                            long sequence,
+                            Optional<byte[]> reply,
+                            Throwable failure) {
+                        throw new AssertionError("replay must use its reply reservation");
+                    }
+
+                    @Override
+                    public CompletionStage<Void> completeActor(
+                            ZLinkActorAcceptedJournal.Record record,
+                            long sequence,
+                            Optional<byte[]> reply,
+                            Throwable failure,
+                            ZLinkBindingSubmissions.Relay reservation) {
+                        return storePublish
+                                .apply(record)
+                                .thenCompose(
+                                        ignored ->
+                                                ZLinkBindingSubmissions.submitRelay(
+                                                        reservation,
+                                                        submitted -> {
+                                                            events.add("reply:" + sequence);
+                                                            submitted.complete(null);
+                                                            return CompletableFuture
+                                                                    .completedFuture(null);
+                                                        }));
+                    }
+                });
+    }
+
+    private static ZLinkQueuedWireRecord queuedActor(long sequence) {
+        return new ZLinkQueuedWireRecord(
+                sequence,
+                ZLinkAcceptedJournalTestRecords.actor(
+                        "actor-a", sequence, "probe", Map.of(), new byte[] {3}));
     }
 
     private enum ReplyBoundary {

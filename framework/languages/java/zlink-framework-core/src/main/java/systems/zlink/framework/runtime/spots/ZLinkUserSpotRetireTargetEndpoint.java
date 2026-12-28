@@ -33,6 +33,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRo
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+import systems.zlink.framework.runtime.internal.service.ZLinkBindingSubmissions;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
@@ -1111,6 +1112,13 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ZLinkSpotRetireControl.StageRequest request, ZLinkTargetRelocationReplies completions) {
         return new ZLinkAcceptedJournalReplayer.ReplyRelay() {
             @Override
+            public ZLinkBindingSubmissions.Relay reserveActorReply(
+                    ZLinkActorAcceptedJournal.Record record) {
+                var binding = actorReplyBinding(request, record);
+                return binding == null ? null : relocationClient.reserveReply(binding);
+            }
+
+            @Override
             public CompletionStage<Void> completeSpot(
                     ZLinkSpotAcceptedJournal.Record record,
                     long acceptedSequence,
@@ -1158,6 +1166,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         }
                     }
                 }
+                var canonicalPayload = payload;
                 return completeCanonicalReplay(
                         request,
                         completions,
@@ -1170,13 +1179,15 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         record.sourceOwnerLeaseGeneration(),
                         sourceNode,
                         record.sourceNodeGeneration(),
-                        payload,
+                        () -> canonicalPayload,
                         failure,
                         sourceReplies == null
                                         || !sourceReplies.dispatchErrorsEnabled()
                                         || record.parts().isEmpty()
                                 ? null
-                                : new String(record.parts().getFirst(), StandardCharsets.UTF_8));
+                                : new String(record.parts().getFirst(), StandardCharsets.UTF_8),
+                        null,
+                        null);
             }
 
             @Override
@@ -1185,10 +1196,17 @@ final class ZLinkUserSpotRetireTargetEndpoint
                     long acceptedSequence,
                     Optional<byte[]> reply,
                     Throwable failure) {
-                CanonicalReplyPayload payload =
-                        (reply == null ? Optional.<byte[]>empty() : reply)
-                                .map(bytes -> canonicalActorReply(record, bytes))
-                                .orElse(null);
+                return completeActor(
+                        record, acceptedSequence, reply, failure, reserveActorReply(record));
+            }
+
+            @Override
+            public CompletionStage<Void> completeActor(
+                    ZLinkActorAcceptedJournal.Record record,
+                    long acceptedSequence,
+                    Optional<byte[]> reply,
+                    Throwable failure,
+                    ZLinkBindingSubmissions.Relay reservation) {
                 return completeCanonicalReplay(
                         request,
                         completions,
@@ -1202,11 +1220,27 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         record.sourceOwnerLeaseGeneration(),
                         record.sourceNodeRid(),
                         record.sourceNodeGeneration(),
-                        payload,
+                        () ->
+                                (reply == null ? Optional.<byte[]>empty() : reply)
+                                        .map(bytes -> canonicalActorReply(record, bytes))
+                                        .orElse(null),
                         failure,
-                        record.header().name());
+                        record.header().name(),
+                        actorReplyBinding(request, record),
+                        reservation);
             }
         };
+    }
+
+    private static ZLinkSpotRetireControl.SessionRouteFence actorReplyBinding(
+            ZLinkSpotRetireControl.StageRequest request, ZLinkActorAcceptedJournal.Record record) {
+        return record.sourceSessionRid() == null || record.replyRouteId().isEmpty()
+                ? null
+                : ZLinkMovingSessions.find(
+                        request.sessionRoutes(),
+                        record.actorId(),
+                        record.sourceSessionRid(),
+                        record.sourceBindingGeneration());
     }
 
     private static CanonicalReplyPayload canonicalActorReply(
@@ -1230,100 +1264,114 @@ final class ZLinkUserSpotRetireTargetEndpoint
             long sourceOwnerLeaseGeneration,
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
-            CanonicalReplyPayload payload,
+            Supplier<CanonicalReplyPayload> payload,
             Throwable failure,
-            String packetName) {
-        if (replyRouteId != 0 && payload == null && failure == null) {
-            return CompletableFuture.failedFuture(
-                    new IllegalStateException(
-                            "canonical request replay produced no terminal payload"));
-        }
+            String packetName,
+            ZLinkSpotRetireControl.SessionRouteFence binding,
+            ZLinkBindingSubmissions.Relay reservation) {
         boolean actor = participant.fence().objectKind() == ZLinkPlacementObjectKind.ACTOR.value();
-        if (failure != null && sourceReplies != null && sourceReplies.dispatchErrorsEnabled()) {
-            sourceReplies.reportDispatchError(
-                    DispatchFailureReport.of(
-                                    actor
-                                            ? ZLinkDispatchErrorSurface.SPOT_ACTOR
-                                            : ZLinkDispatchErrorSurface.SPOT_ROUTE,
-                                    actor
-                                            ? (replyRouteId == 0
-                                                    ? ZLinkDispatchMessageKind.ACTOR_SEND
-                                                    : ZLinkDispatchMessageKind.ACTOR_REQUEST)
-                                            : (replyRouteId == 0
-                                                    ? ZLinkDispatchMessageKind.SEND
-                                                    : ZLinkDispatchMessageKind.REQUEST),
-                                    ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
-                                    replyRouteId == 0
-                                            ? ZLinkDispatchErrorAction.DROP
-                                            : ZLinkDispatchErrorAction.REPLY_ERROR)
-                            .packetName(packetName)
-                            .spotId(request.spotId())
-                            .actorId(actor ? participant.fence().objectId() : null)
-                            .sourceRid(sourceNodeRid)
-                            .correlationId(replyRouteId == 0 ? null : Long.toString(replyRouteId))
-                            .error(failure));
+        var place =
+                reservation != null || binding == null
+                        ? reservation
+                        : relocationClient.reserveReply(binding);
+        try {
+            CanonicalReplyPayload canonicalPayload = payload.get();
+            if (replyRouteId != 0 && canonicalPayload == null && failure == null) {
+                throw new IllegalStateException(
+                        "canonical request replay produced no terminal payload");
+            }
+            if (failure != null && sourceReplies != null && sourceReplies.dispatchErrorsEnabled()) {
+                sourceReplies.reportDispatchError(
+                        DispatchFailureReport.of(
+                                        actor
+                                                ? ZLinkDispatchErrorSurface.SPOT_ACTOR
+                                                : ZLinkDispatchErrorSurface.SPOT_ROUTE,
+                                        actor
+                                                ? (replyRouteId == 0
+                                                        ? ZLinkDispatchMessageKind.ACTOR_SEND
+                                                        : ZLinkDispatchMessageKind.ACTOR_REQUEST)
+                                                : (replyRouteId == 0
+                                                        ? ZLinkDispatchMessageKind.SEND
+                                                        : ZLinkDispatchMessageKind.REQUEST),
+                                        ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
+                                        replyRouteId == 0
+                                                ? ZLinkDispatchErrorAction.DROP
+                                                : ZLinkDispatchErrorAction.REPLY_ERROR)
+                                .packetName(packetName)
+                                .spotId(request.spotId())
+                                .actorId(actor ? participant.fence().objectId() : null)
+                                .sourceRid(sourceNodeRid)
+                                .correlationId(
+                                        replyRouteId == 0 ? null : Long.toString(replyRouteId))
+                                .error(failure));
+            }
+            if (replyRouteId == 0) {
+                if (place != null) place.discard();
+                return CompletableFuture.completedFuture(null);
+            }
+            int[] terminal =
+                    failure == null
+                            ? null
+                            : ZLinkRequestFailureMapping.outgoing(
+                                    failure instanceof ZLinkFrameworkException framework
+                                            ? framework.kind()
+                                            : ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+                                    ZLinkRequestFailureMapping.causeCode(failure));
+            var completion =
+                    new CanonicalReply(
+                            operationHigh,
+                            operationLow,
+                            sourceOwnerId,
+                            sourceOwnerLeaseGeneration,
+                            sourceNodeRid,
+                            sourceNodeGeneration,
+                            acceptedSequence,
+                            terminal == null ? RequestResult.OK.value() : terminal[0],
+                            terminal == null ? FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE : terminal[1],
+                            failure == null ? canonicalPayload : null);
+            var delivery =
+                    completions.complete(
+                            entry(request, participant, completion),
+                            () ->
+                                    entry(
+                                            request,
+                                            participant,
+                                            new CanonicalReply(
+                                                    operationHigh,
+                                                    operationLow,
+                                                    sourceOwnerId,
+                                                    sourceOwnerLeaseGeneration,
+                                                    sourceNodeRid,
+                                                    sourceNodeGeneration,
+                                                    acceptedSequence,
+                                                    RequestResult.INTERNAL_ERROR.value(),
+                                                    FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE,
+                                                    null)),
+                            row -> sendStored(row, place));
+            return delivery.whenComplete(
+                    (ignored, relayFailure) -> {
+                        if (place != null) place.discard();
+                        if (relayFailure != null
+                                && sourceReplies != null
+                                && sourceReplies.dispatchErrorsEnabled()) {
+                            sourceReplies.reportDispatchError(
+                                    DispatchFailureReport.of(
+                                                    ZLinkDispatchErrorSurface.SPOT_ROUTE,
+                                                            ZLinkDispatchMessageKind.RESPONSE,
+                                                    ZLinkDispatchErrorReason.REPLY_PATH_MISSING,
+                                                            ZLinkDispatchErrorAction.FAIL_CALLER)
+                                            .packetName(packetName)
+                                            .spotId(request.spotId())
+                                            .actorId(actor ? participant.fence().objectId() : null)
+                                            .sourceRid(sourceNodeRid)
+                                            .correlationId(Long.toString(replyRouteId))
+                                            .error(relayFailure));
+                        }
+                    });
+        } catch (RuntimeException | Error replayFailure) {
+            if (place != null) place.discard();
+            return CompletableFuture.failedFuture(replayFailure);
         }
-        if (replyRouteId == 0) {
-            return CompletableFuture.completedFuture(null);
-        }
-        int[] terminal =
-                failure == null
-                        ? null
-                        : ZLinkRequestFailureMapping.outgoing(
-                                failure instanceof ZLinkFrameworkException framework
-                                        ? framework.kind()
-                                        : ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                                ZLinkRequestFailureMapping.causeCode(failure));
-        var completion =
-                new CanonicalReply(
-                        operationHigh,
-                        operationLow,
-                        sourceOwnerId,
-                        sourceOwnerLeaseGeneration,
-                        sourceNodeRid,
-                        sourceNodeGeneration,
-                        acceptedSequence,
-                        terminal == null ? RequestResult.OK.value() : terminal[0],
-                        terminal == null ? FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE : terminal[1],
-                        failure == null ? payload : null);
-        var delivery =
-                completions.complete(
-                        entry(request, participant, completion),
-                        () ->
-                                entry(
-                                        request,
-                                        participant,
-                                        new CanonicalReply(
-                                                operationHigh,
-                                                operationLow,
-                                                sourceOwnerId,
-                                                sourceOwnerLeaseGeneration,
-                                                sourceNodeRid,
-                                                sourceNodeGeneration,
-                                                acceptedSequence,
-                                                RequestResult.INTERNAL_ERROR.value(),
-                                                FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE,
-                                                null)),
-                        this::sendStored);
-        return delivery.whenComplete(
-                (ignored, relayFailure) -> {
-                    if (relayFailure != null
-                            && sourceReplies != null
-                            && sourceReplies.dispatchErrorsEnabled()) {
-                        sourceReplies.reportDispatchError(
-                                DispatchFailureReport.of(
-                                                ZLinkDispatchErrorSurface.SPOT_ROUTE,
-                                                        ZLinkDispatchMessageKind.RESPONSE,
-                                                ZLinkDispatchErrorReason.REPLY_PATH_MISSING,
-                                                        ZLinkDispatchErrorAction.FAIL_CALLER)
-                                        .packetName(packetName)
-                                        .spotId(request.spotId())
-                                        .actorId(actor ? participant.fence().objectId() : null)
-                                        .sourceRid(sourceNodeRid)
-                                        .correlationId(Long.toString(replyRouteId))
-                                        .error(relayFailure));
-                    }
-                });
     }
 
     private ZLinkServiceRelocationWireCodec.ReplyRelay canonicalRelay(
@@ -1406,6 +1454,11 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     CompletionStage<State> sendStored(ZLinkRelocationReplyRow entry) {
+        return sendStored(entry, null);
+    }
+
+    private CompletionStage<State> sendStored(
+            ZLinkRelocationReplyRow entry, ZLinkBindingSubmissions.Relay place) {
         var stored = relocationWire.decodeStoredReply(entry.reply());
         var source = entry.source();
         var expectedSource =
@@ -1414,8 +1467,16 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         source.leaseGeneration(),
                         RoutingId.fromHex(source.nodeRid()),
                         source.nodeGeneration());
-        return relocationClient
-                .relayCanonicalReply(expectedSource.nodeRid(), expectedSource, stored, routeTimeout)
+        return ZLinkBindingSubmissions.submitRelay(
+                        place,
+                        (submitted, currentAttempt) ->
+                                relocationClient.relayCanonicalReply(
+                                        expectedSource.nodeRid(),
+                                        expectedSource,
+                                        stored,
+                                        routeTimeout,
+                                        submitted,
+                                        currentAttempt))
                 .thenApply(
                         ack ->
                                 ack.status() == ReplyRelayAck.TERMINAL_RECEIVED

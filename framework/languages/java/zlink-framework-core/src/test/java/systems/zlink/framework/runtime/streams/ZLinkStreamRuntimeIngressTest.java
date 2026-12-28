@@ -2061,7 +2061,8 @@ final class ZLinkStreamRuntimeIngressTest {
                 assertEquals("500", reply.header().metadata().get("$zlink.admission.retryAfterMs"));
                 assertEquals(
                         AUTHENTICATION_FIXTURE_JSON.readTree(
-                                "{\"code\":\"unavailable\",\"message\":\"Authentication admission is full.\"}"),
+                                "{\"code\":\"unavailable\",\"message\":\"Authentication admission"
+                                        + " is full.\"}"),
                         AUTHENTICATION_FIXTURE_JSON.readTree(reply.body()));
                 assertEquals(List.of(first), TestSession.created);
                 assertEquals(1, first.dispatchCount.get());
@@ -3591,7 +3592,8 @@ final class ZLinkStreamRuntimeIngressTest {
         var level = severe ? Level.SEVERE : Level.WARNING;
         String message =
                 severe
-                        ? "STREAM runtime resources did not quiesce; native stream and context remain open"
+                        ? "STREAM runtime resources did not quiesce; native stream and context"
+                                + " remain open"
                         : "STREAM liveness executor did not terminate within the close deadline";
         CompletableFuture<Void> closed;
         try (var log = new BlockingStreamLog(level, message)) {
@@ -4151,6 +4153,101 @@ final class ZLinkStreamRuntimeIngressTest {
             submissions.add("close");
             return super.disconnectBoundSessionPeerAsync(peer, actorSlot);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void failedBindChecksSealDeadlineAndRecordsOnlyLiveResults(boolean expired) throws Exception {
+        TestSession.replacementMode = ReplacementMode.PENDING;
+        var stream = new PendingBindingStream();
+        var clock = new AtomicLong();
+        var stateLane = new ZLinkStateLane();
+        var fixture =
+                startReplacement(
+                        stream,
+                        stateLane,
+                        () -> true,
+                        ZLinkStreamRuntime::newReplyRetryExecutor,
+                        generation -> generation == 5,
+                        clock::get);
+        var runtime = fixture.runtime();
+        runtimes.add(runtime);
+        var session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        var actor =
+                fixture.actors()
+                        .getOrCreateLocalActor(REPLACEMENT_ACTOR, ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        var ref = fixture.actors().currentRef(actor);
+        var binding =
+                runtime.sessionActors("stream", PEER_A)
+                        .bind(new ActorRef(ref.actorId(), ref.generation(), MESH, ref.nodeRid()))
+                        .toCompletableFuture();
+        stream.acknowledged.get(5, TimeUnit.SECONDS);
+        var seal =
+                sessionSeal(new ZLinkServiceM6BWireCodec.RelocationIdentity(4, 2), ref, PEER_A, 1);
+        var pending =
+                runtime.handleSessionRelocationSeal(ref.nodeRid(), seal).toCompletableFuture();
+        stateLane.runAsync(() -> null).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertFalse(pending.isDone());
+        if (expired) clock.addAndGet(Duration.ofDays(1).toNanos());
+        stream.installation.completeExceptionally(new IllegalStateException("bind failed"));
+        assertThrows(CompletionException.class, binding::join);
+        var absent = ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT;
+        if (expired) {
+            assertNull(pending.get(5, TimeUnit.SECONDS));
+            var changed = sessionSeal(seal.relocation(), ref, PEER_A, 2);
+            assertEquals(absent, sealResult(runtime, ref, changed));
+            return;
+        }
+        assertEquals(absent, pending.get(5, TimeUnit.SECONDS).result());
+        assertEquals(absent, sealResult(runtime, ref, seal));
+        var changed = sessionSeal(seal.relocation(), ref, PEER_A, 2);
+        var failure =
+                assertThrows(CompletionException.class, () -> sealResult(runtime, ref, changed));
+        assertEquals(
+                ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                ((ZLinkFrameworkException) failure.getCause()).kind());
+    }
+
+    @Test
+    void abortWithdrawsPendingSealBeforeBindingPublishes() throws Exception {
+        TestSession.replacementMode = ReplacementMode.PENDING;
+        var stream = new PendingBindingStream();
+        FakeStream transport = stream;
+        var fixture = startReplacement(stream);
+        var runtime = fixture.runtime();
+        runtimes.add(runtime);
+        var session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        var actor =
+                fixture.actors()
+                        .getOrCreateLocalActor(REPLACEMENT_ACTOR, ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        var ref = fixture.actors().currentRef(actor);
+        var binding =
+                runtime.sessionActors("stream", PEER_A)
+                        .bind(new ActorRef(ref.actorId(), ref.generation(), MESH, ref.nodeRid()))
+                        .toCompletableFuture();
+        stream.acknowledged.get(5, TimeUnit.SECONDS);
+        var seal =
+                sessionSeal(new ZLinkServiceM6BWireCodec.RelocationIdentity(4, 2), ref, PEER_A, 1);
+        var pending =
+                runtime.handleSessionRelocationSeal(ref.nodeRid(), seal).toCompletableFuture();
+        assertFalse(pending.isDone());
+        var abort = sessionAbort(seal);
+        runtime.handleSessionRelocationRoute(abort.coordinator().nodeRid(), abort)
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        assertNull(pending.get(5, TimeUnit.SECONDS));
+        stream.installation.complete(null);
+        binding.get(5, TimeUnit.SECONDS);
+        assertEquals(1, stream.publications.get());
+        assertEquals(0, transport.disconnectCalls.get());
     }
 
     @ParameterizedTest
