@@ -115,9 +115,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         private TaskCompletionSource DrainCancellationCompletion =>
             LazyInitializer.EnsureInitialized(
                 ref _drainCancellation,
-                static () => new TaskCompletionSource(
-                    TaskCreationOptions.RunContinuationsAsynchronously
-                )
+                static () =>
+                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
             );
     }
 
@@ -979,8 +978,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         using var cancelRegistration = cancellationToken.UnsafeRegister(
             static (state, token) =>
             {
-                var (deadlineEntry, submissionCancellation) =
-                    ((ZLinkRequestDeadlineIndex.Entry, SubmissionCancellation))state!;
+                var (deadlineEntry, submissionCancellation) = ((
+                    ZLinkRequestDeadlineIndex.Entry,
+                    SubmissionCancellation
+                ))
+                    state!;
                 submissionCancellation.CancelForCaller();
                 deadlineEntry.Fail(new OperationCanceledException(token));
             },

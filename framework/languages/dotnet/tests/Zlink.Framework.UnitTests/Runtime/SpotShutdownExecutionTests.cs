@@ -187,8 +187,9 @@ public sealed class SpotShutdownExecutionTests
         );
         var member = Assert.IsType<MemberActor>(await runtime.FindActorAsync("member"));
         Assert.True(
-            (await activation.JoinActorAsync(member, ZLinkMessage.Empty, CancellationToken.None))
-                .Accepted
+            (
+                await activation.JoinActorAsync(member, ZLinkMessage.Empty, CancellationToken.None)
+            ).Accepted
         );
         var gate = activation._serial.ActorIngressOwner!;
         var gateEntered = 0;
@@ -871,7 +872,6 @@ public sealed class SpotShutdownExecutionTests
             scope.Closing();
             return ValueTask.CompletedTask;
         }
-
     }
 
     public sealed class MemberEntry(IZLinkEntrySpotContext context) : IZLinkEntrySpot<MemberActor>

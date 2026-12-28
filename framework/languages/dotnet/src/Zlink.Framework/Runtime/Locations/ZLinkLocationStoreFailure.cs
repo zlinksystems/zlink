@@ -95,22 +95,20 @@ internal static class ZLinkLocationStoreFailure
 
         if (
             error
-                is IOException
-                    or TimeoutException
-                    or ZLinkFrameworkException
-                    { RetryAdvice: ZLinkRetryAdvice.RetryAfterBackoff }
+            is IOException
+                or TimeoutException
+                or ZLinkFrameworkException { RetryAdvice: ZLinkRetryAdvice.RetryAfterBackoff }
         )
             return true;
 
         for (Exception? current = error; current is not null; current = current.InnerException)
             if (
-                current
-                    is ZlinkSubmitException
-                    {
-                        Result: ZlinkSubmitException.ErrorCode.Backpressured
-                            or ZlinkSubmitException.ErrorCode.NotConnected
-                            or ZlinkSubmitException.ErrorCode.NotFound,
-                    }
+                current is ZlinkSubmitException
+                {
+                    Result: ZlinkSubmitException.ErrorCode.Backpressured
+                        or ZlinkSubmitException.ErrorCode.NotConnected
+                        or ZlinkSubmitException.ErrorCode.NotFound,
+                }
             )
                 return true;
 

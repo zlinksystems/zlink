@@ -13657,11 +13657,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             );
 
             var failure = await Record.ExceptionAsync(() =>
-                pipeline.DispatchReplayAsync(
-                    new ZLinkSpotActorFrameBatch([first]),
-                    _ => Interlocked.Increment(ref acknowledgements),
-                    CancellationToken.None
-                ).AsTask()
+                pipeline
+                    .DispatchReplayAsync(
+                        new ZLinkSpotActorFrameBatch([first]),
+                        _ => Interlocked.Increment(ref acknowledgements),
+                        CancellationToken.None
+                    )
+                    .AsTask()
             );
             var protocolFailure = Assert.IsType<ZLinkFrameworkException>(failure);
             Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, protocolFailure.Kind);

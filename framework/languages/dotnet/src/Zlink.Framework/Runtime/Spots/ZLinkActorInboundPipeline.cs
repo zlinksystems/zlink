@@ -1085,8 +1085,7 @@ internal sealed class ZLinkActorInboundPipeline(
                 .ConfigureAwait(false);
             if (completeCanonicalReplay is not null)
             {
-                await DrainBoundSessionAsync(boundSession, cancellationToken)
-                    .ConfigureAwait(false);
+                await DrainBoundSessionAsync(boundSession, cancellationToken).ConfigureAwait(false);
                 await completeCanonicalReplay(frame, null, cancellationToken).ConfigureAwait(false);
                 return;
             }
@@ -1116,10 +1115,8 @@ internal sealed class ZLinkActorInboundPipeline(
                 exception =>
                     ZLinkFrameworkDebugLog.SpotDiscovery($"{operation} retry: {exception.Message}"),
                 runtime.ShutdownToken,
-                exception => !ZLinkLocationStoreFailure.IsUnavailable(
-                    exception,
-                    runtime.ShutdownToken
-                )
+                exception =>
+                    !ZLinkLocationStoreFailure.IsUnavailable(exception, runtime.ShutdownToken)
             )
             .ConfigureAwait(false);
     }
@@ -1133,9 +1130,8 @@ internal sealed class ZLinkActorInboundPipeline(
         {
             await boundSession.DrainAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (
-            !ZLinkLocationStoreFailure.IsUnavailable(exception, runtime.ShutdownToken)
-        )
+        catch (Exception exception)
+            when (!ZLinkLocationStoreFailure.IsUnavailable(exception, runtime.ShutdownToken))
         {
             await boundSession.ReleaseDeferredAsync().ConfigureAwait(false);
             throw;

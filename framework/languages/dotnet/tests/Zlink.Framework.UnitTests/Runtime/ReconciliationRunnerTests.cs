@@ -82,16 +82,12 @@ public sealed class ReconciliationRunnerTests
                 _ =>
                 {
                     attempts++;
-                    return ValueTask.FromException(
-                        attempts == 1 ? unavailable : protocolError
-                    );
+                    return ValueTask.FromException(attempts == 1 ? unavailable : protocolError);
                 },
                 reported.Add,
                 CancellationToken.None,
-                exception => !ZLinkLocationStoreFailure.IsUnavailable(
-                    exception,
-                    CancellationToken.None
-                ),
+                exception =>
+                    !ZLinkLocationStoreFailure.IsUnavailable(exception, CancellationToken.None),
                 TimeSpan.Zero
             )
         );
@@ -132,9 +128,8 @@ public sealed class ReconciliationRunnerTests
             {
                 await boundSession.DrainAsync(cancellationToken);
             }
-            catch (Exception exception) when (
-                !ZLinkLocationStoreFailure.IsUnavailable(exception, CancellationToken.None)
-            )
+            catch (Exception exception)
+                when (!ZLinkLocationStoreFailure.IsUnavailable(exception, CancellationToken.None))
             {
                 await boundSession.ReleaseDeferredAsync();
                 throw;
@@ -146,10 +141,8 @@ public sealed class ReconciliationRunnerTests
                 DrainAsync,
                 static _ => { },
                 CancellationToken.None,
-                exception => !ZLinkLocationStoreFailure.IsUnavailable(
-                    exception,
-                    CancellationToken.None
-                ),
+                exception =>
+                    !ZLinkLocationStoreFailure.IsUnavailable(exception, CancellationToken.None),
                 TimeSpan.Zero
             )
         );

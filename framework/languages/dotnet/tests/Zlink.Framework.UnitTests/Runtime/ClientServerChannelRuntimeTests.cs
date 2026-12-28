@@ -583,13 +583,11 @@ public sealed partial class ClientServerChannelRuntimeTests(
         );
         var submissionToken = submission.Token;
         var withdrawnBeforeEntryEnded = false;
-        using var entryCancellation = caller.Token.Register(
-            () =>
-            {
-                submission.Dispose();
-                withdrawnBeforeEntryEnded = submissionToken.IsCancellationRequested;
-            }
-        );
+        using var entryCancellation = caller.Token.Register(() =>
+        {
+            submission.Dispose();
+            withdrawnBeforeEntryEnded = submissionToken.IsCancellationRequested;
+        });
 
         caller.Cancel();
 
