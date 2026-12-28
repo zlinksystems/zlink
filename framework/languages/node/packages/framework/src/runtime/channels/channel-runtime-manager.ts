@@ -103,7 +103,8 @@ export class ZLinkChannelRuntimeManager {
       this.sockets,
       codecs,
       dispatchServices,
-      this.requests
+      this.requests,
+      options.outboundDrainingSignal
     );
     this.lifecycle = new ZLinkChannelRuntimeLifecycle({
       registration,
@@ -512,6 +513,7 @@ function splitMonitoringSocketSourceName(sourceName: string): readonly [string, 
 
 export interface ZLinkChannelRuntimeManagerOptions {
   readonly requests?: RequestRuntime;
+  readonly outboundDrainingSignal?: () => AbortSignal;
   readonly listenerRecords?: ZLinkListenerRecords;
   readonly internalRouteSendHandlers?: ReadonlyMap<string, ZLinkRouteRuntimeSendHandler>;
   readonly internalRouteRequestHandlers?: ReadonlyMap<string, ZLinkRouteRuntimeRequestHandler>;

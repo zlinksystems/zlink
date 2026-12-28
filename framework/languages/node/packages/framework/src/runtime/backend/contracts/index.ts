@@ -1016,6 +1016,7 @@ export interface ZLinkMeshBackendAdapter {
       readonly infrastructureTaskRunner?: import('../../spots/spot-actor-join-dispatch').ZLinkDetachedTaskRunner;
       readonly peerAdmissionSealed?: () => boolean;
       readonly preSubmitAbortSignal?: AbortSignal;
+      readonly applicationPreSubmitAbortSignal?: AbortSignal;
     }
   ): ZLinkBackendMeshNode;
 }

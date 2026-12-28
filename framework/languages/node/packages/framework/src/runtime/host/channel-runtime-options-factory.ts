@@ -24,6 +24,7 @@ export interface ZLinkChannelRuntimeOptionsFactoryOptions {
   readonly spotManager: () => DefaultZLinkSpotManager | undefined;
   readonly oneWayFailureSink: (error: unknown) => void;
   readonly applicationJobQueue: ApplicationJobQueue;
+  readonly outboundDrainingSignal: () => AbortSignal;
 }
 
 export class ZLinkChannelRuntimeOptionsFactory {
@@ -35,6 +36,7 @@ export class ZLinkChannelRuntimeOptionsFactory {
       messageFlowModeCell: this.options.messageFlowModeCell,
       telemetryLease: this.options.telemetryLease,
       applicationJobQueue: this.options.applicationJobQueue,
+      outboundDrainingSignal: this.options.outboundDrainingSignal,
       oneWayFailureSink: this.options.oneWayFailureSink,
       internalRouteSendHandlers: this.internalRouteSendHandlers(),
       internalRouteRequestHandlers: this.internalRouteRequestHandlers(),
