@@ -38,7 +38,11 @@
       "hex": "d3000000012a05f200",
       "expected": "5000000000"
     },
+    "binary": "c401ff",
+    "extension": "d401ff",
     "typed-failures": {
+      "unsigned-64-over-int": "cf0000000100000001",
+      "unsigned-8-over-byte": "ccc8",
       "unsigned-64-max": "cfffffffffffffffff",
       "unsigned-64-high-bit": "cf8000000000000000",
       "unsigned-32-over-int": "ce80000000",

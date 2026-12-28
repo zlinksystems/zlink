@@ -63,7 +63,7 @@ class KotlinMessagePackCodecRoundTripTest {
     fun missingKotlinPrimitivePropertiesUseDefaultsAndExplicitNilFails() {
         val codec = ZLinkMessagePackCodec.defaultCodec()
         assertEquals(
-            KotlinPrimitives(0, false),
+            KotlinPrimitives(0, false, 0L, null),
             decodePrimitives(codec, byteArrayOf(0x80.toByte())),
         )
         assertThrows(IllegalArgumentException::class.java) {
@@ -118,7 +118,12 @@ class KotlinMessagePackCodecRoundTripTest {
 
     data class KotlinNames(val xValue: String, val isReady: Boolean)
 
-    data class KotlinPrimitives(val count: Int = 0, val ready: Boolean = false)
+    data class KotlinPrimitives(
+        val count: Int,
+        val ready: Boolean,
+        val id: Long,
+        val name: String?,
+    )
 
     data class KotlinRequired(val name: String)
 

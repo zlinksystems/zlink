@@ -106,16 +106,16 @@ public final class ZLinkFrameworkJsonProfile {
     private static final class ConstructorRequirednessIntrospector
             extends JacksonAnnotationIntrospector {
         private final boolean enforceNullability;
-        private final boolean optionalRecordComponents;
+        private final boolean messagePack;
 
         private ConstructorRequirednessIntrospector() {
             this(true, false);
         }
 
         private ConstructorRequirednessIntrospector(
-                boolean enforceNullability, boolean optionalRecordComponents) {
+                boolean enforceNullability, boolean messagePack) {
             this.enforceNullability = enforceNullability;
-            this.optionalRecordComponents = optionalRecordComponents;
+            this.messagePack = messagePack;
         }
 
         @Override
@@ -166,9 +166,12 @@ public final class ZLinkFrameworkJsonProfile {
                 return super.hasRequiredMarker(member);
             }
             if (parameter.getDeclaringClass().isRecord()) {
-                return optionalRecordComponents
-                        ? Boolean.FALSE
-                        : !isJavaRecordOptionalComponent(parameter);
+                return messagePack ? Boolean.FALSE : !isJavaRecordOptionalComponent(parameter);
+            }
+            if (messagePack
+                    && KotlinAwareLowerCamelCaseStrategy.isKotlinClass(
+                            parameter.getDeclaringClass())) {
+                return Boolean.FALSE;
             }
             Boolean optional = isKotlinOptionalParameter(parameter);
             return optional != null ? !optional : Boolean.TRUE;
@@ -568,7 +571,7 @@ public final class ZLinkFrameworkJsonProfile {
                                         return writers;
                                     }
                                 });
-                        addOptionalPrimitiveValueInstantiators(context);
+                        addOptionalPrimitiveValueInstantiators(context, false);
                         context.addBeanDeserializerModifier(
                                 new BeanDeserializerModifier() {
                                     @Override
@@ -687,12 +690,13 @@ public final class ZLinkFrameworkJsonProfile {
         return new SimpleModule("framework-optional-primitive-values") {
             @Override
             public void setupModule(Module.SetupContext context) {
-                addOptionalPrimitiveValueInstantiators(context);
+                addOptionalPrimitiveValueInstantiators(context, true);
             }
         };
     }
 
-    private static void addOptionalPrimitiveValueInstantiators(Module.SetupContext context) {
+    private static void addOptionalPrimitiveValueInstantiators(
+            Module.SetupContext context, boolean messagePack) {
         context.addValueInstantiators(
                 new ValueInstantiators.Base() {
                     @Override
@@ -700,7 +704,11 @@ public final class ZLinkFrameworkJsonProfile {
                             com.fasterxml.jackson.databind.DeserializationConfig config,
                             com.fasterxml.jackson.databind.BeanDescription beanDescription,
                             ValueInstantiator valueInstantiator) {
-                        return beanDescription.getBeanClass().isRecord()
+                        Class<?> type = beanDescription.getBeanClass();
+                        return type.isRecord()
+                                        || (messagePack
+                                                && KotlinAwareLowerCamelCaseStrategy.isKotlinClass(
+                                                        type))
                                 ? new OptionalPrimitiveValueInstantiator(valueInstantiator)
                                 : valueInstantiator;
                     }

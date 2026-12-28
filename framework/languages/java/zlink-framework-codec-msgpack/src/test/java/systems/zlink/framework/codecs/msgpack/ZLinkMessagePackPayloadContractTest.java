@@ -24,6 +24,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 final class ZLinkMessagePackPayloadContractTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -163,9 +164,35 @@ final class ZLinkMessagePackPayloadContractTest {
     }
 
     @Test
+    void acceptsSignedBoundariesAndPreservesBinaryAndExtensionValues() throws IOException {
+        assertEquals(
+                (byte) -128,
+                ZLinkMessagePackPayloads.decode(HEX.parseHex("d080"), byte.class, "payload"));
+        assertEquals(
+                (short) 32767,
+                ZLinkMessagePackPayloads.decode(HEX.parseHex("cd7fff"), short.class, "payload"));
+        JsonNode vectors = fixture().path("vectors");
+        for (String key : List.of("binary", "extension")) {
+            assertArrayEquals(
+                    new byte[] {(byte) 0xff},
+                    ZLinkMessagePackPayloads.decode(vector(vectors, key), byte[].class, "payload"));
+        }
+    }
+
+    @Test
     void rejectsOutOfRangeIntegerValuesForPrimitiveBoxedAndListTargets() throws IOException {
         JsonNode vectors = fixture().path("vectors").path("typed-failures");
 
+        for (String key : new String[] {"unsigned-64-max", "unsigned-64-over-int"}) {
+            byte[] value = vector(vectors, key);
+            assertDecodeFails(short.class, value);
+            assertDecodeFails(Short.class, value);
+            assertDecodeFails(byte.class, value);
+            assertDecodeFails(int[].class, HEX.parseHex("91" + vectors.path(key).asText()));
+        }
+        assertDecodeFails(byte.class, vector(vectors, "unsigned-8-over-byte"));
+        assertDecodeFails(AtomicLong.class, vector(vectors, "unsigned-64-max"));
+        assertDecodeFails(long[].class, vector(vectors, "unsigned-64-max-in-list"));
         assertDecodeFails(Long.class, vector(vectors, "unsigned-64-max"));
         assertDecodeFails(long.class, vector(vectors, "unsigned-64-high-bit"));
         assertDecodeFails(Integer.class, vector(vectors, "unsigned-32-over-int"));
