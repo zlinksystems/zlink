@@ -100,8 +100,41 @@ final class ZLinkMessagePackPayloadContractTest {
                 ZLinkMessagePackPayloads.decode(
                         HEX.parseHex(vector.path("hex").asText()), IntegerWidths.class, "payload");
         assertEquals(
-                List.of(1L, -1L, 128L, -1L, 256L, 65_536L, 65_536L, 4_294_967_296L, Long.MAX_VALUE),
+                List.of(
+                        1L,
+                        -1L,
+                        128L,
+                        256L,
+                        256L,
+                        300L,
+                        300L,
+                        65_536L,
+                        65_536L,
+                        70_000L,
+                        70_000L,
+                        4_294_967_296L,
+                        5_000_000_000L,
+                        -5_000_000_000L,
+                        Long.MAX_VALUE),
                 decoded.values());
+    }
+
+    @Test
+    void encodesTheShortestPositiveAndNegativeIntegerFormats() throws IOException {
+        JsonNode vector = fixture().path("vectors").path("integer-encode-shortest");
+        List<Long> value = List.of(300L, 70_000L, 5_000_000_000L, -5_000_000_000L);
+        assertArrayEquals(
+                HEX.parseHex(vector.path("hex").asText()),
+                ZLinkMessagePackPayloads.encode(value, "payload"));
+    }
+
+    @Test
+    void decodesPositiveValueWrittenWithSignedInt64() throws IOException {
+        JsonNode vector = fixture().path("vectors").path("positive-signed-int64");
+        long decoded =
+                ZLinkMessagePackPayloads.decode(
+                        HEX.parseHex(vector.path("hex").asText()), Long.class, "payload");
+        assertEquals(Long.parseLong(vector.path("expected").asText()), decoded);
     }
 
     @Test
