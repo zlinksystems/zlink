@@ -414,8 +414,14 @@ final class ZLinkBindingSubmissionsTest {
     void disconnectRetiresQueuedFramesBeforeReconnectionAndReplay() {
         var old = submissions.reserve(KEY);
         var queued = submissions.submit(KEY, () -> record("expired reply"));
+        var reply56 = submissions.reserve(KEY);
+        var reply56Completion = reply56.submit(() -> record("56 bound reply"));
+        var close54 = submissions.reserve(KEY);
+        var close54Completion = close54.submit(() -> record("54 bound close"));
         submissions.disconnect(OWNER, new IllegalStateException("disconnected"));
         assertTrue(queued.toCompletableFuture().isCompletedExceptionally());
+        assertTrue(reply56Completion.toCompletableFuture().isCompletedExceptionally());
+        assertTrue(close54Completion.toCompletableFuture().isCompletedExceptionally());
         assertTrue(old.released());
         old.submit(() -> record("stale row"));
         var replay = submissions.reserve(KEY);
