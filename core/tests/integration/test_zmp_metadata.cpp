@@ -936,16 +936,36 @@ void test_completion_lane_record_charge_limit_disconnects_on_empty_reply_parts (
       NULL, 2));
     TEST_ASSERT_TRUE (wait_for_raw_ready (application));
     TEST_ASSERT_TRUE (wait_for_raw_ready (completion));
+    // Drive socket-side admission of both lanes before waiting on the probe.
+    TEST_ASSERT_NOT_EQUAL (0, wait_for_route_generation (server, 0));
     int ready_index = -1;
     TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
       &probe, ZLINK_EVENT_CONNECTION_READY, 0, 5000, &ready_index));
 
+    zlink_msg_t request;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&request, 1));
+    *static_cast<unsigned char *> (zlink_msg_data (&request)) = 'q';
+    zlink_completion_id_t completion_id = 0;
+    const zlink_routing_id_t target_rid = make_text_routing_id (routing_id);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_request (server, &target_rid, &request, 1, ZLINK_SEND_FLAGS_NONE,
+                     5000, NULL, &completion_id));
+    TEST_ASSERT_TRUE (completion_id != 0);
+    const uint64_t request_sequence =
+      read_raw_request_sequence (application);
+
     std::vector<unsigned char> wire;
     const std::vector<unsigned char> empty_more = make_zmp_wire_frame (
-      test_zmp_wire::zmp_flag_more, test_zmp_wire::zmp_kind_reply, 1, NULL, 0);
+      test_zmp_wire::zmp_flag_more, test_zmp_wire::zmp_kind_reply, request_sequence, NULL, 0);
     for (size_t i = 0; i < 100000; ++i)
         test_zmp_wire::append_wire_frame (&wire, empty_more);
     (void) send_all (completion, wire.data (), wire.size ());
+
+    zlink_completion_t result = receive_request_completion_eventually (server);
+    TEST_ASSERT_EQUAL_UINT64 (completion_id, result.completion_id);
+    TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_NOT_CONNECTED, result.request_result);
+    zlink_completion_close (&result);
 
     int disconnected_index = -1;
     TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
