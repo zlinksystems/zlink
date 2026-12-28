@@ -229,10 +229,13 @@ TEST (FrameworkRelocationSealContract, stale_session_seal_reports_dropped_contro
     owner->close ();
 }
 
-static void check_pending_push (std::uint32_t capacity)
+TEST (FrameworkRelocationSealContract, pending_push_releases_batch_for_another_session)
 {
+    using namespace std::chrono_literals;
+    constexpr std::uint32_t capacity = 4;
+    constexpr std::uint32_t count = 6;
     runtime::application_job_queue_t jobs (runtime::application_job_queue_configuration_t{
-      application_job_queue_profile_t::balanced, capacity, 1, capacity});
+      application_job_queue_profile_t::balanced, capacity, 1, capacity, 80, 60, 10000});
     auto events =
       std::make_shared<zlink::framework::test::telemetry_observations_t<message_flow_event_t>> ();
     dispatch_options_t options;
@@ -245,17 +248,27 @@ static void check_pending_push (std::uint32_t capacity)
     auto owner = make_session_test_owner (options);
     auto calls = std::make_shared<std::vector<std::string>> ();
     auto operations = session_test_operations ();
-    operations.send = [calls] (const auto &send, const auto &, auto frame, auto *) {
+    operations.send = [calls] (const auto &, const auto &, auto frame, auto *) {
         EXPECT_EQ (frame.first.kind (), stream_message_kind_t::send);
-        calls->push_back (send.actor.actor_id);
+        calls->push_back (std::string (frame.first.packet_name ()));
         return task_t<void> (result_t<void>::success ());
     };
     owner->configure_bound_session_operations (std::move (operations));
     owner->start ();
     const auto remote = zlink::routing_id_t::from ("push-source");
     auto &sessions = owner->sessions ();
-    const auto a = sessions.open ("session-a");
-    const auto b = sessions.open ("session-b");
+    const auto local = owner->status ();
+    const auto client_a = zlink::routing_id_t::from ("session-a");
+    const auto client_b = zlink::routing_id_t::from ("session-b");
+    auto open = [&] (const auto &client) {
+        return sessions.open (client.to_hex (), {}, local.routing_id (),
+                              local.lifecycle_generation (), [calls, client] {
+                                  calls->push_back ("close-" + client.to_string ());
+                                  return task_t<void> (result_t<void>::success ());
+                              });
+    };
+    const auto a = open (client_a);
+    const auto b = open (client_b);
     const stateful::object_ref_t actor_a{
       stateful::object_kind_t::actor, "player-a", 7, 11, "player", remote.to_string ()};
     const stateful::object_ref_t actor_b{
@@ -265,9 +278,10 @@ static void check_pending_push (std::uint32_t capacity)
     ASSERT_EQ (sessions.bind_remote (b, actor_b, 13, 17, {}, 32).first,
                stateful::stateful_error_t::none);
     auto &mailbox = owner->transport ().mailbox ();
-    const auto enqueue = [&] (const auto &actor, std::uint64_t binding) {
+    const auto enqueue = [&] (const auto &actor, std::uint64_t binding,
+                              std::string packet = "SessionOrder") {
         const stream_header_t header (stream_message_kind_t::send, stream_codec_t::raw,
-                                      stream_header_flags_t::none, std::nullopt, "SessionOrder");
+                                      stream_header_flags_t::none, std::nullopt, packet.c_str ());
         auto encoded =
           stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("{}"));
         ASSERT_TRUE (encoded);
@@ -286,14 +300,40 @@ static void check_pending_push (std::uint32_t capacity)
         item.application_permit->mark_queued (128);
         ASSERT_TRUE (mailbox.try_enqueue (std::move (item)));
     };
-    enqueue (actor_a, 31);
-    auto first = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 1, 65536);
-    ASSERT_TRUE (first);
-    auto pending = host::public_host_runtime_test_access_t::dispatch_claim (*owner, first);
-    EXPECT_TRUE (pending.await_ready ());
-    EXPECT_EQ (first->outstanding (), 0u);
-    EXPECT_EQ (jobs.snapshot ().permits_in_use, 1u);
-    if (capacity > 1) {
+    const auto close = [&] (const auto &actor, const auto &client, std::uint64_t generation,
+                            std::chrono::milliseconds timeout) {
+        const protocol::bound_session_close_t request{
+          0,
+          actor.key,
+          actor.object_generation,
+          {local.routing_id ().to_bytes (), local.lifecycle_generation (), "session-controller", 11,
+           client.to_bytes (), generation}};
+        auto task = owner->transport ().request_bound_session_close (request, timeout);
+        EXPECT_TRUE (
+          owner->dispatch_ready ([] (const auto &, const auto &, auto, auto) {}).result ());
+        return task;
+    };
+    std::vector<std::string> expected;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        expected.push_back ("Pending" + std::to_string (i));
+        enqueue (actor_a, 31, expected.back ());
+        auto first = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 1, 65536);
+        ASSERT_TRUE (first);
+        auto pending = host::public_host_runtime_test_access_t::dispatch_claim (*owner, first);
+        EXPECT_TRUE (pending.await_ready ());
+        EXPECT_EQ (first->outstanding (), 0u);
+        EXPECT_EQ (jobs.snapshot ().permits_in_use, 0u);
+        EXPECT_EQ (jobs.memory_bytes_in_use (), 0u);
+        EXPECT_EQ (jobs.snapshot ().pressure_state,
+                   application_job_queue_pressure_state_t::running);
+        if (jobs.snapshot ().permits_in_use != 0) {
+            sessions.cancel_bind (a, actor_a.key, 31);
+            owner->close ();
+            return;
+        }
+    }
+    EXPECT_TRUE (calls->empty ());
+    {
         enqueue (actor_b, 32);
         protocol::application_payload_t::multipart_t payload_parts;
         payload_parts.push_back (zlink::message_t::from ("ok"));
@@ -323,15 +363,27 @@ static void check_pending_push (std::uint32_t capacity)
           });
         EXPECT_TRUE (dispatch.await_ready ());
         EXPECT_TRUE (received);
-        EXPECT_EQ (*calls, (std::vector<std::string>{actor_b.key}));
-        EXPECT_EQ (jobs.snapshot ().permits_in_use, 1u);
+        EXPECT_EQ (*calls, (std::vector<std::string>{"SessionOrder"}));
+        EXPECT_EQ (jobs.snapshot ().permits_in_use, 0u);
     }
-    const auto [error, binding] = sessions.bind_remote (a, actor_a, 13, 17, {}, 31);
+    auto other = close (actor_b, client_b, 32, 5s);
+    ASSERT_TRUE (other.result_for (2s).value ());
+    EXPECT_EQ (*calls, (std::vector<std::string>{"SessionOrder", "close-session-b"}));
+    calls->clear ();
+    auto expired = close (actor_a, client_a, 31, 1s);
+    ASSERT_FALSE (expired.await_ready ());
+    auto timed_out = expired.result_for (3s);
+    ASSERT_TRUE (timed_out);
+    ASSERT_FALSE (*timed_out);
+    EXPECT_EQ (timed_out->error_kind (), framework_error_kind_t::deadline_exceeded);
+    auto live = close (actor_a, client_a, 31, 10s);
+    ASSERT_FALSE (live.await_ready ());
+    EXPECT_TRUE (calls->empty ());
+    const auto error = sessions.bind_remote (a, actor_a, 13, 17, {}, 31).first;
     ASSERT_EQ (error, stateful::stateful_error_t::none);
-    ASSERT_TRUE (pending.result ());
-    EXPECT_EQ (jobs.snapshot ().permits_in_use, 0u);
-    ASSERT_EQ (calls->size (), capacity == 1 ? 1u : 2u);
-    EXPECT_EQ (calls->back (), actor_a.key);
+    ASSERT_TRUE (live.result_for (2s).value ());
+    expected.push_back ("close-session-a");
+    EXPECT_EQ (*calls, expected);
     host::public_host_runtime_test_access_t::drain_owned_infrastructure_tasks (*owner);
     enqueue (actor_b, 32);
     auto closing = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 1, 65536);
@@ -345,16 +397,6 @@ static void check_pending_push (std::uint32_t capacity)
     EXPECT_EQ (drops.back ().actor_id, actor_b.key);
     EXPECT_EQ (jobs.snapshot ().permits_in_use, 0u);
     owner->close ();
-}
-
-TEST (FrameworkRelocationSealContract, pending_push_releases_batch_for_another_session)
-{
-    check_pending_push (4);
-}
-
-TEST (FrameworkRelocationSealContract, binding_commits_with_only_receive_permit_in_use)
-{
-    check_pending_push (1);
 }
 
 TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_route_is_sealed)

@@ -852,8 +852,11 @@ task_t<void> public_host_runtime_t::complete_bound_session_send (
     try {
         auto &record = *batch->entries[index].original;
         auto permit = std::exchange (record.application_permit, std::nullopt);
-        (void) co_await dispatch_bound_session_send (record);
+        auto submitted = dispatch_bound_session_send (record);
+        // Admission runs before the first suspension. A pending binding owns
+        // the frame outside the application queue's receive budget.
         permit.reset ();
+        (void) co_await submitted;
     }
     catch (...) {
         fail_application_claim (batch, std::current_exception (), {}, index);
@@ -2024,8 +2027,6 @@ public_host_runtime_t::dispatch_application_claim (
             if (wire.kind == protocol::service_command_t::kBoundSessionSend) {
                 // The outbound stream delivery is a transport handoff, not an application handler.
                 mailbox_record.before_application_handler = {};
-                // Admission runs synchronously. Keep the receive permit until the
-                // pending binding settles, while the next record can be admitted.
                 if (auto reservation = reserve_owned_infrastructure_task ()) {
                     observe_owned_infrastructure_task (
                       complete_bound_session_send (batch, index, std::move (reservation)));
