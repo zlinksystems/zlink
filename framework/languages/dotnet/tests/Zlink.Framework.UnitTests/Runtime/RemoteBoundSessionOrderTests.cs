@@ -109,7 +109,7 @@ public sealed class RemoteBoundSessionOrderTests
             releaseStream.TrySetResult();
             await released.Task.WaitAsync(lifetime.Token);
             Assert.Equal(1, reserveCount);
-            Assert.Equal(1, releaseCount);
+            Assert.Equal(1, Volatile.Read(ref releaseCount));
             Assert.Equal(1, finishCount);
         }
         finally
@@ -176,26 +176,28 @@ public sealed class RemoteBoundSessionOrderTests
         lifetime.Cancel();
         await released.Task.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(SubmitResult.Ok, await submit.WaitAsync(TimeSpan.FromSeconds(2)));
-        Assert.Equal(1, releaseCount);
+        Assert.Equal(1, Volatile.Read(ref releaseCount));
         Assert.Equal(1, finishCount);
     }
 
     [Fact]
-    public async Task Ending_request_during_reply_reservation_does_not_leave_the_binding_lane_held()
+    public async Task Local_reply_releases_its_reservation_when_an_earlier_56_removed_the_request()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
-        await using var node = new ZLinkManagedMeshNode(context, "local-reservation-race");
-        node.SetRoutingId(RoutingId.From("local-reservation-race"));
-        node.SetBind($"inproc://local-reservation-race-{Guid.NewGuid():N}");
+        await using var node = new ZLinkManagedMeshNode(context, "local-reply-after-56");
+        node.SetRoutingId(RoutingId.From("local-reply-after-56"));
+        node.SetBind($"inproc://local-reply-after-56-{Guid.NewGuid():N}");
         node.Start();
         using var lifetime = new CancellationTokenSource();
         using var testTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        using var allowReservation = new ManualResetEventSlim();
-        var reserveStarted = new TaskCompletionSource(
+        var localReservationStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var slotHeld = 0;
+        var allowLocalReservation = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var reserveCount = 0;
+        var slotCount = 0;
         var request = new Pb.ActorRequest
         {
             Operation = new() { High = 87, Low = 88 },
@@ -207,17 +209,19 @@ public sealed class RemoteBoundSessionOrderTests
             lifetime.Token,
             reserveReply: () =>
             {
-                reserveStarted.TrySetResult();
-                allowReservation.Wait(lifetime.Token);
-                Interlocked.Exchange(ref slotHeld, 1);
+                Interlocked.Increment(ref slotCount);
+                if (Interlocked.Increment(ref reserveCount) == 2)
+                {
+                    localReservationStarted.TrySetResult();
+                    return allowLocalReservation.Task;
+                }
                 return Task.CompletedTask;
             },
-            releaseReplyReservation: () =>
-            {
-                Interlocked.Exchange(ref slotHeld, 0);
-                released.TrySetResult();
-            }
+            releaseReplyReservation: () => Interlocked.Decrement(ref slotCount)
         );
+        var rowReservation = await pending.ReserveReplyAsync(relocationRow: true);
+        Assert.NotNull(rowReservation);
+        var finishCount = 0;
         var submit = Task.Run(async () =>
             await node.SubmitBoundReplyAsync(
                 node.RoutingId,
@@ -226,43 +230,52 @@ public sealed class RemoteBoundSessionOrderTests
                 new(request.Operation.High, request.Operation.Low),
                 request.BoundSessionTail,
                 () => [9],
-                static _ => SubmitResult.Ok,
+                parts =>
+                {
+                    Assert.Empty(parts);
+                    Interlocked.Increment(ref finishCount);
+                    return SubmitResult.Ok;
+                },
                 CancellationToken.None
             )
         );
-        await reserveStarted.Task.WaitAsync(lifetime.Token);
-        var expire = Task.Factory.StartNew(
-            () => node.RemoveBoundRequest(pending),
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default
-        );
-        var spin = new SpinWait();
-        for (var i = 0; i < 1_000 && !released.Task.IsCompleted; i++)
-            spin.SpinOnce();
-        allowReservation.Set();
-        await expire.WaitAsync(testTimeout.Token);
-        await submit.WaitAsync(testTimeout.Token);
-        await released.Task.WaitAsync(testTimeout.Token);
+        await localReservationStarted.Task.WaitAsync(testTimeout.Token);
 
-        Assert.Equal(0, Volatile.Read(ref slotHeld));
+        Assert.True(node.RemoveBoundRequest(pending, releaseReplyReservations: false));
+        pending.ReleaseRelocationReplyReservations();
+        allowLocalReservation.TrySetResult();
+        Assert.Equal(SubmitResult.Ok, await submit.WaitAsync(testTimeout.Token));
+
+        Assert.Equal(1, finishCount);
+        Assert.Equal(0, Volatile.Read(ref slotCount));
+        Assert.Equal("push", await AdmitPushAsync());
+
+        ValueTask<string> AdmitPushAsync() =>
+            Volatile.Read(ref slotCount) == 0
+                ? ValueTask.FromResult("push")
+                : ValueTask.FromException<string>(
+                    new InvalidOperationException("Reply lane stayed held.")
+                );
     }
 
     [Fact]
-    public async Task Concurrent_reserve_and_end_release_the_slot_after_the_reservation_enters()
+    public async Task Cancelled_reply_reservation_releases_after_the_request_was_removed()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
-        await using var node = new ZLinkManagedMeshNode(context, "concurrent-reserve-end");
-        using var allowReservation = new ManualResetEventSlim();
+        await using var node = new ZLinkManagedMeshNode(context, "cancelled-reply-reservation");
+        using var cancellation = new CancellationTokenSource();
+        using var testTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var reserveStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var slotHeld = 0;
-        var releaseCount = 0;
+        var allowReservationCompletion = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var slotCount = 0;
         var request = new Pb.ActorRequest
         {
-            Operation = new() { High = 1, Low = 2 },
-            BoundSessionTail = new() { SourceBindingGeneration = 3, SourceSessionSequence = 4 },
+            Operation = new() { High = 89, Low = 90 },
+            BoundSessionTail = new() { SourceBindingGeneration = 13, SourceSessionSequence = 9 },
         };
         var pending = node.RegisterBoundRequest(
             request,
@@ -270,34 +283,35 @@ public sealed class RemoteBoundSessionOrderTests
             CancellationToken.None,
             reserveReply: () =>
             {
+                Interlocked.Increment(ref slotCount);
                 reserveStarted.TrySetResult();
-                allowReservation.Wait();
-                Interlocked.Exchange(ref slotHeld, 1);
-                return Task.CompletedTask;
+                return allowReservationCompletion.Task;
             },
-            releaseReplyReservation: () =>
-            {
-                Interlocked.Increment(ref releaseCount);
-                Interlocked.Exchange(ref slotHeld, 0);
-            }
+            releaseReplyReservation: () => Interlocked.Decrement(ref slotCount)
         );
-        var reserve = Task.Run(() => pending.ReserveReplyAsync());
-        await reserveStarted.Task;
-        var end = Task.Factory.StartNew(
-            () => node.RemoveBoundRequest(pending),
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default
+        var reserve = Task.Run(() =>
+            node.ReserveBoundReplyAsync(
+                new(request.Operation.High, request.Operation.Low),
+                cancellation.Token
+            )
         );
-        var spin = new SpinWait();
-        for (var i = 0; i < 1_000 && !releaseCount.Equals(1); i++)
-            spin.SpinOnce();
-        allowReservation.Set();
-        await reserve;
-        Assert.True(await end);
+        await reserveStarted.Task.WaitAsync(testTimeout.Token);
+        Assert.True(node.RemoveBoundRequest(pending, releaseReplyReservations: false));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await reserve.WaitAsync(testTimeout.Token)
+        );
 
-        Assert.Equal(0, Volatile.Read(ref slotHeld));
-        Assert.Equal(1, releaseCount);
+        Assert.Equal(0, Volatile.Read(ref slotCount));
+        Assert.Equal("push", await AdmitPushAsync());
+        allowReservationCompletion.TrySetResult();
+
+        ValueTask<string> AdmitPushAsync() =>
+            Volatile.Read(ref slotCount) == 0
+                ? ValueTask.FromResult("push")
+                : ValueTask.FromException<string>(
+                    new InvalidOperationException("Reply lane stayed held.")
+                );
     }
 
     [Fact]
