@@ -35,6 +35,7 @@ class zmp_decoder_t ZLINK_FINAL
     void discard_frame_reservation ();
     void detach_frame_admission () ZLINK_OVERRIDE;
     int stream_end () ZLINK_OVERRIDE;
+
   private:
     int header_ready (unsigned char const *read_from_);
     int sequence_ready (unsigned char const *read_from_);

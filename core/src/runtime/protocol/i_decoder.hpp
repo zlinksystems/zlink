@@ -28,7 +28,8 @@ class i_decoder
 
     virtual msg_t *msg () = 0;
 
-    //  Notify a framed decoder that its underlying byte stream ended.
+    //  Notify a framed decoder that its underlying byte stream ended. Stream
+    //  decoders that do not need finalization keep the default no-op behavior.
     virtual int stream_end () { return 0; }
 
     //  Sever every reference the decoder holds into the session that fed

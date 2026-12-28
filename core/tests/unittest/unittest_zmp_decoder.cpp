@@ -447,6 +447,50 @@ void test_admission_retry_terminal_failure_clears_backpressure_state ()
                              decoder.error_code ());
 }
 
+void test_stream_end_rejects_incomplete_base_extension_and_payload ()
+{
+    {
+        zlink::zmp_decoder_t decoder (64, -1);
+        unsigned char frame[zlink::zmp_header_size];
+        build_header (frame, 0, 0);
+        size_t processed = 0;
+        TEST_ASSERT_EQUAL_INT (0, decoder.decode (frame, 3, processed));
+        TEST_ASSERT_EQUAL_INT (-1, decoder.stream_end ());
+        TEST_ASSERT_EQUAL_INT (EPROTO, errno);
+    }
+    {
+        zlink::zmp_decoder_t decoder (64, -1);
+        unsigned char frame[zlink::zmp_request_reply_header_size];
+        build_request_reply_header (frame, 0, zlink::zmp_kind_request, 0,
+                                    1);
+        size_t processed = 0;
+        TEST_ASSERT_EQUAL_INT (
+          0, decoder.decode (frame, zlink::zmp_header_size + 2, processed));
+        TEST_ASSERT_EQUAL_INT (-1, decoder.stream_end ());
+        TEST_ASSERT_EQUAL_INT (EPROTO, errno);
+    }
+    {
+        zlink::zmp_decoder_t decoder (64, -1);
+        unsigned char frame[zlink::zmp_header_size + 4];
+        build_header (frame, 0, 4);
+        memcpy (frame + zlink::zmp_header_size, "bo", 2);
+        size_t processed = 0;
+        TEST_ASSERT_EQUAL_INT (
+          0, decoder.decode (frame, zlink::zmp_header_size + 2, processed));
+        TEST_ASSERT_EQUAL_INT (-1, decoder.stream_end ());
+        TEST_ASSERT_EQUAL_INT (EPROTO, errno);
+    }
+    {
+        zlink::zmp_decoder_t decoder (64, -1);
+        unsigned char frame[zlink::zmp_header_size];
+        build_header (frame, zlink::zmp_flag_more, 0);
+        size_t processed = 0;
+        TEST_ASSERT_EQUAL_INT (1, decoder.decode (frame, sizeof (frame), processed));
+        TEST_ASSERT_EQUAL_INT (-1, decoder.stream_end ());
+        TEST_ASSERT_EQUAL_INT (EPROTO, errno);
+    }
+}
+
 void test_more_identity_allowed ()
 {
     zlink::zmp_decoder_t decoder (64, -1);
@@ -1825,6 +1869,7 @@ int main (void)
     RUN_TEST (test_special_frame_is_rejected_mid_multipart);
     RUN_TEST (test_request_admission_retry_preserves_header_state);
     RUN_TEST (test_admission_retry_terminal_failure_clears_backpressure_state);
+    RUN_TEST (test_stream_end_rejects_incomplete_base_extension_and_payload);
     RUN_TEST (test_more_identity_allowed);
     RUN_TEST (test_payload_admission_precedes_body_allocation_and_can_retry);
     RUN_TEST (test_admission_retry_consumes_only_current_zero_copy_frame);

@@ -141,7 +141,7 @@ void run_single_connection_fin_case (bool incomplete_frame_, int reconnect_inter
     test_context_socket_close (client);
 }
 
-void test_single_connection_bad_hello_retries_to_ready ()
+void test_connection_state_case_1 ()
 {
     void *client = test_context_socket (ZLINK_SOCKET_PAIR);
     TEST_ASSERT_NOT_NULL (client);
@@ -536,17 +536,17 @@ void test_incomplete_frame_after_ready_reconnects_active_intent ()
     test_context_socket_close (client);
 }
 
-void test_single_connection_incomplete_frame_reconnects ()
+void test_connection_state_case_2 ()
 {
     run_single_connection_fin_case (true, 25);
 }
 
-void test_single_connection_frame_boundary_fin_reconnects ()
+void test_connection_state_case_3 ()
 {
     run_single_connection_fin_case (false, 25);
 }
 
-void test_single_connection_reconnect_ivl_disabled_does_not_retry ()
+void test_connection_state_case_4 ()
 {
     run_single_connection_fin_case (true, -1);
 }
@@ -566,10 +566,10 @@ int main (int argc, char **argv)
     RUN_TEST (test_ready_invalid_header_is_transport_error);
     RUN_TEST (test_incomplete_handshake_emits_no_detail_and_reason_3);
     RUN_TEST (test_incomplete_frame_after_ready_reconnects_active_intent);
-    RUN_TEST (test_single_connection_incomplete_frame_reconnects);
-    RUN_TEST (test_single_connection_frame_boundary_fin_reconnects);
-    RUN_TEST (test_single_connection_reconnect_ivl_disabled_does_not_retry);
-    RUN_TEST (test_single_connection_bad_hello_retries_to_ready);
+    RUN_TEST (test_connection_state_case_2);
+    RUN_TEST (test_connection_state_case_3);
+    RUN_TEST (test_connection_state_case_4);
+    RUN_TEST (test_connection_state_case_1);
     RUN_TEST (test_context_termination_with_pending_output_finishes_after_protocol_error);
     RUN_TEST (test_context_termination_with_pending_output_finishes_after_reset);
 #endif
