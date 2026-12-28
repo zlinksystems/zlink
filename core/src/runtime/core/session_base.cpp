@@ -853,12 +853,13 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
                   || reason_ == i_engine::timeout_error
                   || reason_ == i_engine::protocol_error);
 
+    const bool close_pending =
+      _pending || is_terminating () || (_socket && _socket->close_requested ());
     const bool clean_completion_eof =
       handshaked_ && reason_ == i_engine::peer_eof
       && options.transport_lane_count == 2u
       && _transport_lane == transport_lane_completion
-      && !_pending && !is_terminating ()
-      && _socket && !_socket->close_requested ();
+      && !close_pending && _socket;
     if (clean_completion_eof) {
         if (_pipe)
             _pipe->mark_peer_eof_terminated ();
@@ -890,7 +891,7 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
             }
             [[fallthrough]];
         case i_engine::protocol_error:
-            if (_active && !pipe_ended && !_pending) {
+            if (_active && !pipe_ended && !close_pending) {
                 reconnect ();
                 break;
             }
