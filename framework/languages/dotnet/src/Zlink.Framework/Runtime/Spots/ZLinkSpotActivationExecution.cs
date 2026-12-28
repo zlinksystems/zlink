@@ -1460,7 +1460,9 @@ internal abstract partial class ZLinkSpotActivation
 
                         cancellationToken.ThrowIfCancellationRequested();
                         if (activation.TryBeginClosing())
-                            await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
+                            await activation
+                                .RunClosingAsync(reason, deadline)
+                                .ConfigureAwait(false);
                         return true;
                     },
                     cancellationToken,
@@ -1468,9 +1470,8 @@ internal abstract partial class ZLinkSpotActivation
                 )
                 .ConfigureAwait(false);
         }
-        catch (ObjectDisposedException) when (
-            !entered && Volatile.Read(ref _finalization) is { } finalization
-        )
+        catch (ObjectDisposedException)
+            when (!entered && Volatile.Read(ref _finalization) is { } finalization)
         {
             await finalization.ConfigureAwait(false);
             return true;

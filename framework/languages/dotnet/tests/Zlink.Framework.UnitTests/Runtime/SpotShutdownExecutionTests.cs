@@ -56,9 +56,10 @@ public sealed class SpotShutdownExecutionTests
             discardCompleted.TrySetResult();
         };
 
-        await runtime.ForceStopAsync(CancellationToken.None).AsTask().WaitAsync(
-            TimeSpan.FromSeconds(5)
-        );
+        await runtime
+            .ForceStopAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
         await closeOwnerSelected.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await discardCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(activation.IsDisposed);
@@ -167,7 +168,9 @@ public sealed class SpotShutdownExecutionTests
         {
             probe.Target = (
                 await spots.Create("target").InMesh("forced-stop-queued-closing").Async()
-            ).Spot.SpotId;
+            )
+                .Spot
+                .SpotId;
             await spots.Create("source").InMesh("forced-stop-queued-closing").Async();
             await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var target = runtime
@@ -190,8 +193,9 @@ public sealed class SpotShutdownExecutionTests
                 }
             };
 
-            runtime.GetSpotNodeRuntime("forced-stop-queued-closing").Catalog
-                .BeforeShutdownCloseForTest = _ => ValueTask.CompletedTask;
+            runtime
+                .GetSpotNodeRuntime("forced-stop-queued-closing")
+                .Catalog.BeforeShutdownCloseForTest = _ => ValueTask.CompletedTask;
             stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
             await firstLifecycleQueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
             probe.Release.TrySetResult("reply");

@@ -501,7 +501,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 "SPOT lifecycle admission is sealed."
             );
         if (initialize == ZLinkSpotClosingInvocation.PrepareWorkItem)
-            await _queue.WaitCancellableAsync(item!, joinStarted: true, cancellationToken)
+            await _queue
+                .WaitCancellableAsync(item!, joinStarted: true, cancellationToken)
                 .ConfigureAwait(false);
         else
             await item!.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
