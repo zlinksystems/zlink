@@ -4,6 +4,7 @@
 
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/framework/contracts/configuration/app.hpp>
+#include <zlink/framework/contracts/workers/worker.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -12,6 +13,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -300,6 +302,39 @@ bool run_is_rejected_on_executor_worker (bool observation_worker)
     return completed_future.get () == 1;
 }
 
+bool deadline_stop_callback_rejects_lifecycle ()
+{
+    using namespace zlink::framework;
+    completion_owner_t owner;
+    app_t app;
+    task_completion_source_t<int> pending;
+    std::promise<bool> callback_result;
+    auto callback_done = callback_result.get_future ();
+    std::optional<std::stop_callback<std::function<void ()>>> on_stop;
+    worker_call_t<int> call ([&] (std::stop_token cancellation) {
+        on_stop.emplace (cancellation, [&] {
+            bool close_rejected = false;
+            try {
+                owner.close ();
+            }
+            catch (const framework_exception_t &error) {
+                close_rejected = error.kind () == framework_error_kind_t::invalid_operation;
+            }
+            const auto before = app.runtime_state ();
+            const auto exit_code = app.run (0, nullptr);
+            callback_result.set_value (close_rejected && exit_code == 1
+                                       && app.runtime_state () == before);
+        });
+        return pending.task ();
+    });
+    const auto result = call.timeout (20ms).async ().result ();
+    if (result || result.error_kind () != framework_error_kind_t::deadline_exceeded
+        || callback_done.wait_for (1s) != std::future_status::ready || !callback_done.get ())
+        return false;
+    owner.close ();
+    return true;
+}
+
 bool hostless_submissions_survive_host_churn ()
 {
     using namespace zlink::framework;
@@ -360,6 +395,8 @@ int main (int argc, char **argv)
         return run_is_rejected_on_executor_worker (false) ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "observation-worker-run-rejected")
         return run_is_rejected_on_executor_worker (true) ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "deadline-worker-run-rejected")
+        return deadline_stop_callback_rejects_lifecycle () ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "hostless-submission-race")
         return hostless_submissions_survive_host_churn () ? EXIT_SUCCESS : EXIT_FAILURE;
     return verify_host_lifecycle () ? EXIT_SUCCESS : EXIT_FAILURE;
