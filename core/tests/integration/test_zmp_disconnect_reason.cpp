@@ -9,6 +9,7 @@
 #include <boost/asio.hpp>
 #endif
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,84 @@ void complete_pair_handshake_as_server (tcp_t::socket &socket_)
     const std::vector<unsigned char> ready = test_zmp_wire::pair_ready_frame ();
     net::write (socket_, net::buffer (ready));
     read_zmp_frame (socket_);
+}
+
+void run_single_connection_fin_reconnect_case (bool incomplete_frame_)
+{
+    void *client = test_context_socket (ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_NOT_NULL (client);
+    const int reconnect_interval_ms = 25;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      client, ZLINK_OPT_RECONNECT_IVL, &reconnect_interval_ms,
+      sizeof (reconnect_interval_ms)));
+
+    test_monitor_probe_t probe;
+    void *monitor = open_test_monitor_probe (
+      client, ZLINK_EVENT_CONNECTED | ZLINK_EVENT_CONNECTION_READY
+                | ZLINK_EVENT_DISCONNECTED | ZLINK_EVENT_CONNECT_RETRIED,
+      &probe);
+    TEST_ASSERT_NOT_NULL (monitor);
+
+    net::io_context io;
+    tcp_t::acceptor acceptor (
+      io, tcp_t::endpoint (net::ip::address_v4::loopback (), 0));
+    const unsigned short port = acceptor.local_endpoint ().port ();
+    const std::string endpoint = "tcp://127.0.0.1:" + std::to_string (port);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, endpoint.c_str ()));
+
+    tcp_t::socket first_peer (io);
+    acceptor.accept (first_peer);
+    complete_pair_handshake_as_server (first_peer);
+    int ready_index = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_CONNECTION_READY, 0, 5000, &ready_index));
+
+    const unsigned char payload[] = {0x41};
+    const std::vector<unsigned char> frame = test_zmp_wire::make_zmp_wire_frame (
+      0, test_zmp_wire::zmp_kind_data, 0, payload, sizeof (payload));
+    boost::system::error_code ignored;
+    net::write (first_peer,
+                net::buffer (frame.data (), incomplete_frame_ ? 5 : frame.size ()), ignored);
+    TEST_ASSERT_FALSE (ignored);
+    first_peer.shutdown (tcp_t::socket::shutdown_send, ignored);
+    TEST_ASSERT_FALSE (ignored);
+
+    int disconnected_index = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_DISCONNECTED, ready_index + 1, 5000, &disconnected_index));
+    TEST_ASSERT_EQUAL_UINT64 (
+      ZLINK_DISCONNECT_TRANSPORT_ERROR,
+      test_monitor_probe_record_at (&probe, disconnected_index).value);
+
+    if (incomplete_frame_) {
+        acceptor.non_blocking (true);
+        const int event_count = test_monitor_probe_count (&probe);
+        const auto deadline = std::chrono::steady_clock::now ()
+                             + std::chrono::milliseconds (reconnect_interval_ms * 10);
+        while (std::chrono::steady_clock::now () < deadline) {
+            tcp_t::socket second_peer (io);
+            boost::system::error_code accept_error;
+            acceptor.accept (second_peer, accept_error);
+            TEST_ASSERT_TRUE (accept_error == net::error::would_block
+                              || accept_error == net::error::try_again);
+            TEST_ASSERT_EQUAL_INT (event_count, test_monitor_probe_count (&probe));
+            msleep (10);
+        }
+    } else {
+        int retried_index = -1;
+        TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+          &probe, ZLINK_EVENT_CONNECT_RETRIED, disconnected_index + 1, 5000,
+          &retried_index));
+        tcp_t::socket second_peer (io);
+        acceptor.accept (second_peer);
+        boost::system::error_code ignored_second;
+        second_peer.close (ignored_second);
+    }
+
+    boost::system::error_code ignored_first;
+    first_peer.close (ignored_first);
+    close_test_monitor_probe (&monitor, &probe);
+    test_context_socket_close (client);
 }
 
 int wait_event_index (test_monitor_probe_t *probe_, uint64_t event_, int start_)
@@ -263,6 +342,16 @@ void test_incomplete_frame_after_ready_reconnects_active_intent ()
     close_test_monitor_probe (&monitor, &probe);
     test_context_socket_close (client);
 }
+
+void test_single_connection_incomplete_frame_does_not_reconnect ()
+{
+    run_single_connection_fin_reconnect_case (true);
+}
+
+void test_single_connection_frame_boundary_fin_reconnects ()
+{
+    run_single_connection_fin_reconnect_case (false);
+}
 }
 #endif
 
@@ -279,6 +368,8 @@ int main (int argc, char **argv)
     RUN_TEST (test_ready_invalid_header_is_transport_error);
     RUN_TEST (test_incomplete_handshake_emits_no_detail_and_reason_3);
     RUN_TEST (test_incomplete_frame_after_ready_reconnects_active_intent);
+    RUN_TEST (test_single_connection_incomplete_frame_does_not_reconnect);
+    RUN_TEST (test_single_connection_frame_boundary_fin_reconnects);
 #endif
     return UNITY_END ();
 }
