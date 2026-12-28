@@ -251,7 +251,8 @@ public final class ZLinkActorCreationCoordinator
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             ZLinkServiceOperationRegistry.Operation<?> terminal,
             Creation acceptedCreation) {
-        return selectTarget(actorType, excludedTargets, terminal)
+        return Creation.beforePlacement(acceptedCreation, terminal, deadline)
+                .thenCompose(ignored -> selectTarget(actorType, excludedTargets, terminal))
                 .thenCompose(
                         target ->
                                 reserveAndSubmit(

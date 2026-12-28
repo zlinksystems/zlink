@@ -21,7 +21,12 @@ public final class ZLinkLocationRuntimeTestAccess {
     private ZLinkLocationRuntimeTestAccess() {}
 
     public static void replaceStore(ZLinkLocationRuntime runtime) {
-        runOnStateLane(runtime, runtime::replaceStore);
+        runOnStateLane(runtime, runtime.executionRight()::storeReplaced);
+    }
+
+    public static int pendingAdmissions(ZLinkLocationRuntime runtime) {
+        return systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRightTestAccess
+                .pendingAdmissions(runtime.executionRight());
     }
 
     public static int pendingCreations(ZLinkLocationRuntime runtime) {

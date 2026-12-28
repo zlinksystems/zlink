@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationTimeRules
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectAbortResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher.UnconfirmedPublicationException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimConflict;
@@ -493,12 +494,32 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         /** A placement exclusion returns the choice to the original host. */
         public synchronized void resumeSelection(CompletableFuture<?> caller) {
-            if (caller.isDone() || lost.isDone())
-                throw new java.util.concurrent.CancellationException("Creation has ended");
+            requireLiveCaller(caller);
             dispatched = false;
             creations.add(this);
             endIfLost();
             if (ended) throw rightLost();
+        }
+
+        private void requireLiveCaller(CompletableFuture<?> caller) {
+            if (ended) throw rightLost();
+            if (caller.isDone() || lost.isDone())
+                throw new CancellationException("Creation has ended");
+        }
+
+        /** Placement starts new work on this host even when the next target is remote (§5). */
+        public static CompletionStage<Void> beforePlacement(
+                Creation creation, CompletableFuture<?> caller, long deadline) {
+            var open =
+                    creation == null
+                            ? CompletableFuture.<Void>completedFuture(null)
+                            : creation.awaitOpen(deadline);
+            return open.thenRun(
+                    () -> {
+                        if (creation != null) creation.requireLiveCaller(caller);
+                        if (System.currentTimeMillis() >= deadline)
+                            throw ZLinkObjectCreationDeadline.exceeded(null);
+                    });
         }
 
         /**
@@ -632,8 +653,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return creations.size();
     }
 
-    void replaceStore() {
-        right.storeReplaced();
+    ZLinkExecutionRight executionRight() {
+        return right;
     }
 
     /** Admission is checked here as well: a closed host starts no creation (§5). */

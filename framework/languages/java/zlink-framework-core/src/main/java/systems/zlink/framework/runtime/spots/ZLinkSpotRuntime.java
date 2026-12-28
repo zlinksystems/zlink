@@ -1650,12 +1650,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     public CompletionStage<ZLinkMeshNodeDescriptor> get() {
                         if (selection == null) {
                             selection =
-                                    selectUserSpotTarget(
-                                            meshName,
-                                            stableType,
-                                            excludedTargets,
-                                            refreshCapacity,
-                                            terminal);
+                                    ZLinkLocationRuntime.Creation.beforePlacement(
+                                                    acceptedCreation, terminal, deadline)
+                                            .thenCompose(
+                                                    ignored ->
+                                                            selectUserSpotTarget(
+                                                                    meshName,
+                                                                    stableType,
+                                                                    excludedTargets,
+                                                                    refreshCapacity,
+                                                                    terminal));
                         }
                         return selection;
                     }
