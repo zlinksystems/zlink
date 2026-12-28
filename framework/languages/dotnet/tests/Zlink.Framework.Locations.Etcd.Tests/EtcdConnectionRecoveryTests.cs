@@ -335,10 +335,11 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 await store.ReadAsync(Key);
                 await Task.Delay(TimeSpan.FromMilliseconds(10200));
                 Assert.Equal(0, proxy.Pings);
-                var start = proxy.Clock.Elapsed;
-                await store.ReadAsync(Key);
-                var sent = await proxy.Ping.Task.WaitAsync(TimeSpan.FromMilliseconds(500));
-                Assert.True(sent - start < TimeSpan.FromMilliseconds(500));
+                var read = store.ReadAsync(Key).AsTask();
+                var firstCompletion = await Task.WhenAny(proxy.Ping.Task, read);
+                Assert.Same(proxy.Ping.Task, firstCompletion);
+                await proxy.Ping.Task;
+                await read;
                 await Task.Delay(TimeSpan.FromMilliseconds(3200));
                 await store.ReadAsync(Key);
                 Assert.Equal(1, proxy.Count);
