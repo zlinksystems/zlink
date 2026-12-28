@@ -1100,8 +1100,6 @@ public sealed partial class HostRelocationSealStageTests
             trace,
             async context =>
             {
-                trace.OnTargetJoined = async actor =>
-                    await actor.Context.BoundSession.Send(new BehaviorAck("target-first")).Async();
                 using var subscription = context.Connector.On<BehaviorAck>(
                     (notice, _) =>
                     {
@@ -1119,10 +1117,16 @@ public sealed partial class HostRelocationSealStageTests
                 var relocation = context.StartRelocation();
                 await WaitUntilAsync(() => sourceState.Handoff.CapturesSourceIngress);
                 trace.ReleaseSealStageWork.TrySetResult();
-                await Task.WhenAll(sourcePush.Task, targetPush.Task);
                 Assert.Equal(
                     ZLinkFrameworkRelocationOutcome.Relocated,
                     (await relocation.WaitAsync(TimeSpan.FromSeconds(15))).Outcome
+                );
+                await context.Connector
+                    .SendToActor(context.ActorId, new SealStageWork("target-first"))
+                    .Async();
+                await Task.WhenAll(
+                    sourcePush.Task.WaitAsync(TimeSpan.FromSeconds(15)),
+                    targetPush.Task.WaitAsync(TimeSpan.FromSeconds(15))
                 );
                 Assert.Equal(new[] { "source-last", "target-first" }, received.ToArray());
             }
