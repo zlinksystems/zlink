@@ -565,7 +565,8 @@ relocation 결과)만으로 다음을 확인한다.
 - User Spot은 member Actor와 aggregate로 이동하고 Instance Spot은 Actor가 없는
   단일 relocation unit으로 이동한다.
 - 이동 operation의 deadline이 지난 뒤 이동이 확정돼도 source Spot의 `OnClosingAsync(RelocationOut)`를 한 번
-  호출한다. 받은 deadline은 호출한 시각보다 뒤이고 cancellation은 아직 요청되지 않았다.
+  호출한다. Host의 stop deadline이 지나지 않았으면 받은 deadline은 호출한 시각보다 뒤이고 cancellation은 아직
+  요청되지 않았다. 이 callback이 실패해도 `Relocate`의 결과는 같다.
 
 Entry Spot ID 형식, replacement lifecycle과 active conflict의 검증 요구는
 [MeshNode 「구현 및 contract test 검증 요구」](03-mesh-node.ko.md)가 소유한다.

@@ -723,6 +723,8 @@ Host는 이전하지 않는 object의 남은 정리를 기다리지 않고 `Relo
 submit terminal은 target 성공의 증거가 아니다. Source는 target의 별도 reply를 기다리지 않고
 [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)의 authoritative owner
 결과로 확인한다. Descriptor, owner lease, listener와 transport resource는 유지한다.
+Source Spot의 `OnClosing(RelocationOut)`은 이 조건에 들지 않는다. 이 callback이 늦게 끝나거나 실패하거나 기한을
+넘겨도 결과는 바뀌지 않는다.
 
 | 완료 지점 | 관찰 주체 | 의미 |
 |---|---|---|

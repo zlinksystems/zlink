@@ -646,9 +646,10 @@ application observes).
 - A User Spot moves as an aggregate with member Actors; an Instance Spot
   moves as a single, Actor-less relocation unit.
 - Even when a relocation is committed after the deadline of its operation, the
-  source Spot's `OnClosingAsync(RelocationOut)` is called once. The deadline it
-  receives is later than the time of the call, and cancellation hasn't been
-  requested yet.
+  source Spot's `OnClosingAsync(RelocationOut)` is called once. If the host's
+  stop deadline hasn't passed, the deadline it receives is later than the time of
+  the call and cancellation hasn't been requested yet. The result of `Relocate`
+  stays the same even when this callback fails.
 
 The verification requirements for the Entry Spot ID format, replacement
 lifecycle, and active conflict are owned by
