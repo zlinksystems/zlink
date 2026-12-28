@@ -1399,7 +1399,9 @@ public sealed partial class HostRelocationSealStageTests
                         await core.Task.WaitAsync(token);
                         Assert.False(result.Task.IsCompleted);
                         Assert.False(request.IsCompleted);
-                        Assert.Equal(1, Volatile.Read(ref completions));
+                        // The empty 20 tail closes Core admission. The pending bound
+                        // request's Deliver callback belongs to the later 56 result.
+                        Assert.Equal(0, Volatile.Read(ref completions));
                         Assert.Equal(new[] { ZlinkStreamMessageKind.Send }, order.ToArray());
                     }
                     var outcome = (await move.WaitAsync(token)).Outcome;
