@@ -1,4 +1,5 @@
 import { awaitWithAbort } from '../abort';
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import {
   DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
   createObjectOperationDeadline,
@@ -15,6 +16,7 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { RequestResult } from '../backend/runtime-values';
+import { isZLinkBackendResultError } from '../backend/runtime-values';
 import type {
   ActorRef,
   RoutingId,
@@ -66,6 +68,7 @@ export interface ZLinkActorPlacementTarget {
 }
 
 export interface ZLinkActorPlacementCoordinatorOptions {
+  readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly leaseTracker: Pick<ZLinkOwnerLeaseTracker, 'isOwnerTokenLive'>;
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly target: (
@@ -197,8 +200,17 @@ export class ZLinkActorPlacementCoordinator {
     const deadlineMs = performance.now() + remainingMs;
     const excluded = new ZLinkPlacementExclusions();
     const operationId = randomOperationId();
+    const creationTerm = this.options.admission?.captureExecutionTerm();
+    let reselect = false;
     try {
       for (;;) {
+        if (reselect) {
+          const decision = this.options.admission?.checkExecutionTerm(creationTerm);
+          if (decision === 'paused' || decision === 'lost')
+            await this.options.admission?.waitForExecutionTerm(creationTerm, deadline.signal);
+          deadline.signal.throwIfAborted();
+          reselect = false;
+        }
         const key = encodeAuthorityKey('actor', actorId);
         const current = await this.options.store.readAuthority(key, deadline.signal);
         if (current.kind === 'snapshot' && current.allocation.stableType !== stableType)
@@ -232,6 +244,7 @@ export class ZLinkActorPlacementCoordinator {
               );
             }
             await waitForAuthorityChange(deadline.signal);
+            reselect = true;
             continue;
           }
         }
@@ -244,7 +257,10 @@ export class ZLinkActorPlacementCoordinator {
             { key: { kind: 'actor', globalId: actorId }, intent: { stableType } }
           );
           if (released === false) await waitForAuthorityChange(deadline.signal);
-          if (released !== undefined) continue;
+          if (released !== undefined) {
+            reselect = true;
+            continue;
+          }
         }
         const target = await this.options.target(meshName, stableType, deadline.signal, excluded);
         if (target === undefined) {
@@ -284,10 +300,12 @@ export class ZLinkActorPlacementCoordinator {
         if (reserved.kind === 'typeMismatch') throw actorTypeMismatch(actorId);
         if (reserved.kind === 'placementCapacityExhausted') {
           excluded.excludeNode(target);
+          reselect = true;
           continue;
         }
         if (reserved.kind === 'alreadyExists' || reserved.kind === 'conflict') {
           await waitForAuthorityChange(deadline.signal);
+          reselect = true;
           continue;
         }
         if (reserved.kind !== 'reserved') {
@@ -340,6 +358,25 @@ export class ZLinkActorPlacementCoordinator {
             deadline.signal
           );
         } catch (error) {
+          if (isZLinkBackendResultError(error) && error.phase === 'submit') {
+            const cleanup = createObjectOperationDeadline(
+              DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+              'Actor creation'
+            );
+            try {
+              await this.options.store.abort(
+                {
+                  key: { kind: 'actor', globalId: actorId },
+                  reservationId: reserved.creating.pendingCreation!.reservationId,
+                  expectedStoreVersion: reserved.creating.storeVersion.value,
+                  target: reservationTarget(target)
+                },
+                cleanup.signal
+              );
+            } finally {
+              cleanup.close();
+            }
+          }
           if (deadline.signal.aborted) throw deadline.signal.reason ?? error;
           throw error;
         }
@@ -350,6 +387,7 @@ export class ZLinkActorPlacementCoordinator {
           //  The target refused before the callback and cancelled its reservation
           //  (Actor model §6.3); exclude this host run like a Reserve failure.
           excluded.excludeNode(target);
+          reselect = true;
           continue;
         }
         if (

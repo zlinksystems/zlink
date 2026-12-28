@@ -1,4 +1,5 @@
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
+import { awaitWithAbort } from '../abort';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import {
@@ -15,6 +16,7 @@ import {
 } from '../foundation/creation-operation-terminal-codec';
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 import { RequestResult } from '../backend/runtime-values';
+import { isZLinkBackendResultError } from '../backend/runtime-values';
 import {
   type RoutingId,
   type SpotRef,
@@ -38,6 +40,7 @@ import type {
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
+  internalFrameworkErrorKindFromWireReply,
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
@@ -200,142 +203,203 @@ export class ZLinkUserSpotCreationCoordinator {
     const deadlineMs = performance.now() + remainingMs;
     const signal = deadline.signal;
     const excluded = new ZLinkPlacementExclusions();
-    let target: Awaited<ReturnType<ZLinkUserSpotCreationCoordinatorOptions['target']>>;
-    let reserved: ZLinkObjectReserveResult;
-    for (;;) {
-      try {
-        const spot = await this.awaitReady(request, signal, excluded);
-        if (spot !== undefined) {
-          deadline.close();
-          return { result: { spot, state: ZLinkSpotCreateState.Existing }, spot };
+    const creationTerm = this.options.admission?.captureExecutionTerm();
+    let reselect = false;
+    try {
+      placement: for (;;) {
+        if (reselect) {
+          const decision = this.options.admission?.checkExecutionTerm(creationTerm);
+          if (decision === 'paused' || decision === 'lost')
+            await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+          signal.throwIfAborted();
+          reselect = false;
         }
-        target = await this.options.target(request, signal, excluded).catch((error) => {
-          if (error instanceof ZLinkFrameworkException) throw error;
+        let target: Awaited<ReturnType<ZLinkUserSpotCreationCoordinatorOptions['target']>>;
+        let reserved: ZLinkObjectReserveResult;
+        for (;;) {
+          try {
+            const spot = await this.awaitReady(request, signal, excluded);
+            if (spot !== undefined) {
+              deadline.close();
+              return { result: { spot, state: ZLinkSpotCreateState.Existing }, spot };
+            }
+            target = await this.options.target(request, signal, excluded).catch((error) => {
+              if (error instanceof ZLinkFrameworkException) throw error;
+              throw createInternalFrameworkException(
+                ZLinkFrameworkInternalErrorKind.RequestFailed,
+                'User Spot placement provider failed.',
+                false,
+                error
+              );
+            });
+          } catch (error) {
+            deadline.close();
+            throw error;
+          }
+          if (target === undefined) {
+            try {
+              const current = await this.options.store.readAuthority(
+                encodeAuthorityKey('user_spot', String(request.spotId)),
+                signal
+              );
+              if (current.kind !== 'missing') {
+                reselect = true;
+                continue placement;
+              }
+            } catch (error) {
+              deadline.close();
+              throw error;
+            }
+            deadline.close();
+            throw createInternalFrameworkException(
+              ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
+              'No eligible User Spot placement target is ready.',
+              true
+            );
+          }
+          const owner = target.owner;
+          const authorityTarget = {
+            meshName: target.meshName,
+            nodeRid: target.nodeRid,
+            nodeLifecycleGeneration: target.nodeGeneration,
+            owner
+          };
+          try {
+            reserved = await this.options.store.reserve(
+              {
+                key: { kind: 'user_spot', globalId: String(request.spotId) },
+                intent: { stableType: request.stableType, requestBytes: request.requestPayload },
+                target: authorityTarget,
+                creatingPayload: encodeServiceUserSpotAuthorityPayload({
+                  state: 'creating',
+                  stableType: request.stableType,
+                  spotId: String(request.spotId),
+                  ownerId: owner.ownerId,
+                  ownerLeaseGeneration: owner.leaseGeneration,
+                  ownerMeshName: target.meshName,
+                  ownerNodeRid: String(target.nodeRid),
+                  ownerNodeGeneration: target.nodeGeneration
+                }),
+                capacity: {
+                  actors: 0,
+                  spots: 1,
+                  spotType: {
+                    objectKind: 'user_spot',
+                    stableType: request.stableType,
+                    count: 1
+                  }
+                }
+              },
+              signal,
+              BigInt(deadlineUnixMs)
+            );
+          } catch (error) {
+            deadline.close();
+            if (error instanceof ZLinkFrameworkException) throw error;
+            throw createInternalFrameworkException(
+              ZLinkFrameworkInternalErrorKind.RequestFailed,
+              'User Spot reservation Store operation failed.',
+              false,
+              error
+            );
+          }
+          if (
+            reserved.kind === 'alreadyExists' ||
+            (reserved.kind === 'conflict' && reserved.current.kind === 'snapshot')
+          ) {
+            reselect = true;
+            continue placement;
+          }
+          if (reserved.kind === 'placementCapacityExhausted') {
+            excluded.excludeNode(target);
+            reselect = true;
+            continue placement;
+          }
+          if (reserved.kind === 'conflict') {
+            excluded.excludeRecord(target);
+            reselect = true;
+            continue placement;
+          }
+          break;
+        }
+
+        if (reserved.kind === 'typeMismatch') {
+          deadline.close();
+          if (request.generatedIdentity === true) {
+            throw spotIdConflict(request.spotId);
+          }
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
+            `User Spot '${String(request.spotId)}' has another stable type.`
+          );
+        }
+        if (reserved.kind !== 'reserved') {
+          deadline.close();
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.RequestFailed,
-            'User Spot placement provider failed.',
-            false,
-            error
+            `User Spot reservation failed: ${reserved.kind}.`
           );
-        });
-      } catch (error) {
-        deadline.close();
-        throw error;
-      }
-      if (target === undefined) {
-        try {
-          const current = await this.options.store.readAuthority(
-            encodeAuthorityKey('user_spot', String(request.spotId)),
-            signal
-          );
-          if (current.kind !== 'missing') continue;
-        } catch (error) {
-          deadline.close();
-          throw error;
         }
-        deadline.close();
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
-          'No eligible User Spot placement target is ready.',
-          true
-        );
-      }
-      const owner = target.owner;
-      const authorityTarget = {
-        meshName: target.meshName,
-        nodeRid: target.nodeRid,
-        nodeLifecycleGeneration: target.nodeGeneration,
-        owner
-      };
-      try {
-        reserved = await this.options.store.reserve(
-          {
-            key: { kind: 'user_spot', globalId: String(request.spotId) },
-            intent: { stableType: request.stableType, requestBytes: request.requestPayload },
-            target: authorityTarget,
-            creatingPayload: encodeServiceUserSpotAuthorityPayload({
-              state: 'creating',
-              stableType: request.stableType,
-              spotId: String(request.spotId),
-              ownerId: owner.ownerId,
-              ownerLeaseGeneration: owner.leaseGeneration,
-              ownerMeshName: target.meshName,
-              ownerNodeRid: String(target.nodeRid),
-              ownerNodeGeneration: target.nodeGeneration
-            }),
-            capacity: {
-              actors: 0,
-              spots: 1,
-              spotType: {
-                objectKind: 'user_spot',
-                stableType: request.stableType,
-                count: 1
-              }
-            }
-          },
-          signal,
-          BigInt(deadlineUnixMs)
-        );
-      } catch (error) {
-        deadline.close();
-        if (error instanceof ZLinkFrameworkException) throw error;
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RequestFailed,
-          'User Spot reservation Store operation failed.',
-          false,
-          error
-        );
-      }
-      if (
-        reserved.kind === 'alreadyExists' ||
-        (reserved.kind === 'conflict' && reserved.current.kind === 'snapshot')
-      )
-        continue;
-      if (reserved.kind === 'placementCapacityExhausted') excluded.excludeNode(target);
-      else if (reserved.kind === 'conflict') excluded.excludeRecord(target);
-      else break;
-    }
 
-    if (reserved.kind === 'typeMismatch') {
-      deadline.close();
-      if (request.generatedIdentity === true) {
-        throw spotIdConflict(request.spotId);
-      }
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
-        `User Spot '${String(request.spotId)}' has another stable type.`
-      );
-    }
-    if (reserved.kind !== 'reserved') {
-      deadline.close();
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestFailed,
-        `User Spot reservation failed: ${reserved.kind}.`
-      );
-    }
-
-    try {
-      return target.isLocal
-        ? await this.handleLocalCreate(
-            localCreationRecord(
+        try {
+          if (target.isLocal)
+            return await this.handleLocalCreate(
+              localCreationRecord(
+                request,
+                reserved.creating,
+                target.nodeRid,
+                target.nodeGeneration,
+                deadlineUnixMs
+              ),
+              (_payload, authority, localSignal) => materialize(target, authority, localSignal),
+              discard,
+              signal
+            );
+          const remoteResult = await awaitWithAbort(
+            this.remoteCreate(
               request,
               reserved.creating,
               target.nodeRid,
               target.nodeGeneration,
-              deadlineUnixMs
+              deadlineUnixMs,
+              deadlineMs
             ),
-            (_payload, authority, localSignal) => materialize(target, authority, localSignal),
-            discard,
             signal
-          )
-        : await this.remoteCreate(
-            request,
-            reserved.creating,
-            target.nodeRid,
-            target.nodeGeneration,
-            deadlineUnixMs,
-            deadlineMs
           );
+          if (remoteResult === undefined) {
+            excluded.excludeNode(target);
+            reselect = true;
+            continue placement;
+          }
+          return remoteResult;
+        } catch (error) {
+          if (isZLinkBackendResultError(error) && error.phase === 'submit') {
+            const cleanup = createObjectOperationDeadline(
+              this.options.cleanupTimeoutMs ?? DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+              'User Spot creation'
+            );
+            try {
+              await this.options.store.abort(
+                {
+                  key: { kind: 'user_spot', globalId: String(request.spotId) },
+                  reservationId: reserved.creating.pendingCreation!.reservationId,
+                  expectedStoreVersion: reserved.creating.storeVersion.value,
+                  target: {
+                    meshName: target.meshName,
+                    nodeRid: target.nodeRid,
+                    nodeLifecycleGeneration: target.nodeGeneration,
+                    owner: target.owner
+                  }
+                },
+                cleanup.signal
+              );
+            } finally {
+              cleanup.close();
+            }
+          }
+          throw error;
+        }
+      }
     } finally {
       deadline.close();
     }
@@ -1025,7 +1089,7 @@ export class ZLinkUserSpotCreationCoordinator {
     targetNodeGeneration: bigint,
     deadlineUnixMs: number,
     deadlineMs: number
-  ): Promise<ZLinkUserSpotCreationResult> {
+  ): Promise<ZLinkUserSpotCreationResult | undefined> {
     const remote = this.options.remoteCreate;
     const pending = snapshot.pendingCreation;
     if (remote === undefined || pending === undefined) {
@@ -1066,6 +1130,11 @@ export class ZLinkUserSpotCreationCoordinator {
       timeoutMs
     );
     if (result.terminalResult !== 0 || result.tail?.kind !== 'userSpotCreate') {
+      if (
+        internalFrameworkErrorKindFromWireReply(result.terminalResult, result.failureCode) ===
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected
+      )
+        return undefined;
       throw remoteUserSpotFailure(
         result.terminalResult,
         result.failureCode,
