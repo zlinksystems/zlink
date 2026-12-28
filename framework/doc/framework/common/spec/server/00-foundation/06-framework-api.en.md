@@ -770,19 +770,22 @@ Stream Connector. All four languages write and read the same format.
 | Integer, including 64-bit | The shortest integer format that holds the value |
 | Floating point | `float 32` or `float 64` |
 | Enum | A `str` with the name declared in the contract |
-| List, map | `array`, `map` |
+| List, map | `array`, `map`. A map exchanged between languages has `str` keys |
 | No value | `nil` |
 
-- A payload is one value from this table. A payload that is only a string or a byte sequence is also written as `str`
-  or `bin`. A `Message` that holds already encoded bytes is sent unchanged by the codec.
+- A payload is one value from this table, and decode fails when bytes remain after it. Each language's registration
+  rules decide which types this codec handles.
 - Date, decimal, UUID, and language-specific custom types are represented as a contract-defined string or DTO, as in
   framework-json-v1.
-- The reader doesn't rely on key order and skips unknown keys. A missing key isn't an error, and the field gets its
-  default value. A floating-point field also accepts an integer format.
-- When a format doesn't match the table, decode fails with the same error as a JSON decode failure. The payload isn't
-  read again as JSON.
+- The reader doesn't rely on key order and skips unknown keys. A missing key isn't an error. The value the
+  field then holds can differ between languages, so declare a default in the DTO when it must be the same. An integer
+  field accepts every integer format whose value is in range, and a floating-point field also accepts an integer format.
+- When a value doesn't fit the receiving type, decode fails with the same error as a JSON decode failure. The payload
+  isn't read again as JSON. Node.js has no DTO type information at run time, so it doesn't check each field and fails
+  only on bytes that don't read as one value.
 - Node.js returns an integer from `Number.MIN_SAFE_INTEGER` through `Number.MAX_SAFE_INTEGER` as a `number` and any other
-  64-bit integer as a `bigint`. It can also send a `bigint`. It doesn't round values.
+  64-bit integer as a `bigint`. Use a `bigint` to send an integer outside this range. A `number` whose value is an
+  integer is written in an integer format.
 - The application defines the shape of a .NET DTO with MessagePack attributes, and the Framework neither changes nor
   checks it. A DTO exchanged with other languages uses `[Key("name")]` or
   `[MessagePackObject(keyAsPropertyName: true)]`, and its enum fields use a formatter that writes the name as a string.
@@ -1339,9 +1342,12 @@ conditions this section summarizes.
 - If multiple codec registrations match the same declared type simultaneously, the one
   registered later takes priority.
 - The MessagePack codec of all four languages reads a shared fixture with every format in
-  [§12.1](#messagepack-payload) as the same values, and writing the same values produces the
-  fixture's formats apart from key order. The smallest and largest 64-bit integers also
-  round-trip unchanged.
+  [§12.1](#messagepack-payload) as the same values. The other three languages read a payload
+  written by one language as the same values, and its strings, bytes, integers, and enums use
+  the formats in the table. The values include the smallest and largest 64-bit integers and
+  both sides of each end of the Node.js safe integer range.
+- All four languages read a DTO with a missing key and an unknown key, and a floating-point
+  value that arrives in an integer format.
 - When JSON bytes arrive where a DTO is expected, the MessagePack codec fails to decode them
   and the handler doesn't run.
 
