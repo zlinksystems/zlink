@@ -1515,6 +1515,9 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
     const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
     const uint64_t incomplete_before = _out_incomplete_bytes;
     const uint64_t payload_before = _out_incomplete_payload_bytes;
+    const bool application_frame =
+      (msg_->flags () & msg_t::command) == 0 && !msg_->is_routing_id ()
+      && !msg_->is_credential () && !msg_->is_delimiter ();
     if (!append_outbound_frame_bytes_unlocked (msg_)) {
         if (admission_out_)
             *admission_out_ = pipe_message_admission_too_large;
@@ -1534,9 +1537,6 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
       max_message_bytes == 0 ? zmp_max_body_size : max_message_bytes;
     const uint64_t record_charge_limit =
       zmp_application_record_charge_limit (record_payload_limit);
-    const bool application_frame =
-      (msg_->flags () & msg_t::command) == 0 && !msg_->is_routing_id ()
-      && !msg_->is_credential () && !msg_->is_delimiter ();
     if (application_frame && _out_incomplete_bytes > record_charge_limit) {
         _out_incomplete_bytes = incomplete_before;
         _out_incomplete_payload_bytes = payload_before;
@@ -1546,7 +1546,7 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
         return false;
     }
 
-    if (max_message_bytes != 0
+    if (application_frame && max_message_bytes != 0
         && _out_incomplete_payload_bytes > max_message_bytes) {
         _out_incomplete_bytes = incomplete_before;
         _out_incomplete_payload_bytes = payload_before;
@@ -1573,10 +1573,19 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
         // Re-evaluate the one-record exception for every frame. If earlier
         // records remain, the credit requirement waits for their dequeue;
         // once they leave, this multipart can continue above the HWM.
-        commit_credit_ready =
-          can_commit_bytes_with_peer_snapshot_unlocked (
-            _out_incomplete_bytes, _out_incomplete_payload_bytes, true,
-            &max_message_bytes);
+        const uint64_t bytes_written =
+          _bytes_written.load (std::memory_order_acquire);
+        const uint64_t peers_bytes_read =
+          _peers_bytes_read.load (std::memory_order_acquire);
+        const bool earlier_records_drained =
+          application_frame && incomplete_before != 0
+          && bytes_written >= incomplete_before
+          && peers_bytes_read >= bytes_written - incomplete_before;
+        commit_credit_ready = earlier_records_drained
+                              || can_commit_bytes_with_peer_snapshot_unlocked (
+                                   _out_incomplete_bytes,
+                                   _out_incomplete_payload_bytes, true,
+                                   &max_message_bytes);
         if (!commit_credit_ready)
             commit_credit_ready =
               wait_for_record_credit_unlocked (_out_incomplete_bytes);
@@ -1604,11 +1613,13 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
               bytes_written > peers_bytes_read
                 ? bytes_written - peers_bytes_read
                 : 0;
+            const uint64_t earlier_in_flight =
+              in_flight > incomplete_before
+                ? in_flight - incomplete_before
+                : 0;
             const bool oversize_admission =
-              account_oversize && hwm > 0 && in_flight == 0
-              && (_out_incomplete_bytes > hwm
-                  || UINT64_MAX - in_flight < _out_incomplete_bytes
-                  || in_flight + _out_incomplete_bytes > hwm);
+              account_oversize && hwm > 0 && earlier_in_flight == 0
+              && _out_incomplete_bytes > hwm;
             get_ctx ()->_physical_queue_registry.commit_message (
               _out_physical_queue, incomplete_before, frame_bytes,
               counted_pending_message_ref (*msg_),
@@ -1622,10 +1633,10 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
           bytes_written > peers_bytes_read
             ? bytes_written - peers_bytes_read
             : 0;
-        if (account_oversize && hwm > 0 && in_flight == 0
-            && (message_bytes > hwm
-                || (UINT64_MAX - in_flight < message_bytes
-                    || in_flight + message_bytes > hwm))) {
+        const uint64_t earlier_in_flight =
+          in_flight > incomplete_before ? in_flight - incomplete_before : 0;
+        if (account_oversize && hwm > 0 && earlier_in_flight == 0
+            && message_bytes > hwm) {
             record_oversize_message_admission (message_bytes);
         }
         _out_incomplete_bytes = 0;

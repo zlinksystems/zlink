@@ -397,12 +397,14 @@ void test_receive_hwm_shrink_preserves_open_multipart_after_previous_recv ()
     zlink_monitor_status_t status = {};
     status.abi_version = ZLINK_MONITOR_STATUS_ABI_VERSION;
     status.struct_size = sizeof (status);
-    do {
-        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (monitor, &status));
-        if (status.rcv_bytes_in_flight >= middle_payload.size ())
-            break;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (monitor, &status));
+    const clock_type::time_point partial_frame_deadline =
+      clock_type::now () + std::chrono::seconds (5);
+    while (read_auto_hwm_budget_snapshot (get_test_context ()).provisional_accounted_bytes
+             < middle_payload.size () + status.minimum_core_message_charge_bytes) {
+        TEST_ASSERT_TRUE (clock_type::now () < partial_frame_deadline);
         std::this_thread::yield ();
-    } while (true);
+    }
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
                            zlink_set_option (server, ZLINK_OPT_RCVHWM,
                                              &reduced_hwm, sizeof (reduced_hwm)));

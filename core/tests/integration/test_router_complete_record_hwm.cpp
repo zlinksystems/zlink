@@ -424,7 +424,20 @@ void test_record_charge_limit_boundary_and_one_byte_over_with_hwm_zero ()
     exact.back () = std::string (payload_size, 'e');
     zlink_completion_id_t token = 0;
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, submit (pair, exact, &token));
-    receive_record (pair, exact);
+    std::vector<zlink_msg_t> received_parts (part_count);
+    const zlink_routing_id_t *source_rid = NULL;
+    zlink_reply_token_t reply_token = 0;
+    size_t received_count = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (pair.receiver, &source_rid, &reply_token,
+                         received_parts.data (), received_parts.size (),
+                         &received_count, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_NOT_NULL (source_rid);
+    TEST_ASSERT_EQUAL_UINT64 (part_count, received_count);
+    TEST_ASSERT_EQUAL_UINT64 (payload_size,
+                              zlink_msg_size (&received_parts[received_count - 1]));
+    zlink_multipart_close (received_parts.data (), received_count);
 
     record_t oversized = exact;
     oversized.back ().push_back ('x');
