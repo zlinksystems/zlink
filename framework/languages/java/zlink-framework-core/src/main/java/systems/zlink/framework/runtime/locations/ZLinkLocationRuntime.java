@@ -136,6 +136,32 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             new CopyOnWriteArrayList<>();
     // Changed on the state lane only. settleEndedCreation looks up one key from any thread.
     private final Map<Object, Execution> executions = new ConcurrentHashMap<>();
+
+    // Ready publication and execution disposal can overlap. Only local work holds a successor.
+    private record LocalSpot(long generation, CompletableFuture<Void> settled) {}
+
+    private final Map<String, LocalSpot> localSpots = new ConcurrentHashMap<>();
+
+    private void trackLocalSpot(String key, long generation, CompletableFuture<Void> work) {
+        var terminal = work.copy();
+        var row =
+                localSpots.compute(
+                        key,
+                        (id, prior) ->
+                                new LocalSpot(
+                                        generation,
+                                        prior == null
+                                                ? terminal
+                                                : CompletableFuture.allOf(
+                                                        prior.settled(), terminal)));
+        row.settled().whenComplete((ignored, failure) -> localSpots.remove(key, row));
+    }
+
+    private void stopSpotWaiters() {
+        right.stopWaiters();
+        localSpots.values().forEach(row -> row.settled().completeExceptionally(rightLost()));
+    }
+
     private final Set<Creation> creations = ConcurrentHashMap.newKeySet();
 
     private enum Cleanup {
@@ -599,6 +625,46 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             return result;
         }
 
+        /** Keep a local slot from Ready submission through registration or rejection. */
+        public <T> CompletionStage<T> publishSpot(
+                ZLinkObjectReservation held, Supplier<CompletionStage<T>> publish) {
+            var done = new CompletableFuture<Void>();
+            trackLocalSpot(held.authorityKey(), held.objectGeneration(), done);
+            return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
+                            publish)
+                    .whenComplete((ignored, failure) -> done.complete(null));
+        }
+
+        /** A later generation must check the Store again after the local slot is released. */
+        public CompletionStage<Void> previousSpot(
+                ZLinkObjectReservation held, long deadlineUnixMs) {
+            var previous = localSpots.get(held.authorityKey());
+            if (previous == null
+                    || previous.generation() >= held.objectGeneration()
+                    || previous.settled().isDone()) return null;
+            var waiting = new CompletableFuture<Void>();
+            if (deadlineUnixMs != Long.MAX_VALUE)
+                ZLinkExecutionSubmission.scheduleAt(
+                        Instant.ofEpochMilli(deadlineUnixMs),
+                        waiting,
+                        () ->
+                                waiting.completeExceptionally(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                "The preceding Spot generation has not been released.")));
+            previous.settled()
+                    .whenCompleteAsync(
+                            (ignored, failure) -> {
+                                if (failure != null || System.currentTimeMillis() >= deadlineUnixMs)
+                                    waiting.completeExceptionally(rightLost());
+                                else waiting.complete(null);
+                            },
+                            ZLinkExecutionSubmission.infrastructureExecutor());
+            var step = stepUntilLost(waiting);
+            step.whenComplete((ignored, failure) -> waiting.cancel(false));
+            return step;
+        }
+
         /** Names the reservation that this host removes if the right ends first. */
         public void reservedAs(ZLinkObjectReservation value) {
             reservation = Objects.requireNonNull(value, "reservation");
@@ -963,6 +1029,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
 
         private CompletableFuture<Void> runLocalCleanup(CompletableFuture<Void> attempt) {
+            var snapshot = confirmed;
+            if (snapshot != null
+                    && key != null
+                    && snapshot.allocation() != null
+                    && snapshot.allocation().objectKind()
+                            != systems.zlink.framework.locations.ZLinkPlacementObjectKind.ACTOR)
+                trackLocalSpot(key, snapshot.objectGeneration(), attempt);
             systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(cleanup)
                     .whenComplete(
                             (ignored, failure) -> {
@@ -1599,7 +1672,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     public CompletionStage<Void> stopAt(long deadlineNanos) {
-        right.stopWaiters();
+        stopSpotWaiters();
         StopState state =
                 inStateLane(
                         () -> {
@@ -2862,7 +2935,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     @Override
     public void close() {
-        right.stopWaiters();
+        stopSpotWaiters();
         StopState state =
                 inStateLane(
                         () -> {

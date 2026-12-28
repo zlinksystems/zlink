@@ -396,11 +396,83 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                         .actor()
                                         .objectGeneration();
                 assertEquals(nextGeneration, created);
+                assertEquals(0, ZLinkLocationRuntimeTestAccess.localSpots(f.locations).size());
             } finally {
                 oldReady.release().complete(null);
                 parked.release().complete(null);
                 reserved.release().complete(null);
             }
+        }
+    }
+
+    @Test
+    void aHigherInstanceGenerationWaitsForLocalRegistrationToEnd() throws Exception {
+        String id = RetainedHost.INSTANCE;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var registration = f.holdReadyAnswer(id);
+            var first = f.start(id);
+            try {
+                get(registration.started());
+                var old = f.authorityOf(id);
+                f.replaceLease();
+                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, first);
+                f.awaitDiscardedRecord(id);
+                var reserved = f.holdReservation();
+                var next = f.start(id);
+                get(reserved.started());
+                assertTrue(f.authorityOf(id).objectGeneration() > old.objectGeneration());
+                reserved.release().complete(null);
+                RetainedHost.awaitCondition(
+                        "the new Instance Spot did not wait",
+                        () ->
+                                next.isDone()
+                                        || ZLinkLocationRuntimeTestAccess.hasLocalSpotWaiter(
+                                                f.locations, RetainedHost.key(id)));
+                assertFalse(next.isDone());
+                registration.release().complete(null);
+                assertEquals(1, get(next).handled());
+                assertEquals(0, ZLinkLocationRuntimeTestAccess.localSpots(f.locations).size());
+            } finally {
+                registration.release().complete(null);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aHigherReservationEndsWhileWaitingForTheOldSpot(boolean loseLease) throws Exception {
+        String id = RetainedHost.ROOM;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var old = f.holdReadyAnswer(id);
+            try {
+                var first = f.submitCreate(id);
+                get(old.started());
+                f.replaceLease();
+                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, first);
+                f.assertRecordRemoved(id);
+                var next =
+                        loseLease
+                                ? f.submitCreate(id)
+                                : f.host.spotManager()
+                                        .getOrCreate(id, "room")
+                                        .timeout(Duration.ofSeconds(2))
+                                        .submit();
+                RetainedHost.awaitCondition(
+                        "the higher generation did not wait",
+                        () ->
+                                next.toCompletableFuture().isDone()
+                                        || ZLinkLocationRuntimeTestAccess.hasLocalSpotWaiter(
+                                                f.locations, RetainedHost.key(id)));
+                assertFalse(next.toCompletableFuture().isDone());
+                if (loseLease) f.replaceLease();
+                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, next);
+                f.awaitDiscardedRecord(id);
+            } finally {
+                old.release().complete(null);
+            }
+            RetainedHost.awaitCondition(
+                    "local work remained",
+                    () -> ZLinkLocationRuntimeTestAccess.localSpots(f.locations).size() == 0);
         }
     }
 
