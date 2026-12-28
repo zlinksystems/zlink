@@ -159,6 +159,22 @@ function observeRouteWait(t) {
       assert.equal(routerRequests, 0);
       assert.equal(isSettled(), false);
     },
+    async waitUntilIntentSubscribed(isSettled) {
+      await Promise.race([
+        waitEntered.promise,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error('request did not enter connection intent wait before timeout')),
+            READY_TIMEOUT_MS
+          )
+        )
+      ]);
+      assert.equal(intentSubscriptions, 1);
+      assert.equal(activeIntentSubscriptions, 1);
+      assert.equal(serviceRequests, 0);
+      assert.equal(routerRequests, 0);
+      assert.equal(isSettled(), false);
+    },
     assertReleasedWithoutSend() {
       assert.equal(routeUnsubscriptions, 1);
       assert.equal(intentUnsubscriptions, 1);
@@ -167,12 +183,20 @@ function observeRouteWait(t) {
       assert.equal(serviceRequests, 0);
       assert.equal(routerRequests, 0);
     },
-    assertReleasedAfterSend() {
-      assert.equal(routeUnsubscriptions, 1);
+    assertStillWaiting() {
+      assert.equal(activeRouteSubscriptions, 1);
+      assert.equal(activeIntentSubscriptions, 1);
+      assert.equal(serviceRequests, 0);
+    },
+    assertIntentStillWaiting() {
+      assert.equal(activeIntentSubscriptions, 1);
+      assert.equal(serviceRequests, 0);
+    },
+    assertIntentReleasedWithoutSend() {
       assert.equal(intentUnsubscriptions, 1);
-      assert.equal(activeRouteSubscriptions, 0);
       assert.equal(activeIntentSubscriptions, 0);
-      assert.equal(serviceRequests, 1);
+      assert.equal(serviceRequests, 0);
+      assert.equal(routerRequests, 0);
     }
   };
 }
@@ -329,12 +353,11 @@ test('draining cancels an unsent actor request without delaying shutdown', GUARD
 });
 
 test(
-  'draining keeps an unsent remote entry spot join alive until its route is ready',
+  'draining leaves an unsent remote entry spot join waiting until shutdown',
   GUARD,
   async (t) => {
     const routeWait = observeRouteWait(t);
     const { server, client } = await startHosts(t, { connect: false });
-    const { endpoint } = server.host.getListenerStatus('routeMesh', NAME);
     const targetStatus = server.node.status();
     const targetEntrySpotId = server.node.entrySpot().routingId;
     const targetSpotGeneration = server.node.entrySpot().status().lifecycleGeneration;
@@ -366,19 +389,15 @@ test(
         settled = true;
         claim.close();
       });
-    await routeWait.waitUntilSubscribed(() => settled);
+    await routeWait.waitUntilIntentSubscribed(() => settled);
 
     await client.node.publishDraining();
-    await client.node.connectPeer({ endpoint, expectedRid: SERVER_RID });
-    await waitUntil(
-      () =>
-        client.host.routeMeshRuntime
-          .snapshot(NAME)
-          .peers.some(({ state }) => state === framework.ZLinkPeerState.Ready),
-      'client did not reach ready peer state after draining'
-    );
+    await Promise.resolve();
+    assert.equal(settled, false);
+    routeWait.assertIntentStillWaiting();
+    assertStopped(await client.shutdown(SHUTDOWN_DEADLINE_MS));
     await completionPromise;
-    routeWait.assertReleasedAfterSend();
+    routeWait.assertIntentReleasedWithoutSend();
   }
 );
 
@@ -439,7 +458,8 @@ test('draining still sends control requests to an already-connected peer', GUARD
   assert.equal(runtime.isPeerRouteReady(SERVER_RID), true);
 
   await client.node.publishDraining();
-  assert.equal(runtime.preSubmitAbortSignal.aborted, true);
+  assert.equal(runtime.preSubmitAbortSignal.aborted, false);
+  assert.equal(runtime.applicationPreSubmitSignal?.aborted, true);
   assert.equal(runtime.isPeerRouteReady(SERVER_RID), true);
 
   armed = true;

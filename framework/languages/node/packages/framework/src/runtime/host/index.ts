@@ -3746,8 +3746,8 @@ export class ZLinkFrameworkRuntimeHost
       admission: this.admission,
       errorSink: this.runtimeOrPreStartErrorSink,
       peerAdmissionSealed: (meshName: string) => this.admission.isSealed(meshName),
-      preSubmitAbortSignal: () =>
-        AbortSignal.any([this.shutdownRequested.signal, this.outboundDrainingSignal]),
+      preSubmitAbortSignal: () => this.shutdownRequested.signal,
+      applicationPreSubmitAbortSignal: () => this.outboundDrainingSignal,
       routeActorJoinIngress: (
         meshName: string,
         ...args: Parameters<

@@ -183,6 +183,7 @@ export interface RawServiceMeshRuntimeOptions {
   readonly applicationJobQueue?: ApplicationJobQueuePort;
   readonly peerAdmissionSealed?: () => boolean;
   readonly preSubmitAbortSignal?: AbortSignal;
+  readonly applicationPreSubmitAbortSignal?: AbortSignal;
   readonly onReceiveFlowConfigFailure?: (error: unknown) => void;
   readonly onMailboxReady?: (domain: 'application' | 'infrastructure') => void;
   readonly onPeerNotRequired?: (nodeRoutingId: string, endpoint: string) => void;
@@ -277,7 +278,9 @@ export class RawServiceMeshRuntime {
   private readonly peerAdmissionSealed?: () => boolean;
   private readonly applicationJobStop = new AbortController();
   private readonly drainingStop = new AbortController();
+  private readonly localApplicationDrain = new AbortController();
   private readonly hostPreSubmitAbortSignal?: AbortSignal;
+  private readonly combinedApplicationPreSubmitSignal: AbortSignal;
   private readonly onHostPreSubmitAbort = () => {
     this.abortPreSubmitRequests(this.hostPreSubmitAbortSignal?.reason);
   };
@@ -330,6 +333,13 @@ export class RawServiceMeshRuntime {
     this.applicationJobQueue = options.applicationJobQueue;
     this.peerAdmissionSealed = options.peerAdmissionSealed;
     this.hostPreSubmitAbortSignal = options.preSubmitAbortSignal;
+    this.combinedApplicationPreSubmitSignal =
+      options.applicationPreSubmitAbortSignal === undefined
+        ? this.localApplicationDrain.signal
+        : AbortSignal.any([
+            this.localApplicationDrain.signal,
+            options.applicationPreSubmitAbortSignal
+          ]);
     if (this.hostPreSubmitAbortSignal !== undefined) {
       if (this.hostPreSubmitAbortSignal.aborted) {
         this.abortPreSubmitRequests(this.hostPreSubmitAbortSignal.reason);
@@ -618,6 +628,10 @@ export class RawServiceMeshRuntime {
     return this.drainingStop.signal;
   }
 
+  get applicationPreSubmitSignal(): AbortSignal | undefined {
+    return this.combinedApplicationPreSubmitSignal;
+  }
+
   private abortPreSubmitRequests(reason?: unknown): void {
     if (this.drainingStop.signal.aborted) return;
     this.drainingStop.abort(
@@ -627,6 +641,16 @@ export class RawServiceMeshRuntime {
             ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
             'Request peer route is not ready during host shutdown.'
           )
+    );
+  }
+
+  private abortApplicationPreSubmitRequests(): void {
+    if (this.localApplicationDrain.signal.aborted) return;
+    this.localApplicationDrain.abort(
+      createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        'Application requests stop when the host is draining.'
+      )
     );
   }
 
@@ -720,7 +744,7 @@ export class RawServiceMeshRuntime {
     readonly state?: 'serving' | 'draining';
   }): Promise<void> {
     if (options.state === 'draining') {
-      this.abortPreSubmitRequests();
+      this.abortApplicationPreSubmitRequests();
     }
     const current = this.topology.localDescriptor();
     const channels =
@@ -1998,6 +2022,7 @@ export class RawServiceMeshRuntime {
           )
         );
         this.abortPreSubmitRequests();
+        this.abortApplicationPreSubmitRequests();
         this.receivePermit?.releaseAfterInternalProcessing();
         this.receivePermit?.releaseStorage?.();
         this.receivePermit = undefined;
@@ -2236,7 +2261,8 @@ export class RawServiceMeshRuntime {
           failed(error);
         }
       },
-      failed
+      failed,
+      operationKind ?? 'Request'
     );
     return pending;
   }
