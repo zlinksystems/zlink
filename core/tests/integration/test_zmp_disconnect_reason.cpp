@@ -10,7 +10,11 @@
 #endif
 
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 SETUP_TEARDOWN_TESTCONTEXT
@@ -51,14 +55,13 @@ void complete_pair_handshake_as_server (tcp_t::socket &socket_)
     read_zmp_frame (socket_);
 }
 
-void run_single_connection_fin_reconnect_case (bool incomplete_frame_)
+void run_single_connection_fin_case (bool incomplete_frame_, int reconnect_interval_ms_)
 {
     void *client = test_context_socket (ZLINK_SOCKET_PAIR);
     TEST_ASSERT_NOT_NULL (client);
-    const int reconnect_interval_ms = 25;
     TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
-      client, ZLINK_OPT_RECONNECT_IVL, &reconnect_interval_ms,
-      sizeof (reconnect_interval_ms)));
+      client, ZLINK_OPT_RECONNECT_IVL, &reconnect_interval_ms_,
+      sizeof (reconnect_interval_ms_)));
 
     test_monitor_probe_t probe;
     void *monitor = open_test_monitor_probe (
@@ -98,11 +101,11 @@ void run_single_connection_fin_reconnect_case (bool incomplete_frame_)
       ZLINK_DISCONNECT_TRANSPORT_ERROR,
       test_monitor_probe_record_at (&probe, disconnected_index).value);
 
-    if (incomplete_frame_) {
+    if (reconnect_interval_ms_ < 0) {
         acceptor.non_blocking (true);
         const int event_count = test_monitor_probe_count (&probe);
         const auto deadline = std::chrono::steady_clock::now ()
-                             + std::chrono::milliseconds (reconnect_interval_ms * 10);
+                             + std::chrono::milliseconds (250);
         while (std::chrono::steady_clock::now () < deadline) {
             tcp_t::socket second_peer (io);
             boost::system::error_code accept_error;
@@ -119,6 +122,15 @@ void run_single_connection_fin_reconnect_case (bool incomplete_frame_)
           &retried_index));
         tcp_t::socket second_peer (io);
         acceptor.accept (second_peer);
+        complete_pair_handshake_as_server (second_peer);
+        int second_connected = -1;
+        TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+          &probe, ZLINK_EVENT_CONNECTED, retried_index + 1, 5000, &second_connected));
+        int second_ready = -1;
+        TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+          &probe, ZLINK_EVENT_CONNECTION_READY, second_connected + 1, 5000,
+          &second_ready));
+        TEST_ASSERT_TRUE (second_ready > second_connected);
         boost::system::error_code ignored_second;
         second_peer.close (ignored_second);
     }
@@ -127,6 +139,125 @@ void run_single_connection_fin_reconnect_case (bool incomplete_frame_)
     first_peer.close (ignored_first);
     close_test_monitor_probe (&monitor, &probe);
     test_context_socket_close (client);
+}
+
+void test_single_connection_bad_hello_retries_to_ready ()
+{
+    void *client = test_context_socket (ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_NOT_NULL (client);
+    const int reconnect_interval_ms = 25;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      client, ZLINK_OPT_RECONNECT_IVL, &reconnect_interval_ms,
+      sizeof (reconnect_interval_ms)));
+
+    test_monitor_probe_t probe;
+    void *monitor = open_test_monitor_probe (
+      client, ZLINK_EVENT_CONNECTED | ZLINK_EVENT_CONNECTION_READY
+                | ZLINK_EVENT_DISCONNECTED | ZLINK_EVENT_CONNECT_RETRIED
+                | ZLINK_EVENT_HANDSHAKE_FAILED_PROTOCOL,
+      &probe);
+    TEST_ASSERT_NOT_NULL (monitor);
+
+    net::io_context io;
+    tcp_t::acceptor acceptor (
+      io, tcp_t::endpoint (net::ip::address_v4::loopback (), 0));
+    const unsigned short port = acceptor.local_endpoint ().port ();
+    const std::string endpoint = "tcp://127.0.0.1:" + std::to_string (port);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, endpoint.c_str ()));
+
+    tcp_t::socket first_peer (io);
+    acceptor.accept (first_peer);
+    read_zmp_frame (first_peer);
+    const unsigned char invalid_hello[] = {0, 1, 2, 0, 0, 0, 0, 0};
+    boost::system::error_code ignored;
+    net::write (first_peer, net::buffer (invalid_hello), ignored);
+    TEST_ASSERT_FALSE (ignored);
+
+    int protocol_failed = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_HANDSHAKE_FAILED_PROTOCOL, 0, 5000, &protocol_failed));
+    int retried = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_CONNECT_RETRIED, protocol_failed + 1, 5000, &retried));
+
+    tcp_t::socket second_peer (io);
+    acceptor.accept (second_peer);
+    complete_pair_handshake_as_server (second_peer);
+    int connected = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_CONNECTED, retried + 1, 5000, &connected));
+    int ready = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_CONNECTION_READY, connected + 1, 5000, &ready));
+    TEST_ASSERT_TRUE (ready > connected);
+
+    first_peer.close (ignored);
+    second_peer.close (ignored);
+    close_test_monitor_probe (&monitor, &probe);
+    test_context_socket_close (client);
+}
+
+void test_close_with_pending_output_finishes_after_protocol_error ()
+{
+    void *ctx = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx);
+    void *client = zlink_socket (ctx, ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_NOT_NULL (client);
+    const int infinite_linger = -1;
+    const uint64_t send_hwm = 1;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      client, ZLINK_OPT_LINGER, &infinite_linger, sizeof (infinite_linger)));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      client, ZLINK_OPT_SNDHWM, &send_hwm, sizeof (send_hwm)));
+
+    net::io_context io;
+    tcp_t::acceptor acceptor (
+      io, tcp_t::endpoint (net::ip::address_v4::loopback (), 0));
+    const unsigned short port = acceptor.local_endpoint ().port ();
+    const std::string endpoint = "tcp://127.0.0.1:" + std::to_string (port);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, endpoint.c_str ()));
+
+    tcp_t::socket peer (io);
+    acceptor.accept (peer);
+    boost::system::error_code option_error;
+    peer.set_option (net::socket_base::receive_buffer_size (1024), option_error);
+    TEST_ASSERT_FALSE (option_error);
+    complete_pair_handshake_as_server (peer);
+
+    zlink_msg_t pending;
+    const size_t pending_size = 8u * 1024u * 1024u;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&pending, pending_size));
+    memset (zlink_msg_data (&pending), 'p', pending_size);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (client, &pending, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&pending));
+
+    std::promise<zlink_close_result_t> close_result;
+    std::future<zlink_close_result_t> close_future = close_result.get_future ();
+    std::thread close_thread ([client, &close_result] () {
+        close_result.set_value (zlink_close (client));
+    });
+    const bool close_waited_for_pending_output =
+      close_future.wait_for (std::chrono::milliseconds (100))
+      == std::future_status::timeout;
+    const unsigned char invalid_header[] = {0, 1, 0, 0, 0, 0, 0, 0};
+    boost::system::error_code write_error;
+    net::write (peer, net::buffer (invalid_header), write_error);
+    const bool protocol_error_sent = !write_error;
+
+    if (close_future.wait_for (std::chrono::seconds (2))
+        != std::future_status::ready) {
+        fprintf (stderr, "close did not finish after a closing connection protocol error\n");
+        std::abort ();
+    }
+    close_thread.join ();
+    TEST_ASSERT_TRUE (close_waited_for_pending_output);
+    TEST_ASSERT_TRUE (protocol_error_sent);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, close_future.get ());
+    boost::system::error_code ignored;
+    peer.close (ignored);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
 }
 
 int wait_event_index (test_monitor_probe_t *probe_, uint64_t event_, int start_)
@@ -343,14 +474,19 @@ void test_incomplete_frame_after_ready_reconnects_active_intent ()
     test_context_socket_close (client);
 }
 
-void test_single_connection_incomplete_frame_does_not_reconnect ()
+void test_single_connection_incomplete_frame_reconnects ()
 {
-    run_single_connection_fin_reconnect_case (true);
+    run_single_connection_fin_case (true, 25);
 }
 
 void test_single_connection_frame_boundary_fin_reconnects ()
 {
-    run_single_connection_fin_reconnect_case (false);
+    run_single_connection_fin_case (false, 25);
+}
+
+void test_single_connection_reconnect_ivl_disabled_does_not_retry ()
+{
+    run_single_connection_fin_case (true, -1);
 }
 }
 #endif
@@ -368,8 +504,11 @@ int main (int argc, char **argv)
     RUN_TEST (test_ready_invalid_header_is_transport_error);
     RUN_TEST (test_incomplete_handshake_emits_no_detail_and_reason_3);
     RUN_TEST (test_incomplete_frame_after_ready_reconnects_active_intent);
-    RUN_TEST (test_single_connection_incomplete_frame_does_not_reconnect);
+    RUN_TEST (test_single_connection_incomplete_frame_reconnects);
     RUN_TEST (test_single_connection_frame_boundary_fin_reconnects);
+    RUN_TEST (test_single_connection_reconnect_ivl_disabled_does_not_retry);
+    RUN_TEST (test_single_connection_bad_hello_retries_to_ready);
+    RUN_TEST (test_close_with_pending_output_finishes_after_protocol_error);
 #endif
     return UNITY_END ();
 }
