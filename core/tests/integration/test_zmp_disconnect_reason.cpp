@@ -170,33 +170,56 @@ void test_single_connection_bad_hello_retries_to_ready ()
     tcp_t::socket first_peer (io);
     acceptor.accept (first_peer);
     read_zmp_frame (first_peer);
-    const unsigned char invalid_hello[] = {0, 1, 2, 0, 0, 0, 0, 0};
+    // Keep the declared body length valid so the ZMP HELLO parser reports the
+    // malformed magic and emits HANDSHAKE_FAILED_PROTOCOL.
+    const unsigned char invalid_hello[] = {0, 1, 2, 0, 0, 0, 3, 0, 0, 0};
     boost::system::error_code ignored;
     net::write (first_peer, net::buffer (invalid_hello), ignored);
-    TEST_ASSERT_FALSE (ignored);
+    const bool wrote_invalid_hello = !ignored;
 
     int protocol_failed = -1;
-    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
-      &probe, ZLINK_EVENT_HANDSHAKE_FAILED_PROTOCOL, 0, 5000, &protocol_failed));
+    const bool got_protocol_failure =
+      wrote_invalid_hello
+      && test_monitor_probe_wait_event_after (
+        &probe, ZLINK_EVENT_HANDSHAKE_FAILED_PROTOCOL, 0, 5000, &protocol_failed);
     int retried = -1;
-    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
-      &probe, ZLINK_EVENT_CONNECT_RETRIED, protocol_failed + 1, 5000, &retried));
+    const bool got_retry =
+      got_protocol_failure
+      && test_monitor_probe_wait_event_after (
+        &probe, ZLINK_EVENT_CONNECT_RETRIED, protocol_failed + 1, 5000, &retried);
 
     tcp_t::socket second_peer (io);
-    acceptor.accept (second_peer);
-    complete_pair_handshake_as_server (second_peer);
+    bool accepted_second_peer = false;
+    bool completed_second_handshake = false;
     int connected = -1;
-    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
-      &probe, ZLINK_EVENT_CONNECTED, retried + 1, 5000, &connected));
     int ready = -1;
-    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
-      &probe, ZLINK_EVENT_CONNECTION_READY, connected + 1, 5000, &ready));
-    TEST_ASSERT_TRUE (ready > connected);
+    bool got_connected = false;
+    bool got_ready = false;
+    if (got_retry) {
+        acceptor.accept (second_peer);
+        accepted_second_peer = true;
+        complete_pair_handshake_as_server (second_peer);
+        completed_second_handshake = true;
+        got_connected = test_monitor_probe_wait_event_after (
+          &probe, ZLINK_EVENT_CONNECTED, retried + 1, 5000, &connected);
+        got_ready = got_connected
+                    && test_monitor_probe_wait_event_after (
+                      &probe, ZLINK_EVENT_CONNECTION_READY, connected + 1, 5000, &ready);
+    }
 
     first_peer.close (ignored);
-    second_peer.close (ignored);
+    if (accepted_second_peer)
+        second_peer.close (ignored);
     close_test_monitor_probe (&monitor, &probe);
-    test_context_socket_close (client);
+    test_context_socket_close_zero_linger (client);
+
+    TEST_ASSERT_TRUE (wrote_invalid_hello);
+    TEST_ASSERT_TRUE (got_protocol_failure);
+    TEST_ASSERT_TRUE (got_retry);
+    TEST_ASSERT_TRUE (completed_second_handshake);
+    TEST_ASSERT_TRUE (got_connected);
+    TEST_ASSERT_TRUE (got_ready);
+    TEST_ASSERT_TRUE (ready > connected);
 }
 
 void test_close_with_pending_output_finishes_after_protocol_error ()
