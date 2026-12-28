@@ -455,12 +455,15 @@ application payload를 싣지 않는다. Payload가 있는 close reply는 protoc
 <a id="actor-destroy-unbound"></a>
 **Actor destroy는 그 Actor의 binding만 끝낸다.** Destroy가 binding을 제거하면 Actor owner는 그 binding의 줄에
 `boundSessionUnbound(57)`을 마지막으로 넣고, 더는 이 binding으로 보내지 않는다. Destroy의 다음 단계는 이 제출을 기다리지 않는다.
-Session owner는 전체 identity가 current binding과 일치하면 위 "Session owner 측 완료"의 역순으로 binding을 끝내
+Actor owner는 Actor의 registry entry를 지운 뒤에도 그 줄이 빌 때까지 위 규칙대로 제출하며, 같은 ActorId의 새 incarnation은 자기
+binding의 줄을 따로 쓴다.
+Session owner는 §4의 바로 이전 lease generation 수락을 적용해 전체 identity가 current binding과 일치하면 위 "Session owner 측 완료"의 역순으로 binding을 끝내
 `$zlink.actor.unbound`를 낸다. STREAM 연결과 같은 Session의 다른 Actor binding은 그대로이고, §7의 disconnect 통지도 하지 않는다.
-Identity가 일치하지 않으면 버린다. Session owner가 같은 process에 있으면 command 없이 같은 순서와 판정을 거친다.
+Binding이 seal 중이면 command 44를 처리한 뒤에 이 record를 처리한다. Identity가 일치하지 않으면 버린다. Session owner가 같은 process에 있으면 command 없이 같은 순서와 판정을 거친다.
 
 전송하지 못해도 다시 보내지 않는다. 그 binding으로 Actor에 온 record는 Actor owner가 계속 거부하고, 남은 binding은 rebind나
-Session 종료로 끝난다.
+Session 종료로 끝난다. 같은 Session이 같은 ActorId의 새 `ObjectGeneration`을 bind하는 데 성공하면, 남아 있던 이전 binding을 먼저 끝내
+`$zlink.actor.unbound`를 낸 뒤 새 slot으로 `$zlink.actor.bound`를 낸다.
 
 이 절과 §8.2가 사용하는 control command는 다음과 같다.
 
@@ -1061,10 +1064,11 @@ lane 정책 타입, 검증 지점 하나)은 [§10](#10-실행과-수명)·[§11
   startup이 configuration error로 실패한다.
 - Local bind와 다른 MeshNode의 bind 모두에서 `$zlink.actor.bound`가 그 slot을 싣는 첫 STREAM
   packet보다 먼저 도착하고, `$zlink.actor.unbound`가 마지막 slotted packet 뒤에 도착한다.
-- 한 Session에 Actor 둘을 bind하고 하나가 push와 reply를 보낸 뒤 destroy되면, client는 그 push와 reply를 받은 뒤 그 Actor의
+- 한 Session에 Actor 둘을 bind하고 하나가 신뢰 push와 deadline 안의 reply를 보낸 뒤 destroy되면, client는 그 push와 reply를 받은 뒤 그 Actor의
   `$zlink.actor.unbound`를 한 번 받는다. 연결은 끊기지 않고 다른 Actor와 계속 주고받는다. Session owner와 Actor owner가 같은
   process일 때와 다른 node일 때가 같다.
 - 같은 `ActorId`를 destroy한 뒤 새로 만들어 bind했으면, 이전 binding의 늦은 command 57은 새 binding을 끝내지 않는다.
+  Command 57이 유실돼도 client는 이전 slot의 `$zlink.actor.unbound`를 새 slot의 `$zlink.actor.bound`보다 먼저 받는다.
 - Push와 Actor로 relay한 request의 reply가 binding의 Actor slot을 싣는다.
 - Reply 생성 뒤 binding이 끝나고 terminal reply를 제출하면 `bound → unbound → Response/Error`
   순서로 관찰되며 terminal reply에는 slot이 없고 client의 같은 sequence 요청이 완료된다.

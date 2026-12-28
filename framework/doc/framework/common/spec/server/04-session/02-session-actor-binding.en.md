@@ -554,14 +554,18 @@ protocol error ([Wire protocol](../02-channel-transport/06-wire-protocol.en.md))
 <a id="actor-destroy-unbound"></a>
 **Actor destroy ends only that Actor's bindings.** When destroy removes a binding, the Actor owner puts
 `boundSessionUnbound(57)` in that binding's line as the last record and sends nothing more on this binding. The next step of the
-destroy doesn't wait for this submission. When the whole identity matches the current binding, the Session owner ends the binding
+destroy doesn't wait for this submission. After the Actor's registry entry is removed, the Actor owner still submits that line
+under the rules above until it is empty, and a new incarnation of the same ActorId uses the line of its own binding. When the
+whole identity matches the current binding, with §4's acceptance of the immediately previous lease generation, the Session owner ends the binding
 in the reverse order of the Session owner's completion in item 2 above and submits `$zlink.actor.unbound`. The STREAM connection
-and the same Session's other Actor bindings stay as they are, and the §7 disconnect notification isn't sent. A record whose
-identity doesn't match is dropped. When the Session owner is in the same process, the same order and check apply without a
+and the same Session's other Actor bindings stay as they are, and the §7 disconnect notification isn't sent. While
+the binding is sealed, the record is handled after command 44. A record whose identity doesn't match is dropped. When the Session owner is in the same process, the same order and check apply without a
 command.
 
 A failed submission isn't sent again. The Actor owner keeps rejecting records that arrive for the Actor on that binding, and the
-remaining binding ends with a rebind or with the end of the Session.
+remaining binding ends with a rebind or with the end of the Session. When the same Session successfully binds a new
+`ObjectGeneration` of the same ActorId, it first ends the remaining previous binding and submits its `$zlink.actor.unbound`, and
+then submits `$zlink.actor.bound` with a new slot.
 
 The control commands this section and §8.2 use are as follows.
 
@@ -1297,12 +1301,13 @@ here.
 - For both a local bind and a bind on another MeshNode, `$zlink.actor.bound`
   arrives before the first STREAM packet carrying that slot, and
   `$zlink.actor.unbound` after the last one.
-- When two Actors are bound to one Session and one of them is destroyed after sending a push and a reply, the client receives
+- When two Actors are bound to one Session and one of them is destroyed after sending a reliable push and a reply within its deadline, the client receives
   that push and reply and then that Actor's `$zlink.actor.unbound` once. The connection stays open and the client keeps
   exchanging messages with the other Actor. This is the same whether the Session owner and the Actor owner are in one process or
   on different nodes.
 - When the same `ActorId` is destroyed, created again and bound, a late command 57 of the previous binding doesn't end the new
-  binding.
+  binding. Even when command 57 is lost, the client receives the previous slot's `$zlink.actor.unbound` before the new slot's
+  `$zlink.actor.bound`.
 - A push and the reply of a request relayed to the Actor carry the binding's
   Actor slot.
 - If a binding ends after reply creation and before terminal submission, the
