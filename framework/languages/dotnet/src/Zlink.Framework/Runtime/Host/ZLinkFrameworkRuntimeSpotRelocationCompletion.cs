@@ -53,7 +53,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         TargetStage stage,
         ZLinkRelocationParticipantEnvelope participant,
         ZLinkRelocationQueuedJob job,
-        IReadOnlyList<byte[]> payload
+        IReadOnlyList<byte[]> payload,
+        ZLinkActorBoundSessionHandoffFence? binding = null
     )
     {
         var authority = stage.GetPublishedAuthority(participant.AuthorityKey);
@@ -79,7 +80,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             payload
         );
         stage.ReplyDeliveryTasks.Add(
-            ScheduleRelocationReply(new(stage.Envelope.AggregateId, writer, entry), relay)
+            ScheduleRelocationReply(new(stage.Envelope.AggregateId, writer, entry), relay, binding)
         );
     }
 }

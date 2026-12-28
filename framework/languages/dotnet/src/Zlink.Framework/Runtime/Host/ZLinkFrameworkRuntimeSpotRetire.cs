@@ -723,7 +723,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                                         stage,
                                         participant,
                                         job,
-                                        [reply.ToFrame(replay.Header)]
+                                        [reply.ToFrame(replay.Header)],
+                                        frame.BoundSessionSource
                                     );
                                     return ValueTask.CompletedTask;
                                 }

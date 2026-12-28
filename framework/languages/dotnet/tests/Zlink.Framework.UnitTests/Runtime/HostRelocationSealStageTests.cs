@@ -1169,6 +1169,7 @@ public sealed partial class HostRelocationSealStageTests
         };
         trace.ReleaseSealStageWork.TrySetResult();
         var order = new ConcurrentQueue<ZlinkStreamMessageKind>();
+        CommitResponseGateStore? replyStore = null;
         trace.BeforeTargetWorkReply = ct => new ValueTask(release.Task.WaitAsync(ct));
         await RunBoundMemberRelocationAsync(
             trace,
@@ -1468,6 +1469,26 @@ public sealed partial class HostRelocationSealStageTests
                     }
                     Assert.False(received.Task.IsCompleted);
                     release.TrySetResult();
+                    // While publication holds 33, inspect its turn on the submission
+                    // scheduler using another key so the inspection cannot wait on 33.
+                    await replyStore!.Committed.Task.WaitAsync(token);
+                    var target = context
+                        .Target.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                        .Node.RequestOperations;
+                    await target.ScheduleBindingSubmissionAsync(
+                        (context.ActorId, 0),
+                        _ =>
+                        {
+                            Assert.NotNull(
+                                target.BindingSubmissionTail(
+                                    (context.ActorId, route.BindingGeneration)
+                                )
+                            );
+                            return ValueTask.CompletedTask;
+                        },
+                        token
+                    );
+                    replyStore.Release.TrySetResult();
                     await trace.WaitAsync("sealStagePushed:after-source-stop@target");
                     // With no reservation 36 reaches the client. With it 36 queues behind 33.
                     await WaitUntilAsync(() =>
@@ -1498,8 +1519,27 @@ public sealed partial class HostRelocationSealStageTests
                     capture.TrySetResult();
                     release.TrySetResult();
                     allowDelivery.TrySetResult();
+                    replyStore?.Release.TrySetResult();
                 }
             },
+            targetStore: ackFirst
+                ? (inner, actorId, _) =>
+                    replyStore = new CommitResponseGateStore(
+                        inner,
+                        actorId,
+                        _ => true,
+                        batch =>
+                            batch.Mutations.Any(item =>
+                                item is ZLinkStoreMutation.Put put
+                                && put.Key.Value.StartsWith(
+                                    "$zlink/relocation-reply/",
+                                    StringComparison.Ordinal
+                                )
+                                && ZLinkRelocationReplyRow.Decode(put.Key, put.Bytes).Entry.Delivery
+                                    == ZLinkRelocationCompletionDelivery.Pending
+                            )
+                    )
+                : null,
             standalone: standalone,
             receiveOrder: order
         );
