@@ -489,7 +489,8 @@ struct nested_app_http_handler_t
                              == zlink::framework::framework_error_kind_t::invalid_operation;
         }
         const auto before = state.host->runtime_state ();
-        if (!close_rejected || state.host->run (0, nullptr) != 1
+        if (before != zlink::framework::framework_runtime_state_t::serving || !close_rejected
+            || state.host->run (0, nullptr) != 1
             || state.host->runtime_state () != before) {
             throw zlink::framework::framework_exception_t (
               zlink::framework::framework_error_kind_t::internal_failure,
