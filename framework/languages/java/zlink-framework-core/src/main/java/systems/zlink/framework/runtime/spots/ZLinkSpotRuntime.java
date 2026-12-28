@@ -1597,34 +1597,36 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         }
         Duration effectiveTimeout = timeout == null ? defaultRequestTimeout : timeout;
         long deadline = System.currentTimeMillis() + effectiveTimeout.toMillis();
-        var operations =
-                channels != null
-                        ? channels.spotRequestOperations()
-                        : primaryNode.operationRegistry();
         var caller =
                 ZLinkServiceOperationRegistry.<ZLinkSpotCreateResult>prepareOperation(
                         systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
                                 .next());
-        return operations.submit(
-                caller,
-                effectiveTimeout,
-                () ->
-                        ZLinkObjectCreationDeadline.classify(
-                                placeUserSpot(
-                                        locations,
-                                        selectedMesh,
-                                        spotId,
-                                        stableType,
-                                        envelope,
-                                        deadline,
-                                        effectiveTimeout,
-                                        getOrCreate,
-                                        Set.of(),
-                                        false,
-                                        caller,
-                                        acceptedCreation),
-                                deadline),
-                ignored -> {});
+        return userSpotCreationOperations()
+                .submit(
+                        caller,
+                        effectiveTimeout,
+                        () ->
+                                ZLinkObjectCreationDeadline.classify(
+                                        placeUserSpot(
+                                                locations,
+                                                selectedMesh,
+                                                spotId,
+                                                stableType,
+                                                envelope,
+                                                deadline,
+                                                getOrCreate,
+                                                Set.of(),
+                                                false,
+                                                caller,
+                                                acceptedCreation),
+                                        deadline),
+                        ignored -> {});
+    }
+
+    private ZLinkServiceOperationRegistry userSpotCreationOperations() {
+        return channels != null
+                ? channels.spotRequestOperations()
+                : primaryNode.operationRegistry();
     }
 
     private CompletionStage<ZLinkSpotCreateResult> placeUserSpot(
@@ -1634,7 +1636,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             String stableType,
             byte[] envelope,
             long deadline,
-            Duration timeout,
             boolean getOrCreate,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             boolean refreshCapacity,
@@ -1685,7 +1686,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             envelope,
                                                             target,
                                                             deadline,
-                                                            timeout,
                                                             getOrCreate,
                                                             excludedTargets,
                                                             terminal,
@@ -1723,7 +1723,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 stableType,
                                                                                 envelope,
                                                                                 deadline,
-                                                                                timeout,
                                                                                 getOrCreate,
                                                                                 excludedTargets,
                                                                                 false,
@@ -1902,7 +1901,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             byte[] envelope,
             ZLinkMeshNodeDescriptor target,
             long deadline,
-            Duration timeout,
             boolean getOrCreate,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             ZLinkServiceOperationRegistry.Operation<?> terminal,
@@ -1941,7 +1939,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         stableType,
                                         envelope,
                                         deadline,
-                                        timeout,
                                         getOrCreate,
                                         excluding(excludedTargets, target),
                                         false,
@@ -1961,7 +1958,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         stableType,
                                         envelope,
                                         deadline,
-                                        timeout,
                                         getOrCreate,
                                         excludedTargets,
                                         refreshCapacity,
@@ -2006,6 +2002,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             ignored ->
                                                     ensureManualObjectPeer(
                                                             meshName, source, target))
+                                    .thenApply(
+                                            ignored -> {
+                                                Duration left =
+                                                        userSpotCreationOperations()
+                                                                .remainingTimeout(terminal.id());
+                                                if (left.isZero()
+                                                        || System.currentTimeMillis() >= deadline) {
+                                                    throw ZLinkObjectCreationDeadline.exceeded(
+                                                            null);
+                                                }
+                                                return left;
+                                            })
                                     .exceptionallyCompose(
                                             error ->
                                                     ZLinkLocationRuntime.Creation
@@ -2015,12 +2023,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                     reservation,
                                                                     unwrapCompletion(error)))
                                     .thenCompose(
-                                            ignored -> {
+                                            remaining -> {
                                                 var request =
                                                         source.requestAcceptedUserSpotCreate(
                                                                 target.rid(),
                                                                 intent,
-                                                                timeout,
+                                                                remaining,
                                                                 terminal,
                                                                 acceptedCreation);
                                                 return request.exceptionallyCompose(

@@ -660,6 +660,35 @@ final class ZLinkCreationAdmissionErrorKindTest {
     }
 
     @Test
+    void userSpotDoesNotSubmitWhenPeerAdmissionFinishesAfterTheDeadline() throws Exception {
+        try (var hosts = new Fixture(true, true, true)) {
+            var gate = new Gate();
+            hosts.peerAdmission = gate;
+            var id = "expired-admission";
+            var key = ZLinkAuthorityKeyCodec.spot(id);
+            var abort = hosts.sourceStore.holdFirstAbort(key);
+            var call =
+                    hosts.source
+                            .spotManager()
+                            .getOrCreate(id, "spot-wide")
+                            .timeout(Duration.ofSeconds(2))
+                            .submit();
+            try {
+                await(gate.entered);
+                assertFalse(hosts.spotSubmitted.isDone());
+                assertEquals(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                        awaitFailedStage(() -> call).kind());
+            } finally {
+                gate.release.complete(null);
+            }
+            await(CompletableFuture.anyOf(hosts.spotSubmitted, abort.entered));
+            assertFalse(hosts.spotSubmitted.isDone());
+            assertTrue(abort.entered.isDone());
+        }
+    }
+
+    @Test
     void aUserSpotRefusedBeforeSubmissionReleasesItsReservation() throws Exception {
         try (var hosts = new Fixture(true, true)) {
             String id = "unsent-spot";
@@ -1157,6 +1186,8 @@ final class ZLinkCreationAdmissionErrorKindTest {
         final CountingStore sourceStore = new CountingStore(locations);
         final CountingStore targetStore = new CountingStore(locations);
         volatile boolean rejectSpotSubmission;
+        volatile Gate peerAdmission;
+        final CompletableFuture<Void> spotSubmitted = new CompletableFuture<>();
 
         private ZLinkInternalMeshNode wrapSource(ZLinkInternalMeshNode node) {
             var api = ZLinkInternalMeshNode.class;
@@ -1165,6 +1196,16 @@ final class ZLinkCreationAdmissionErrorKindTest {
                             api.getClassLoader(),
                             new Class<?>[] {api},
                             (proxy, method, args) -> {
+                                var gate = peerAdmission;
+                                if (gate != null
+                                        && method.getName()
+                                                .equals("observePeerAdmissionExpectation")) {
+                                    gate.entered.complete(null);
+                                    return gate.release;
+                                }
+                                if (gate != null
+                                        && method.getName().equals("requestAcceptedUserSpotCreate"))
+                                    spotSubmitted.complete(null);
                                 if (rejectSpotSubmission
                                         && method.getName()
                                                 .equals("requestAcceptedUserSpotCreate")) {
@@ -1199,8 +1240,42 @@ final class ZLinkCreationAdmissionErrorKindTest {
         }
 
         Fixture(boolean manualHeartbeatOnSource, boolean remoteCreationOnly) throws Exception {
+            this(manualHeartbeatOnSource, remoteCreationOnly, false);
+        }
+
+        private final AtomicReference<
+                        systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository>
+                targetRepoRef = new AtomicReference<>();
+
+        private ZLinkFrameworkRuntime startTarget(String peer) throws Exception {
+            return ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                    options(TARGET, targetStore, peer),
+                    new ZLinkJavaBackendAdapterFactory(),
+                    ZLinkHandlerActivator.reflection(),
+                    null,
+                    new ZLinkFrameworkRuntimeTestAccess.Construction()
+                            .spotOperationAuthorityStore(
+                                    repo -> {
+                                        targetRepoRef.set(repo);
+                                        return repo;
+                                    }));
+        }
+
+        Fixture(
+                boolean manualHeartbeatOnSource,
+                boolean remoteCreationOnly,
+                boolean connectFromSource)
+                throws Exception {
+            var earlyTarget = connectFromSource ? startTarget(null) : null;
+            if (connectFromSource) awaitReady(earlyTarget);
+            String endpoint =
+                    connectFromSource
+                            ? earlyTarget
+                                    .listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH)
+                                    .endpoint()
+                            : null;
             DefaultZLinkFrameworkOptions sourceOptions =
-                    options(SOURCE, sourceStore, null, !remoteCreationOnly);
+                    options(SOURCE, sourceStore, endpoint, !remoteCreationOnly);
             if (manualHeartbeatOnSource) {
                 var locationStores =
                         ZLinkRegisteredLocationStores.fromUnified(
@@ -1231,26 +1306,12 @@ final class ZLinkCreationAdmissionErrorKindTest {
                     source.spotManager()
                             .getOrCreate(ANCHOR, remoteCreationOnly ? "anchor" : "spot-wide")
                             .submit());
-            var targetRepoRef =
-                    new AtomicReference<
-                            systems.zlink.framework.runtime.internal.locations
-                                    .ZLinkLocationRepository>();
             target =
-                    ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
-                            options(
-                                    TARGET,
-                                    targetStore,
+                    connectFromSource
+                            ? earlyTarget
+                            : startTarget(
                                     source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH)
-                                            .endpoint()),
-                            new ZLinkJavaBackendAdapterFactory(),
-                            ZLinkHandlerActivator.reflection(),
-                            null,
-                            new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                    .spotOperationAuthorityStore(
-                                            repo -> {
-                                                targetRepoRef.set(repo);
-                                                return repo;
-                                            }));
+                                            .endpoint());
             targetRepository = targetRepoRef.get();
             awaitReady(target);
             for (var host : List.of(source, target)) {
