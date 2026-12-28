@@ -1290,17 +1290,37 @@ public sealed partial class LocationRuntimeTests
     }
 
     [Fact]
-    public async Task SynchronousServiceProviderDispose_CannotSilentlyPartiallyDisposeLocationRuntime()
+    public async Task SynchronousServiceProviderDispose_FullyDisposesLocationRuntime()
     {
-        var store = new ZLinkInMemoryLocationStore();
-        var runtime = new ZLinkLocationRuntime(new ZLinkLocationOptions(), store);
+        var options = new ZLinkLocationOptions
+        {
+            OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(5),
+            OwnerLeaseTtl = TimeSpan.FromSeconds(15),
+        };
+        var time = new HeartbeatTimeProvider(options.OwnerLeaseRenewTimeout);
+        var store = new ZLinkInMemoryLocationStore(time);
+        var runtime = new ZLinkLocationRuntime(options, store, time);
         var provider = new ServiceCollection().AddSingleton(_ => runtime).BuildServiceProvider();
         _ = provider.GetRequiredService<ZLinkLocationRuntime>();
 
-        var failure = Assert.Throws<InvalidOperationException>(provider.Dispose);
-        Assert.Contains("IAsyncDisposable", failure.Message, StringComparison.Ordinal);
+        await runtime.StartAsync(RoutingId.From("sync-dispose-node"));
+        var heartbeatTimer = await time.FirstTimer.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsType<ZLinkOwnerLeaseReadResult.Found>(
+            await store.ReadOwnerLeaseAsync(runtime.OwnerId)
+        );
 
-        await runtime.DisposeAsync();
+        await Task.Run(provider.Dispose).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
+            await store.ReadOwnerLeaseAsync(runtime.OwnerId)
+        );
+        Assert.True(heartbeatTimer.IsDisposed);
+        Assert.Equal(0, time.ActiveTimerCount);
+
+        var repeatedDispose = runtime.DisposeAsync().AsTask();
+        Assert.True(repeatedDispose.IsCompletedSuccessfully);
+        await repeatedDispose.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, time.ActiveTimerCount);
     }
 
     [Fact]
@@ -1562,8 +1582,11 @@ public sealed partial class LocationRuntimeTests
     private sealed class HeartbeatTimeProvider(TimeSpan renewTimeout) : TimeProvider
     {
         private int _timerCount;
+        private readonly System.Collections.Concurrent.ConcurrentBag<HeartbeatTimer> _timers =
+            new();
         public long Timestamp { get; set; }
         public override long TimestampFrequency => 1000;
+        public int ActiveTimerCount => _timers.Count(static timer => !timer.IsDisposed);
 
         public override long GetTimestamp() => Timestamp;
 
@@ -1582,6 +1605,7 @@ public sealed partial class LocationRuntimeTests
         )
         {
             var timer = new HeartbeatTimer(callback, state, dueTime);
+            _timers.Add(timer);
             if (dueTime == renewTimeout || dueTime == Timeout.InfiniteTimeSpan)
                 return timer;
             if (Interlocked.Increment(ref _timerCount) == 1)
@@ -1595,15 +1619,22 @@ public sealed partial class LocationRuntimeTests
     private sealed class HeartbeatTimer(TimerCallback callback, object? state, TimeSpan dueTime)
         : ITimer
     {
+        private int _disposed;
+
         public TimeSpan DueTime { get; } = dueTime;
+        public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
         public void Fire() => callback(state);
 
         public bool Change(TimeSpan dueTime, TimeSpan period) => false;
 
-        public void Dispose() { }
+        public void Dispose() => Interlocked.Exchange(ref _disposed, 1);
 
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class BlockingHeartbeatStore(

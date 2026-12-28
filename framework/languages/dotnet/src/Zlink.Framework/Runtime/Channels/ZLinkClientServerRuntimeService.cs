@@ -11,7 +11,7 @@ internal sealed class ZLinkClientServerRuntimeService(
     ZLinkFrameworkRuntime runtime,
     ZLinkFrameworkHostLifecycleState hostLifecycle,
     ZLinkLocationStoreHealth? storeHealth
-) : IZLinkClientServerRuntime, IAsyncDisposable
+) : IZLinkClientServerRuntime, IAsyncDisposable, IDisposable
 {
     private readonly object _gate = new();
     private readonly ZLinkFrameworkRuntime _runtime = runtime;
@@ -156,6 +156,8 @@ internal sealed class ZLinkClientServerRuntimeService(
     }
 
     public ValueTask DisposeAsync() => new(StopAsync());
+
+    public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
 
     private static ZLinkClientServerStatus Project(
         ZLinkClientServerChannelSnapshot snapshot,
