@@ -41,24 +41,6 @@ function Invoke-ZlinkCMake {
     }
 }
 
-function Invoke-ZlinkCTest {
-    param(
-        [Parameter(Mandatory = $true)][string[]]$Arguments,
-        [Parameter(Mandatory = $true)][string]$FailureMessage
-    )
-    $PreviousErrorActionPreference = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = "Continue"
-        & ctest @Arguments
-        $CTestExitCode = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $PreviousErrorActionPreference
-    }
-    if ($CTestExitCode -ne 0) {
-        throw "$FailureMessage with exit code $CTestExitCode."
-    }
-}
-
 $CppRoot = $PSScriptRoot
 . (Join-Path $CppRoot "windows-build-common.ps1")
 $Inputs = Resolve-ZlinkCppWindowsBuildInputs -CppRoot $CppRoot -BuildDir $BuildDir `
@@ -179,7 +161,8 @@ $ConfigureArguments = @(
     "-DZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION=$CoreVersion",
     "-DZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION=$BindingVersion",
     "-DZLINK_FRAMEWORK_CPP_BUILD_TESTS=$TestsEnabled",
-    "-DZLINK_FRAMEWORK_CPP_SHARED=OFF",
+    # The Windows process-exit regression must load zlink_framework as a DLL.
+    "-DZLINK_FRAMEWORK_CPP_SHARED=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_TEST_PROBES=$TestsEnabled",
     # Without the issuer the connect token tests are replaced by one that reports a skip.
     "-DZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER=$TestsEnabled",
@@ -217,40 +200,6 @@ if ($Target.Count -gt 0) {
     }
     Invoke-ZlinkCMake -FailureMessage "C++ Framework build failed" -Arguments @(
         "--build", $BuildDir, "--parallel", "$Parallel"
-    )
-}
-
-if ($IncludeTests) {
-    # Keep the full test build static: test probes include thread-local symbols
-    # that are intentionally not exported across the DLL boundary. Validate the
-    # no-probe DLL lifecycle path in an independent build tree instead.
-    $DllBuildDir = "$BuildDir-dll-lifecycle"
-    $DllConfigureArguments = @($ConfigureArguments | Where-Object {
-        $_ -notlike "-DZLINK_FRAMEWORK_CPP_SHARED=*" -and
-        $_ -notlike "-DZLINK_FRAMEWORK_CPP_TEST_PROBES=*" -and
-        $_ -notlike "-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=*" -and
-        $_ -notlike "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=*"
-    })
-    $DllBuildArgument = [Array]::IndexOf($DllConfigureArguments, "-B")
-    if ($DllBuildArgument -lt 0) {
-        throw "The DLL lifecycle configure command has no build directory argument."
-    }
-    $DllConfigureArguments[$DllBuildArgument + 1] = $DllBuildDir
-    $DllConfigureArguments += @(
-        "-DZLINK_FRAMEWORK_CPP_SHARED=ON",
-        "-DZLINK_FRAMEWORK_CPP_TEST_PROBES=OFF",
-        "-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=test_cpp_framework_dispatch_executor_lifecycle",
-        "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF"
-    )
-    Invoke-ZlinkCMake -FailureMessage "C++ Framework DLL lifecycle configure failed" `
-        -Arguments $DllConfigureArguments
-    Invoke-ZlinkCMake -FailureMessage "C++ Framework DLL lifecycle build failed" -Arguments @(
-        "--build", $DllBuildDir, "--parallel", "$Parallel", "--target",
-        "zlink_framework", "test_cpp_framework_dispatch_executor_lifecycle"
-    )
-    Invoke-ZlinkCTest -FailureMessage "C++ Framework DLL lifecycle test failed" -Arguments @(
-        "--test-dir", $DllBuildDir, "--output-on-failure", "-R",
-        "^test_cpp_framework_dispatch_executor_(lifecycle|process_exit|process_exit_after_host)$"
     )
 }
 

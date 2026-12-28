@@ -43,7 +43,7 @@ class framework_runtime_t
     std::unique_ptr<zlink::router_socket_t> _router;
     std::unique_ptr<zlink::dealer_socket_t> _dealer;
     std::unique_ptr<zlink::stream_socket_t> _stream;
-    std::shared_ptr<offload_executor_t> _offload;
+    offload_executor_t _offload;
 };
 
 } // namespace zlink::framework::runtime

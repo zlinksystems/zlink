@@ -330,10 +330,7 @@ class channel_host_service_t::server_loop_t
             return;
         finish_replies ();
         seal_application_dispatch ();
-        runtime::drain_or_retire (
-          std::shared_ptr<runtime::offload_executor_t> (std::move (_handler_executor)),
-          _shutdown_deadline.value_or (std::chrono::steady_clock::now ()
-                                       + runtime::default_offload_executor_drain_grace));
+        _handler_executor->drain ();
         _source->mailbox ().bind_application_dispatch ({}, {});
         drain_monitor_events ();
         _server_owners->finish_stop (_channel_name, _shutdown_deadline);
@@ -679,9 +676,7 @@ void manual_channel_server_test_access_t::run ()
     channel_host_service_t::server_loop_t::receive_role_t role (*_loop);
     while (role.run ())
         role.publish ();
-    runtime::drain_or_retire (
-      std::shared_ptr<runtime::offload_executor_t> (std::move (_loop->_handler_executor)),
-      std::chrono::steady_clock::now () + runtime::default_offload_executor_drain_grace);
+    _loop->_handler_executor->drain ();
 }
 void manual_channel_server_test_access_t::stop ()
 {
@@ -799,12 +794,7 @@ class channel_host_service_t::subscriber_loop_t
     {
         runtime_failure_collector_t failures;
         if (_handler_executor)
-            failures.capture ([&] {
-                runtime::drain_or_retire (
-                  std::shared_ptr<runtime::offload_executor_t> (std::move (_handler_executor)),
-                  std::chrono::steady_clock::now ()
-                    + runtime::default_offload_executor_drain_grace);
-            });
+            failures.capture ([&] { _handler_executor->drain (); });
         failures.capture ([&] { _poller.close (); });
         if (_subscriber)
             failures.capture ([&] {

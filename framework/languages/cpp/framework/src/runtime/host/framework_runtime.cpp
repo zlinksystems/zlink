@@ -15,7 +15,7 @@ namespace zlink::framework::runtime
 framework_runtime_t::framework_runtime_t (std::shared_ptr<runtime_failure_collector_t> failures) :
     _runtime_failures (std::move (failures)),
     _context (std::make_unique<zlink::context_t> ()),
-    _offload (std::make_shared<offload_executor_t> (1))
+    _offload (1)
 {
 }
 
@@ -67,10 +67,7 @@ void framework_runtime_t::drain ()
         failures.capture ([&] { _dealer->options ().linger (std::chrono::milliseconds (0)); });
     if (_stream)
         failures.capture ([&] { _stream->options ().linger (std::chrono::milliseconds (0)); });
-    failures.capture ([&] {
-        drain_or_retire (_offload,
-                         std::chrono::steady_clock::now () + default_offload_executor_drain_grace);
-    });
+    failures.capture ([&] { _offload.drain (); });
     failures.capture ([&] { close_resources (_context, _router, _dealer, _stream); });
     failures.rethrow_if_failed ();
 }
@@ -90,7 +87,7 @@ void framework_runtime_t::close_resources (std::unique_ptr<zlink::context_t> &co
 
 offload_executor_t &framework_runtime_t::offload_executor () noexcept
 {
-    return *_offload;
+    return _offload;
 }
 
 } // namespace zlink::framework::runtime

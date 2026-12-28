@@ -13,7 +13,6 @@
 #include <type_traits>
 #include <utility>
 #include <mutex>
-#include <vector>
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <pthread.h>
@@ -25,34 +24,9 @@ namespace zlink::framework::runtime
 namespace
 {
 struct infrastructure_executor_storage_tag_t;
-
 }
 
 thread_local offload_executor_t *offload_executor_t::_publishing_executor = nullptr;
-
-struct offload_executor_t::impl_t : std::enable_shared_from_this<impl_t>
-{
-    impl_t (std::size_t min_worker_count,
-            std::size_t max_worker_count,
-            std::chrono::milliseconds idle_timeout,
-            std::string thread_name,
-            std::size_t max_batch_parallelism,
-            std::shared_ptr<shared_worker_budget_t> shared_budget) :
-        executor (new offload_executor_t (impl_tag_t{},
-                                          min_worker_count,
-                                          max_worker_count,
-                                          idle_timeout,
-                                          std::move (thread_name),
-                                          max_batch_parallelism,
-                                          std::move (shared_budget)))
-    {
-    }
-
-    void start () { executor->start_owned_workers (shared_from_this ()); }
-
-    std::atomic<offload_executor_t *> handle{nullptr};
-    std::unique_ptr<offload_executor_t> executor;
-};
 
 std::shared_ptr<shared_worker_budget_t> default_application_worker_budget ()
 {
@@ -81,84 +55,27 @@ std::shared_ptr<offload_executor_t> infrastructure_executor ()
     return executor;
 }
 
-void drain_or_retire (std::shared_ptr<offload_executor_t> executor,
-                      std::chrono::steady_clock::time_point deadline) noexcept
-{
-    if (!executor || executor->drain_until (deadline))
-        return;
-    executor->detach ();
-}
-
 thread_local const offload_executor_t *offload_executor_t::_current_worker_executor = nullptr;
 
 const offload_executor_t *offload_executor_t::current_worker_executor () noexcept
 {
-    if (!_current_worker_executor)
-        return nullptr;
-    if (auto owner = _current_worker_executor->_worker_owner.lock ())
-        return owner->handle.load (std::memory_order_acquire);
     return _current_worker_executor;
-}
-
-offload_executor_t *offload_executor_t::worker_identity () noexcept
-{
-    return _impl ? _impl->executor.get () : this;
-}
-
-std::size_t offload_executor_t::max_worker_count () const noexcept
-{
-    return _impl ? _impl->executor->_max_worker_count : _max_worker_count;
-}
-
-std::chrono::milliseconds offload_executor_t::idle_timeout () const noexcept
-{
-    return _impl ? _impl->executor->_idle_timeout : _idle_timeout;
-}
-
-std::size_t offload_executor_t::max_batch_parallelism () const noexcept
-{
-    return _impl ? _impl->executor->_max_batch_parallelism : _max_batch_parallelism;
-}
-
-const std::shared_ptr<shared_worker_budget_t> &offload_executor_t::shared_budget () const noexcept
-{
-    return _impl ? _impl->executor->_shared_budget : _shared_budget;
 }
 
 offload_executor_t::offload_executor_t (std::size_t worker_count,
                                         std::string thread_name,
                                         std::size_t max_batch_parallelism,
                                         std::shared_ptr<shared_worker_budget_t> shared_budget) :
-    _impl (std::make_shared<impl_t> (worker_count == 0 ? 1 : worker_count,
-                                     worker_count == 0 ? 1 : worker_count,
-                                     std::chrono::milliseconds{0},
-                                     std::move (thread_name),
-                                     max_batch_parallelism,
-                                     std::move (shared_budget)))
+    offload_executor_t (worker_count == 0 ? 1 : worker_count,
+                        worker_count == 0 ? 1 : worker_count,
+                        std::chrono::milliseconds{0},
+                        std::move (thread_name),
+                        max_batch_parallelism,
+                        std::move (shared_budget))
 {
-    _impl->start ();
-    _impl->handle.store (this, std::memory_order_release);
 }
 
 offload_executor_t::offload_executor_t (std::size_t min_worker_count,
-                                        std::size_t max_worker_count,
-                                        std::chrono::milliseconds idle_timeout,
-                                        std::string thread_name,
-                                        std::size_t max_batch_parallelism,
-                                        std::shared_ptr<shared_worker_budget_t> shared_budget) :
-    _impl (std::make_shared<impl_t> (min_worker_count,
-                                     max_worker_count,
-                                     idle_timeout,
-                                     std::move (thread_name),
-                                     max_batch_parallelism,
-                                     std::move (shared_budget)))
-{
-    _impl->start ();
-    _impl->handle.store (this, std::memory_order_release);
-}
-
-offload_executor_t::offload_executor_t (impl_tag_t,
-                                        std::size_t min_worker_count,
                                         std::size_t max_worker_count,
                                         std::chrono::milliseconds idle_timeout,
                                         std::string thread_name,
@@ -177,122 +94,34 @@ offload_executor_t::offload_executor_t (impl_tag_t,
     if (_max_worker_count == 0) {
         _max_worker_count = 1;
     }
-}
-
-void offload_executor_t::start_owned_workers (const std::shared_ptr<impl_t> &owner)
-{
-    _worker_owner = owner;
     retired_worker_joiner_t retired;
     std::lock_guard lock (_mutex);
     _workers.reserve (_max_worker_count);
     _active_cancellations.reserve (_max_worker_count);
-    for (std::size_t i = 0; i < _min_worker_count; ++i)
+    for (std::size_t i = 0; i < _min_worker_count; ++i) {
         start_worker_locked (retired.workers);
+    }
 }
 
 offload_executor_t::~offload_executor_t ()
 {
-    auto owner = std::move (_impl);
-    if (!owner)
-        return;
-    owner->handle.store (nullptr, std::memory_order_release);
-    auto &executor = *owner->executor;
-    if (_detached.load (std::memory_order_acquire)
-        || executor._detached.load (std::memory_order_acquire)
-        || executor._drain_join_safe.load (std::memory_order_acquire))
-        return;
-    if (executor.drain_until (std::chrono::steady_clock::now ()
-                              + default_offload_executor_drain_grace))
-        return;
-    executor.detach_workers ();
-}
-
-void offload_executor_t::detach () noexcept
-{
-    if (_detached.exchange (true, std::memory_order_acq_rel))
-        return;
-    if (_impl) {
-        _impl->handle.store (nullptr, std::memory_order_release);
-        _impl->executor->_detached.store (true, std::memory_order_release);
-        _impl->executor->detach_workers ();
-    } else {
-        detach_workers ();
-    }
-}
-
-void offload_executor_t::detach_workers () noexcept
-{
-    std::lock_guard lock (_mutex);
-    for (auto &worker : _workers)
-        if (worker->thread.joinable ())
-            worker->thread.detach ();
-}
-
-offload_executor_t &offload_executor_t::implementation () noexcept
-{
-    return _impl ? *_impl->executor : *this;
-}
-
-const offload_executor_t &offload_executor_t::implementation () const noexcept
-{
-    return _impl ? *_impl->executor : *this;
+    drain ();
 }
 
 void offload_executor_t::submit (std::function<void ()> work)
 {
-    if (_impl) {
-        _impl->executor->submit (std::move (work));
-        return;
-    }
     if (!try_submit (std::move (work))) {
         throw std::runtime_error ("offload executor is stopped");
     }
 }
 
-bool offload_executor_t::try_submit (std::function<void ()> &work)
+bool offload_executor_t::try_submit (std::function<void ()> work)
 {
-    if (_impl)
-        return _impl->executor->try_submit (work);
-    {
-        retired_worker_joiner_t retired;
-        std::lock_guard lock (_mutex);
-        if (_stopping)
-            return false;
-        maybe_start_non_role_worker_locked (retired.workers);
-        _queue.push_back (work_item_t{std::move (work), std::stop_source{}});
-    }
-    dispatch_pending ();
-    return true;
-}
-
-bool offload_executor_t::try_submit (std::function<void ()> &&work)
-{
-    if (_impl)
-        return _impl->executor->try_submit (std::move (work));
-    return try_submit (work);
-}
-
-bool offload_executor_t::try_submit_internal_preserving (std::function<void ()> &work)
-{
-    if (_impl)
-        return _impl->executor->try_submit_internal_preserving (work);
-    {
-        retired_worker_joiner_t retired;
-        std::lock_guard lock (_mutex);
-        if (_stopping && _active == _role_active && application_queue_empty_locked ())
-            return false;
-        maybe_start_non_role_worker_locked (retired.workers);
-        _queue.push_back (work_item_t{std::move (work), std::nullopt});
-    }
-    if (!publishing_role ())
-        dispatch_pending ();
-    return true;
+    return try_submit_application (std::move (work));
 }
 
 bool offload_executor_t::try_submit_internal (std::function<void ()> work)
 {
-    if (_impl)
-        return _impl->executor->try_submit_internal (std::move (work));
     {
         retired_worker_joiner_t retired;
         std::lock_guard lock (_mutex);
@@ -339,15 +168,12 @@ offload_executor_t::receive_pause_t::~receive_pause_t ()
 {
     if (_entered == role_t::receive_state_t::paused)
         return;
-    auto &executor = _executor._impl ? *_executor._impl->executor : _executor;
-    std::lock_guard lock (executor._mutex);
+    std::lock_guard lock (_executor._mutex);
     *_role._receive_state = role_t::receive_state_t::receiving;
 }
 
 offload_executor_t::role_t::receive_state_t offload_executor_t::pause_receiving (role_t &role)
 {
-    if (_impl)
-        return _impl->executor->pause_receiving (role);
     // Only the thread holding the role writes the state.
     const auto entered = *role._receive_state;
     if (entered == role_t::receive_state_t::paused)
@@ -363,8 +189,6 @@ offload_executor_t::role_t::receive_state_t offload_executor_t::pause_receiving 
 
 bool offload_executor_t::try_submit_native (std::function<void ()> work)
 {
-    if (_impl)
-        return _impl->executor->try_submit_native (std::move (work));
     {
         retired_worker_joiner_t retired;
         std::lock_guard lock (_mutex);
@@ -381,8 +205,6 @@ bool offload_executor_t::try_submit_native (std::function<void ()> work)
 
 bool offload_executor_t::try_submit_native_batch (turns_t &work)
 {
-    if (_impl)
-        return _impl->executor->try_submit_native_batch (work);
     {
         retired_worker_joiner_t retired;
         std::lock_guard lock (_mutex);
@@ -420,15 +242,14 @@ void offload_executor_t::drop_exhausted_batches_locked () noexcept
 }
 
 offload_executor_t::retained_work_t::retained_work_t (offload_executor_t &executor) noexcept :
-    _owner (executor._impl ? executor._impl : executor._worker_owner.lock ()),
-    _executor (executor._impl ? executor._impl->executor.get () : &executor)
+    _executor (&executor)
 {
-    std::lock_guard lock (_executor->_mutex);
-    ++_executor->_active;
+    std::lock_guard lock (executor._mutex);
+    ++executor._active;
 }
 
 offload_executor_t::retained_work_t::retained_work_t (retained_work_t &&other) noexcept :
-    _owner (std::move (other._owner)), _executor (std::exchange (other._executor, nullptr))
+    _executor (std::exchange (other._executor, nullptr))
 {
 }
 
@@ -437,7 +258,6 @@ offload_executor_t::retained_work_t::operator= (retained_work_t &&other) noexcep
 {
     if (this != &other) {
         reset ();
-        _owner = std::move (other._owner);
         _executor = std::exchange (other._executor, nullptr);
     }
     return *this;
@@ -454,20 +274,15 @@ void offload_executor_t::retained_work_t::reset () noexcept
         std::lock_guard lock (executor->_mutex);
         executor->complete_work_locked ();
     }
-    _owner.reset ();
 }
 
 offload_executor_t::retained_work_t offload_executor_t::retain_internal_work () noexcept
 {
-    if (_impl)
-        return _impl->executor->retain_internal_work ();
     return retained_work_t (*this);
 }
 
 bool offload_executor_t::try_submit_cancellable (std::function<void (std::stop_token)> work)
 {
-    if (_impl)
-        return _impl->executor->try_submit_cancellable (std::move (work));
     return try_submit_application (std::move (work));
 }
 
@@ -488,8 +303,6 @@ bool offload_executor_t::try_submit_application (work_t work)
 
 bool offload_executor_t::start_role (std::shared_ptr<role_t> role)
 {
-    if (_impl)
-        return _impl->executor->start_role (std::move (role));
     {
         std::lock_guard lock (_mutex);
         if (_stopping)
@@ -504,12 +317,8 @@ bool offload_executor_t::start_role (std::shared_ptr<role_t> role)
     return true;
 }
 
-void offload_executor_t::drain_application (std::chrono::steady_clock::time_point deadline)
+void offload_executor_t::drain_application ()
 {
-    if (_impl) {
-        _impl->executor->drain_application (deadline);
-        return;
-    }
     {
         std::lock_guard lock (_mutex);
         _stopping = true;
@@ -517,17 +326,12 @@ void offload_executor_t::drain_application (std::chrono::steady_clock::time_poin
     request_stop ();
     wake_workers ();
     std::unique_lock lock (_mutex);
-    (void) _empty.wait_until (lock, deadline, [this] {
-        return application_queue_empty_locked () && _active == _role_active;
-    });
+    _empty.wait (lock,
+                 [this] { return application_queue_empty_locked () && _active == _role_active; });
 }
 
 void offload_executor_t::request_stop () noexcept
 {
-    if (_impl) {
-        _impl->executor->request_stop ();
-        return;
-    }
     std::vector<std::stop_source> cancellations;
     {
         std::lock_guard lock (_mutex);
@@ -545,19 +349,11 @@ void offload_executor_t::request_stop () noexcept
 
 void offload_executor_t::drain ()
 {
-    if (_impl) {
-        _impl->executor->drain ();
-        return;
-    }
-    (void) drain_until (std::chrono::steady_clock::now () + default_offload_executor_drain_grace);
+    (void) drain_until (std::chrono::steady_clock::time_point::max ());
 }
 
 bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point deadline)
 {
-    if (detached ())
-        return false;
-    if (_impl)
-        return _impl->executor->drain_until (deadline);
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
@@ -587,18 +383,9 @@ bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point dead
             return false;
         }
         // Stopping with no work: every worker returns and none starts again.
-        if (!_empty.wait_until (lock, deadline, [this] { return _live_workers == 0; })) {
-            lock.unlock ();
-            if (trace_enabled) {
-                detail::format_diagnostic_stderr ([&] (std::ostream &line) {
-                    line << "zlink-cpp-host-stop stage=offload-drain-timeout name=" << _thread_name;
-                });
-            }
-            return false;
-        }
+        _empty.wait (lock, [this] { return _live_workers == 0; });
         take_retired_workers_locked (retired.workers);
     }
-    _drain_join_safe.store (true, std::memory_order_release);
     if (trace_enabled) {
         detail::format_diagnostic_stderr ([&] (std::ostream &line) {
             line << "zlink-cpp-host-stop stage=offload-drain-end name=" << _thread_name;
@@ -609,8 +396,6 @@ bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point dead
 
 bool offload_executor_t::wait_for_application_until (std::chrono::steady_clock::time_point deadline)
 {
-    if (_impl)
-        return _impl->executor->wait_for_application_until (deadline);
     std::unique_lock lock (_mutex);
     return _empty.wait_until (lock, deadline, [this] {
         return application_queue_empty_locked () && _active == _role_active;
@@ -619,8 +404,6 @@ bool offload_executor_t::wait_for_application_until (std::chrono::steady_clock::
 
 bool offload_executor_t::wait_for_idle_until (std::chrono::steady_clock::time_point deadline)
 {
-    if (_impl)
-        return _impl->executor->wait_for_idle_until (deadline);
     std::unique_lock lock (_mutex);
     return wait_for_idle_locked_until (lock, deadline);
 }
@@ -633,24 +416,18 @@ bool offload_executor_t::wait_for_idle_locked_until (std::unique_lock<std::mutex
 
 bool offload_executor_t::drained () const
 {
-    if (_impl)
-        return _impl->executor->drained ();
     std::lock_guard lock (_mutex);
     return _queue.empty () && _active == 0;
 }
 
 std::size_t offload_executor_t::live_worker_count () const
 {
-    if (_impl)
-        return _impl->executor->live_worker_count ();
     std::lock_guard lock (_mutex);
     return _live_workers;
 }
 
 std::size_t offload_executor_t::owned_thread_count () const
 {
-    if (_impl)
-        return _impl->executor->owned_thread_count ();
     std::lock_guard lock (_mutex);
     return _workers.size ();
 }
@@ -664,10 +441,6 @@ offload_executor_t::retired_worker_joiner_t::~retired_worker_joiner_t ()
 
 void offload_executor_t::start_transport (std::shared_ptr<role_t> role)
 {
-    if (_impl) {
-        _impl->executor->start_transport (std::move (role));
-        return;
-    }
     retired_worker_joiner_t retired;
     std::lock_guard lock (_mutex);
     if (_stopping)
@@ -688,9 +461,8 @@ void offload_executor_t::start_worker_locked (
     worker->budget_claimed = budget_claimed;
     if (role)
         worker->assignment.emplace (work_item_t{std::move (role), std::nullopt});
-    auto owner = _worker_owner.lock ();
-    worker->thread =
-      std::thread ([owner = std::move (owner), worker] { owner->executor->worker_loop (*worker); });
+    auto *slot = worker.get ();
+    worker->thread = std::thread ([this, slot] { worker_loop (*slot); });
     _workers.push_back (std::move (worker));
     ++_live_workers;
 }
@@ -721,11 +493,11 @@ void offload_executor_t::maybe_start_non_role_worker_locked (
 
 // A returning worker leaves the running range. It no longer needs the mutex,
 // so joining it after unlocking waits only for its thread exit.
-void offload_executor_t::retire_current_worker_locked (worker_t &worker)
+void offload_executor_t::retire_current_worker_locked ()
 {
     const auto running = _workers.begin () + static_cast<std::ptrdiff_t> (_live_workers);
-    const auto self = std::find_if (_workers.begin (), running, [&worker] (const auto &candidate) {
-        return candidate.get () == &worker;
+    const auto self = std::find_if (_workers.begin (), running, [] (const auto &worker) {
+        return worker->thread.get_id () == std::this_thread::get_id ();
     });
     const bool release_budget = _shared_budget && (*self)->budget_claimed;
     (*self)->budget_claimed = false;
@@ -875,10 +647,6 @@ offload_executor_t::assign_worker_locked (worker_t *current, bool rotation_ended
 
 void offload_executor_t::dispatch_pending ()
 {
-    if (_impl) {
-        _impl->executor->dispatch_pending ();
-        return;
-    }
     std::unique_lock lock (_mutex);
     while (auto worker = assign_worker_locked (nullptr)) {
         lock.unlock ();
@@ -969,7 +737,7 @@ void offload_executor_t::worker_loop (worker_t &worker)
             if (!worker.assignment && !assign_worker_locked (&worker)) {
                 remove_idle_locked (worker);
                 if (_stopping || (!woke && _live_workers > _min_worker_count)) {
-                    retire_current_worker_locked (worker);
+                    retire_current_worker_locked ();
                     lock.unlock ();
                     if (trace_enabled) {
                         detail::format_diagnostic_stderr ([this] (std::ostream &line) {
@@ -1066,7 +834,7 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 --_running_non_role;
             complete_work_locked ();
             if (was_role && _live_workers > _max_worker_count) {
-                retire_current_worker_locked (worker);
+                retire_current_worker_locked ();
                 return;
             }
         }

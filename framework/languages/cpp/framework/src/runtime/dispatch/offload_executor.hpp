@@ -20,8 +20,6 @@
 namespace zlink::framework::runtime
 {
 
-inline constexpr auto default_offload_executor_drain_grace = std::chrono::seconds (1);
-
 // Process-wide S1 worker budget shared across default application pools.
 // Each pool retains a floor of 2 workers (per S1 split-pool minimum) while
 // additional workers above that floor share the process application budget.
@@ -60,8 +58,6 @@ std::shared_ptr<shared_worker_budget_t> default_application_worker_budget ();
 
 class offload_executor_t
 {
-    struct impl_t;
-
   public:
     using turns_t = std::vector<std::function<void ()>>;
     class role_t
@@ -142,8 +138,7 @@ class offload_executor_t
     {
       public:
         explicit deferred_wake_scope_t (offload_executor_t &executor) noexcept :
-            _executor (executor),
-            _previous (std::exchange (_publishing_executor, executor.worker_identity ()))
+            _executor (executor), _previous (std::exchange (_publishing_executor, &executor))
         {
         }
         ~deferred_wake_scope_t ()
@@ -159,9 +154,7 @@ class offload_executor_t
         offload_executor_t *_previous;
     };
 
-    bool try_submit (std::function<void ()> &work);
-    bool try_submit (std::function<void ()> &&work);
-    bool try_submit_internal_preserving (std::function<void ()> &work);
+    bool try_submit (std::function<void ()> work);
     bool try_submit_cancellable (std::function<void (std::stop_token)> work);
     // Internal scheduling retains its separate entry point because shutdown
     // handling differs from public worker submission.
@@ -188,7 +181,6 @@ class offload_executor_t
       private:
         friend class offload_executor_t;
         explicit retained_work_t (offload_executor_t &executor) noexcept;
-        std::shared_ptr<impl_t> _owner;
         offload_executor_t *_executor = nullptr;
     };
     retained_work_t retain_internal_work () noexcept;
@@ -198,47 +190,28 @@ class offload_executor_t
     void start_transport (std::shared_ptr<role_t> role);
     // Seals submission and drains application work while receive roles keep
     // progressing.
-    void drain_application (
-      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now ()
-                                                       + default_offload_executor_drain_grace);
+    void drain_application ();
     void submit (std::function<void ()> work);
     void request_stop () noexcept;
     void drain ();
     bool drain_until (std::chrono::steady_clock::time_point deadline);
-    void detach () noexcept;
-    bool detached () const noexcept { return _detached.load (std::memory_order_acquire); }
     bool wait_for_application_until (std::chrono::steady_clock::time_point deadline);
     bool wait_for_idle_until (std::chrono::steady_clock::time_point deadline);
     bool drained () const;
     std::size_t live_worker_count () const;
-    std::size_t max_worker_count () const noexcept;
-    std::chrono::milliseconds idle_timeout () const noexcept;
-    std::size_t max_batch_parallelism () const noexcept;
-    const std::shared_ptr<shared_worker_budget_t> &shared_budget () const noexcept;
+    std::size_t max_worker_count () const noexcept { return _max_worker_count; }
+    std::chrono::milliseconds idle_timeout () const noexcept { return _idle_timeout; }
+    std::size_t max_batch_parallelism () const noexcept { return _max_batch_parallelism; }
+    const std::shared_ptr<shared_worker_budget_t> &shared_budget () const noexcept
+    {
+        return _shared_budget;
+    }
     // Threads this executor still owns: running workers and returned workers
     // that the next worker start or drain joins.
     std::size_t owned_thread_count () const;
     static const offload_executor_t *current_worker_executor () noexcept;
-    offload_executor_t *worker_identity () noexcept;
 
   private:
-    struct impl_tag_t
-    {
-    };
-    explicit offload_executor_t (impl_tag_t,
-                                 std::size_t min_worker_count,
-                                 std::size_t max_worker_count,
-                                 std::chrono::milliseconds idle_timeout,
-                                 std::string thread_name,
-                                 std::size_t max_batch_parallelism,
-                                 std::shared_ptr<shared_worker_budget_t> shared_budget);
-    std::shared_ptr<impl_t> _impl;
-    std::atomic<bool> _detached{false};
-    std::weak_ptr<impl_t> _worker_owner;
-    void start_owned_workers (const std::shared_ptr<impl_t> &owner);
-    void detach_workers () noexcept;
-    offload_executor_t &implementation () noexcept;
-    const offload_executor_t &implementation () const noexcept;
     friend struct offload_executor_test_access_t;
 
     bool wait_for_idle_locked_until (std::unique_lock<std::mutex> &lock,
@@ -323,7 +296,7 @@ class offload_executor_t
                               std::shared_ptr<role_t> role = {});
     void
     maybe_start_non_role_worker_locked (std::vector<std::shared_ptr<worker_t>> &retired_workers);
-    void retire_current_worker_locked (worker_t &worker);
+    void retire_current_worker_locked ();
     void take_retired_workers_locked (std::vector<std::shared_ptr<worker_t>> &out);
 
     mutable std::mutex _mutex;
@@ -344,12 +317,9 @@ class offload_executor_t
     std::size_t _role_active = 0;
     std::size_t _running_non_role = 0;
     std::size_t _live_workers = 0;
-    std::atomic<bool> _drain_join_safe{false};
 };
 
 // Runtimes share one process pool and retain it until their lanes have drained.
 std::shared_ptr<offload_executor_t> infrastructure_executor ();
-void drain_or_retire (std::shared_ptr<offload_executor_t> executor,
-                      std::chrono::steady_clock::time_point deadline) noexcept;
 
 } // namespace zlink::framework::runtime

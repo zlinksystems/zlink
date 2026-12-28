@@ -42,8 +42,7 @@ std::shared_ptr<runtime::offload_executor_t> blocking_call_executor ()
 {
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     if (blocking_call_executor_for_tests)
-        return std::shared_ptr<runtime::offload_executor_t> (std::shared_ptr<void>{},
-                                                             blocking_call_executor_for_tests);
+        return *blocking_call_executor_for_tests;
 #endif
     auto &state = blocking_call_executor_state ();
     std::lock_guard lock (state.mutex);
@@ -83,21 +82,7 @@ bool submit_blocking_call (std::function<void ()> work)
     if (!work)
         return false;
     try {
-        constexpr unsigned maximum_replacements = 8;
-        for (unsigned attempt = 0; attempt < maximum_replacements; ++attempt) {
-            auto executor = blocking_call_executor ();
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-            if (blocking_call_executor_for_tests)
-                return executor->try_submit (work);
-#endif
-            if (executor->try_submit (work))
-                return true;
-            auto &state = blocking_call_executor_state ();
-            std::lock_guard lock (state.mutex);
-            if (state.executor == executor)
-                return false;
-        }
-        return false;
+        return blocking_call_executor ()->try_submit (std::move (work));
     }
     catch (...) {
         return false;
@@ -111,7 +96,7 @@ void acquire_blocking_call_executor_host ()
     ++state.host_owners;
 }
 
-void release_blocking_call_executor_host (std::chrono::steady_clock::time_point deadline) noexcept
+void release_blocking_call_executor_host () noexcept
 {
     auto &state = blocking_call_executor_state ();
     std::shared_ptr<runtime::offload_executor_t> executor;
@@ -121,7 +106,8 @@ void release_blocking_call_executor_host (std::chrono::steady_clock::time_point 
             return;
         executor = std::move (state.executor);
     }
-    runtime::drain_or_retire (std::move (executor), deadline);
+    if (executor)
+        executor->drain ();
 }
 
 task_t<void> submit_one_way_task (std::function<result_t<void> ()> submit)

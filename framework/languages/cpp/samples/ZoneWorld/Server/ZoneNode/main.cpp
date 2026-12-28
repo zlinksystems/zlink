@@ -959,20 +959,19 @@ int main (int argc, char **argv)
 {
     using namespace zlink::samples::zoneworld;
     namespace fw = zlink::framework;
-    std::unique_ptr<node_state_t> state;
     auto app = fw::app_t::create ();
     const auto configuration = load_configuration (app, argc, argv);
     maintenance_store_t maintenance (configuration);
-    state = std::make_unique<node_state_t> (configuration.node_id, configuration.fault_tick_zone);
+    auto state = std::make_shared<node_state_t> (configuration.node_id,
+                                                 configuration.fault_tick_zone);
     state->maintenance.store (maintenance.read (configuration.node_id));
     g_node_state = state.get ();
     app.logging ().use_console ().set_min_level (fw::log_level_t::info);
 
     app.monitoring ()
       .add_spot_events (names_t::mesh)
-      .on_spot_event ([] (const fw::spot_event_t &event) {
-          if (g_node_state)
-              g_node_state->record_spot_event (event);
+      .on_spot_event ([state] (const fw::spot_event_t &event) {
+          state->record_spot_event (event);
       });
     auto &options = app.add_zlink_framework ();
     options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
@@ -1032,7 +1031,5 @@ int main (int argc, char **argv)
     } else {
         app.add_hosted_service (std::make_unique<zone_bootstrap_service_t> (configuration));
     }
-    const auto result = app.run (argc, argv);
-    g_node_state = nullptr;
-    return result;
+    return app.run (argc, argv);
 }

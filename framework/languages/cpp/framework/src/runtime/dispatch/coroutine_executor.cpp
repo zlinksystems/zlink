@@ -130,8 +130,7 @@ void retire_executor (std::unique_ptr<coroutine_executor_t> executor) noexcept
 {
     if (!executor)
         return;
-    (void) executor->drain_until (std::chrono::steady_clock::now ()
-                                  + default_offload_executor_drain_grace);
+    executor->drain ();
     // Readers borrow through the published weak reference; the retained
     // executor must not keep the host's completion dispatcher alive.
     std::lock_guard lock (executor_mutex ());
@@ -151,31 +150,22 @@ coroutine_executor_t::coroutine_executor_t (std::size_t worker_count) :
 {
 }
 
-coroutine_executor_t::~coroutine_executor_t () = default;
+coroutine_executor_t::~coroutine_executor_t ()
+{
+    drain ();
+}
 
 void coroutine_executor_t::drain ()
 {
-    (void) drain_until (std::chrono::steady_clock::time_point::max ());
-}
-
-bool coroutine_executor_t::drain_until (std::chrono::steady_clock::time_point deadline)
-{
-    if (_drained.load (std::memory_order_acquire))
-        return true;
+    if (_drained.exchange (true, std::memory_order_acq_rel))
+        return;
     // Like the former thread_pool join: spawned asio coroutines finish first.
     {
         std::unique_lock lock (_asio_work_mutex);
-        (void) _asio_work_idle.wait_until (
-          lock, deadline, [this] { return _asio_work.load (std::memory_order_acquire) == 0; });
+        _asio_work_idle.wait (lock,
+                              [this] { return _asio_work.load (std::memory_order_acquire) == 0; });
     }
-    const bool asio_drained = _asio_work.load (std::memory_order_acquire) == 0;
-    const bool transport_drained = _transport_workers->drain_until (deadline);
-    if (!asio_drained || !transport_drained) {
-        _transport_workers->detach ();
-        return false;
-    }
-    _drained.store (true, std::memory_order_release);
-    return true;
+    _transport_workers->drain ();
 }
 
 void coroutine_executor_t::release_asio_work () noexcept

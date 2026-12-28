@@ -678,9 +678,7 @@ static void stop_stream_dispatch_executor (bool release_host) noexcept
         detail::submit_diagnostic_stderr ("zlink-cpp-host-stop stage=shutdown-stream-executor");
     }
     if (executor) {
-        runtime::drain_or_retire (std::move (executor),
-                                  std::chrono::steady_clock::now ()
-                                    + runtime::default_offload_executor_drain_grace);
+        executor->drain ();
     }
 }
 

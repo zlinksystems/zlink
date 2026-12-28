@@ -320,10 +320,16 @@ void cancel_handler_waits (handler_registry_t &registry) noexcept
     registry._state->wait_stop.request_stop ();
 }
 
-namespace
+void acquire_handler_invocation_executor_host ()
 {
-std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor_locked ()
+    (void) handler_invocation_executor ();
+    std::lock_guard lock (handler_invocation_executor_mutex ());
+    ++handler_invocation_executor_host_owners ();
+}
+
+std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor ()
 {
+    std::lock_guard lock (handler_invocation_executor_mutex ());
     if (!handler_invocation_executor_ref ()) {
         struct execution_resources_t
         {
@@ -344,22 +350,8 @@ std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor_locked 
     }
     return handler_invocation_executor_ref ();
 }
-}
 
-void acquire_handler_invocation_executor_host ()
-{
-    std::lock_guard lock (handler_invocation_executor_mutex ());
-    (void) handler_invocation_executor_locked ();
-    ++handler_invocation_executor_host_owners ();
-}
-
-std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor ()
-{
-    std::lock_guard lock (handler_invocation_executor_mutex ());
-    return handler_invocation_executor_locked ();
-}
-
-void shutdown_handler_invocation_executor (std::chrono::steady_clock::time_point deadline) noexcept
+void shutdown_handler_invocation_executor () noexcept
 {
     std::shared_ptr<runtime::offload_executor_t> executor;
     {
@@ -369,7 +361,9 @@ void shutdown_handler_invocation_executor (std::chrono::steady_clock::time_point
             return;
         executor = std::move (handler_invocation_executor_ref ());
     }
-    runtime::drain_or_retire (std::move (executor), deadline);
+    if (executor) {
+        executor->drain ();
+    }
 }
 
 } // namespace detail
