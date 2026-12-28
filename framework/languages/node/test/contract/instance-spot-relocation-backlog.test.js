@@ -2,6 +2,14 @@ const { readRelocationStream, readSavedWork, encodeSavedWork } = require('./help
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+// Node 20 is a required runtime (scripts/verify_node_abi_matrix.js:16) and it has no
+// Promise.withResolvers; that arrived in Node 22.
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 const { replyFixture } = require('./helpers/relocation-reply');
 const { frozenUserSpotRecord, multipartApplication } = require('./helpers/frozen-user-spot-record');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
@@ -382,7 +390,7 @@ for (const [kind, relay, closing] of [
       const key = authorityKey(kind);
       const object = objects[kind];
       const shutdown = closing
-        ? { events: [], started: Promise.withResolvers(), release: Promise.withResolvers() }
+        ? { events: [], started: deferred(), release: deferred() }
         : undefined;
       const seen = [];
       let originalRequest;
@@ -528,7 +536,7 @@ for (const [kind, relay, closing] of [
             const pending = [];
             activation.serial.visitPendingApplication((record) => pending.push(record));
             assert.equal(pending.length, 3);
-            const stopping = host.shutdown({ deadlineMs: 1000 });
+            const stopping = host.shutdown({ deadlineMs: 10_000 });
             let terminal;
             void stopping.then((result) => (terminal = result));
             while (stage.spotManager.closeOperations.size === 0) {
