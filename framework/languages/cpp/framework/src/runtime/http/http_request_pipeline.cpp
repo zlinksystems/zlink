@@ -56,9 +56,9 @@ class http_route_invoker_access_t
                   }();
                   co_return co_await await_task_result (std::move (pending));
               }
-              catch (const framework_exception_t &error) {
+              catch (const framework_exception_t &) {
                   co_return detail::result_access_t::failure<http_response_t> (
-                    runtime::messaging::handler_failure (error));
+                    runtime::messaging::handler_failure (std::current_exception ()));
               }
               catch (...) {
                   co_return detail::result_access_t::failure<http_response_t> (

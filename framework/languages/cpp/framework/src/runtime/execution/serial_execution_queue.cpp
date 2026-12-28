@@ -336,8 +336,8 @@ class serial_deferred_barrier_t final
                   owned_work,
                   [source, settle] (const result_t<void> &result) { settle (source, result); });
             }
-            catch (const framework_exception_t &error) {
-                settle (source, detail::result_access_t::failure<void> (error));
+            catch (const framework_exception_t &) {
+                settle (source, detail::result_access_t::failure<void> (std::current_exception ()));
             }
             catch (const std::exception &error) {
                 settle (source, detail::result_access_t::failure<void> (
@@ -1883,8 +1883,9 @@ serial_execution_queue_t::admit_native_application (std::function<void (bool)> p
                 try {
                     admitted.emplace (result_t<seal_t>::success (admit (publish)));
                 }
-                catch (const framework_exception_t &error) {
-                    admitted.emplace (detail::result_access_t::failure<seal_t> (error));
+                catch (const framework_exception_t &) {
+                    admitted.emplace (
+                      detail::result_access_t::failure<seal_t> (std::current_exception ()));
                 }
                 catch (const std::exception &error) {
                     admitted.emplace (result_t<seal_t>::failure (

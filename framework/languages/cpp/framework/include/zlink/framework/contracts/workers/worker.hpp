@@ -176,8 +176,8 @@ result_t<TResult> run_worker_body (TWork &work, std::stop_token cancellation)
             return result_t<TResult>::success (invoke ());
         }
     }
-    catch (const framework_exception_t &error) {
-        return detail::result_access_t::failure<TResult> (error);
+    catch (const framework_exception_t &) {
+        return detail::result_access_t::failure<TResult> (std::current_exception ());
     }
     catch (const std::exception &error) {
         return detail::result_access_t::failure<TResult> (detail::with_cause (
@@ -328,8 +328,9 @@ template <typename TResult> class worker_call_t
         try {
             task.emplace (_executor (control->cancellation.get_token ()));
         }
-        catch (const framework_exception_t &error) {
-            return task_t<TResult> (detail::result_access_t::failure<TResult> (error));
+        catch (const framework_exception_t &) {
+            return task_t<TResult> (
+              detail::result_access_t::failure<TResult> (std::current_exception ()));
         }
         catch (const std::exception &error) {
             return task_t<TResult> (detail::result_access_t::failure<TResult> (detail::with_cause (

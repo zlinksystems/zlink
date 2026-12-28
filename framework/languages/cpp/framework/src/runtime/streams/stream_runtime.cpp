@@ -451,8 +451,8 @@ class stream_session_dispatcher_t
                 auto callback_task = finish.callback ();
                 detail::observe_task_completion (callback_task, std::move (finish));
             }
-            catch (const framework_exception_t &error) {
-                finish (detail::result_access_t::failure<void> (error));
+            catch (const framework_exception_t &) {
+                finish (detail::result_access_t::failure<void> (std::current_exception ()));
             }
             catch (...) {
                 finish (detail::result_access_t::failure<void> (
@@ -566,8 +566,8 @@ task_t<void> dispatch_packet_session_callback (
         }();
         co_await task;
     }
-    catch (const framework_exception_t &error) {
-        throw runtime::messaging::handler_failure (error);
+    catch (const framework_exception_t &) {
+        std::rethrow_exception (runtime::messaging::handler_failure (std::current_exception ()));
     }
     catch (...) {
         throw runtime::messaging::application_failure_from_current_exception ();
@@ -1158,8 +1158,9 @@ stream_send_call_t stream_t::write_packet (const zlink::framework::message_t &pa
                                    _state->compression_codec,
                                    detail::stream_runtime_t::stream_submitter (_state));
     }
-    catch (const framework_exception_t &error) {
-        return stream_send_call_t (detail::result_access_t::failure<void> (error));
+    catch (const framework_exception_t &) {
+        return stream_send_call_t (
+          detail::result_access_t::failure<void> (std::current_exception ()));
     }
 }
 
@@ -1202,8 +1203,9 @@ stream_write_call_t stream_t::reply_packet (const zlink::framework::message_t &p
         call._state->reply_submission (_reply_submission);
         return call;
     }
-    catch (const framework_exception_t &error) {
-        return stream_write_call_t (detail::result_access_t::failure<void> (error));
+    catch (const framework_exception_t &) {
+        return stream_write_call_t (
+          detail::result_access_t::failure<void> (std::current_exception ()));
     }
 }
 
@@ -1398,8 +1400,8 @@ decompress_stream_payload (const zlink::message_t &payload,
         }
         return result_t<zlink::message_t>::success (std::move (decoded));
     }
-    catch (const framework_exception_t &error) {
-        return detail::result_access_t::failure<zlink::message_t> (error);
+    catch (const framework_exception_t &) {
+        return detail::result_access_t::failure<zlink::message_t> (std::current_exception ());
     }
     catch (const std::exception &error) {
         return detail::result_access_t::failure<zlink::message_t> (detail::with_cause (

@@ -229,9 +229,9 @@ class route_channel_builder_t
                   return task_t<zlink::message_t> (
                     result_t<zlink::message_t>::success (zlink::message_t{}));
               }
-              catch (const framework_exception_t &error) {
+              catch (const framework_exception_t &) {
                   return task_t<zlink::message_t> (
-                    detail::result_access_t::failure<zlink::message_t> (error));
+                    detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
               }
               catch (...) {
                   return task_t<zlink::message_t> (
@@ -262,9 +262,9 @@ class route_channel_builder_t
                   return task_t<zlink::message_t> (
                     result_t<zlink::message_t>::success (zlink::message_t{}));
               }
-              catch (const framework_exception_t &error) {
+              catch (const framework_exception_t &) {
                   return task_t<zlink::message_t> (
-                    detail::result_access_t::failure<zlink::message_t> (error));
+                    detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
               }
               catch (...) {
                   return task_t<zlink::message_t> (
@@ -294,8 +294,9 @@ class route_channel_builder_t
                                                             owner, payload);
                   co_return result_t<zlink::message_t>::success (zlink::message_t{});
               }
-              catch (const framework_exception_t &error) {
-                  co_return detail::result_access_t::failure<zlink::message_t> (error);
+              catch (const framework_exception_t &) {
+                  co_return detail::result_access_t::failure<zlink::message_t> (
+                    std::current_exception ());
               }
               catch (...) {
                   co_return detail::current_exception_result<zlink::message_t> ();
@@ -326,9 +327,9 @@ class route_channel_builder_t
                   return task_t<zlink::message_t> (result_t<zlink::message_t>::success (
                     detail::encoded_payload_to_raw (serializers.get<TReply> ().serialize (reply))));
               }
-              catch (const framework_exception_t &error) {
+              catch (const framework_exception_t &) {
                   return task_t<zlink::message_t> (
-                    detail::result_access_t::failure<zlink::message_t> (error));
+                    detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
               }
               catch (...) {
                   return task_t<zlink::message_t> (
@@ -359,9 +360,9 @@ class route_channel_builder_t
                   return task_t<zlink::message_t> (result_t<zlink::message_t>::success (
                     detail::encoded_payload_to_raw (serializers.get<TReply> ().serialize (reply))));
               }
-              catch (const framework_exception_t &error) {
+              catch (const framework_exception_t &) {
                   return task_t<zlink::message_t> (
-                    detail::result_access_t::failure<zlink::message_t> (error));
+                    detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
               }
               catch (...) {
                   return task_t<zlink::message_t> (
@@ -393,8 +394,9 @@ class route_channel_builder_t
                   co_return result_t<zlink::message_t>::success (
                     detail::encoded_payload_to_raw (serializers.get<TReply> ().serialize (reply)));
               }
-              catch (const framework_exception_t &error) {
-                  co_return detail::result_access_t::failure<zlink::message_t> (error);
+              catch (const framework_exception_t &) {
+                  co_return detail::result_access_t::failure<zlink::message_t> (
+                    std::current_exception ());
               }
               catch (...) {
                   co_return detail::current_exception_result<zlink::message_t> ();

@@ -25,8 +25,8 @@ template <typename T> task_t<T> run_blocking_step (std::function<task_t<T> ()> s
                 completion->complete (value);
             });
         }
-        catch (const framework_exception_t &error) {
-            completion->complete (detail::result_access_t::failure<T> (error));
+        catch (const framework_exception_t &) {
+            completion->complete (detail::result_access_t::failure<T> (std::current_exception ()));
         }
         catch (const std::exception &error) {
             completion->complete (detail::result_access_t::failure<T> (detail::with_cause (

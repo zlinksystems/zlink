@@ -173,8 +173,8 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
                   }
               }(std::move (sent));
           }
-          catch (const framework_exception_t &error) {
-              return task_t<void> (result_access_t::failure<void> (error));
+          catch (const framework_exception_t &) {
+              return task_t<void> (result_access_t::failure<void> (std::current_exception ()));
           }
           catch (const std::exception &error) {
               return task_t<void> (

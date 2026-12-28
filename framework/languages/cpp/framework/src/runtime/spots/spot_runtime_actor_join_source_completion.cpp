@@ -304,9 +304,9 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                     if (packet.is_request && reply)
                         terminal = result_t<zlink::message_t>::success (*reply);
                 }
-                catch (const framework_exception_t &error) {
+                catch (const framework_exception_t &) {
                     terminal = detail::result_access_t::failure<zlink::message_t> (
-                      runtime::messaging::handler_failure (error));
+                      runtime::messaging::handler_failure (std::current_exception ()));
                 }
                 catch (...) {
                     terminal = detail::result_access_t::failure<zlink::message_t> (

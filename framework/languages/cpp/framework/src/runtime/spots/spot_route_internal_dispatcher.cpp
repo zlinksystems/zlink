@@ -160,8 +160,8 @@ task_t<result_t<void>> spot_route_internal_dispatcher_t::dispatch_send (
           zlink::message_t::from (request.payload));
         co_return dispatched;
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<void> (error);
+    catch (const framework_exception_t &) {
+        co_return detail::result_access_t::failure<void> (std::current_exception ());
     }
     catch (const std::exception &error) {
         co_return result_t<void>::failure (framework_error_kind_t::protocol_error,
@@ -728,8 +728,9 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
                     self._serializers->get<spot_actor_join_route_reply_t> ().serialize (
                       make_spot_actor_join_route_reply (committed.value ())))));
               }
-              catch (const framework_exception_t &error) {
-                  complete (detail::result_access_t::failure<zlink::message_t> (error));
+              catch (const framework_exception_t &) {
+                  complete (
+                    detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
               }
               catch (const std::exception &error) {
                   complete (result_t<zlink::message_t>::failure (
@@ -754,8 +755,8 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
           framework_error_kind_t::protocol_error,
           "remote Actor commit must finalize a prepared direct transfer"));
     }
-    catch (const framework_exception_t &error) {
-        complete (detail::result_access_t::failure<zlink::message_t> (error));
+    catch (const framework_exception_t &) {
+        complete (detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
     }
     catch (const std::exception &error) {
         complete (result_t<zlink::message_t>::failure (
@@ -848,8 +849,8 @@ result_t<zlink::message_t> spot_route_internal_dispatcher_t::dispatch_request (
         return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
                                                     "unsupported internal SPOT route packet");
     }
-    catch (const framework_exception_t &error) {
-        return detail::result_access_t::failure<zlink::message_t> (error);
+    catch (const framework_exception_t &) {
+        return detail::result_access_t::failure<zlink::message_t> (std::current_exception ());
     }
     catch (const std::exception &error) {
         return result_t<zlink::message_t>::failure (

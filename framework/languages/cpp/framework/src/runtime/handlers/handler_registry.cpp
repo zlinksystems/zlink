@@ -472,13 +472,9 @@ handler_registry_t::invoke (std::string_view channel_name,
             if (!result)
                 result.value ();
         }
-        catch (const framework_exception_t &error) {
-            result = detail::result_access_t::failure<zlink::message_t> (
-              runtime::messaging::handler_failure (error));
-        }
         catch (...) {
             result = detail::result_access_t::failure<zlink::message_t> (
-              runtime::messaging::application_failure_from_current_exception ());
+              runtime::messaging::handler_failure (std::current_exception ()));
         }
         if (!result && result.error () != nullptr) {
             emit_failure (entry->descriptor, *result.error ());
@@ -544,17 +540,8 @@ result_t<zlink::message_t> normalize_handler_outcome (result_t<zlink::message_t>
 {
     if (outcome)
         return outcome;
-    try {
-        std::rethrow_exception (outcome.exception ());
-    }
-    catch (const framework_exception_t &error) {
-        return detail::result_access_t::failure<zlink::message_t> (
-          runtime::messaging::handler_failure (error));
-    }
-    catch (...) {
-        return detail::result_access_t::failure<zlink::message_t> (
-          runtime::messaging::application_failure_from_current_exception ());
-    }
+    return detail::result_access_t::failure<zlink::message_t> (
+      runtime::messaging::handler_failure (outcome.exception ()));
 }
 
 // Everything a filtered dispatch still needs while a filter is suspended. A filter may return while
@@ -597,13 +584,9 @@ task_t<zlink::message_t> await_handler_outcome (
     try {
         outcome.emplace (result_t<zlink::message_t>::success (co_await pending));
     }
-    catch (const framework_exception_t &error) {
-        outcome.emplace (detail::result_access_t::failure<zlink::message_t> (
-          runtime::messaging::handler_failure (error)));
-    }
     catch (...) {
         outcome.emplace (detail::result_access_t::failure<zlink::message_t> (
-          runtime::messaging::application_failure_from_current_exception ()));
+          runtime::messaging::handler_failure (std::current_exception ())));
     }
     // The frame outlives the published result, so an entry that never happened is settled here.
     if (filtered)
@@ -673,13 +656,9 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
         }
         outcome.emplace (normalize_handler_outcome (std::move (pending).result ()));
     }
-    catch (const framework_exception_t &error) {
-        outcome.emplace (detail::result_access_t::failure<zlink::message_t> (
-          runtime::messaging::handler_failure (error)));
-    }
     catch (...) {
         outcome.emplace (detail::result_access_t::failure<zlink::message_t> (
-          runtime::messaging::application_failure_from_current_exception ()));
+          runtime::messaging::handler_failure (std::current_exception ())));
     }
     if (!*outcome && outcome->error () != nullptr)
         emit_failure (entry->descriptor, *outcome->error ());

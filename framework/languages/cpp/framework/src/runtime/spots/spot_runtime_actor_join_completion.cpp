@@ -102,8 +102,9 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
                 fallback_delivery_scope = join_completion_delivery_fence_scope_t::begin (
                   root_services->get_required<actor_gateway_runtime_t> (), actor_ref);
             }
-            catch (const framework_exception_t &error) {
-                immediate.emplace (detail::result_access_t::failure<void> (error));
+            catch (const framework_exception_t &) {
+                immediate.emplace (
+                  detail::result_access_t::failure<void> (std::current_exception ()));
             }
             catch (const std::exception &error) {
                 immediate.emplace (result_t<void>::failure (
@@ -365,8 +366,8 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
             finish_callback (result);
         });
     }
-    catch (const framework_exception_t &error) {
-        settle_after_delivery (detail::result_access_t::failure<void> (error));
+    catch (const framework_exception_t &) {
+        settle_after_delivery (detail::result_access_t::failure<void> (std::current_exception ()));
     }
     catch (const std::exception &error) {
         settle_after_delivery (detail::result_access_t::failure<void> (detail::with_cause (

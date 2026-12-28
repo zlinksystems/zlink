@@ -305,10 +305,9 @@ std::string actor_request_dedup_prefix (std::string_view actor_key)
     return std::to_string (actor_key.size ()) + ":" + std::string (actor_key);
 }
 
-framework_exception_t spot_application_failure (const result_t<zlink::message_t> &result)
+std::exception_ptr spot_application_failure (const result_t<zlink::message_t> &result)
 {
-    return detail::with_error_origin (runtime::messaging::handler_failure (result.exception ()),
-                                      detail::error_origin_t::application);
+    return runtime::messaging::handler_failure (result.exception (), true);
 }
 
 void report_spot_handler_completed (const std::shared_ptr<detail::spot_node_builder_state_t> &state,

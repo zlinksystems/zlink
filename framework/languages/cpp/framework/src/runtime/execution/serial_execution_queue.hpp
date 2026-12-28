@@ -409,8 +409,9 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
                           completion->complete (result_t<T>::success (control ()));
                       }
                   }
-                  catch (const framework_exception_t &error) {
-                      completion->complete (detail::result_access_t::failure<T> (error));
+                  catch (const framework_exception_t &) {
+                      completion->complete (
+                        detail::result_access_t::failure<T> (std::current_exception ()));
                   }
                   catch (const std::exception &error) {
                       completion->complete (detail::result_access_t::failure<T> (

@@ -1308,9 +1308,9 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
               },
               actor_ref.actor_id ().value ()));
     }
-    catch (const framework_exception_t &error) {
+    catch (const framework_exception_t &) {
         invoked = detail::result_access_t::failure<zlink::message_t> (
-          runtime::messaging::handler_failure (error));
+          runtime::messaging::handler_failure (std::current_exception ()));
     }
     catch (...) {
         invoked = detail::result_access_t::failure<zlink::message_t> (

@@ -631,8 +631,8 @@ void spot_context_state_t::run_serial_task_async (
                   }
               });
         }
-        catch (const framework_exception_t &error) {
-            completion (detail::result_access_t::failure<void> (error));
+        catch (const framework_exception_t &) {
+            completion (detail::result_access_t::failure<void> (std::current_exception ()));
         }
         catch (const std::exception &error) {
             completion (detail::result_access_t::failure<void> (detail::with_cause (
@@ -1007,8 +1007,8 @@ void spot_context_state_t::run_relocation_ready_completion (
                   complete ();
                   release (result_t<void>::success ());
               }
-              catch (const framework_exception_t &error) {
-                  release (detail::result_access_t::failure<void> (error));
+              catch (const framework_exception_t &) {
+                  release (detail::result_access_t::failure<void> (std::current_exception ()));
               }
               catch (const std::exception &error) {
                   release (detail::result_access_t::failure<void> (

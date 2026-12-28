@@ -539,7 +539,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 return true;
             }
             catch (const framework_exception_t &error) {
-                reply_error (runtime::messaging::handler_failure (error));
+                reply_error (error);
                 return true;
             }
             catch (...) {

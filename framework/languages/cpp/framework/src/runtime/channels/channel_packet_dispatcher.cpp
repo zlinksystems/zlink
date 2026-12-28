@@ -206,8 +206,9 @@ task_t<runtime::messaging::message_parts_t> await_pending_channel_request (
         try {
             reply.emplace (result_t<zlink::message_t>::success (co_await pending));
         }
-        catch (const framework_exception_t &error) {
-            reply.emplace (detail::result_access_t::failure<zlink::message_t> (error));
+        catch (const framework_exception_t &) {
+            reply.emplace (
+              detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
         }
         co_return finish_result (
           complete_channel_request (runtime, std::move (channel_name), header, *reply));
@@ -244,8 +245,8 @@ task_t<runtime::messaging::message_parts_t> await_pending_channel_send (
         try {
             static_cast<void> (co_await pending);
         }
-        catch (const framework_exception_t &error) {
-            result = detail::result_access_t::failure<void> (error);
+        catch (const framework_exception_t &) {
+            result = detail::result_access_t::failure<void> (std::current_exception ());
         }
         co_return finish_result (
           complete_channel_send (runtime, channel_name, header, inbound_kind, result));
@@ -394,8 +395,9 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                 }
                 reply.emplace (std::move (pending).result ());
             }
-            catch (const framework_exception_t &error) {
-                reply.emplace (detail::result_access_t::failure<zlink::message_t> (error));
+            catch (const framework_exception_t &) {
+                reply.emplace (
+                  detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
             }
             return finish_result (complete_channel_request (_runtime, std::move (channel_name),
                                                             header.value (), *reply));
@@ -422,8 +424,8 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                 if (!completed)
                     result = detail::result_access_t::failure<void> (completed.exception ());
             }
-            catch (const framework_exception_t &error) {
-                result = detail::result_access_t::failure<void> (error);
+            catch (const framework_exception_t &) {
+                result = detail::result_access_t::failure<void> (std::current_exception ());
             }
             return finish_result (complete_channel_send (_runtime, channel_name, header.value (),
                                                          inbound_kind, result));

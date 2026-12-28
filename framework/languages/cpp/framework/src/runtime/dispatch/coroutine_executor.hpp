@@ -220,9 +220,9 @@ class coroutine_executor_t
         try {
             result = co_await work ();
         }
-        catch (const framework_exception_t &error) {
+        catch (const framework_exception_t &) {
             result = detail::result_access_t::failure<TResult> (
-              runtime::messaging::handler_failure (error));
+              runtime::messaging::handler_failure (std::current_exception ()));
         }
         catch (...) {
             result = detail::result_access_t::failure<TResult> (
