@@ -109,6 +109,51 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
     public Task Shutdown_does_not_wait_for_a_request_that_could_not_be_sent() =>
         RequestAdmissionObservationTests.AssertNoUnobservedFailureAsync(StopBeforeAdmissionAsync);
 
+    [Fact]
+    public async Task Shutdown_ends_a_backpressured_send_without_a_ready_server()
+    {
+        await using var hosts = await Hosts.StartAsync(serverWeight: 0);
+        var pending = hosts
+            .Client.GetRequiredService<IZLinkRouteClient>()
+            .SendToChannel(ChannelNameText, new WorkRequest("echo"))
+            .Async()
+            .AsTask();
+        var request = hosts.RequestAsync("echo", LongDeadline);
+        await WaitUntilAsync(() => hosts.Transport.DeadlineRegistrationCount == 1);
+
+        var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => pending);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, await FailureKindAsync(request));
+        Assert.Null(await shutdown.WaitAsync(Guard));
+    }
+
+    [Fact]
+    public async Task Shutdown_does_not_cancel_an_accepted_request_when_server_weight_becomes_zero()
+    {
+        await using var hosts = await Hosts.StartAsync();
+        var request = hosts.RequestAsync("hold", LongDeadline);
+        await hosts.Probe.Entered.Task.WaitAsync(Guard);
+
+        var shutdown = hosts
+            .Client.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>()
+            .ShutdownAsync(LongDeadline)
+            .AsTask();
+        await WaitUntilAsync(() =>
+            hosts.Client.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>().Status.State
+            == ZLinkFrameworkRuntimeState.Draining
+        );
+        hosts.SetServerWeight(0);
+        hosts.Probe.Release();
+
+        Assert.Equal("done", (await request.WaitAsync(Guard)).Value);
+        Assert.Equal(
+            ZLinkFrameworkTerminationOutcome.Stopped,
+            (await shutdown.WaitAsync(Guard)).Outcome
+        );
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.NoInlining
     )]
