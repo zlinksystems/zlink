@@ -1089,11 +1089,54 @@ public sealed partial class HostRelocationSealStageTests
         );
     }
 
+    [Fact]
+    public async Task SpotWide_last_source_turn_push_precedes_target_first_push()
+    {
+        var trace = new RelocationBehaviorTrace();
+        var received = new ConcurrentQueue<string>();
+        var sourcePush = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var targetPush = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await RunBoundMemberRelocationAsync(
+            trace,
+            async context =>
+            {
+                trace.OnTargetJoined = async actor =>
+                    await actor.Context.BoundSession.Send(new BehaviorAck("target-first")).Async();
+                using var subscription = context.Connector.On<BehaviorAck>(
+                    (notice, _) =>
+                    {
+                        received.Enqueue(notice.Payload.Marker);
+                        if (notice.Payload.Marker == "source-last")
+                            sourcePush.TrySetResult();
+                        if (notice.Payload.Marker == "target-first")
+                            targetPush.TrySetResult();
+                        return ValueTask.CompletedTask;
+                    }
+                );
+                var sourceState = context.Source.Runtime.GetOrCreateActorState(context.ActorId);
+                await context.Connector.Send(new SealStageWork("source-last")).Async();
+                await trace.WaitAsync("overlapHandlerStarted");
+                var relocation = context.StartRelocation();
+                await WaitUntilAsync(() => sourceState.Handoff.CapturesSourceIngress);
+                trace.ReleaseSealStageWork.TrySetResult();
+                await Task.WhenAll(sourcePush.Task, targetPush.Task);
+                Assert.Equal(
+                    ZLinkFrameworkRelocationOutcome.Relocated,
+                    (await relocation.WaitAsync(TimeSpan.FromSeconds(15))).Outcome
+                );
+                Assert.Equal(new[] { "source-last", "target-first" }, received.ToArray());
+            }
+        );
+    }
+
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
     public async Task Bound_replay_survives_source_loss_only_after_the_session_receives_20(
-        bool ackFirst
+        bool ackFirst,
+        bool standalone
     )
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -1389,7 +1432,7 @@ public sealed partial class HostRelocationSealStageTests
                     allowDelivery.TrySetResult();
                 }
             },
-            standalone: true,
+            standalone: standalone,
             receiveOrder: order
         );
     }
