@@ -4,8 +4,10 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_actors.hpp"
+#include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
@@ -25,6 +27,21 @@
 
 namespace zlink::framework::test::actor_maintenance_join
 {
+class gated_authority_repository_t final : public fw::runtime::in_memory_location_repository_t
+{
+  public:
+    fw::task_t<fw::runtime::authority_read_result_t>
+    read_authority_core (fw::runtime::authority_key_t,
+                         fw::location_store_cancellation_t = {}) override
+    {
+        read_started.complete (fw::result_t<void>::success ());
+        return read_release.task ();
+    }
+
+    fw::task_completion_source_t<void> read_started;
+    fw::task_completion_source_t<fw::runtime::authority_read_result_t> read_release;
+};
+
 class consecutive_join_state_t final : public fw::actor_relocation_adapter_t<actor_t>
 {
   public:
@@ -52,6 +69,54 @@ class consecutive_join_state_t final : public fw::actor_relocation_adapter_t<act
         co_return;
     }
 };
+
+TEST (ActorMaintenanceJoin, SettlementFollowsExecutionGateSection13)
+{
+    using namespace std::chrono_literals;
+    using namespace fw::runtime;
+
+    gated_authority_repository_t store;
+    stateful::public_authority_store_adapter_t authority (store);
+    configure_handler_coroutine_executor (1);
+    install_host_context_hooks ();
+
+    std::promise<void> settlement_finished;
+    auto settlement_result = settlement_finished.get_future ();
+    handler_coroutine_executor ().post_native_continuation ([&] {
+        const stateful::object_ref_t source{.kind = stateful::object_kind_t::actor,
+                                             .key = "settlement-worker-probe",
+                                             .object_generation = 1,
+                                             .authority_owner_generation = 1};
+        (void) authority.settle_source_relocation (
+          stateful::relocation_authority_fence_t{}, {source}, false);
+        settlement_finished.set_value ();
+    });
+    ASSERT_TRUE (store.read_started.task ().result ());
+
+    std::promise<void> queued_work_started;
+    auto queued_work = queued_work_started.get_future ();
+    handler_coroutine_executor ().post_native_continuation (
+      [&] { queued_work_started.set_value (); });
+    const bool queued_work_ran_before_store_reply =
+      queued_work.wait_for (250ms) == std::future_status::ready;
+
+    store.read_release.complete (fw::runtime::authority_read_result_t{
+      fw::runtime::authority_missing_t{std::chrono::system_clock::now ()}});
+    const bool settlement_completed =
+      settlement_result.wait_for (5s) == std::future_status::ready;
+    EXPECT_TRUE (settlement_completed);
+    if (!settlement_completed) {
+        shutdown_handler_coroutine_executor ();
+        return;
+    }
+    settlement_result.get ();
+    if (!queued_work_ran_before_store_reply)
+        EXPECT_EQ (queued_work.wait_for (5s), std::future_status::ready);
+    shutdown_handler_coroutine_executor ();
+
+    EXPECT_TRUE (queued_work_ran_before_store_reply)
+      << "Relocation settlement must yield its execution turn (execution gate §13)";
+}
 
 TEST (ActorMaintenanceJoin, HandlerInvocationCallbackStopsBothPhasesWithTracingOff)
 {
