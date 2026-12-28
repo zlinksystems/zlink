@@ -40,46 +40,102 @@ internal sealed partial class ZLinkManagedMeshNode
         Action? ReleaseReplyReservation
     )
     {
-        private int _replyReservations;
+        internal sealed class ReplyReservation(
+            Action release,
+            Action releaseCore,
+            bool relocationRow
+        )
+        {
+            private Action? _release = release;
+            private Action? _releaseCore = releaseCore;
+            internal bool RelocationRow { get; } = relocationRow;
+
+            internal void Release() => Interlocked.Exchange(ref _release, null)?.Invoke();
+
+            internal void ReleaseCore() => Interlocked.Exchange(ref _releaseCore, null)?.Invoke();
+        }
+
+        private readonly object _replyReservationLock = new();
+        private readonly HashSet<ReplyReservation> _replyReservations = [];
+        private bool _ended;
         internal CancellationTokenRegistration Registration { get; set; }
 
-        internal async Task ReserveReplyAsync()
+        internal async Task<ReplyReservation?> ReserveReplyAsync(bool relocationRow = false)
         {
-            if (ReserveReply is null)
-                return;
-            Interlocked.Increment(ref _replyReservations);
+            Task? reservation;
+            ReplyReservation? replyReservation = null;
+            lock (_replyReservationLock)
+            {
+                if (_ended)
+                    return null;
+                if (ReserveReply is null)
+                    return null;
+                replyReservation = new ReplyReservation(
+                    () => ReleaseReservation(replyReservation!),
+                    ReleaseReplyReservation!,
+                    relocationRow
+                );
+                _replyReservations.Add(replyReservation);
+                try
+                {
+                    reservation = ReserveReply();
+                }
+                catch
+                {
+                    _replyReservations.Remove(replyReservation);
+                    throw;
+                }
+            }
             try
             {
-                await ReserveReply().ConfigureAwait(false);
+                await reservation!.ConfigureAwait(false);
+                return replyReservation;
             }
             catch
             {
-                ReleaseReplyReservationOnce();
+                replyReservation.Release();
                 throw;
             }
         }
 
-        internal void ReleaseReplyReservationOnce()
+        private void ReleaseReservation(ReplyReservation reservation)
         {
-            while (true)
+            lock (_replyReservationLock)
             {
-                var current = Volatile.Read(ref _replyReservations);
-                if (current == 0)
+                if (!_replyReservations.Remove(reservation))
                     return;
-                if (
-                    Interlocked.CompareExchange(ref _replyReservations, current - 1, current)
-                    != current
-                )
-                    continue;
-                ReleaseReplyReservation?.Invoke();
-                return;
             }
+            reservation.ReleaseCore();
         }
 
-        internal void ReleaseAllReplyReservations()
+        internal void ReleaseRelocationReplyReservations()
         {
-            while (Volatile.Read(ref _replyReservations) != 0)
-                ReleaseReplyReservationOnce();
+            ReplyReservation[] reservations;
+            lock (_replyReservationLock)
+            {
+                reservations = _replyReservations
+                    .Where(static item => item.RelocationRow)
+                    .ToArray();
+                foreach (var reservation in reservations)
+                    _replyReservations.Remove(reservation);
+            }
+            foreach (var reservation in reservations)
+                reservation.ReleaseCore();
+        }
+
+        internal void End(bool releaseReplyReservations)
+        {
+            if (!releaseReplyReservations)
+                return;
+            ReplyReservation[] reservations;
+            lock (_replyReservationLock)
+            {
+                _ended = true;
+                reservations = [.. _replyReservations];
+                _replyReservations.Clear();
+            }
+            foreach (var reservation in reservations)
+                reservation.ReleaseCore();
         }
     }
 
@@ -126,8 +182,7 @@ internal sealed partial class ZLinkManagedMeshNode
         )
             return false;
         pending.Registration.Unregister();
-        if (releaseReplyReservations)
-            pending.ReleaseAllReplyReservations();
+        pending.End(releaseReplyReservations);
         return true;
     }
 
@@ -138,13 +193,15 @@ internal sealed partial class ZLinkManagedMeshNode
     {
         if (!_boundRequests.TryGetValue(operation, out var pending))
             return null;
-        await pending.ReserveReplyAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        var released = 0;
-        return () =>
-        {
-            if (Interlocked.Exchange(ref released, 1) == 0)
-                pending.ReleaseReplyReservationOnce();
-        };
+        if (
+            await pending
+                .ReserveReplyAsync(relocationRow: true)
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false)
+            is not { } reservation
+        )
+            return null;
+        return reservation.Release;
     }
 
     internal PendingBoundRequest? MatchBoundReply(Pb.BoundSessionReply reply)
@@ -203,7 +260,7 @@ internal sealed partial class ZLinkManagedMeshNode
                     }
                     finally
                     {
-                        pending.ReleaseAllReplyReservations();
+                        pending.ReleaseRelocationReplyReservations();
                     }
             })
         )
@@ -490,7 +547,14 @@ internal sealed partial class ZLinkManagedMeshNode
 
         try
         {
-            await pending.ReserveReplyAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (
+                await pending.ReserveReplyAsync().WaitAsync(cancellationToken).ConfigureAwait(false)
+                is not { } reservation
+            )
+            {
+                complete([]);
+                return SubmitResult.Ok;
+            }
             if (!RemoveBoundRequest(pending, releaseReplyReservations: false))
             {
                 complete([]);
@@ -501,17 +565,16 @@ internal sealed partial class ZLinkManagedMeshNode
             var finished = complete([]);
             if (finished != SubmitResult.Ok)
             {
-                pending.ReleaseAllReplyReservations();
+                reservation.Release();
                 return finished;
             }
-            _ = FinishLocalBoundReplyDeliveryAsync(pending, delivery);
+            _ = FinishLocalBoundReplyDeliveryAsync(reservation, delivery);
             return SubmitResult.Ok;
         }
         catch (OperationCanceledException)
         {
             var requestStillPending = ReferenceEquals(MatchBoundReply(reply), pending);
             RemoveBoundRequest(pending);
-            pending.ReleaseAllReplyReservations();
             complete(requestStillPending ? RouteFailure : []);
             return SubmitResult.Ok;
         }
@@ -519,14 +582,13 @@ internal sealed partial class ZLinkManagedMeshNode
             when (error is ZlinkException or ZLinkFrameworkException or ObjectDisposedException)
         {
             RemoveBoundRequest(pending);
-            pending.ReleaseAllReplyReservations();
             complete(RouteFailure);
             return SubmitResult.Ok;
         }
     }
 
     private async Task FinishLocalBoundReplyDeliveryAsync(
-        PendingBoundRequest pending,
+        PendingBoundRequest.ReplyReservation reservation,
         Task delivery
     )
     {
@@ -546,7 +608,7 @@ internal sealed partial class ZLinkManagedMeshNode
         }
         finally
         {
-            pending.ReleaseAllReplyReservations();
+            reservation.Release();
         }
     }
 }

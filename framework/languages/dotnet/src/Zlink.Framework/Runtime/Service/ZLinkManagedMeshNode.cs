@@ -14263,15 +14263,13 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         if (
             !RunRoutedOperation(async () =>
             {
-                var reservation = pending?.ReserveReplyAsync();
                 await ProcessReplyRelayAsync(
                         target,
                         sourceNodeRid,
                         sourceGeneration,
                         relay,
                         payload,
-                        reservation,
-                        pending is null ? null : pending.ReleaseAllReplyReservations
+                        pending
                     )
                     .ConfigureAwait(false);
             })
@@ -14287,14 +14285,14 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ulong sourceNodeGeneration,
         ZLinkServiceWireCodec.ReplyRelayRecord relay,
         IReadOnlyList<Message> payload,
-        Task? reservation,
-        Action? releaseReservation
+        PendingBoundRequest? pending
     )
     {
+        PendingBoundRequest.ReplyReservation? reservation = null;
         try
         {
-            if (reservation is not null)
-                await reservation.ConfigureAwait(false);
+            if (pending is not null)
+                reservation = await pending.ReserveReplyAsync().ConfigureAwait(false);
             var ack = await target
                 .RelayAsync(
                     relay,
@@ -14304,9 +14302,6 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     _stop?.Token ?? CancellationToken.None
                 )
                 .ConfigureAwait(false);
-            var release = releaseReservation;
-            releaseReservation = null;
-            release?.Invoke();
             if (ack is { } accepted)
             {
                 var delivered = await SendServiceTerminalAsync(
@@ -14325,7 +14320,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         }
         finally
         {
-            releaseReservation?.Invoke();
+            reservation?.Release();
         }
     }
 
