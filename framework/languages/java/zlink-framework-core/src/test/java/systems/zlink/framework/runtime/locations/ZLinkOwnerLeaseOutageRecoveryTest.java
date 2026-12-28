@@ -55,6 +55,7 @@ import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+import systems.zlink.framework.spots.ZLinkSpotCreateResult;
 import systems.zlink.framework.spots.ZLinkSpotRelocationAdapter;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 import systems.zlink.framework.spots.ZLinkTimerOptions;
@@ -334,6 +335,71 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 assertTrue(outages.get() > 0);
                 assertTrue(room.isLocal(mover));
                 assertEquals(handled + 1, room.probe(mover).handled());
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.LOBBY_ACTOR})
+    void aHigherGenerationWaitsForTheDiscardedLocalPublication(String id) throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var oldReady = f.holdReadyAnswer(id);
+            var first = f.submitCreate(id);
+            get(oldReady.started());
+            long oldGeneration = f.authorityOf(id).objectGeneration();
+            f.replaceLease();
+            if (id.equals(RetainedHost.ROOM)) {
+                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, first);
+            } else {
+                assertInstanceOf(ZLinkActorCreateResult.Created.class, get(first));
+            }
+            f.assertRecordRemoved(id);
+
+            // The new reservation is in the Store before the old Ready answer comes back.
+            var reserved = f.holdReservation();
+            var next = f.submitCreate(id);
+            var parked = new HeldAnswer();
+            try {
+                get(reserved.started());
+                long nextGeneration = f.authorityOf(id).objectGeneration();
+                assertTrue(nextGeneration > oldGeneration);
+                if (id.equals(RetainedHost.ROOM)) assertFalse(f.isLocal(id));
+
+                // User Spot publication inserts the old activation before the lane judges Ready.
+                // The Actor is already registered when it submits the write.
+                var lane =
+                        CompletableFuture.runAsync(
+                                () ->
+                                        ZLinkLocationRuntimeTestAccess.runOnStateLane(
+                                                f.locations,
+                                                () -> {
+                                                    parked.started().complete(null);
+                                                    parked.release().join();
+                                                }));
+                try {
+                    get(parked.started());
+                    oldReady.release().complete(null);
+                    RetainedHost.awaitCondition(
+                            "the old activation was not published", () -> f.isLocal(id));
+                    reserved.release().complete(null);
+                } finally {
+                    parked.release().complete(null);
+                    get(lane);
+                }
+                var result = get(next);
+                long created =
+                        id.equals(RetainedHost.ROOM)
+                                ? assertInstanceOf(ZLinkSpotCreateResult.class, result)
+                                        .spot()
+                                        .objectGeneration()
+                                : assertInstanceOf(ZLinkActorCreateResult.Created.class, result)
+                                        .actor()
+                                        .objectGeneration();
+                assertEquals(nextGeneration, created);
+            } finally {
+                oldReady.release().complete(null);
+                parked.release().complete(null);
+                reserved.release().complete(null);
             }
         }
     }
