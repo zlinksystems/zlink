@@ -206,7 +206,7 @@ public sealed class RequestSubmissionTurnTests
                     );
                 else if (winner == "intent")
                     Assert.Equal(
-                        ZlinkRequestException.ErrorCode.NotConnected,
+                        ZlinkRequestException.ErrorCode.NotFound,
                         Assert.IsType<ZlinkRequestException>(terminal).Result
                     );
                 else if (winner == "deadline")
@@ -395,8 +395,8 @@ public sealed class RequestSubmissionTurnTests
             await occupied;
         }
         await removal.WaitAsync(Budget);
-        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => request);
-        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        var error = await Assert.ThrowsAsync<ZlinkRequestException>(() => request);
+        Assert.Equal(ZlinkRequestException.ErrorCode.NotFound, error.Result);
         Assert.Equal(0, pair.Source.PendingOperationCount);
     }
 

@@ -259,12 +259,16 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await pending.WaitAsync(TimeSpan.FromSeconds(3))
         );
-        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
         if (targetReady)
+        {
+            Assert.Equal(ZLinkFrameworkErrorKind.NotFound, failure.Kind);
             Assert.Equal(
-                ZlinkRequestException.ErrorCode.NotConnected,
+                ZlinkRequestException.ErrorCode.NotFound,
                 Assert.IsType<ZlinkRequestException>(failure.InnerException).Result
             );
+        }
+        else
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
     }
 
     [Fact]

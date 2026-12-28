@@ -786,7 +786,15 @@ public sealed class MeshNodeHelloSubmissionTests
             Assert.Equal(WireCommand.Update, ReceiveAdmission(peer, poller).Command);
         }
         else
+        {
             node.RemovePeerConnection(intent);
+            using var routeEndBound = new CancellationTokenSource(ObservationTimeout);
+            while (node.ObservePeerRoute(peerRid).SelectedGeneration != 0)
+            {
+                routeEndBound.Token.ThrowIfCancellationRequested();
+                await Task.Yield();
+            }
+        }
         Assert.Equal(-1, node._admissionActivityTicks);
         for (var period = 0; period < periods; period++)
         {
@@ -1256,13 +1264,11 @@ public sealed class MeshNodeHelloSubmissionTests
             await ownerHeld.Task.WaitAsync(ObservationTimeout);
             node.RemovePeerConnection(intent);
             node.ConnectPeer(endpoint, knownRoutingId ? peerRid : null);
-            // Core can select the replacement before its sole observer resumes.
-            // This HELLO belongs to the still-observed epoch, not the next one.
+            // Core selects the replacement before its sole observer resumes.
+            // The new admission starts after that observer sees the changed route.
             ManagementTurn(node);
             await CompleteSubmissions(node);
-            var beforeObservation = ReceiveAdmission(peer, poller);
-            Assert.Equal(WireCommand.Hello, beforeObservation.Command);
-            Assert.Equal(first.Bytes, beforeObservation.Bytes);
+            AssertNoHello(peer);
             Assert.Equal(observed, node.ObservePeerRoute(peerRid).SelectedGeneration);
             Assert.NotEqual(
                 route.RouteGeneration,
