@@ -102,6 +102,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_pair_tcp_bindtodevice
   ${INTEGRATION_TEST_ROOT}/test_tcp_keepalive
   ${INTEGRATION_TEST_ROOT}/test_socket_inheritance
+  ${INTEGRATION_TEST_ROOT}/test_zmp_disconnect_reason
   ${INTEGRATION_TEST_ROOT}/test_request_writable_credit
   ${INTEGRATION_TEST_ROOT}/test_dealer_request_backpressure_bypass
   ${INTEGRATION_TEST_ROOT}/test_writable_wake_by_room
