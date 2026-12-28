@@ -367,8 +367,63 @@ public sealed class EtcdConnectionTests
         Assert.InRange(clock.Elapsed.TotalSeconds, 0.8, 2);
     }
 
-    internal sealed class Attempts(IPEndPoint endpoint, Stopwatch? clock = null) : EventListener
+    [Fact]
+    public async Task Overlapping_attempts_keep_their_own_end()
     {
+        using var source = new ConnectEvents();
+        var first = new IPEndPoint(IPAddress.Loopback, 1);
+        var second = new IPEndPoint(IPAddress.Loopback, 2);
+        using var firstAttempts = new Attempts(first, source: ConnectEvents.SourceName);
+        using var secondAttempts = new Attempts(second, source: ConnectEvents.SourceName);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task Connect(IPEndPoint endpoint, Task end, SocketError error)
+        {
+            source.ConnectStart(endpoint.Serialize().ToString());
+            await end;
+            source.ConnectFailed((int)error, "");
+            source.ConnectStop();
+        }
+
+        var pending = Connect(first, release.Task, SocketError.TimedOut);
+        await Connect(second, Task.Delay(1), SocketError.ConnectionRefused);
+
+        var ended = Assert.Single(secondAttempts.Snapshot(out _));
+        Assert.Equal(SocketError.ConnectionRefused, ended.Error);
+        Assert.NotNull(ended.Stop);
+        Assert.Null(Assert.Single(firstAttempts.Snapshot(out _)).Stop);
+
+        release.SetResult();
+        await pending;
+        ended = Assert.Single(firstAttempts.Snapshot(out _));
+        Assert.Equal(SocketError.TimedOut, ended.Error);
+        Assert.NotNull(ended.Stop);
+    }
+
+    [EventSource(Name = SourceName)]
+    private sealed class ConnectEvents : EventSource
+    {
+        internal const string SourceName = "Zlink.Tests.ConnectEvents";
+
+        [Event(1, Level = EventLevel.Informational)]
+        public void ConnectStart(string address) => WriteEvent(1, address);
+
+        [Event(2, Level = EventLevel.Informational)]
+        public void ConnectStop() => WriteEvent(2);
+
+        [Event(3, Level = EventLevel.Informational)]
+        public void ConnectFailed(int error, string message) => WriteEvent(3, error, message);
+    }
+
+    internal sealed class Attempts(
+        IPEndPoint endpoint,
+        Stopwatch? clock = null,
+        string source = "System.Net.Sockets"
+    ) : EventListener
+    {
+        // Without this keyword of the TPL event source every ActivityId is empty, and the end of
+        // a connection from another test would be paired with an attempt of this one.
+        private const EventKeywords TasksFlowActivityIds = (EventKeywords)0x80;
         private readonly string address = endpoint.Serialize().ToString();
         private readonly string mapped = new IPEndPoint(endpoint.Address.MapToIPv6(), endpoint.Port)
             .Serialize()
@@ -424,10 +479,12 @@ public sealed class EtcdConnectionTests
             }
         }
 
-        protected override void OnEventSourceCreated(EventSource source)
+        protected override void OnEventSourceCreated(EventSource created)
         {
-            if (source.Name == "System.Net.Sockets")
-                EnableEvents(source, EventLevel.Informational);
+            if (created.Name == "System.Threading.Tasks.TplEventSource")
+                EnableEvents(created, EventLevel.Informational, TasksFlowActivityIds);
+            else if (created.Name == source)
+                EnableEvents(created, EventLevel.Informational);
         }
 
         protected override void OnEventWritten(EventWrittenEventArgs e)
@@ -444,7 +501,9 @@ public sealed class EtcdConnectionTests
                     }
                     var index = attempts.Count;
                     attempts.Add(new(timer.Elapsed, Address: target));
-                    if (!active.TryAdd(e.ActivityId, index))
+                    if (e.ActivityId == Guid.Empty)
+                        unmatchedStarts.Add($"{target} (no ActivityId)");
+                    else if (!active.TryAdd(e.ActivityId, index))
                         unmatchedStarts.Add($"{target} (duplicate ActivityId)");
                 }
             }
