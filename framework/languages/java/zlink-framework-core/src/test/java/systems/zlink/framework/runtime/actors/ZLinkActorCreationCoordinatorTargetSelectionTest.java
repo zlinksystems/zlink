@@ -277,7 +277,8 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                                     "player",
                                     systems.zlink.framework.messaging.ZLinkMessage.of("create"),
                                     false,
-                                    Duration.ofSeconds(1))
+                                    Duration.ofSeconds(1),
+                                    null)
                             .toCompletableFuture();
             var createFailure = assertThrows(CompletionException.class, create::join);
             if (lease == Lease.FAILED)

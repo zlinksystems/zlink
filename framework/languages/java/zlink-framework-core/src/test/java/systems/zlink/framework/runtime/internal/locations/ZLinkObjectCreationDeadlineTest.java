@@ -9,7 +9,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
@@ -35,9 +37,11 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.Ac
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
@@ -56,7 +60,130 @@ import java.util.concurrent.atomic.AtomicLong;
 
 final class ZLinkObjectCreationDeadlineTest {
     private static final RoutingId NODE = RoutingId.from("local-node");
+    private static final RoutingId REMOTE = RoutingId.from("remote-node");
     private static final String ACTOR = "late-actor";
+
+    @Test
+    void rejectedRemoteSubmissionReleasesReservationForTheSameActorId() throws Exception {
+        var store = new DelayedCommitStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        await(repository.claimOwnerLease("owner", Duration.ofHours(1)));
+        await(
+                repository.updateMeshNode(
+                        ActorPlacementFixture.descriptor(REMOTE, 100),
+                        ZLinkLocationWriteIntent.NEW_CLAIM));
+        var mesh = new LocalActorCreateTransport();
+        mesh.targetRid = REMOTE;
+        mesh.requestFailure = new ZlinkSubmitException(SubmitResult.NOT_ADMITTED);
+        var serializer = new ZLinkJsonMessageSerializer();
+        var actors =
+                new ZLinkActorRuntime(
+                        spotNode(),
+                        Map.of("player", PlayerFactory.class),
+                        Duration.ofSeconds(5),
+                        serializer);
+        actors.setMeshName("mesh");
+        try (var registry = new ZLinkServiceOperationRegistry();
+                var discovery =
+                        new ZLinkStoreLocationResolvers(
+                                ZLinkRegisteredLocationStores.fromUnified(repository),
+                                new ZLinkLocationOptions())) {
+            var coordinator =
+                    new ZLinkActorCreationCoordinator(
+                            "mesh",
+                            mesh.node,
+                            registry,
+                            repository,
+                            discovery,
+                            actors,
+                            serializer,
+                            new ZLinkActivationAdmission(1),
+                            stableType -> true);
+            await(discovery.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null));
+
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                var failed =
+                        coordinator
+                                .submit(
+                                        "retryable-actor",
+                                        "player",
+                                        ZLinkMessage.of("create"),
+                                        false,
+                                        Duration.ofSeconds(5),
+                                        null)
+                                .toCompletableFuture();
+                assertThrows(ExecutionException.class, () -> await(failed));
+                assertEquals(attempt, mesh.submissionCount.get());
+                assertInstanceOf(
+                        ZLinkAuthorityMissing.class,
+                        await(
+                                repository.read(
+                                        ZLinkAuthorityKeyCodec.actor("retryable-actor"),
+                                        () -> false)));
+            }
+        } finally {
+            await(actors.closeAsync());
+        }
+    }
+
+    @Test
+    void remoteSubmissionWithUnknownOutcomeRetainsReservation() throws Exception {
+        var store = new DelayedCommitStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        await(repository.claimOwnerLease("owner", Duration.ofHours(1)));
+        await(
+                repository.updateMeshNode(
+                        ActorPlacementFixture.descriptor(REMOTE, 100),
+                        ZLinkLocationWriteIntent.NEW_CLAIM));
+        var mesh = new LocalActorCreateTransport();
+        mesh.targetRid = REMOTE;
+        mesh.requestFailure = new TimeoutException("submission outcome is unknown");
+        var serializer = new ZLinkJsonMessageSerializer();
+        var actors =
+                new ZLinkActorRuntime(
+                        spotNode(),
+                        Map.of("player", PlayerFactory.class),
+                        Duration.ofSeconds(5),
+                        serializer);
+        actors.setMeshName("mesh");
+        try (var registry = new ZLinkServiceOperationRegistry();
+                var discovery =
+                        new ZLinkStoreLocationResolvers(
+                                ZLinkRegisteredLocationStores.fromUnified(repository),
+                                new ZLinkLocationOptions())) {
+            var coordinator =
+                    new ZLinkActorCreationCoordinator(
+                            "mesh",
+                            mesh.node,
+                            registry,
+                            repository,
+                            discovery,
+                            actors,
+                            serializer,
+                            new ZLinkActivationAdmission(1),
+                            stableType -> true);
+            await(discovery.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null));
+            var failed =
+                    coordinator
+                            .submit(
+                                    "unknown-actor",
+                                    "player",
+                                    ZLinkMessage.of("create"),
+                                    false,
+                                    Duration.ofSeconds(5),
+                                    null)
+                            .toCompletableFuture();
+            assertThrows(ExecutionException.class, () -> await(failed));
+            assertEquals(1, mesh.submissionCount.get());
+            assertInstanceOf(
+                    ZLinkAuthoritySnapshot.class,
+                    await(
+                            repository.read(
+                                    ZLinkAuthorityKeyCodec.actor("unknown-actor"), () -> false)));
+        } finally {
+            await(actors.closeAsync());
+        }
+    }
 
     @Test
     void callbackResultAfterDeadlineIsDiscardedWhenFutureHandoffIsDelayed() throws Exception {
@@ -134,7 +261,8 @@ final class ZLinkObjectCreationDeadlineTest {
             await(discovery.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null));
 
             var caller =
-                    coordinator.submit(ACTOR, "player", ZLinkMessage.of("create"), false, timeout);
+                    coordinator.submit(
+                            ACTOR, "player", ZLinkMessage.of("create"), false, timeout, null);
             await(store.commitStarted);
             var submitted = await(mesh.submitted);
             var request = submitted.request();
@@ -238,7 +366,13 @@ final class ZLinkObjectCreationDeadlineTest {
             var actorId = "deadline-race-" + System.nanoTime();
             var submitted =
                     coordinator
-                            .submit(actorId, "player", ZLinkMessage.of("create"), false, timeout)
+                            .submit(
+                                    actorId,
+                                    "player",
+                                    ZLinkMessage.of("create"),
+                                    false,
+                                    timeout,
+                                    null)
                             .toCompletableFuture();
             await(
                     CompletableFuture.anyOf(
@@ -314,7 +448,7 @@ final class ZLinkObjectCreationDeadlineTest {
             await(discovery.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null));
 
             coordinator.submit(
-                    ACTOR, "player", ZLinkMessage.of("create"), false, Duration.ofSeconds(5));
+                    ACTOR, "player", ZLinkMessage.of("create"), false, Duration.ofSeconds(5), null);
             var submitted = await(mesh.submitted);
             var request = submitted.request();
             var operation =
@@ -401,6 +535,9 @@ final class ZLinkObjectCreationDeadlineTest {
 
     private static final class LocalActorCreateTransport {
         final CompletableFuture<SubmittedCreate> submitted = new CompletableFuture<>();
+        final AtomicLong submissionCount = new AtomicLong();
+        Throwable requestFailure;
+        RoutingId targetRid = NODE;
         ZLinkActorCreationCoordinator target;
         TargetFailure targetFailure;
         final ZLinkInternalMeshNode node =
@@ -413,12 +550,34 @@ final class ZLinkObjectCreationDeadlineTest {
                                             case "status" ->
                                                     ActorPlacementFixture.status(
                                                             NODE, MeshNodeState.READY, 1);
-                                            case "peers" -> List.of();
+                                            case "peers" ->
+                                                    targetRid.equals(NODE)
+                                                            ? List.of()
+                                                            : List.of(
+                                                                    ActorPlacementFixture.peer(
+                                                                            targetRid,
+                                                                            MeshPeerState.ADMITTED,
+                                                                            1));
                                             case "actorCreateFailure" ->
                                                     java.lang.reflect.InvocationHandler
                                                             .invokeDefault(proxy, method, args);
                                             case "requestActorCreate" -> {
-                                                assertEquals(NODE, args[0]);
+                                                submissionCount.incrementAndGet();
+                                                if (requestFailure != null) {
+                                                    var rejected =
+                                                            ZLinkServiceOperationRegistry
+                                                                    .<ActorCreateResponse>
+                                                                            prepareOperation(
+                                                                                    ZLinkServiceOperationIds
+                                                                                            .next());
+                                                    assertTrue(rejected.tryMarkSubmissionStarted());
+                                                    if (requestFailure
+                                                            instanceof ZlinkSubmitException)
+                                                        rejected.markSubmissionRejected();
+                                                    rejected.completeExceptionally(requestFailure);
+                                                    yield rejected;
+                                                }
+                                                assertEquals(targetRid, args[0]);
                                                 var intent = (ActorCreateIntent) args[1];
                                                 if (targetFailure != null) {
                                                     intent = overrideIntent(intent, targetFailure);
