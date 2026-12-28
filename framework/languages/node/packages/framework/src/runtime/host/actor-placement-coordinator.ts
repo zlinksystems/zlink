@@ -530,6 +530,7 @@ export class ZLinkActorPlacementCoordinator {
     const pending = current.pendingCreation!;
     let local: Awaited<ReturnType<typeof materialize>>;
     let completion: Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>;
+    let readyCommitSubmitted = false;
     try {
       signal.throwIfAborted();
       const requestPayload = await readCreationRequest(this.options.store, pending, signal);
@@ -564,6 +565,15 @@ export class ZLinkActorPlacementCoordinator {
             ? { result: 'created', actor: local.actor, reply: local.reply }
             : { result: 'rejected', reply: local.reply }
         );
+        signal.throwIfAborted();
+        if (Date.now() >= Number(record.deadlineUnixMs)) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+            `Actor '${record.actorId}' creation deadline elapsed before Ready commit.`,
+            true
+          );
+        }
+        readyCommitSubmitted = true;
         completion = await this.options.store.completeCreation(
           {
             key,
@@ -594,10 +604,30 @@ export class ZLinkActorPlacementCoordinator {
                     terminal: terminalPublication(record, terminal)
                   }
           },
-          signal
+          undefined
         );
       }
     } catch (error) {
+      if (readyCommitSubmitted) {
+        const retained = await this.options.store.readCreationTerminal(
+          terminalPublicationIdentity(record)
+        );
+        if (retained.kind === 'found')
+          return remoteActorCreateResult(
+            retained.terminalEnvelope,
+            record.reservation.targetNodeRid
+          );
+        const authority = await this.options.store.readAuthority(
+          encodeAuthorityKey(key.kind, key.globalId)
+        );
+        if (
+          authority.kind !== 'snapshot' ||
+          authority.allocation.state !== 'reserved' ||
+          authority.pendingCreation?.reservationId !== pending.reservationId
+        )
+          throw error;
+        readyCommitSubmitted = false;
+      }
       const cleanup = createObjectOperationDeadline(
         DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
         'Actor creation'

@@ -586,6 +586,7 @@ export class ZLinkUserSpotCreationCoordinator {
     let local: ZLinkLocalSpotCreateResult | undefined;
     let invokingApplication = false;
     let recordedIntegrityFailure = false;
+    let readyCommitSubmitted = false;
     try {
       signal?.throwIfAborted();
       const requestPayload = await readCreationRequest(this.options.store, pending, signal);
@@ -649,6 +650,15 @@ export class ZLinkUserSpotCreationCoordinator {
       }
       let committed;
       try {
+        signal?.throwIfAborted();
+        if (Date.now() >= Number(record.deadlineUnixMs)) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+            'User Spot creation deadline elapsed before Ready commit.',
+            true
+          );
+        }
+        readyCommitSubmitted = true;
         committed = await this.options.store.commit(
           {
             ...reservation,
@@ -663,10 +673,24 @@ export class ZLinkUserSpotCreationCoordinator {
               ownerNodeGeneration: current.allocation.descriptorLifecycleGeneration
             })
           },
-          signal,
-          record.deadlineUnixMs
+          undefined
         );
       } catch (error) {
+        if (readyCommitSubmitted) {
+          const retained = await this.options.store.readCreationTerminal(operation);
+          if (retained.kind === 'found')
+            return this.replayCreation(record, retained.terminalEnvelope);
+          const authority = await this.options.store.readAuthority(
+            encodeAuthorityKey('user_spot', record.spotId)
+          );
+          if (
+            authority.kind !== 'snapshot' ||
+            authority.allocation.state !== 'reserved' ||
+            authority.pendingCreation?.reservationId !== reservation.reservationId
+          )
+            throw error;
+          readyCommitSubmitted = false;
+        }
         throw createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.RequestFailed,
           'User Spot Ready commit Store operation failed.',
@@ -696,6 +720,7 @@ export class ZLinkUserSpotCreationCoordinator {
       };
     } catch (error) {
       if (recordedIntegrityFailure) throw error;
+      if (readyCommitSubmitted) throw error;
       const recordFailure =
         invokingApplication && signal?.aborted !== true && !isCreationPreparationError(error);
       const publicationCleanup = await Promise.allSettled([

@@ -3,10 +3,15 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const test = require('node:test');
+const { ZLinkFrameworkErrorKind, ZLinkSpotKind } = require('../../packages/framework/dist');
 const {
-  ZLinkFrameworkErrorKind,
-  ZLinkSpotKind
-} = require('../../packages/framework/dist');
+  ZLinkBackendResultError,
+  SubmitResult
+} = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const {
+  ServiceWireFrameworkErrorCode
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 const {
   ZLinkActorPlacementCoordinator
@@ -98,7 +103,9 @@ function createCoordinator(readAuthority, overrides = {}) {
         return true;
       }
     },
-    remoteCreate: async () => ({
+    remoteCreate:
+      overrides.remoteCreate ??
+      (async () => ({
       terminalResult: 0,
       failureCode: 0,
       tail: {
@@ -106,7 +113,7 @@ function createCoordinator(readAuthority, overrides = {}) {
         createResult: 'created',
         actor: { actorId: ACTOR_ID, generation: 2n, nodeRid: 'target' }
       }
-    })
+      }))
   });
 }
 
@@ -210,10 +217,194 @@ test('Actor Create returns TypeMismatch for a different type in every record sta
   }
 });
 
-test('Actor create caller returns at its deadline while Ready commit reply is delayed', async () => {
+test('Actor reservation outcome remains consistent', async () => {
+  const aborts = [];
+  const coordinator = createCoordinator(() => ({ kind: 'missing' }), {
+    store: {
+      async reserve() {
+        return { kind: 'reserved', creating: authoritySnapshot('creating') };
+      },
+      async abort(request) {
+        aborts.push(request);
+        return { kind: 'aborted' };
+      }
+    },
+    remoteCreate: async () => {
+      throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected, undefined, {
+        phase: 'submit'
+      });
+    }
+  });
+
+  await assert.rejects(() => createActor(coordinator));
+  assert.equal(aborts.length, 1);
+});
+
+test('Actor placement selection follows execution admission', async () => {
+  const resumed = deferred();
+  const waitEntered = deferred();
+  let paused = false;
+  let waitStarted = false;
+  let targets = 0;
+  let reserves = 0;
+  const coordinator = new ZLinkActorPlacementCoordinator({
+    store: {
+      async readAuthority() {
+        return { kind: 'missing' };
+      },
+      async reserve() {
+        reserves += 1;
+        return { kind: 'reserved', creating: authoritySnapshot('creating') };
+      },
+      async readCreationTerminal() {
+        return { kind: 'missing' };
+      },
+      async abort() {
+        return { kind: 'aborted' };
+      }
+    },
+    admission: {
+      captureExecutionTerm: () => 1,
+      checkExecutionTerm: () => (paused ? 'paused' : 'allowed'),
+      waitForExecutionTerm: async () => {
+        waitStarted = true;
+        waitEntered.resolve();
+        await resumed.promise;
+      }
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    target: async () => {
+      targets += 1;
+      return {
+        meshName: 'play',
+        nodeRid: `target-${targets}`,
+        nodeGeneration: 4n,
+        entrySpotId: 'entry',
+        owner: { ownerId: 'owner', leaseGeneration: 3n },
+        isLocal: false,
+        sourceNodeRid: 'source',
+        sourceNodeGeneration: 1n
+      };
+    },
+    remoteCreate: async (_meshName, targetNodeRid) => {
+      if (targetNodeRid === 'target-1') {
+        paused = true;
+        return {
+          terminalResult: RequestResult.InternalError,
+          failureCode: ServiceWireFrameworkErrorCode.routeNotConnected
+        };
+      }
+      return {
+        terminalResult: 0,
+        failureCode: 0,
+        tail: {
+          kind: 'actorCreate',
+          createResult: 'created',
+          actor: { actorId: ACTOR_ID, generation: 2n, nodeRid: targetNodeRid }
+        }
+      };
+    }
+  });
+
+  const creation = createActor(coordinator);
+  const progress = await Promise.race([
+    waitEntered.promise.then(() => 'waiting'),
+    creation.then(() => 'completed')
+  ]);
+  assert.equal(progress, 'waiting');
+  assert.equal(waitStarted, true);
+  assert.equal(targets, 1);
+  assert.equal(reserves, 1);
+  paused = false;
+  resumed.resolve();
+  const result = await creation;
+  assert.equal(result.status, 'created');
+  assert.equal(targets, 2);
+  assert.equal(reserves, 2);
+});
+
+test('Actor creation keeps the accepted authority', async () => {
+  const releaseReply = deferred();
+  const commitEntered = deferred();
+  const controller = new AbortController();
+  const snapshot = authoritySnapshot('creating');
+  const requestPayload = Buffer.from('{}');
+  Object.assign(snapshot.pendingCreation, {
+    requestSha256: createHash('sha256').update(requestPayload).digest(),
+    requestEncodedSize: BigInt(requestPayload.length)
+  });
+  const calls = { abort: 0, commit: 0, commitSignal: 'unset' };
+  const coordinator = createCoordinator(() => snapshot, {
+    store: {
+      async readCreationRequest() {
+        return requestPayload;
+      },
+      async completeCreation(_request, signal) {
+        calls.commit += 1;
+        calls.commitSignal = signal;
+        commitEntered.resolve();
+        snapshot.allocation.state = 'active';
+        await releaseReply.promise;
+        if (signal?.aborted) throw signal.reason;
+        return { kind: 'created', ready: snapshot };
+      },
+      async abort() {
+        calls.abort += 1;
+        return { kind: 'aborted' };
+      }
+    }
+  });
+  const record = {
+    actorId: ACTOR_ID,
+    stableType: ACTOR_TYPE,
+    correlation: 7n,
+    operation: { high: 1n, low: 8n },
+    sourceNodeRid: 'source',
+    sourceNodeGeneration: 1n,
+    deadlineUnixMs: BigInt(Date.now() + 10_000),
+    reservation: {
+      reservationId: 'reservation-1',
+      expectedStoreVersion: snapshot.storeVersion.value,
+      objectGeneration: snapshot.objectGeneration,
+      authorityOwnerGeneration: snapshot.authorityOwnerGeneration,
+      targetNodeRid: 'target',
+      targetNodeGeneration: 4n,
+      targetOwnerId: snapshot.ownerId,
+      targetOwnerLeaseGeneration: snapshot.ownerLeaseGeneration,
+      pendingCapacityDelta: 1
+    }
+  };
+  const target = coordinator.handleRemoteCreate(
+    record,
+    async () => ({
+      result: 'created',
+      actor: { actorId: ACTOR_ID, objectGeneration: 2n, nodeRid: 'target' },
+      entrySpotId: 'entry',
+      entrySpotGeneration: 4n
+    }),
+    controller.signal
+  );
+  await commitEntered.promise;
+  assert.equal(calls.commitSignal, undefined);
+  controller.abort(new Error('request deadline'));
+  releaseReply.resolve();
+
+  const result = await target;
+  assert.equal(result.terminalResult, 0);
+  assert.equal(calls.commit, 1);
+  assert.equal(calls.abort, 0);
+  assert.equal(snapshot.allocation.state, 'active');
+});
+
+test('Actor creation keeps accepted authority after caller completion', async () => {
   const timeoutMs = 40;
   const COMPLETION_TOLERANCE_MS = 1000; // Allows CI scheduling delay while still bounding the 40 ms deadline.
   const startedAt = performance.now();
+  const requestPayload = Buffer.from('{}');
   let authority = { kind: 'missing' };
   let creationTerminal = { kind: 'missing' };
   let operation;
@@ -229,8 +420,8 @@ test('Actor create caller returns at its deadline while Ready commit reply is de
     pendingCreation: {
       reservationId: 'reservation-1',
       requestContentReference: 'record-v1',
-      requestSha256: Buffer.alloc(32),
-      requestEncodedSize: 0n
+      requestSha256: createHash('sha256').update(requestPayload).digest(),
+      requestEncodedSize: BigInt(requestPayload.length)
     }
   };
   const coordinator = new ZLinkActorPlacementCoordinator({
@@ -291,7 +482,7 @@ test('Actor create caller returns at its deadline while Ready commit reply is de
   );
   assert.ok(performance.now() - startedAt <= timeoutMs + COMPLETION_TOLERANCE_MS);
   // Store has accepted Ready and the terminal, but the remote CAS response remains unresolved.
-  authority = { kind: 'snapshot', allocation: { state: 'active' } };
+  authority = authoritySnapshot('ready');
   creationTerminal = { kind: 'found', terminalEnvelope: Buffer.from('Created') };
   ready.resolve({
     terminalResult: 0,
@@ -314,6 +505,15 @@ test('Actor create caller returns at its deadline while Ready commit reply is de
     0,
     'late accepted terminal must not be rewritten'
   );
+  const existing = await coordinator.create(
+    ACTOR_ID,
+    ACTOR_TYPE,
+    false,
+    'play',
+    Buffer.from('{}'),
+    1000
+  );
+  assert.equal(existing.status, 'existing');
 });
 
 function deferred() {
