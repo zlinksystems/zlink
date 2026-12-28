@@ -692,6 +692,34 @@ final class ZLinkCreationAdmissionErrorKindTest {
     }
 
     @Test
+    void requesterRenewsAnUnsentReservationOnALiveRemoteTarget() throws Exception {
+        try (var hosts = new Fixture(true, true)) {
+            var id = "unsent-remote-actor";
+            var key = ZLinkAuthorityKeyCodec.actor(id);
+            var source = hosts.sourceStore;
+            var held = source.holdReadyWrite(key);
+            int before = actorFactoryCalls(TARGET);
+            var call =
+                    hosts.source.actorManager().create(id, "actor").submit().toCompletableFuture();
+            await(held.entered);
+            var abort = source.holdFirstAbort(key);
+            assertTrue(call.cancel(false));
+            held.release.complete(null);
+            await(abort.entered);
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
+            assertMissingInStore(hosts, key);
+            assertEquals(before, actorFactoryCalls(TARGET));
+            var created = await(hosts.source.actorManager().create(id, "actor").submit());
+            assertEquals(
+                    TARGET,
+                    org.junit.jupiter.api.Assertions.assertInstanceOf(
+                                    ZLinkActorCreateResult.Created.class, created)
+                            .actor()
+                            .nodeRid());
+        }
+    }
+
+    @Test
     void remoteActorCreationReleasesRequesterTracking() throws Exception {
         try (var hosts = new Fixture(false, true)) {
             var result =
@@ -926,6 +954,14 @@ final class ZLinkCreationAdmissionErrorKindTest {
         final ConcurrentHashMap<String, AtomicInteger> reads = new ConcurrentHashMap<>();
         final Set<String> objects = ConcurrentHashMap.newKeySet();
         final ConcurrentHashMap<String, Gate> heldReadyWrites = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<String, Gate> rejectedAborts = new ConcurrentHashMap<>();
+
+        Gate holdFirstAbort(String key) {
+            var gate = new Gate();
+            rejectedAborts.put(ZLinkAuthorityKeyCodec.storeKey(key).value(), gate);
+            return gate;
+        }
+
         final AtomicReference<Gate> heldRelocatingPublish = new AtomicReference<>();
         private volatile Gate takenRelocatingPublish;
 
@@ -993,6 +1029,16 @@ final class ZLinkCreationAdmissionErrorKindTest {
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
             for (var mutation : request.mutations()) {
+                if (mutation
+                        instanceof
+                        systems.zlink.framework.locationprovider.ZLinkStoreDelete delete) {
+                    var rejected = rejectedAborts.remove(delete.key().value());
+                    if (rejected != null) {
+                        rejected.entered.complete(null);
+                        return CompletableFuture.failedFuture(
+                                new IllegalStateException("Abort had no reply"));
+                    }
+                }
                 if (mutation instanceof ZLinkStorePut put) recordObject(put.key());
             }
             CompletionStage<Void> start = CompletableFuture.completedFuture(null);

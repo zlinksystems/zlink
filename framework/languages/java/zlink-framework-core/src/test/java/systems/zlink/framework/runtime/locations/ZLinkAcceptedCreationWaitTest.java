@@ -479,6 +479,44 @@ final class ZLinkAcceptedCreationWaitTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRenewalCleansUpAnUnansweredAbortWithoutChangingTheCallerFailure(boolean actor)
+            throws Exception {
+        try (var fixture = startRuntime("pending-reservation-owner")) {
+            String id = "unanswered-abort";
+            String key = actor ? ZLinkAuthorityKeyCodec.actor(id) : ZLinkAuthorityKeyCodec.spot(id);
+            var gate = fixture.store().hold(ZLinkAuthorityKeyCodec.storeKey(key).value());
+            var runtime = fixture.runtime();
+            var host = fixture.locationRuntime();
+            var owner = host.currentOwnerToken();
+            CompletionStage<?> call =
+                    actor
+                            ? runtime.actorManager().create(id, "member").submit()
+                            : runtime.spotManager().getOrCreate(id, "user-spot").submit();
+            await(gate.entered());
+            fixture.store().available = false;
+            assertFalse(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
+            fixture.time().advance(INTERVAL.plus(RENEW_TIMEOUT).plusNanos(1));
+            assertFalse(host.isOwnerAdmissionOpen());
+            fixture.store().available = true;
+            gate.failFirstAbort = true;
+            gate.release().complete(null);
+            var caller = call.toCompletableFuture();
+            assertTrue(caller.cancel(false));
+            await(gate.failedAbort);
+            assertEquals(1, gate.abortAttempts.get());
+            assertTrue(caller.isCancelled());
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
+            assertEquals(owner, host.currentOwnerToken());
+            assertEquals(2, gate.abortAttempts.get());
+            assertInstanceOf(
+                    ZLinkAuthorityMissing.class, await(fixture.locations().read(key, () -> false)));
+            if (actor) await(runtime.actorManager().create(id, "member").submit());
+            else await(runtime.spotManager().getOrCreate(id, "user-spot").submit());
+        }
+    }
+
     @Test
     void rejectedLargeUserSpotRequestReleasesCreationTracking() throws Exception {
         try (var fixture = startRuntime("unsubmitted-spot-owner")) {
@@ -743,24 +781,27 @@ final class ZLinkAcceptedCreationWaitTest {
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
             if (!available)
                 return CompletableFuture.failedFuture(new IllegalStateException("Store paused"));
+            Hold current = hold;
+            boolean aborting =
+                    current != null
+                            && request.mutations().stream()
+                                    .anyMatch(
+                                            m ->
+                                                    m instanceof ZLinkStoreDelete delete
+                                                            && delete.key()
+                                                                    .value()
+                                                                    .equals(current.key()));
+            if (aborting
+                    && current.abortAttempts.incrementAndGet() == 1
+                    && current.failFirstAbort) {
+                current.failedAbort.complete(null);
+                return CompletableFuture.failedFuture(
+                        new IllegalStateException("Abort was unanswered"));
+            }
             return inner.write(request, cancellation)
                     .thenCompose(
                             result -> {
-                                Hold current = hold;
-                                if (result instanceof ZLinkStoreWriteApplied
-                                        && current != null
-                                        && request.mutations().stream()
-                                                .anyMatch(
-                                                        mutation ->
-                                                                mutation
-                                                                                instanceof
-                                                                                ZLinkStoreDelete
-                                                                                        delete
-                                                                        && delete.key()
-                                                                                .value()
-                                                                                .equals(
-                                                                                        current
-                                                                                                .key())))
+                                if (aborting && result instanceof ZLinkStoreWriteApplied)
                                     current.aborted.complete(null);
                                 boolean matches =
                                         result instanceof ZLinkStoreWriteApplied
@@ -796,6 +837,9 @@ final class ZLinkAcceptedCreationWaitTest {
         private final AtomicInteger claimed = new AtomicInteger();
         private final CompletableFuture<Void> entered = new CompletableFuture<>();
         private final CompletableFuture<Void> aborted = new CompletableFuture<>();
+        private volatile boolean failFirstAbort;
+        private final AtomicInteger abortAttempts = new AtomicInteger();
+        private final CompletableFuture<Void> failedAbort = new CompletableFuture<>();
         private final CompletableFuture<Void> release = new CompletableFuture<>();
 
         Hold(String key) {

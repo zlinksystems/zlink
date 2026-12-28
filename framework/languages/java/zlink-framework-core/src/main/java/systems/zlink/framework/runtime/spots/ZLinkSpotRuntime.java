@@ -85,7 +85,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityExhausted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
-import systems.zlink.framework.runtime.internal.locations.ZLinkStoreLifetime;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkLocalActorJoiner;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
@@ -1977,15 +1976,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             var reservation = reserved.reservation();
                             ZLinkInternalMeshNode source = routeMeshNodesByName.get(meshName);
                             if (source == null) {
-                                return locations
-                                        .abort(reservation, () -> false)
-                                        .thenCompose(
-                                                ignored ->
-                                                        CompletableFuture.failedFuture(
-                                                                new IllegalStateException(
-                                                                        "Object client Mesh is not"
-                                                                                + " configured: "
-                                                                                + meshName)));
+                                return ZLinkLocationRuntime.Creation.abortBeforeSubmission(
+                                        acceptedCreation,
+                                        locations,
+                                        reservation,
+                                        new IllegalStateException(
+                                                "Object client Mesh is not configured: "
+                                                        + meshName));
                             }
                             var fence =
                                     new systems.zlink.framework.runtime.internal.service
@@ -2008,6 +2005,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             ignored ->
                                                     ensureManualObjectPeer(
                                                             meshName, source, target))
+                                    .exceptionallyCompose(
+                                            error ->
+                                                    ZLinkLocationRuntime.Creation
+                                                            .abortBeforeSubmission(
+                                                                    acceptedCreation,
+                                                                    locations,
+                                                                    reservation,
+                                                                    unwrapCompletion(error)))
                                     .thenCompose(
                                             ignored ->
                                                     source.requestAcceptedUserSpotCreate(
@@ -2016,26 +2021,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             timeout,
                                                             terminal,
                                                             acceptedCreation))
-                                    .exceptionallyCompose(
-                                            error -> {
-                                                if (unwrapCompletion(error)
-                                                                instanceof
-                                                                ZLinkFrameworkException failure
-                                                        && failure.kind()
-                                                                == ZLinkFrameworkErrorKind
-                                                                        .DATA_LOST) {
-                                                    return CompletableFuture.failedFuture(failure);
-                                                }
-                                                return ZLinkStoreLifetime.afterFailure(
-                                                                error,
-                                                                locations.abort(
-                                                                        reservation, () -> false))
-                                                        .thenCompose(
-                                                                ignored ->
-                                                                        CompletableFuture
-                                                                                .failedFuture(
-                                                                                        error));
-                                            })
                                     .thenApply(
                                             response -> {
                                                 ZLinkMessage reply =
@@ -2077,16 +2062,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             return CompletableFuture.completedFuture(null);
         }
         creation.reservedAs(reservation);
-        return creation.awaitOpen(deadline)
-                .exceptionallyCompose(
-                        failure ->
-                                requireUserSpotLocationStore()
-                                        .abort(reservation, () -> false)
-                                        .handle((ignored, abortFailure) -> null)
-                                        .thenCompose(
-                                                ignored ->
-                                                        CompletableFuture.failedFuture(
-                                                                unwrapCompletion(failure))));
+        return creation.awaitOpen(deadline);
     }
 
     private CompletionStage<Void> ensureManualObjectPeer(

@@ -372,13 +372,11 @@ public final class ZLinkActorCreationCoordinator
                             }
                             ZLinkObjectReservation reservation = reserved.reservation();
                             if (terminal.isDone()) {
-                                return locations
-                                        .abort(reservation, OPEN)
-                                        .thenCompose(
-                                                ignored ->
-                                                        CompletableFuture.failedFuture(
-                                                                ZLinkObjectCreationDeadline
-                                                                        .exceeded(null)));
+                                return Creation.abortBeforeSubmission(
+                                        acceptedCreation,
+                                        locations,
+                                        reservation,
+                                        ZLinkObjectCreationDeadline.exceeded(null));
                             }
                             var fence = reservationFence(reservation);
                             var intent =
@@ -429,6 +427,7 @@ public final class ZLinkActorCreationCoordinator
                                                                                                                         found
                                                                                                                                 .terminalEnvelope())
                                                                                                         : failAfterSubmission(
+                                                                                                                acceptedCreation,
                                                                                                                 reservation,
                                                                                                                 submittedRequest,
                                                                                                                 failure)))
@@ -466,29 +465,20 @@ public final class ZLinkActorCreationCoordinator
         return creation.awaitOpen(deadline)
                 .exceptionallyCompose(
                         failure ->
-                                locations
-                                        .abort(reservation, OPEN)
-                                        .handle((ignored, abortFailure) -> null)
-                                        .thenCompose(
-                                                ignored ->
-                                                        CompletableFuture.failedFuture(
-                                                                unwrap(failure))));
+                                Creation.abortBeforeSubmission(
+                                        creation, locations, reservation, unwrap(failure)));
     }
 
     private CompletionStage<byte[]> failAfterSubmission(
-            ZLinkObjectReservation reservation, CompletionStage<?> request, Throwable failure) {
+            Creation creation,
+            ZLinkObjectReservation reservation,
+            CompletionStage<?> request,
+            Throwable failure) {
         Throwable cause = unwrap(failure);
         if (!ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(request)) {
             return CompletableFuture.failedFuture(cause);
         }
-        try {
-            return locations
-                    .abort(reservation, OPEN)
-                    .handle((ignored, abortFailure) -> null)
-                    .thenCompose(ignored -> CompletableFuture.<byte[]>failedFuture(cause));
-        } catch (RuntimeException abortFailure) {
-            return CompletableFuture.failedFuture(cause);
-        }
+        return Creation.abortBeforeSubmission(creation, locations, reservation, cause);
     }
 
     /**
