@@ -13,10 +13,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     internal sealed class SubmissionCancellation : IDisposable
     {
         private readonly CancellationTokenSource _source = new();
+        private readonly CancellationToken _callerCancellation;
         private readonly CancellationTokenRegistration _callerRegistration;
-        private readonly TaskCompletionSource _drainCancellation = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        private TaskCompletionSource? _drainCancellation;
         private Task? _admitted;
         private int _drainCancellationStarted;
         private int _drainCancellationIssued;
@@ -24,9 +23,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         internal SubmissionCancellation(CancellationToken callerCancellation)
         {
+            _callerCancellation = callerCancellation;
             if (callerCancellation.CanBeCanceled)
                 _callerRegistration = callerCancellation.UnsafeRegister(
-                    static state => ((SubmissionCancellation)state!).Cancel(),
+                    static state => ((SubmissionCancellation)state!).CancelForCaller(),
                     this
                 );
         }
@@ -37,7 +37,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         internal bool DrainCancellationIssued => Volatile.Read(ref _drainCancellationIssued) != 0;
 
-        internal Task DrainCancellation => _drainCancellation.Task;
+        internal Task DrainCancellation => DrainCancellationCompletion.Task;
 
         internal void SetAdmission(Task admitted) => Volatile.Write(ref _admitted, admitted);
 
@@ -61,7 +61,19 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             }
             finally
             {
-                _drainCancellation.TrySetResult();
+                DrainCancellationCompletion.TrySetResult();
+            }
+        }
+
+        internal void CancelForCaller()
+        {
+            try
+            {
+                _source.Cancel();
+            }
+            catch (AggregateException)
+            {
+                // The caller cancellation has already withdrawn the submission.
             }
         }
 
@@ -86,15 +98,23 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 && !cancellationToken.IsCancellationRequested;
         }
 
-        private void Cancel() => _source.Cancel();
-
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
+            if (_callerCancellation.IsCancellationRequested)
+                CancelForCaller();
             _callerRegistration.Dispose();
             _source.Dispose();
         }
+
+        private TaskCompletionSource DrainCancellationCompletion =>
+            LazyInitializer.EnsureInitialized(
+                ref _drainCancellation,
+                static () => new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                )
+            );
     }
 
     private const int ClosedBit = int.MinValue;
@@ -561,6 +581,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     )
     {
         submissionCancellation.SetAdmission(admitted);
+        var register = false;
         var check = false;
         lock (_outboundDrainGate)
         {
@@ -577,10 +598,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 _outboundDrainingSignal = outboundDrainingToken;
                 _hasOutboundDrainingSignal = true;
                 _hasOutboundDrainingRegistration = true;
-                _outboundDrainingRegistration = outboundDrainingToken.UnsafeRegister(
-                    static state => ((ZLinkClientServerClientRuntime)state!).OnOutboundDraining(),
-                    this
-                );
+                register = true;
             }
             if (outboundDrainingToken.IsCancellationRequested)
             {
@@ -588,6 +606,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 check = true;
             }
         }
+        if (register)
+            _outboundDrainingRegistration = outboundDrainingToken.UnsafeRegister(
+                static state => ((ZLinkClientServerClientRuntime)state!).OnOutboundDraining(),
+                this
+            );
         if (check)
             CheckOutboundDrainWaiters();
     }
@@ -951,10 +974,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         );
         using var cancelRegistration = cancellationToken.UnsafeRegister(
             static (state, token) =>
-                ((ZLinkRequestDeadlineIndex.Entry)state!).Fail(
-                    new OperationCanceledException(token)
-                ),
-            entry
+            {
+                var (deadlineEntry, submissionCancellation) =
+                    ((ZLinkRequestDeadlineIndex.Entry, SubmissionCancellation))state!;
+                submissionCancellation.CancelForCaller();
+                deadlineEntry.Fail(new OperationCanceledException(token));
+            },
+            (entry, submissionCancellation)
         );
 
         // The request is out only once it is admitted, and it is counted before the caller hears
