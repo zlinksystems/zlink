@@ -33,8 +33,8 @@ int main ()
     for (std::size_t i = 0; i < value.size (); ++i)
         bytes[i] = static_cast<std::byte> (value[i]);
 
-    auto write = store.write ({.mutations = {store_put_t{key, bytes, {}}}}).result_for (
-      std::chrono::seconds (10));
+    auto write = store.write ({.mutations = {store_put_t{key, bytes, {}}}})
+                   .result_for (std::chrono::seconds (10));
     if (!write || !std::holds_alternative<store_write_applied_t> (write->value ()))
         return 1;
 

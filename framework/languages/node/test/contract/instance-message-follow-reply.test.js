@@ -5,6 +5,13 @@ const test = require('node:test');
 const { setImmediate: turn } = require('node:timers/promises');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {
+  ApplicationIngressRecordOwner
+} = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
+const {
+  ApplicationJobQueue,
+  resolveApplicationJobQueueConfiguration
+} = require('../../packages/framework/dist/runtime/host/application-job-queue');
+const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const {
@@ -47,6 +54,9 @@ function startHost(t) {
   t.mock.method(performance, 'now', () => now);
   let receive;
   const forwarded = [];
+  const queue = new ApplicationJobQueue(
+    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 8n }, () => 1n)
+  );
   const raw = {
     topology: { localDescriptor: () => undefined, peer: () => undefined },
     setServiceIngress(handler) {
@@ -113,6 +123,15 @@ function startHost(t) {
         ),
         payload
       ];
+      const received = { close() { sent.released++; } };
+      const permit = queue.acquireOrResume(assert.fail, assert.fail, undefined, 'remote');
+      assert.ok(permit);
+      const applicationJobOwner = ApplicationIngressRecordOwner.create(
+        queue,
+        permit,
+        received,
+        0
+      );
       const ingress = {
         ...decodeRouteMeshIngress(parts, true),
         command: M6bServiceWireCommand.instanceSpot,
@@ -124,20 +143,17 @@ function startHost(t) {
           sent.replies.push(terminalResult);
         },
         parts,
-        applicationJobOwner: {
-          retain() {
-            return this;
-          },
-          close() {
-            sent.released++;
-          }
-        }
+        applicationJobOwner
       };
-      if (local) {
-        const pending = { id, reply: (result) => sent.replies.push(result.terminalResult) };
-        await runtime.submitLocalRequest(ingress, pending, 'instanceSpotRequest');
-      } else {
-        await receive(ingress);
+      try {
+        if (local) {
+          const pending = { id, reply: (result) => sent.replies.push(result.terminalResult) };
+          await runtime.submitLocalRequest(ingress, pending, 'instanceSpotRequest');
+        } else {
+          await receive(ingress);
+        }
+      } finally {
+        applicationJobOwner.close();
       }
       return sent;
     }

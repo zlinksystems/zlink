@@ -263,7 +263,8 @@ relocation PREPARE) do the same. Each language decides this in one logical reque
 - HELLO, ADMIT, and REJECT are control records that drive the handshake and aren't subject to this wait. This rule
   applies to RouteMesh. A ClientServer request is submitted without a separate connection readiness check and waits on
   Core's wait token until there is a Server it can be sent to. [§10.1](#101-pending-entry-and-deadline-index) below
-  defines the deadline while it waits.
+  defines the deadline while it waits. When the calling host is `Draining`, both paths follow
+  [Host relocation §15](../05-location-relocation/05-host-relocation-flow.en.md#outgoing-calls-while-draining).
 - When a request first starts waiting, it keeps the target intent's `intent_id` and `last_failure_id` as baselines.
   The socket's single observer handles the snapshot that read the baselines and the change subscription in the same
   turn, so no change between them is missed. If, while waiting, the target intent disappears, its `intent_id`

@@ -80,7 +80,10 @@ import {
   type ReceiveRecord
 } from '../foundation/service-runtime-contracts';
 import { ZLinkConfigurationException } from '../configuration';
-import { releaseApplicationJobPermitBeforeHandler } from '../application-jobs/application-job-queue-scope';
+import {
+  releaseApplicationJobPermitBeforeHandler,
+  writeApplicationJobErrorReply
+} from '../application-jobs/application-job-queue-scope';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
@@ -2224,7 +2227,11 @@ export class DefaultZLinkSpotManager {
         throw error;
       }
       if (relocationAdmission !== undefined && !(await relocationAdmission.confirmed)) return;
-      requireMeshSpotReply(record.reply(encodeChannelErrorReplyParts(envelope.header, error)));
+      requireMeshSpotReply(
+        writeApplicationJobErrorReply(() =>
+          record.reply(encodeChannelErrorReplyParts(envelope.header, error))
+        )
+      );
     }
   }
 
@@ -2360,7 +2367,9 @@ export class DefaultZLinkSpotManager {
             );
             const terminal = internalFrameworkWireReply(refusal);
             requireMeshSpotReply(
-              record.replyFailure(terminal.terminalResult, terminal.failureCode)
+              writeApplicationJobErrorReply(() =>
+                record.replyFailure!(terminal.terminalResult, terminal.failureCode)
+              )
             );
             return;
           }
@@ -2446,7 +2455,11 @@ export class DefaultZLinkSpotManager {
           return;
         }
 
-        requireMeshSpotReply(record.reply(encodeChannelErrorReplyParts(envelope.header, error)));
+        requireMeshSpotReply(
+          writeApplicationJobErrorReply(() =>
+            record.reply(encodeChannelErrorReplyParts(envelope.header, error))
+          )
+        );
       }
     });
   }
@@ -2632,18 +2645,20 @@ export class DefaultZLinkSpotManager {
         throw error;
       }
       const failure = actorRelayFailure(error);
-      if (failure !== undefined && record.replyFailure !== undefined) {
+      writeApplicationJobErrorReply(() => {
+        if (failure !== undefined && record.replyFailure !== undefined) {
+          requestTerminalState.replyAttempted = true;
+          requireMeshSpotReply(record.replyFailure(failure.terminalResult, failure.failureCode));
+          return;
+        }
+        const encoded = this.encodeMeshActorReply(
+          record.parts[0].data(),
+          ZLinkStreamMessageKind.Error,
+          boundSessionErrorPayload(error)
+        );
         requestTerminalState.replyAttempted = true;
-        requireMeshSpotReply(record.replyFailure(failure.terminalResult, failure.failureCode));
-        return;
-      }
-      const encoded = this.encodeMeshActorReply(
-        record.parts[0].data(),
-        ZLinkStreamMessageKind.Error,
-        boundSessionErrorPayload(error)
-      );
-      requestTerminalState.replyAttempted = true;
-      requireMeshSpotReply(record.reply(encoded));
+        requireMeshSpotReply(record.reply(encoded));
+      });
     }
   }
 

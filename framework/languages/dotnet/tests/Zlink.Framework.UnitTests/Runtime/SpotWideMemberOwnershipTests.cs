@@ -251,6 +251,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
                 await WaitUntilAsync(() => stages.ActiveStageCount == 0, TimeSpan.FromSeconds(1));
+                await trace.SecondJoinCompletion.Task.WaitAsync(timeout);
                 Assert.Collection(
                     trace.JoinCompletions,
                     completion =>

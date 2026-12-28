@@ -30,10 +30,16 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        await DisposeAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    internal async ValueTask DisposeAsync(CancellationToken cancellationToken)
+    {
         try
         {
-            await DrainAsync(CancellationToken.None).ConfigureAwait(false);
+            await DrainAsync(cancellationToken).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         finally
         {
             try
@@ -55,6 +61,12 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
                 await _lane.DisposeAsync().ConfigureAwait(false);
             }
         }
+    }
+
+    internal async ValueTask ReleaseDeferredAsync()
+    {
+        var activate = await _lane.RunAsync(FinishScope).ConfigureAwait(false);
+        activate?.Invoke();
     }
 
     public static ZLinkBoundSessionDispatchScope Enter(string actorId)

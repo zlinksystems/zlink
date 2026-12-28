@@ -241,6 +241,7 @@ admission 한 곳에서 한다.
 - HELLO·ADMIT·REJECT는 handshake를 진행하는 제어 record이며 이 대기의 대상이 아니다. 이 규칙은 RouteMesh에
   적용한다. ClientServer request는 연결 준비를 따로 확인하지 않고 제출하며, 보낼 수 있는 Server가 생길 때까지
   Core의 대기 토큰으로 기다린다. 기다리는 동안의 deadline은 아래 [§10.1](#101-pending-entry와-deadline-인덱스)이 정한다.
+  호출하는 host가 `Draining`이면 두 경로 모두 [Host relocation §15](../05-location-relocation/05-host-relocation-flow.ko.md#outgoing-calls-while-draining)를 따른다.
 - 처음 대기에 들어갈 때 대상 intent의 `intent_id`와 `last_failure_id`를 기준값으로 보존한다. 기준값을 읽은 snapshot과
   변화 구독은 socket의 단일 관찰자가 같은 차례에 처리해 그 사이의 변경을 놓치지 않는다. 대기 중 대상 intent가
   없어지거나 `intent_id`가 바뀌거나 `last_failure_id`가 바뀌면 `Unavailable`로 끝낸다. 현재 snapshot에서 연결과

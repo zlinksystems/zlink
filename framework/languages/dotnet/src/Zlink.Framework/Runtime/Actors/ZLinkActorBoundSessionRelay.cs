@@ -306,7 +306,7 @@ internal static class ZLinkActorBoundSessionRelay
         }
         finally
         {
-            await dispatch.DisposeAsync().ConfigureAwait(false);
+            await dispatch.DisposeAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -419,8 +419,18 @@ internal readonly struct ZLinkActorBoundSessionDispatch(
         return scope.DrainAsync(cancellationToken);
     }
 
+    internal ValueTask ReleaseDeferredAsync()
+    {
+        return scope.ReleaseDeferredAsync();
+    }
+
     public ValueTask DisposeAsync()
     {
         return scope.DisposeAsync();
+    }
+
+    public ValueTask DisposeAsync(CancellationToken cancellationToken)
+    {
+        return scope.DisposeAsync(cancellationToken);
     }
 }

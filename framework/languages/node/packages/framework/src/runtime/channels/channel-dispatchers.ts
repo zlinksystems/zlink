@@ -70,6 +70,7 @@ import {
   type ZLinkOneWayDispatch,
   type ZLinkRequestDispatch
 } from './channel-dispatch-pipeline';
+import { writeApplicationJobErrorReply } from '../application-jobs/application-job-queue-scope';
 
 export interface ZLinkChannelRequestDispatcherOptions {
   readonly meshName?: string;
@@ -410,12 +411,14 @@ export class ZLinkChannelRequestDispatcher {
         'record'
       );
       try {
-        whenReplySent(this.replies.submit(request, parts), () =>
-          report(
-            ZLinkRuntimeDispatchErrorReason.Shutdown,
-            ZLinkRuntimeDispatchErrorAction.ReplyError,
-            rejection
-          )
+        whenReplySent(
+          writeApplicationJobErrorReply(() => this.replies.submit(request, parts)),
+          () =>
+            report(
+              ZLinkRuntimeDispatchErrorReason.Shutdown,
+              ZLinkRuntimeDispatchErrorAction.ReplyError,
+              rejection
+            )
         );
         return;
       } catch (error) {
@@ -540,7 +543,9 @@ export class ZLinkChannelRequestDispatcher {
         'record'
       );
       try {
-        const written = this.replies.submit(request, errorParts);
+        const written = writeApplicationJobErrorReply(() =>
+          this.replies.submit(request, errorParts)
+        );
         if (reportDispatchError) {
           whenReplySent(written, () =>
             this.options.dispatchErrors.report({

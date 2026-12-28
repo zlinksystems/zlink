@@ -50,7 +50,8 @@ enum class disconnect_reason : int
     unknown = 0,
     handshake_failed = 3,
     transport_error = 4,
-    ctx_term = 5
+    ctx_term = 5,
+    message_too_large = 6
 };
 
 /// @brief A snapshot of a monitored socket's state and auto-HWM telemetry.

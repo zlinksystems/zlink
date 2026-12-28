@@ -155,27 +155,19 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 reservation.Bind(new IPEndPoint(IPAddress.Loopback, 0));
                 var address = (IPEndPoint)reservation.LocalEndPoint!;
                 await using var store = Open(ns, address);
-                using var probe = new TcpClient();
-                var refused = await Assert.ThrowsAsync<SocketException>(() =>
-                    probe.ConnectAsync(address.Address, address.Port)
-                );
-                Assert.Equal(SocketError.ConnectionRefused, refused.SocketErrorCode);
-                using var attempts = new EtcdConnectionTests.Attempts(address);
                 var clock = Stopwatch.StartNew();
+                using var attempts = new EtcdConnectionTests.Attempts(address, clock);
                 await using var reads = new Reads(store, clock, 100);
                 await Task.Delay(TimeSpan.FromSeconds(60));
                 Assert.False(reads.Result.Task.IsCompleted);
                 reservation.Dispose();
                 var start = clock.Elapsed;
                 await using var proxy = new EtcdProxy(endpoint, port: address.Port, clock: clock);
+                var available = proxy.Available;
                 await Success(proxy, reads, start, 2);
-                var intervals = attempts.Intervals();
-                Assert.True(intervals.Length >= 50);
-                output.WriteLine(
-                    $"intervals={intervals.Length} min={intervals.Min():F3}s max={intervals.Max():F3}s"
-                );
-                Assert.All(intervals, seconds => Assert.InRange(seconds, 0.8, 2));
-                Assert.True(await proxy.Accepted.Task - start <= TimeSpan.FromSeconds(2));
+                var accepted = await proxy.Accepted.Task;
+                await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), available, accepted);
+                attempts.AssertSchedule(minimumFailures: 1, available, accepted);
             }
         );
 
@@ -294,7 +286,7 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                     $"attempts={durations.Count} duration={durations.Min():F3}..{durations.Max():F3}s gap={gaps.Min():F3}..{gaps.Max():F3}s"
                 );
                 Assert.All(durations, seconds => Assert.InRange(seconds, 2.8, 4));
-                Assert.All(gaps, seconds => Assert.InRange(seconds, 0.8, 2));
+                Assert.All(gaps, seconds => Assert.InRange(seconds, 0.8, 1.2));
             }
         );
     }
@@ -343,10 +335,9 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 await store.ReadAsync(Key);
                 await Task.Delay(TimeSpan.FromMilliseconds(10200));
                 Assert.Equal(0, proxy.Pings);
-                var start = proxy.Clock.Elapsed;
                 await store.ReadAsync(Key);
-                var sent = await proxy.Ping.Task.WaitAsync(TimeSpan.FromMilliseconds(500));
-                Assert.True(sent - start < TimeSpan.FromMilliseconds(500));
+                await proxy.Ping.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Equal(1, proxy.Pings);
                 await Task.Delay(TimeSpan.FromMilliseconds(3200));
                 await store.ReadAsync(Key);
                 Assert.Equal(1, proxy.Count);

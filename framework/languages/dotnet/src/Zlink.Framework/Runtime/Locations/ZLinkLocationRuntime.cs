@@ -29,7 +29,7 @@ internal sealed class ZLinkOwnerLeaseCancellationCleanupException(
 /// wiring (Location runtime §5 and §5.1). All execution-right decisions come from
 /// <see cref="ZLinkExecutionRight"/>.
 /// </summary>
-internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
+internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposable
 {
     private readonly ZLinkLocationOptions _options;
     private readonly IZLinkLocationRepository _store;
@@ -649,6 +649,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             )
         );
     }
+
+    public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
 
     private Task StartDisposeCore()
     {
