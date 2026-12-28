@@ -331,7 +331,7 @@ void test_wire_record_charge_boundary_then_one_byte_over ()
     size_t received_count = 0;
     TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK,
                            zlink_recv (server, NULL, parts.data (), parts.size (),
-                                       &received_count, 0));
+                                       &received_count, ZLINK_RECV_FLAGS_NONE));
     TEST_ASSERT_EQUAL_UINT64 (frame_count, received_count);
     TEST_ASSERT_EQUAL_UINT64 (payload_size,
                               zlink_msg_size (&parts[received_count - 1]));
@@ -423,7 +423,8 @@ void test_receive_hwm_shrink_preserves_open_multipart_after_previous_recv ()
     zlink_msg_t prior_out[1];
     size_t prior_count = 0;
     TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK,
-                           zlink_recv (server, NULL, prior_out, 1, &prior_count, 0));
+                           zlink_recv (server, NULL, prior_out, 1, &prior_count,
+                                       ZLINK_RECV_FLAGS_NONE));
     TEST_ASSERT_EQUAL_UINT64 (1, prior_count);
     TEST_ASSERT_EQUAL_UINT64 (sizeof (prior_payload), zlink_msg_size (&prior_out[0]));
     zlink_multipart_close (prior_out, prior_count);
