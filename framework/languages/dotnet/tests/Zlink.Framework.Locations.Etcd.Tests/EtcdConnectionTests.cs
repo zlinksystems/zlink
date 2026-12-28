@@ -1,7 +1,6 @@
 extern alias etcdprovider;
 
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Tracing;
 using System.Net;
@@ -248,7 +247,7 @@ public sealed class EtcdConnectionTests
             Assert.Equal(0, await spare.ReceiveAsync(new byte[1], SocketFlags.None, token));
         }
         await Task.Delay(1500, token);
-        Assert.Equal(pooled ? 0 : 1, attempts.Intervals().Length);
+        Assert.Equal(pooled ? 1 : 2, attempts.Count);
         using var next = new HttpClient(
             new SocketsHttpHandler { ConnectCallback = connector.Connect, UseProxy = false }
         );
@@ -368,66 +367,267 @@ public sealed class EtcdConnectionTests
         Assert.InRange(clock.Elapsed.TotalSeconds, 0.8, 2);
     }
 
-    internal sealed class Attempts(IPEndPoint endpoint, Stopwatch? clock = null) : EventListener
+    [Fact]
+    public async Task Overlapping_attempts_keep_their_own_end()
     {
+        using var source = new ConnectEvents();
+        var first = new IPEndPoint(IPAddress.Loopback, 1);
+        var second = new IPEndPoint(IPAddress.Loopback, 2);
+        using var firstAttempts = new Attempts(first, source: ConnectEvents.SourceName);
+        using var secondAttempts = new Attempts(second, source: ConnectEvents.SourceName);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task Connect(IPEndPoint endpoint, Task end, SocketError error)
+        {
+            source.ConnectStart(endpoint.Serialize().ToString());
+            await end;
+            source.ConnectFailed((int)error, "");
+            source.ConnectStop();
+        }
+
+        var pending = Connect(first, release.Task, SocketError.TimedOut);
+        await Connect(second, Task.Delay(1), SocketError.ConnectionRefused);
+
+        var ended = Assert.Single(secondAttempts.Snapshot(out _));
+        Assert.Equal(SocketError.ConnectionRefused, ended.Error);
+        Assert.NotNull(ended.Stop);
+        Assert.Null(Assert.Single(firstAttempts.Snapshot(out _)).Stop);
+
+        release.SetResult();
+        await pending;
+        ended = Assert.Single(firstAttempts.Snapshot(out _));
+        Assert.Equal(SocketError.TimedOut, ended.Error);
+        Assert.NotNull(ended.Stop);
+    }
+
+    [EventSource(Name = SourceName)]
+    private sealed class ConnectEvents : EventSource
+    {
+        internal const string SourceName = "Zlink.Tests.ConnectEvents";
+
+        [Event(1, Level = EventLevel.Informational)]
+        public void ConnectStart(string address) => WriteEvent(1, address);
+
+        [Event(2, Level = EventLevel.Informational)]
+        public void ConnectStop() => WriteEvent(2);
+
+        [Event(3, Level = EventLevel.Informational)]
+        public void ConnectFailed(int error, string message) => WriteEvent(3, error, message);
+    }
+
+    internal sealed class Attempts(
+        IPEndPoint endpoint,
+        Stopwatch? clock = null,
+        string source = "System.Net.Sockets"
+    ) : EventListener
+    {
+        // Without this keyword of the TPL event source every ActivityId is empty, and the end of
+        // a connection from another test would be paired with an attempt of this one.
+        private const EventKeywords TasksFlowActivityIds = (EventKeywords)0x80;
         private readonly string address = endpoint.Serialize().ToString();
         private readonly string mapped = new IPEndPoint(endpoint.Address.MapToIPv6(), endpoint.Port)
             .Serialize()
             .ToString();
-        private readonly ConcurrentQueue<long> times = new();
+        private readonly Stopwatch timer = clock ?? Stopwatch.StartNew();
         private readonly Dictionary<Guid, int> active = new();
-        private readonly List<(TimeSpan Start, TimeSpan? Stop)> attempts = new();
+        private readonly List<Attempt> attempts = new();
+        private TaskCompletionSource? idle;
 
-        internal (TimeSpan Start, TimeSpan? Stop)[] Snapshot(out TimeSpan observedAt)
+        internal readonly record struct Attempt(
+            TimeSpan Start,
+            TimeSpan? Stop = null,
+            SocketError? Error = null,
+            string Address = ""
+        );
+
+        private readonly List<string> unmatchedStarts = [];
+
+        internal Attempt[] Snapshot(out TimeSpan observedAt)
         {
             lock (attempts)
             {
-                observedAt = clock!.Elapsed;
+                observedAt = timer.Elapsed;
                 return attempts.ToArray();
             }
         }
 
-        protected override void OnEventSourceCreated(EventSource source)
+        internal Task WaitForIdleAsync()
         {
-            if (source.Name == "System.Net.Sockets")
-                EnableEvents(source, EventLevel.Informational);
+            lock (attempts)
+            {
+                if (active.Count == 0)
+                    return Task.CompletedTask;
+                idle ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                return idle.Task;
+            }
+        }
+
+        internal async Task WaitForIdleAsync(
+            TimeSpan timeout,
+            TimeSpan? available,
+            TimeSpan? accepted
+        )
+        {
+            try
+            {
+                await WaitForIdleAsync().WaitAsync(timeout);
+            }
+            catch (TimeoutException error)
+            {
+                var snapshot = Snapshot(out _);
+                throw new TimeoutException(Diagnostics(snapshot, available, accepted), error);
+            }
+        }
+
+        protected override void OnEventSourceCreated(EventSource created)
+        {
+            if (created.Name == "System.Threading.Tasks.TplEventSource")
+                EnableEvents(created, EventLevel.Informational, TasksFlowActivityIds);
+            else if (created.Name == source)
+                EnableEvents(created, EventLevel.Informational);
         }
 
         protected override void OnEventWritten(EventWrittenEventArgs e)
         {
-            if (
-                e.EventName == "ConnectStart"
-                && e.Payload?[0] is string target
-                && (target == address || target == mapped)
-            )
+            if (e.EventName == "ConnectStart")
             {
-                if (clock is null)
-                    times.Enqueue(Stopwatch.GetTimestamp());
-                else
+                var target = e.Payload?[0] as string ?? "<missing address>";
+                lock (attempts)
                 {
-                    lock (attempts)
+                    if (target != address && target != mapped)
                     {
-                        active.Add(e.ActivityId, attempts.Count);
-                        attempts.Add((clock.Elapsed, null));
+                        unmatchedStarts.Add(target);
+                        return;
                     }
+                    var index = attempts.Count;
+                    attempts.Add(new(timer.Elapsed, Address: target));
+                    if (e.ActivityId == Guid.Empty)
+                        unmatchedStarts.Add($"{target} (no ActivityId)");
+                    else if (!active.TryAdd(e.ActivityId, index))
+                        unmatchedStarts.Add($"{target} (duplicate ActivityId)");
                 }
             }
-            else if (e.EventName == "ConnectStop" && clock is not null)
+            else if (e.EventName is "ConnectFailed" or "ConnectStop")
             {
                 lock (attempts)
                 {
-                    if (active.Remove(e.ActivityId, out var index))
-                        attempts[index] = (attempts[index].Start, clock.Elapsed);
+                    if (!active.TryGetValue(e.ActivityId, out var index))
+                        return;
+                    var attempt = attempts[index];
+                    if (e.EventName == "ConnectFailed")
+                    {
+                        var error = (SocketError)Convert.ToInt32(e.Payload![0]);
+                        attempts[index] = attempt with { Stop = timer.Elapsed, Error = error };
+                        active.Remove(e.ActivityId);
+                        if (active.Count == 0)
+                        {
+                            idle?.TrySetResult();
+                            idle = null;
+                        }
+                        return;
+                    }
+                    attempts[index] = attempt with { Stop = timer.Elapsed };
+                    active.Remove(e.ActivityId);
+                    if (active.Count == 0)
+                    {
+                        idle?.TrySetResult();
+                        idle = null;
+                    }
                 }
             }
         }
 
-        internal double[] Intervals()
+        private string Diagnostics(Attempt[] snapshot, TimeSpan? available, TimeSpan? accepted)
         {
-            var starts = times.ToArray();
-            return starts
-                .Zip(starts.Skip(1), (a, b) => Stopwatch.GetElapsedTime(a, b).TotalSeconds)
+            string[] unmatched;
+            lock (attempts)
+                unmatched = unmatchedStarts.ToArray();
+            var lines = new List<string>
+            {
+                $"available={Format(available)} accepted={Format(accepted)} "
+                    + $"unmatchedConnectStarts={unmatched.Length} "
+                    + $"addresses=[{string.Join(", ", unmatched)}]",
+            };
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                var attempt = snapshot[i];
+                var stop = attempt.Stop?.TotalSeconds.ToString("F3") ?? "missing";
+                var duration = attempt.Stop is { } ended
+                    ? (ended - attempt.Start).TotalSeconds.ToString("F3")
+                    : "missing";
+                lines.Add(
+                    $"attempt[{i}] address={attempt.Address} "
+                        + $"start={attempt.Start.TotalSeconds:F3}s stop={stop}s "
+                        + $"duration={duration}s error={attempt.Error?.ToString() ?? "none"}"
+                );
+            }
+            return string.Join(Environment.NewLine, lines);
+        }
+
+        private static string Format(TimeSpan? time) =>
+            time is { } value ? $"{value.TotalSeconds:F3}s" : "unknown";
+
+        internal int Count
+        {
+            get
+            {
+                lock (attempts)
+                    return attempts.Count;
+            }
+        }
+
+        internal void AssertSchedule(int minimumFailures, TimeSpan available, TimeSpan accepted)
+        {
+            var snapshot = Snapshot(out _);
+            var details = Diagnostics(snapshot, available, accepted);
+            var acceptedIndex = Array.FindLastIndex(
+                snapshot,
+                attempt =>
+                    attempt.Start <= accepted && (attempt.Stop is null || attempt.Stop >= available)
+            );
+            var failures = snapshot
+                .Take(acceptedIndex < 0 ? snapshot.Length : acceptedIndex)
+                .Where(attempt => attempt.Start <= accepted)
                 .ToArray();
+            Assert.True(failures.Length >= minimumFailures, details);
+            Assert.All(failures, attempt => Assert.True(attempt.Stop is not null, details));
+            Assert.True(failures[0].Start.TotalSeconds is >= 0 and <= 2, details);
+            Assert.True((accepted - available).TotalSeconds is >= 0 and <= 2, details);
+            Assert.All(
+                failures,
+                attempt =>
+                    Assert.True(
+                        attempt.Stop is { } stop && stop <= accepted && attempt.Start < accepted,
+                        details
+                    )
+            );
+            for (int i = 1; i < failures.Length; i++)
+                AssertRetry(
+                    failures[i - 1],
+                    failures[i],
+                    details,
+                    requireMinimumStartInterval: true
+                );
+            var acceptedAttempt =
+                acceptedIndex < 0 ? new Attempt(accepted, accepted) : snapshot[acceptedIndex];
+            AssertRetry(failures[^1], acceptedAttempt, details, requireMinimumStartInterval: true);
+        }
+
+        internal static void AssertRetry(
+            Attempt previous,
+            Attempt next,
+            string details = "",
+            bool requireMinimumStartInterval = false
+        )
+        {
+            var stop = Assert.IsType<TimeSpan>(previous.Stop);
+            var duration = (stop - previous.Start).TotalSeconds;
+            var gap = (next.Start - stop).TotalSeconds;
+            var startGap = (next.Start - previous.Start).TotalSeconds;
+            Assert.True(duration >= 0 && duration <= 4, details);
+            Assert.True(gap >= 0 && gap <= 1.2, details);
+            if (requireMinimumStartInterval)
+                Assert.True(startGap >= 0.8, details);
         }
     }
 
@@ -437,7 +637,8 @@ public sealed class EtcdConnectionTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Server.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var endpoint = (IPEndPoint)listener.Server.LocalEndPoint!;
-        using var attempts = new Attempts(endpoint);
+        var clock = Stopwatch.StartNew();
+        using var attempts = new Attempts(endpoint, clock);
         using var connector = new EtcdConnector();
         async Task Request()
         {
@@ -451,14 +652,14 @@ public sealed class EtcdConnectionTests
         await Request();
         for (int i = 0; i < 3; i++)
             await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Request()));
-        var intervals = attempts.Intervals();
-        Assert.Equal(3, intervals.Length);
-        Assert.All(intervals, seconds => Assert.InRange(seconds, 0.8, 2));
+        await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), null, null);
         listener.Server.Listen();
-        var clock = Stopwatch.StartNew();
+        var available = clock.Elapsed;
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         using var peer = await listener.Server.AcceptAsync(limit.Token);
-        Assert.InRange(clock.Elapsed.TotalSeconds, 0.8, 2);
+        var accepted = clock.Elapsed;
+        await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(5), available, accepted);
+        attempts.AssertSchedule(minimumFailures: 4, available, accepted);
     }
 
     [SkippableFact]
@@ -485,7 +686,7 @@ public sealed class EtcdConnectionTests
         listener.Server.Listen(0);
         var first = client.GetAsync(url, token);
         var second = client.GetAsync(url, token);
-        while (attempts.Intervals().Length < 2 || Connecting(endpoint.Port).Length == 0)
+        while (attempts.Count < 3 || Connecting(endpoint.Port).Length == 0)
             await Task.Delay(10, token);
         Assert.Single(Connecting(endpoint.Port));
         using var peer = await listener.Server.AcceptAsync(token);
@@ -501,13 +702,12 @@ public sealed class EtcdConnectionTests
         );
         listener.Stop();
         await Assert.ThrowsAsync<HttpRequestException>(() => Task.WhenAll(first, second));
-        while (attempts.Intervals().Length < 3)
+        while (attempts.Count < 4)
             await Task.Delay(10, token);
-        var intervals = attempts.Intervals();
-        Assert.Equal(3, intervals.Length);
-        Assert.InRange(intervals[0], 0.8, 2);
-        Assert.InRange(intervals[1], 0, 0.5);
-        Assert.InRange(intervals[2], 0.8, 2);
+        var snapshot = attempts.Snapshot(out _);
+        Attempts.AssertRetry(snapshot[0], snapshot[1]);
+        Assert.InRange((snapshot[2].Start - snapshot[1].Start).TotalSeconds, 0, 0.5);
+        Assert.InRange((snapshot[3].Start - snapshot[2].Start).TotalSeconds, 0.8, 1.2);
     }
 
     [SkippableFact]
@@ -530,9 +730,10 @@ public sealed class EtcdConnectionTests
             await Task.Delay(10, limit.Token);
         listener.Stop();
         await Assert.ThrowsAsync<HttpRequestException>(() => request);
-        while (attempts.Intervals().Length == 0)
+        while (attempts.Count < 2)
             await Task.Delay(10, limit.Token);
-        Assert.InRange(Assert.Single(attempts.Intervals()), 0.8, 2);
+        var snapshot = attempts.Snapshot(out _);
+        Attempts.AssertRetry(snapshot[0], snapshot[1]);
     }
 
     [SkippableFact]
