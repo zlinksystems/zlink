@@ -106,6 +106,27 @@ final class ZLinkAcceptedCreationWaitTest {
         assertEquals(ZLinkExecutionRight.WaitResult.STOPPED, pending.get(5, TimeUnit.SECONDS));
     }
 
+    @Test
+    void anOpenTermCompletesInlineUntilStopWins() {
+        var clock = new CheckClock();
+        var right =
+                new ZLinkExecutionRight(clock, INTERVAL, RENEW_TIMEOUT, ISOLATION, true, () -> {});
+        var owner = new ZLinkLocationOwnerToken("open-owner", 1);
+        right.leaseClaimed(right.startAttempt(), owner, Instant.EPOCH.plus(TTL), Instant.EPOCH);
+        right.descriptorPublished(owner);
+        long term = right.decision().term();
+        var open = right.waitForOpen(term, Long.MAX_VALUE);
+        assertEquals(ZLinkExecutionRight.WaitResult.OPEN, open.getNow(null));
+        assertEquals(0, ZLinkExecutionRightTestAccess.pendingAdmissions(right));
+        assertEquals(
+                ZLinkExecutionRight.WaitResult.DISCARDED,
+                right.waitForOpen(term - 1, Long.MAX_VALUE).getNow(null));
+        right.stopWaiters();
+        assertEquals(
+                ZLinkExecutionRight.WaitResult.STOPPED,
+                right.waitForOpen(term, Long.MAX_VALUE).getNow(null));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void scheduledCompletionObservesStopOrAPauseWithItsOriginalDeadline(boolean stop)
@@ -114,27 +135,24 @@ final class ZLinkAcceptedCreationWaitTest {
         var right =
                 new ZLinkExecutionRight(clock, INTERVAL, RENEW_TIMEOUT, ISOLATION, true, () -> {});
         var owner = new ZLinkLocationOwnerToken("wait-owner", 1);
-        right.leaseClaimed(right.startAttempt(), owner, Instant.EPOCH.plus(TTL), Instant.EPOCH);
-        right.descriptorPublished(owner);
-        var term = right.decision().term();
-        assertEquals(ZLinkExecutionRight.Admission.ALLOWED, right.check(term));
-        var rechecking = new CompletableFuture<Void>();
-        clock.onCheck.set(
-                () ->
-                        clock.onCheck.set(
-                                () -> {
-                                    if (stop) {
-                                        right.stopWaiters();
-                                    } else {
-                                        clock.millis =
-                                                INTERVAL.plus(RENEW_TIMEOUT)
-                                                        .plusSeconds(1)
-                                                        .toMillis();
-                                    }
-                                    rechecking.complete(null);
-                                }));
+        var attempt = right.startAttempt();
         var pending =
-                right.waitForOpen(term, stop ? Long.MAX_VALUE : System.currentTimeMillis() + 500);
+                right.waitForOpen(0, stop ? Long.MAX_VALUE : System.currentTimeMillis() + 500);
+        var rechecking = new CompletableFuture<Void>();
+        ZLinkExecutionRightTestAccess.underLock(
+                right,
+                () -> {
+                    clock.onCheck.set(
+                            () -> {
+                                if (stop) right.stopWaiters();
+                                else
+                                    clock.millis =
+                                            INTERVAL.plus(RENEW_TIMEOUT).plusSeconds(1).toMillis();
+                                rechecking.complete(null);
+                            });
+                    right.leaseClaimed(attempt, owner, Instant.EPOCH.plus(TTL), Instant.EPOCH);
+                    right.descriptorPublished(owner);
+                });
         await(rechecking);
         if (stop) {
             assertEquals(ZLinkExecutionRight.WaitResult.STOPPED, pending.get(5, TimeUnit.SECONDS));

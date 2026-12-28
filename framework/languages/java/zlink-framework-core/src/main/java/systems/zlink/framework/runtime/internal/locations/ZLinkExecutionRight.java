@@ -138,12 +138,6 @@ public final class ZLinkExecutionRight {
      * @param listener runs outside the lock after the decision or the confirmation changed. It
      *     carries no value: read the current one. It runs on the thread of the event or the check.
      */
-    void underLock(Runnable work) {
-        synchronized (lock) {
-            work.run();
-        }
-    }
-
     public ZLinkExecutionRight(
             ZLinkElapsedTime clock,
             Duration renewInterval,
@@ -159,6 +153,18 @@ public final class ZLinkExecutionRight {
         this.listener = Objects.requireNonNull(listener, "listener");
     }
 
+    int pendingAdmissions() {
+        synchronized (lock) {
+            return waiters.size();
+        }
+    }
+
+    void underLock(Runnable work) {
+        synchronized (lock) {
+            work.run();
+        }
+    }
+
     /** Asked before each new turn of an object that was created in {@code createdIn}. */
     public Admission check(long createdIn) {
         Decision current = decision;
@@ -171,12 +177,19 @@ public final class ZLinkExecutionRight {
 
     /** Waits for the same owner term to open, or for its creation deadline or host stop. */
     public CompletableFuture<WaitResult> waitForOpen(long createdIn, long deadlineUnixMs) {
-        var result = new CompletableFuture<WaitResult>();
-        var waiter = new Waiter(createdIn, result);
+        // Refresh outside the monitor: the listener can enter the host's state lane.
+        decision();
+        Waiter waiter;
         synchronized (lock) {
             if (waitersStopped) return CompletableFuture.completedFuture(WaitResult.STOPPED);
+            if (decision.term != createdIn)
+                return CompletableFuture.completedFuture(WaitResult.DISCARDED);
+            if (decision.state == State.OPEN)
+                return CompletableFuture.completedFuture(WaitResult.OPEN);
+            waiter = new Waiter(createdIn, new CompletableFuture<>());
             waiters.add(waiter);
         }
+        var result = waiter.result();
         result.whenComplete((ignored, failure) -> removeWaiter(waiter));
         if (check(createdIn) == Admission.PAUSED) {
             armDeadline(waiter, deadlineUnixMs);
