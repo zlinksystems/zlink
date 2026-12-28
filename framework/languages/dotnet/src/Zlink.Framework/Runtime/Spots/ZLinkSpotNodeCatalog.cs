@@ -553,9 +553,6 @@ internal sealed class ZLinkSpotNodeCatalog(
 
         async Task CloseActivationAsync(ZLinkSpotActivation activation)
         {
-            if (activation.IsDisposed)
-                return;
-
             var failures = new ZLinkFailureCollector();
             var spotId = activation.SpotId;
             var registration = await _lane
