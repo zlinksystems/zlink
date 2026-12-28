@@ -454,13 +454,13 @@ class raw_relocation_replay_coordinator_t
     };
     struct terminal_target_state_t
     {
-        raw_relocation_terminal_target_registration_t registration;
+        std::shared_ptr<raw_relocation_terminal_target_registration_t> registration;
         std::size_t retained_bytes = 0;
         clock_t::time_point next_retry{};
         bool acknowledging = false;
     };
     using terminal_targets_t = std::map<terminal_target_key_t, terminal_target_state_t>;
-    void erase_terminal_target_on_lane (terminal_targets_t::iterator target);
+    std::function<bool ()> erase_terminal_target_on_lane (terminal_targets_t::iterator target);
 
     static key_t key (const protocol::relocation_id_t &relocation,
                       std::uint64_t target_attempt_generation,

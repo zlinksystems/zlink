@@ -711,6 +711,81 @@ void verify_durable_reply_relay_single_winner ()
     assert (!target_coordinator.register_terminal_target (
       {non_ok, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
        [] { return true; }}));
+    // A and B are different bindings on the same due scan. Command 46
+    // retires A while B runs first in the second case.
+    const auto other_actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("owner"),
+                                                               "player", "other-player", 8);
+    const auto other_client = zlink::routing_id_t::from ("other-client");
+    assert (gateway.record_bound_session_route (other_actor,
+                                                zlink::routing_id_t::from ("session-owner"),
+                                                other_client, 11, 13, 17, 23, 0, 0));
+    for (const bool acknowledged : {false, true}) {
+        stateful::raw_relocation_replay_coordinator_t batch (target, 1ms);
+        auto a = relay;
+        auto b = relay;
+        a.operation.low = acknowledged ? 412 : 410;
+        b.operation.low = 411;
+        std::promise<void> ready_a;
+        std::promise<void> ready_b;
+        auto a_admitted = ready_a.get_future ();
+        auto b_admitted = ready_b.get_future ();
+        auto turn_a = gateway.reserve_relocation_reply ("replay-player", 7, client, 19,
+                                                        [&] { ready_a.set_value (); });
+        auto turn_b = gateway.reserve_relocation_reply ("other-player", 8, other_client, 23,
+                                                        [&] { ready_b.set_value (); });
+        assert (turn_a && turn_b);
+        assert (a_admitted.wait_for (2s) == std::future_status::ready);
+        assert (b_admitted.wait_for (2s) == std::future_status::ready);
+        std::promise<void> entered_b;
+        auto preparing_b = entered_b.get_future ();
+        std::promise<void> submit_b;
+        auto permitted = submit_b.get_future ().share ();
+        std::atomic_uint prepared_a{0};
+        assert (batch.register_terminal_target (
+          {a, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
+           [] { return true; },
+           [&] (const auto &, const auto &, auto &, bool holds_binding_turn) {
+               assert (holds_binding_turn);
+               ++prepared_a;
+               return acknowledged ? stateful::raw_relocation_delivery_t::ready
+                                   : stateful::raw_relocation_delivery_t::already_confirmed;
+           },
+           std::move (turn_a)}));
+        assert (batch.register_terminal_target (
+          {b, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
+           [] { return true; },
+           [&] (const auto &, const auto &, auto &, bool holds_binding_turn) {
+               assert (holds_binding_turn);
+               entered_b.set_value ();
+               permitted.wait ();
+               return stateful::raw_relocation_delivery_t::ready;
+           },
+           std::move (turn_b)}));
+        auto behind_a = session.send (std::string ("push-after-A")).async ();
+        assert (!behind_a.await_ready ());
+        auto sending = std::async (std::launch::async, [&] {
+            return await_task (batch.retry_terminal_relays (first_send_time));
+        });
+        assert (preparing_b.wait_for (2s) == std::future_status::ready);
+        if (acknowledged) {
+            auto ack = stale_ack;
+            ack.operation = a.operation;
+            auto record = mesh::service_mailbox_record_t::from_parts (
+              "target", mesh::service_mailbox_domain_t::infrastructure,
+              zlink::framework::detail::backend::materialize_binding_parts (
+                {protocol::encode_reply_relay_ack (ack)}),
+              source_descriptor.node_routing_id, std::nullopt,
+              source_descriptor.lifecycle_generation);
+            assert (await_task (batch.process (record))
+                    == stateful::raw_relocation_replay_result_t::relay_acknowledged);
+        }
+        assert (batch.pending_terminal_relays () == 1);
+        const auto submitted_a = behind_a.result_for (2s);
+        submit_b.set_value ();
+        const auto sent = sending.get ();
+        assert (submitted_a && *submitted_a);
+        assert (sent == 1 && prepared_a.load () == (acknowledged ? 0u : 1u));
+    }
     source.close ();
     target.close ();
 }
