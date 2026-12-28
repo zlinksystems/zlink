@@ -19,6 +19,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RequestResult;
+import systems.zlink.framework.actors.ActorRef;
+import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationPage;
@@ -54,6 +56,15 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
 
     @Test
     void anUnknownSecondSubmissionDoesNotReplayTheFirstExclusion() {
+        assertPlacementAfterExclusion(false);
+    }
+
+    @Test
+    void aStoredExclusionAfterReplyLossAllowsCreationAtTheNextTarget() {
+        assertPlacementAfterExclusion(true);
+    }
+
+    private void assertPlacementAfterExclusion(boolean lostReply) {
         var attempts = new java.util.ArrayList<RoutingId>();
         var targets =
                 List.of(RoutingId.from("one"), RoutingId.from("two"), RoutingId.from("three"));
@@ -82,13 +93,39 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                                         .map(rid -> peer(rid, MeshPeerState.ADMITTED, 1))
                                         .toList(),
                         operations,
-                        target -> {
+                        (target, save) -> {
                             attempts.add(target);
-                            if (attempts.size() == 1)
+                            if (attempts.size() == 1) {
+                                save.accept(disconnected);
+                                if (lostReply)
+                                    return CompletableFuture.failedFuture(
+                                            new IllegalStateException("The first reply was lost"));
                                 return CompletableFuture.completedFuture(
                                         new ZLinkInternalMeshNode.ActorCreateResponse(
                                                 disconnected));
-                            return CompletableFuture.failedFuture(unknown);
+                            }
+                            if (!lostReply) return CompletableFuture.failedFuture(unknown);
+                            var created =
+                                    new ZLinkServiceM6BWireCodec()
+                                            .encodeCreationOperationTerminal(
+                                                    new ZLinkServiceM6BWireCodec
+                                                            .ActorCreationTerminal(
+                                                            RequestResult.OK.value(),
+                                                            0,
+                                                            new ZLinkServiceM6BWireCodec
+                                                                    .ActorCreateTerminal(
+                                                                    ZLinkServiceM6BWireCodec
+                                                                            .ActorCreateResult
+                                                                            .CREATED,
+                                                                    new ActorRef(
+                                                                            "new-actor",
+                                                                            1,
+                                                                            "mesh",
+                                                                            target)),
+                                                            null));
+                            save.accept(created);
+                            return CompletableFuture.completedFuture(
+                                    new ZLinkInternalMeshNode.ActorCreateResponse(created));
                         });
         fixture.discovery()
                 .listPeers(
@@ -108,10 +145,17 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                                 Duration.ofSeconds(5),
                                 null)
                         .toCompletableFuture();
-        var failure = assertThrows(CompletionException.class, result::join);
-        assertEquals(2, attempts.size(), () -> attempts + ": " + failure.getCause());
+        if (lostReply) {
+            var created =
+                    org.junit.jupiter.api.Assertions.assertInstanceOf(
+                            ZLinkActorCreateResult.Created.class, result.join());
+            assertEquals(attempts.getLast(), created.actor().nodeRid());
+        } else {
+            var failure = assertThrows(CompletionException.class, result::join);
+            org.junit.jupiter.api.Assertions.assertSame(unknown, failure.getCause());
+        }
+        assertEquals(2, attempts.size());
         org.junit.jupiter.api.Assertions.assertNotEquals(attempts.getFirst(), attempts.getLast());
-        org.junit.jupiter.api.Assertions.assertSame(unknown, failure.getCause());
     }
 
     @RepeatedTest(40)

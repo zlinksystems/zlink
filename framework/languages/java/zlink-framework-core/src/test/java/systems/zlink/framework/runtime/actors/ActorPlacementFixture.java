@@ -44,6 +44,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -72,7 +74,10 @@ record ActorPlacementFixture(
             AtomicInteger sideEffects,
             Supplier<List<MeshPeerEntry>> peers,
             ZLinkServiceOperationRegistry operations,
-            Function<RoutingId, CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse>>
+            BiFunction<
+                            RoutingId,
+                            Consumer<byte[]>,
+                            CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse>>
                     submit) {
         var terminals =
                 new ConcurrentHashMap<ZLinkCreationOperationIdentity, ZLinkCreationTerminalFound>();
@@ -96,16 +101,13 @@ record ActorPlacementFixture(
                                                                 1,
                                                                 intent.operationHigh(),
                                                                 intent.operationLow());
-                                                yield submit.apply((RoutingId) arguments[0])
-                                                        .thenApply(
-                                                                response -> {
-                                                                    terminals.put(
-                                                                            identity,
-                                                                            new ZLinkCreationTerminalFound(
-                                                                                    response
-                                                                                            .terminalEnvelope()));
-                                                                    return response;
-                                                                });
+                                                yield submit.apply(
+                                                        (RoutingId) arguments[0],
+                                                        envelope ->
+                                                                terminals.put(
+                                                                        identity,
+                                                                        new ZLinkCreationTerminalFound(
+                                                                                envelope)));
                                             }
                                             default -> {
                                                 sideEffects.incrementAndGet();

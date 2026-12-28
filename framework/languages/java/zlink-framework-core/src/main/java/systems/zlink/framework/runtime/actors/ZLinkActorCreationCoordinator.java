@@ -478,7 +478,7 @@ public final class ZLinkActorCreationCoordinator
                                                                         found.terminalEnvelope(),
                                                                         target.meshName(),
                                                                         target.rid(),
-                                                                        false)
+                                                                        true)
                                                                 : Creation.failAfterSubmission(
                                                                         creation,
                                                                         locations,
