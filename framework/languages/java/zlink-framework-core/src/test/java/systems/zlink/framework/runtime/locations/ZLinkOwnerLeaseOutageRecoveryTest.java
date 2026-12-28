@@ -2713,7 +2713,9 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         Throwable failure = get(request.handle((reply, lost) -> lost));
         while ((failure instanceof CompletionException || failure instanceof ExecutionException)
                 && failure.getCause() != null) failure = failure.getCause();
-        assertEquals(kind, assertInstanceOf(ZLinkFrameworkException.class, failure).kind());
+        if (!(failure instanceof ZLinkFrameworkException framework) || framework.kind() != kind) {
+            throw new AssertionError("Expected " + kind + " but received " + failure, failure);
+        }
     }
 
     private static void assertStale(Runnable check) {
