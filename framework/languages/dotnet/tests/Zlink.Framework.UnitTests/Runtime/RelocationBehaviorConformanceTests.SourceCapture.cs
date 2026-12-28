@@ -56,7 +56,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async<BehaviorAck>()
                 .AsTask();
             await WaitUntilAsync(
-                () => source.Runtime.GetMeshNodeRuntime(mesh).Node.PendingOperationCount > 0,
+                () => source.Runtime.GetMeshNodeRuntime(mesh).PendingOperationCount > 0,
                 TimeSpan.FromSeconds(5)
             );
             var shutdown = source
@@ -120,7 +120,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async<string>()
                 .AsTask();
             await WaitUntilAsync(
-                () => source.Runtime.GetMeshNodeRuntime(mesh).Node.PendingOperationCount > 0,
+                () => source.Runtime.GetMeshNodeRuntime(mesh).PendingOperationCount > 0,
                 TimeSpan.FromSeconds(5)
             );
             var shutdown = source
