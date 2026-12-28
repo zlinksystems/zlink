@@ -635,10 +635,10 @@ spot_node_runtime_t::admit_local_object_creation (std::string object_key,
                     result.wait = found->second;
                 return result;
             }
-            auto retirement =
+            auto settlement =
               std::make_shared<spot_node_builder_state_t::local_object_settlement_t> ();
-            retirement->object_generation = object_generation;
-            state->local_object_settlements.emplace (object_key, std::move (retirement));
+            settlement->object_generation = object_generation;
+            state->local_object_settlements.emplace (object_key, std::move (settlement));
             result.inserted = true;
             return result;
         });
