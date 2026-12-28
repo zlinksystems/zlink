@@ -52,13 +52,13 @@ template <typename T> class settlement_wait_task_t
         // Store settlement outlives the handler turn. Release it before binding
         // the wait, then resume through its scheduler into a new turn.
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        std::optional<std::stop_token> injected_previous_owner;
         if (::zlink::framework::runtime::settlement_wait_owner_source) {
-            auto previous = ::zlink::framework::detail::exchange_wait_owner (
-              ::zlink::framework::runtime::settlement_wait_owner_source ());
+            injected_previous_owner.emplace (::zlink::framework::detail::exchange_wait_owner (
+              ::zlink::framework::runtime::settlement_wait_owner_source ()));
             if (::zlink::framework::runtime::settlement_wait_owner_observer)
                 ::zlink::framework::runtime::settlement_wait_owner_observer (
                   ::zlink::framework::detail::current_wait_owner ());
-            ::zlink::framework::detail::exchange_wait_owner (std::move (previous));
         }
 #endif
         auto turn = ::zlink::framework::detail::capture_current_serial_turn ();
@@ -76,10 +76,19 @@ template <typename T> class settlement_wait_task_t
         catch (...) {
             ::zlink::framework::detail::exchange_wait_owner (std::move (previous));
             ::zlink::framework::detail::exchange_current_serial_turn (std::move (previous_turn));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (injected_previous_owner)
+                ::zlink::framework::detail::exchange_wait_owner (
+                  std::move (*injected_previous_owner));
+#endif
             throw;
         }
         ::zlink::framework::detail::exchange_wait_owner (std::move (previous));
         ::zlink::framework::detail::exchange_current_serial_turn (std::move (previous_turn));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (injected_previous_owner)
+            ::zlink::framework::detail::exchange_wait_owner (std::move (*injected_previous_owner));
+#endif
     }
 
     decltype (auto) await_resume () { return _task.await_resume (); }

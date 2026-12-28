@@ -136,7 +136,8 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
         }
         if (wait_owner_probe || turn_wait_probe) {
             authority->observed_authority = relocation_authority_t::target_committed;
-            authority->settle_after_calls = 32;
+            authority->settle_after_calls = 2;
+            authority->gate_other_thread_settlement = true;
         }
         std::mutex delay_mutex;
         zlink::framework::detail::delay_owner_t delays (delay_mutex);
@@ -240,12 +241,14 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
         } ();
         if (wait_owner_probe || turn_wait_probe) {
             std::lock_guard lock (authority->mutex);
-            test.require (authority->settlement_calls == 1 && !moving.await_ready (),
-                          "source authority remains pending after its first observation");
+            test.require (authority->settlement_calls >= 1 && authority->settlement_calls <= 2
+                            && !authority->immediate_settlement_reentry && !moving.await_ready (),
+                          "source authority remains pending until its settlement event is released");
             if (turn_wait_probe)
                 test.require (turn->released () && turn->wait_cancellation_calls () == 0,
                               "source settlement wait releases its turn without binding its cancellation");
-            authority->settle_after_calls = 1;
+            authority->allow_other_thread_settlement = true;
+            authority->settlement_changed.notify_all ();
         }
         if (cancel_pending_wait) {
             {

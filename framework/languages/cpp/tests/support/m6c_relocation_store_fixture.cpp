@@ -119,18 +119,30 @@ settlement_authority_t::settle_source_relocation (const relocation_authority_fen
                                                   bool preserve,
                                                   zlink::framework::location_store_cancellation_t)
 {
-    std::lock_guard lock (mutex);
+    std::unique_lock lock (mutex);
     observed = fence;
     relocation_authority_t outcome;
     if (preserve) {
         ++preserve_calls;
         outcome = preserved_authority;
-    } else if (settle_after_calls != 0 && ++settlement_calls < settle_after_calls)
-        outcome = relocation_authority_t::unsettled;
-    else if (settle_after_observes != 0 && ++observe_calls < settle_after_observes)
-        outcome = relocation_authority_t::unsettled;
-    else
-        outcome = observed_authority;
+    } else {
+        if (settle_after_calls != 0) {
+            ++settlement_calls;
+            if (settlement_calls == 1)
+                first_settlement_thread = std::this_thread::get_id ();
+            else if (std::this_thread::get_id () == first_settlement_thread)
+                immediate_settlement_reentry = true;
+            else if (gate_other_thread_settlement)
+                settlement_changed.wait (lock, [this] { return allow_other_thread_settlement; });
+            if (settlement_calls < settle_after_calls)
+                outcome = relocation_authority_t::unsettled;
+            else
+                outcome = observed_authority;
+        } else if (settle_after_observes != 0 && ++observe_calls < settle_after_observes)
+            outcome = relocation_authority_t::unsettled;
+        else
+            outcome = observed_authority;
+    }
     source_relocation_settlement_t settled{outcome, {}};
     if (outcome == relocation_authority_t::target_committed)
         for (const auto &participant : participants)
