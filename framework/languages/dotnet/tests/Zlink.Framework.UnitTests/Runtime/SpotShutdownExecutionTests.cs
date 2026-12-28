@@ -11,6 +11,78 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class SpotShutdownExecutionTests
 {
+    [Fact]
+    public async Task Forced_stop_respects_deadline_and_defers_spot_disposal_until_closing_ends()
+    {
+        var probe = new Probe { HoldClosing = true };
+        using var host = new HostBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(probe);
+                services.AddScoped<EntryScope>();
+                services.AddZLinkFramework(options =>
+                {
+                    options.UseTestLocationStore();
+                    options
+                        .AddRouteMesh("forced-close")
+                        .Listen("tcp://127.0.0.1:0")
+                        .Objects()
+                        .Server()
+                        .AddEntrySpot<Entry>()
+                        .AddSpotFactory<Target>("target", factory => factory.DisableRelocation())
+                        .AddSpotFactory<Source>("source", factory => factory.DisableRelocation());
+                });
+            })
+            .Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        var reported = new TaskCompletionSource<Exception>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        runtime.ErrorSink.UnhandledCallbackException += error =>
+        {
+            if (error.Message == "late closing failure")
+                reported.TrySetResult(error);
+        };
+        var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
+        probe.Target = (await spots.Create("target").InMesh("forced-close").Async()).Spot.SpotId;
+        probe.Release.TrySetResult("reply");
+        await spots.Create("source").InMesh("forced-close").Async();
+        await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await probe.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var forceStop = new CancellationTokenSource();
+        var stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
+        try
+        {
+            await probe.ClosingEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            forceStop.Cancel();
+            var cancellation = await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                stopping.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.Equal(
+                "Framework force-stop exceeded its cleanup deadline.",
+                cancellation.Message
+            );
+            Assert.False(probe.Disposed.Task.IsCompleted);
+            Assert.False(probe.EntryDisposed.Task.IsCompleted);
+
+            probe.ReleaseClosing.TrySetResult();
+            await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var failure = await reported.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsType<InvalidOperationException>(failure);
+            await probe.EntryDisposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, probe.EntryClosingCount);
+            Assert.Equal(1, probe.EntryDisposeCount);
+        }
+        finally
+        {
+            probe.ReleaseClosing.TrySetResult();
+            if (!stopping.IsCompleted)
+                await stopping.WaitAsync(TimeSpan.FromSeconds(5));
+            await host.StopAsync();
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -217,6 +289,15 @@ public sealed class SpotShutdownExecutionTests
     public sealed class Probe
     {
         public string Target = "";
+        public int EntryClosingCount;
+        public int EntryDisposeCount;
+        public TaskCompletionSource EntryDisposed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool HoldClosing { get; init; }
+        public TaskCompletionSource ClosingEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseClosing { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Entered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string> Release { get; } =
@@ -232,6 +313,32 @@ public sealed class SpotShutdownExecutionTests
 
     public sealed record Hold(string Value);
 
+    public sealed class EntryScope(Probe probe) : IAsyncDisposable
+    {
+        public void Closing() => Interlocked.Increment(ref probe.EntryClosingCount);
+
+        public ValueTask DisposeAsync()
+        {
+            Interlocked.Increment(ref probe.EntryDisposeCount);
+            probe.EntryDisposed.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    public sealed class Entry(IZLinkEntrySpotContext context, EntryScope scope) : IZLinkEntrySpot
+    {
+        public IZLinkEntrySpotContext Context { get; } = context;
+
+        public ValueTask OnClosingAsync(
+            ZLinkSpotClosingContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            scope.Closing();
+            return ValueTask.CompletedTask;
+        }
+    }
+
     public sealed class Target(IZLinkSpotContext context, Probe probe) : IZLinkSpot
     {
         public IZLinkSpotContext Context { get; } = context;
@@ -241,9 +348,17 @@ public sealed class SpotShutdownExecutionTests
             CancellationToken cancellationToken
         )
         {
-            Assert.Equal("target-ended", probe.Events.Last());
+            if (!probe.HoldClosing)
+                Assert.Equal("target-ended", probe.Events.Last());
             probe.Events.Enqueue("target-closing");
-            return ValueTask.CompletedTask;
+            return probe.HoldClosing ? HoldClosingAsync() : ValueTask.CompletedTask;
+        }
+
+        private async ValueTask HoldClosingAsync()
+        {
+            probe.ClosingEntered.TrySetResult();
+            await probe.ReleaseClosing.Task.ConfigureAwait(false);
+            throw new InvalidOperationException("late closing failure");
         }
     }
 

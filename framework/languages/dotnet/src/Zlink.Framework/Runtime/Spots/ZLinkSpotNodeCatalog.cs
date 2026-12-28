@@ -527,17 +527,28 @@ internal sealed class ZLinkSpotNodeCatalog(
     {
         await StopIdleEvictionAsync().ConfigureAwait(false);
         var activations = await SnapshotActivationsAsync().ConfigureAwait(false);
-        List<Exception>? failures = null;
-        foreach (var activation in activations)
+        var closing = Task.WhenAll(activations.Select(CloseActivationAsync));
+        try
         {
+            await closing.ConfigureAwait(false);
+        }
+        catch when (closing.Exception is { InnerExceptions.Count: > 1 } failures)
+        {
+            throw failures;
+        }
+
+        async Task CloseActivationAsync(ZLinkSpotActivation activation)
+        {
+            var failures = new ZLinkFailureCollector();
             var spotId = activation.SpotId;
             var registration = await _lane
                 .RunAsync(() => RegisterCloseLocked(spotId, null, CancellationToken.None))
                 .ConfigureAwait(false);
             if (registration.Owner is null && registration.Joined is null)
-                continue;
+                return;
 
-            await CaptureAsync(async () =>
+            await failures
+                .CaptureAsync(async () =>
                 {
                     if (registration.Owner is { } owner)
                     {
@@ -563,26 +574,10 @@ internal sealed class ZLinkSpotNodeCatalog(
                 .RunAsync(() => _spots.ContainsKey(spotId))
                 .ConfigureAwait(false);
             if (stillTracked)
-                await CaptureAsync(() => ForceCloseForShutdownAsync(activation, deadline))
+                await failures
+                    .CaptureAsync(() => ForceCloseForShutdownAsync(activation, deadline))
                     .ConfigureAwait(false);
-        }
-
-        if (failures is { Count: 1 })
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        if (failures is { Count: > 1 })
-            throw new AggregateException(failures);
-        return;
-
-        async ValueTask CaptureAsync(Func<ValueTask> cleanup)
-        {
-            try
-            {
-                await cleanup().ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                (failures ??= []).Add(exception);
-            }
+            failures.ThrowIfAny();
         }
     }
 

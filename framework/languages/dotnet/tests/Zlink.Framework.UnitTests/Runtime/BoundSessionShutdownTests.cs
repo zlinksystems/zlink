@@ -239,6 +239,10 @@ public sealed class BoundSessionShutdownTests
             await client.Connect.Async();
             await disconnectGate.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+            var state = await runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
+            var sessions = await state.StreamNodes.Values.Single().SnapshotPendingSessionsAsync();
+            Assert.Single(sessions.SampleIds);
+
             var snapshot = await runtime.SnapshotUnfinishedOperationsAsync();
             Assert.Contains(
                 snapshot,
