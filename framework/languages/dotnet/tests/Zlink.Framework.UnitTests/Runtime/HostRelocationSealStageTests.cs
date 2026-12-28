@@ -1121,9 +1121,7 @@ public sealed partial class HostRelocationSealStageTests
                     ZLinkFrameworkRelocationOutcome.Relocated,
                     (await relocation.WaitAsync(TimeSpan.FromSeconds(15))).Outcome
                 );
-                await context.Connector
-                    .SendToActor(context.ActorId, new SealStageWork("target-first"))
-                    .Async();
+                await context.SendFromSessionNodeAsync("target-first");
                 await Task.WhenAll(
                     sourcePush.Task.WaitAsync(TimeSpan.FromSeconds(15)),
                     targetPush.Task.WaitAsync(TimeSpan.FromSeconds(15))
