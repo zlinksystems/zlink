@@ -1,4 +1,5 @@
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -1111,7 +1112,11 @@ internal sealed class ZLinkActorInboundPipeline(
                 finalize,
                 exception =>
                     ZLinkFrameworkDebugLog.SpotDiscovery($"{operation} retry: {exception.Message}"),
-                runtime.ShutdownToken
+                runtime.ShutdownToken,
+                exception => ZLinkLocationStoreFailure.IsUnavailable(
+                    exception,
+                    runtime.ShutdownToken
+                )
             )
             .ConfigureAwait(false);
     }

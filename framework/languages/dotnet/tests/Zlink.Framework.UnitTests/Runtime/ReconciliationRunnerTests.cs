@@ -1,3 +1,6 @@
+using Zlink.Framework.Contracts.Errors;
+using Zlink.Framework.Runtime.Locations;
+
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class ReconciliationRunnerTests
@@ -55,6 +58,44 @@ public sealed class ReconciliationRunnerTests
         Assert.Same(terminal, actual);
         Assert.Equal(1, attempts);
         Assert.Empty(reported);
+    }
+
+    [Fact]
+    public async Task LocationRuntime_S9_3_Reconciliation_UsesTerminalClassification()
+    {
+        var unavailable = new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            "Temporary route absence."
+        );
+        var protocolError = new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.ProtocolError,
+            "Reply capability is missing."
+        );
+        var reported = new List<Exception>();
+        var attempts = 0;
+
+        var actual = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await ZLinkReconciliationRunner.RunAsync(
+                _ =>
+                {
+                    attempts++;
+                    return ValueTask.FromException(
+                        attempts == 1 ? unavailable : protocolError
+                    );
+                },
+                reported.Add,
+                CancellationToken.None,
+                exception => ZLinkLocationStoreFailure.IsUnavailable(
+                    exception,
+                    CancellationToken.None
+                ),
+                TimeSpan.Zero
+            )
+        );
+
+        Assert.Same(protocolError, actual);
+        Assert.Equal(2, attempts);
+        Assert.Equal(new Exception[] { unavailable }, reported);
     }
 
     [Fact]
