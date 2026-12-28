@@ -126,6 +126,15 @@ original exception is preserved. If it is converted to a Framework exception, th
 exception is linked as its cause, and `ErrorKind` follows this section. Restoring the original
 exception from a remote wire failure is outside this guarantee.
 
+<a id="handler-error-message"></a>
+**The message of an ordinary exception thrown by a handler isn't sent to a remote caller.** An
+error response to another node or to a STREAM client carries only the `ErrorKind` and the fixed
+text `The request handler failed.` It doesn't carry the exception's type name, message, or stack,
+because they can hold content that must not leave the server, such as an address or a file path.
+The original exception is kept only in the records of the node that ran the handler. To tell the
+caller something, the application throws a Framework exception, whose kind and message are
+delivered unchanged. This holds on every call path and in all four languages.
+
 <a id="bounded-queue-failure"></a>
 **A full Framework-owned queue is not an error.** The work waits until room appears. There are two ways to slow
 what is coming in: the [`PAUSED`](../01-execution/04-application-job-queue-and-backpressure.en.md#6-pressure-state-and-socket-control)
@@ -219,6 +228,13 @@ item below leads to one contract test.
 **`ErrorKind` values and count**
 
 - Each language's 12 `ErrorKind`s and numbers match.
+
+**Error message sent to a remote caller**
+
+- When a request handler throws an ordinary exception with message `X`, callers over ClientServer, a RouteMesh
+  channel, Spot, Actor, and STREAM all receive `InternalFailure` and the fixed text. `X` appears nowhere in the
+  response, and the error record of the node that ran the handler contains `X`.
+- On the same paths, the kind and message of a Framework exception thrown by the handler reach the caller unchanged.
 
 **`Send` completion boundary**
 
