@@ -15,10 +15,14 @@ const {
   resolveApplicationJobQueueConfiguration
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
 const {
+  currentApplicationJobPermit,
   detachApplicationJobPermit,
   releaseApplicationJobPermitBeforeHandler,
   runWithApplicationJobPermit
 } = require('../../packages/framework/dist/runtime/application-jobs/application-job-queue-scope');
+const {
+  ChannelDispatchQueue
+} = require('../../packages/framework/dist/runtime/channels/channel-receive-loops');
 const {
   ApplicationIngressRecordOwner
 } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
@@ -785,6 +789,243 @@ test('channel decode and filter rejection retain the permit until dispatch clean
   });
   assert.equal(handlerCalls, 0);
   assert.equal(filterQueue.snapshot().permitsInUse, 0n);
+});
+
+function permitReleaseCounter(permit) {
+  let releases = 0;
+  const release = permit.releaseAfterInternalProcessing.bind(permit);
+  permit.releaseAfterInternalProcessing = () => {
+    const wasReleased = permit.isReleased;
+    release();
+    if (!wasReleased && permit.isReleased) releases += 1;
+  };
+  return () => releases;
+}
+
+function terminalRequestDispatch(correlationId, writeError, options = {}) {
+  return {
+    fields: {
+      messageKind: ZLinkDispatchMessageKind.Request,
+      packetName: 'permit.request',
+      correlationId
+    },
+    envelope: {
+      header: {
+        contentType: 'application/json',
+        channelName: 'permit-channel',
+        messageName: 'permit.request',
+        correlationId
+      },
+      payload: Buffer.from('{}')
+    },
+    ...(options.decodePayload === undefined ? {} : { decodePayload: options.decodePayload }),
+    ...(options.handler === undefined ? {} : { handler: options.handler }),
+    context: {
+      channelName: 'permit-channel',
+      contentType: 'application/json',
+      packetName: 'permit.request',
+      correlationId,
+      metadata: new Map()
+    },
+    missingHandlerMessage: 'No request handler is registered.',
+    encodeReply: () => [],
+    submitReply: () => undefined,
+    writeError
+  };
+}
+
+async function assertRequestFailureReleasesBeforeReply({
+  handler,
+  filters,
+  decodePayload,
+  malformed
+}) {
+  const queue = queueWith(1n);
+  const permit = await queue.acquire(undefined, 'remote');
+  permit.markApplicationQueued(0);
+  const releaseCount = permitReleaseCounter(permit);
+  const observations = [];
+  const dispatchErrors = {
+    flow: { flowCreationEnabled: () => false, begin: () => undefined },
+    report() {}
+  };
+  const pipeline = new ZLinkChannelDispatchPipeline({
+    dispatchErrors,
+    surface: ZLinkDispatchErrorSurface.Channel,
+    channelName: 'permit-channel',
+    ...(filters === undefined ? {} : { filters })
+  });
+  const dispatch = terminalRequestDispatch('failure-correlation', (error) => {
+    assert.equal(queue.snapshot().permitsInUse, 0n);
+    observations.push({
+      error,
+      currentPermit: currentApplicationJobPermit(),
+      permitsInUse: queue.snapshot().permitsInUse
+    });
+  }, { handler, decodePayload });
+  const dispatchQueue = new ChannelDispatchQueue();
+  dispatchQueue.enqueue({
+    permit,
+    run: () =>
+      malformed
+        ? pipeline.dispatchMalformed({
+            info: { messageName: 'permit.request', correlationId: 'failure-correlation' },
+            error: new Error('malformed request'),
+            transportRequest: true,
+            writeProtocolError: (error) => {
+              assert.equal(queue.snapshot().permitsInUse, 0n);
+              observations.push({
+                error,
+                currentPermit: currentApplicationJobPermit(),
+                permitsInUse: queue.snapshot().permitsInUse
+              });
+            }
+          })
+        : pipeline.dispatchRequest(dispatch),
+    finish() {}
+  });
+
+  await dispatchQueue.waitForIdle();
+  assert.equal(observations.length, 1);
+  assert.strictEqual(observations[0].currentPermit, permit);
+  assert.equal(observations[0].permitsInUse, 0n);
+  assert.equal(releaseCount(), 1);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+}
+
+for (const scenario of [
+  { name: 'handler is missing', options: {} },
+  { name: 'envelope is malformed', options: { malformed: true } },
+  {
+    name: 'request body cannot be decoded',
+    options: { decodePayload: () => { throw new Error('decode failed'); } }
+  },
+  {
+    name: 'filter throws synchronously',
+    options: {
+      filters: [{ invoke() { throw new Error('filter failed'); } }],
+      handler: { handle() {} }
+    }
+  },
+  {
+    name: 'filter throws asynchronously',
+    options: {
+      filters: [{ async invoke() { await Promise.resolve(); throw new Error('filter failed'); } }],
+      handler: { handle() {} }
+    }
+  },
+  {
+    name: 'filter does not call next synchronously',
+    options: { filters: [{ invoke() {} }], handler: { handle() {} } }
+  },
+  {
+    name: 'filter does not call next asynchronously',
+    options: {
+      filters: [{ async invoke() { await Promise.resolve(); } }],
+      handler: { handle() {} }
+    }
+  },
+  {
+    name: 'handler fails after it starts',
+    options: {
+      handler: {
+        async handle() {
+          await Promise.resolve();
+          throw new Error('handler failed');
+        }
+      }
+    }
+  }
+]) {
+  test(`request failure releases its permit before the reply: ${scenario.name}`, async () => {
+    await assertRequestFailureReleasesBeforeReply(scenario.options);
+  });
+}
+
+test('overlapping async filter failures keep each dispatch permit in its own context', async () => {
+  // The permit context is installed for dispatch's synchronous part; this test also
+  // verifies that each async continuation retains its own record permit after await.
+  const queue = queueWith(2n);
+  const firstPermit = await queue.acquire(undefined, 'remote');
+  const secondPermit = await queue.acquire(undefined, 'remote');
+  firstPermit.markApplicationQueued(0);
+  secondPermit.markApplicationQueued(0);
+  const firstReleaseCount = permitReleaseCounter(firstPermit);
+  const secondReleaseCount = permitReleaseCounter(secondPermit);
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const firstGate = deferred();
+  const secondGate = deferred();
+  const entered = deferred();
+  const firstReplyWritten = deferred();
+  const seen = [];
+  let enteredCount = 0;
+  const dispatchQueue = new ChannelDispatchQueue();
+  const pipeline = new ZLinkChannelDispatchPipeline({
+    dispatchErrors: {
+      flow: { flowCreationEnabled: () => false, begin: () => undefined },
+      report() {}
+    },
+    surface: ZLinkDispatchErrorSurface.Channel,
+    channelName: 'permit-channel',
+    filters: [{
+      async invoke(context) {
+        enteredCount += 1;
+        if (enteredCount === 2) entered.resolve();
+        await (context.correlationId === 'first' ? firstGate.promise : secondGate.promise);
+        if (context.correlationId === 'first') throw new Error('first filter failed');
+      }
+    }]
+  });
+  const enqueue = (permit, correlationId) => {
+    dispatchQueue.enqueue({
+      permit,
+      run: () =>
+        pipeline.dispatchRequest(
+          terminalRequestDispatch(
+            correlationId,
+            (error) => {
+              const currentPermit = currentApplicationJobPermit();
+              const otherPermit = correlationId === 'first' ? secondPermit : firstPermit;
+              assert.strictEqual(
+                currentPermit,
+                correlationId === 'first' ? firstPermit : secondPermit
+              );
+              assert.equal(currentPermit.isReleased, true);
+              assert.equal(otherPermit.isReleased, correlationId === 'second');
+              seen.push({
+                correlationId,
+                error,
+                currentPermit: currentApplicationJobPermit(),
+                permitsInUse: queue.snapshot().permitsInUse
+              });
+              if (correlationId === 'first') firstReplyWritten.resolve();
+            },
+            { handler: { handle() {} } }
+          )
+        ),
+      finish() {}
+    });
+  };
+  enqueue(firstPermit, 'first');
+  enqueue(secondPermit, 'second');
+  await entered.promise;
+  firstGate.resolve();
+  await firstReplyWritten.promise;
+  secondGate.resolve();
+  await dispatchQueue.waitForIdle();
+
+  assert.deepEqual(seen.map(({ correlationId }) => correlationId), ['first', 'second']);
+  assert.strictEqual(seen[0].currentPermit, firstPermit);
+  assert.strictEqual(seen[1].currentPermit, secondPermit);
+  assert.equal(seen[0].permitsInUse, 1n);
+  assert.equal(seen[1].permitsInUse, 0n);
+  assert.equal(firstReleaseCount(), 1);
+  assert.equal(secondReleaseCount(), 1);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
 });
 
 test('detached exact-target turn retains its ingress permit until callback start', async () => {
