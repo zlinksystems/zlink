@@ -13,6 +13,7 @@ internal static class ZLinkFrameworkServiceRegistrar
         ZLinkFrameworkRegistration registration
     )
     {
+        services.AddSingleton(new ZLinkFrameworkServiceAliasRegistry(services));
         return services
             .AddScannedHandlers(registration)
             .AddCoreRuntime(registration)
@@ -20,6 +21,59 @@ internal static class ZLinkFrameworkServiceRegistrar
             .AddApplicationServices(registration)
             .AddLocationRuntime(registration);
     }
+
+    private static IServiceCollection AddSharedSingletonAlias<TService, TImplementation>(
+        this IServiceCollection services
+    )
+        where TService : class
+        where TImplementation : class, TService
+    {
+        var descriptor = ServiceDescriptor.Singleton<TService>(static provider =>
+            provider.GetRequiredService<TImplementation>()
+        );
+        services.Add(descriptor);
+        AliasRegistry(services).Register(typeof(TService), typeof(TImplementation), descriptor);
+        return services;
+    }
+
+    private static IServiceCollection TryAddSharedSingletonAlias<TService, TImplementation>(
+        this IServiceCollection services
+    )
+        where TService : class
+        where TImplementation : class, TService
+    {
+        if (
+            services.Any(descriptor =>
+                descriptor.ServiceType == typeof(TService) && !descriptor.IsKeyedService
+            )
+        )
+            return services;
+        return services.AddSharedSingletonAlias<TService, TImplementation>();
+    }
+
+    private static IServiceCollection AddHostedServiceAlias<TImplementation>(
+        this IServiceCollection services
+    )
+        where TImplementation : class, IHostedService
+    {
+        var descriptor = ServiceDescriptor.Singleton<IHostedService>(
+            static provider => new ZLinkHostedServiceAdapter<TImplementation>(
+                provider.GetRequiredService<TImplementation>()
+            )
+        );
+        services.Add(descriptor);
+        AliasRegistry(services)
+            .Register(typeof(IHostedService), typeof(TImplementation), descriptor);
+        return services;
+    }
+
+    private static ZLinkFrameworkServiceAliasRegistry AliasRegistry(IServiceCollection services) =>
+        services
+            .Single(descriptor =>
+                descriptor.ServiceType == typeof(ZLinkFrameworkServiceAliasRegistry)
+            )
+            .ImplementationInstance as ZLinkFrameworkServiceAliasRegistry
+        ?? throw new InvalidOperationException("The Framework service alias registry is missing.");
 
     private static IServiceCollection AddScannedHandlers(
         this IServiceCollection services,
@@ -155,9 +209,7 @@ internal static class ZLinkFrameworkServiceRegistrar
             provider.GetRequiredService<ZLinkHandlerDispatcher>()
         ));
         services.TryAddSingleton<ZLinkSpotRetireTargetRuntime>();
-        services.TryAddSingleton<IZLinkSpotRetireTarget>(static provider =>
-            provider.GetRequiredService<ZLinkSpotRetireTargetRuntime>()
-        );
+        services.TryAddSharedSingletonAlias<IZLinkSpotRetireTarget, ZLinkSpotRetireTargetRuntime>();
         services.AddSingleton<IZLinkMessageMetadataPolicy, ZLinkMessageMetadataPolicy>();
         services.TryAddSingleton<IZLinkDrainExecutor>(provider => new ZLinkFrameworkDrainExecutor(
             provider.GetRequiredService<ZLinkFrameworkRuntime>(),
@@ -167,69 +219,76 @@ internal static class ZLinkFrameworkServiceRegistrar
             provider.GetService<ZLinkLocationRuntime>(),
             provider.GetService<ILogger<ZLinkFrameworkDrainExecutor>>()
         ));
-        services.TryAddSingleton<ZLinkDrainCoordinator>(
-            static provider => new ZLinkDrainCoordinator(
+        services.TryAddSingleton<ZLinkDrainCoordinator>(static provider =>
+        {
+            var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+            return new ZLinkDrainCoordinator(
                 provider.GetRequiredService<ZLinkDrainAdmissionGate>(),
                 provider.GetRequiredService<IZLinkDrainExecutor>(),
-                flowCaptureEnabled: () =>
-                    provider.GetRequiredService<ZLinkFrameworkRuntime>().Flow.CaptureEnabled,
+                flowCaptureEnabled: () => runtime.Flow.CaptureEnabled,
                 logger: provider.GetService<ILogger<ZLinkDrainCoordinator>>(),
-                snapshotUnfinished: provider
-                    .GetRequiredService<ZLinkFrameworkRuntime>()
-                    .SnapshotUnfinishedOperationsAsync,
-                traceUnfinished: provider
-                    .GetRequiredService<ZLinkFrameworkRuntime>()
-                    .TraceUnfinishedDrain,
+                snapshotUnfinished: runtime.SnapshotUnfinishedOperationsAsync,
+                traceUnfinished: runtime.TraceUnfinishedDrain,
                 telemetrySubmission: provider.GetRequiredService<ZLinkTelemetrySubmission>()
-            )
-        );
-        services.TryAddSingleton<ZLinkFrameworkMaintenanceRuntime>(
-            provider => new ZLinkFrameworkMaintenanceRuntime(
-                provider.GetRequiredService<ZLinkFrameworkRuntime>().ErrorSink,
+            );
+        });
+        services.TryAddSingleton<ZLinkFrameworkMaintenanceRuntime>(provider =>
+        {
+            var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+            return new ZLinkFrameworkMaintenanceRuntime(
+                runtime.ErrorSink,
                 provider.GetRequiredService<ZLinkDrainCoordinator>(),
                 provider.GetRequiredService<ZLinkFrameworkHostLifecycleState>(),
-                provider.GetRequiredService<ZLinkFrameworkRuntime>().PreflightRetireAsync,
-                provider.GetRequiredService<ZLinkFrameworkRuntime>().PublishRetiringAsync,
-                (kind, name) =>
-                    provider
-                        .GetRequiredService<ZLinkFrameworkRuntime>()
-                        .GetListenerStatus(kind, name),
+                runtime.PreflightRetireAsync,
+                runtime.PublishRetiringAsync,
+                runtime.GetListenerStatus,
                 registration.ApplicationVersion,
-                acceptingWorkSnapshot: () =>
-                    provider.GetRequiredService<ZLinkFrameworkRuntime>().IsAcceptingApplicationWork,
-                capacitySnapshot: () =>
-                    provider.GetRequiredService<ZLinkFrameworkRuntime>().GetHostCapacityStatus(),
-                resetCapacityMetrics: () =>
-                    provider.GetRequiredService<ZLinkFrameworkRuntime>().ResetCapacityMetrics(),
+                acceptingWorkSnapshot: () => runtime.IsAcceptingApplicationWork,
+                capacitySnapshot: runtime.GetHostCapacityStatus,
+                resetCapacityMetrics: runtime.ResetCapacityMetrics,
                 logger: provider.GetService<ILogger<ZLinkFrameworkMaintenanceRuntime>>(),
-                safeToShutdownSnapshot: () =>
-                    provider.GetRequiredService<ZLinkFrameworkRuntime>().SafeToShutdown,
-                subscribeSafeToShutdownChanged: handler =>
-                    provider.GetRequiredService<ZLinkFrameworkRuntime>().SafeToShutdownChanged +=
-                        handler,
-                flowCaptureEnabled: () =>
-                    provider.GetRequiredService<ZLinkFrameworkRuntime>().Flow.CaptureEnabled,
+                safeToShutdownSnapshot: () => runtime.SafeToShutdown,
+                subscribeSafeToShutdownChanged: handler => runtime.SafeToShutdownChanged += handler,
+                flowCaptureEnabled: () => runtime.Flow.CaptureEnabled,
                 telemetrySubmission: provider.GetRequiredService<ZLinkTelemetrySubmission>()
-            )
-        );
-        services.TryAddSingleton<IZLinkFrameworkRuntime>(static provider =>
-            provider.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>()
-        );
-        services.TryAddSingleton<IZLinkRuntimeTerminalFailureSink>(static provider =>
-            provider.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>()
-        );
-        services.TryAddSingleton<ZLinkFrameworkHostRuntimeCoordinator>(
-            static provider => new ZLinkFrameworkHostRuntimeCoordinator(
+            );
+        });
+        services.TryAddSharedSingletonAlias<
+            IZLinkFrameworkRuntime,
+            ZLinkFrameworkMaintenanceRuntime
+        >();
+        services.TryAddSharedSingletonAlias<
+            IZLinkRuntimeTerminalFailureSink,
+            ZLinkFrameworkMaintenanceRuntime
+        >();
+        services.TryAddSingleton<ZLinkFrameworkHostRuntimeCoordinator>(static provider =>
+        {
+            // Host shutdown runs before the location store owner closes its store.
+            _ = provider.GetService<ZLinkLocationStoreInstanceOwner>();
+            return new ZLinkFrameworkHostRuntimeCoordinator(
                 provider.GetRequiredService<ZLinkFrameworkRuntime>(),
                 provider.GetRequiredService<ZLinkRouteMeshRuntimeService>(),
                 provider.GetService<ZLinkLocationRuntime>(),
                 provider.GetRequiredService<ZLinkAutoConnectLifecycleCoordinator>(),
                 provider.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>()
-            )
-        );
-        services.AddSingleton<IHostedService>(static provider => new ZLinkFrameworkHostedService(
-            provider.GetRequiredService<ZLinkFrameworkHostRuntimeCoordinator>()
-        ));
+            );
+        });
+        services.AddSingleton<IHostedService>(static provider =>
+        {
+            var aliases = provider.GetRequiredService<ZLinkFrameworkServiceAliasRegistry>();
+            foreach (var alias in aliases.Aliases)
+            {
+                var serviceType =
+                    alias.ServiceType == typeof(IHostedService) || !aliases.IsCurrent(alias)
+                        ? alias.ImplementationType
+                        : alias.ServiceType;
+                provider.GetRequiredService(serviceType);
+            }
+
+            return new ZLinkFrameworkHostedService(
+                provider.GetRequiredService<ZLinkFrameworkHostRuntimeCoordinator>()
+            );
+        });
 
         return services;
     }
@@ -250,62 +309,53 @@ internal static class ZLinkFrameworkServiceRegistrar
             provider.GetService<ZLinkLocationStoreHealth>(),
             provider.GetService<IZLinkLocationDescriptorQuery>()
         ));
-        services.AddSingleton<IZLinkRouteMeshRuntime>(static provider =>
-            provider.GetRequiredService<ZLinkRouteMeshRuntimeService>()
-        );
+        services.AddSharedSingletonAlias<IZLinkRouteMeshRuntime, ZLinkRouteMeshRuntimeService>();
         services.AddSingleton(static provider => new ZLinkClientServerRuntimeService(
             provider.GetRequiredService<ZLinkFrameworkRuntime>(),
             provider.GetRequiredService<ZLinkFrameworkHostLifecycleState>(),
             provider.GetService<ZLinkLocationStoreHealth>()
         ));
-        services.AddSingleton<IZLinkClientServerRuntime>(static provider =>
-            provider.GetRequiredService<ZLinkClientServerRuntimeService>()
-        );
+        services.AddSharedSingletonAlias<
+            IZLinkClientServerRuntime,
+            ZLinkClientServerRuntimeService
+        >();
         services.AddSingleton(static provider => new ZLinkDiagnosticsRuntimeService(
             provider.GetRequiredService<ZLinkFrameworkRegistration>().DispatchOptions.Diagnostics
         ));
-        services.AddSingleton<IZLinkDiagnosticsRuntime>(static provider =>
-            provider.GetRequiredService<ZLinkDiagnosticsRuntimeService>()
-        );
+        services.AddSharedSingletonAlias<
+            IZLinkDiagnosticsRuntime,
+            ZLinkDiagnosticsRuntimeService
+        >();
         services.AddSingleton<ZLinkRouteClient>();
-        services.AddSingleton<IZLinkRouteClient>(static provider =>
-            provider.GetRequiredService<ZLinkRouteClient>()
-        );
+        services.AddSharedSingletonAlias<IZLinkRouteClient, ZLinkRouteClient>();
         services.AddSingleton<IZLinkSpotClient, ZLinkSpotClient>();
         services.AddSingleton<ZLinkFanoutClient>();
-        services.AddSingleton<IZLinkFanoutClient>(static provider =>
-            provider.GetRequiredService<ZLinkFanoutClient>()
-        );
+        services.AddSharedSingletonAlias<IZLinkFanoutClient, ZLinkFanoutClient>();
         services.AddSingleton(static provider => new ZLinkFanoutRuntimeService(
             provider.GetRequiredService<ZLinkFrameworkRegistration>(),
             provider.GetRequiredService<ZLinkFrameworkHostLifecycleState>()
         ));
-        services.AddSingleton<IZLinkFanoutRuntime>(static provider =>
-            provider.GetRequiredService<ZLinkFanoutRuntimeService>()
-        );
+        services.AddSharedSingletonAlias<IZLinkFanoutRuntime, ZLinkFanoutRuntimeService>();
 
         if (HasObjectRole(registration))
         {
-            services.AddSingleton<IZLinkSpotManager>(static provider =>
-                provider.GetRequiredService<ZLinkFrameworkRuntime>()
-            );
+            services.AddSharedSingletonAlias<IZLinkSpotManager, ZLinkFrameworkRuntime>();
             services.AddSingleton<IZLinkSpotOutbound, ZLinkSpotOutboundService>();
         }
 
         if (HasSpotNode(registration))
         {
             services.AddSingleton<ZLinkSpotPublisherClientService>();
-            services.AddSingleton<IZLinkSpotPublisherClient>(static provider =>
-                provider.GetRequiredService<ZLinkSpotPublisherClientService>()
-            );
+            services.AddSharedSingletonAlias<
+                IZLinkSpotPublisherClient,
+                ZLinkSpotPublisherClientService
+            >();
         }
 
         if (HasActorCapableSpotNode(registration))
         {
             services.AddSingleton<ZLinkActorManagerService>();
-            services.AddSingleton<IZLinkActorManager>(static provider =>
-                provider.GetRequiredService<ZLinkActorManagerService>()
-            );
+            services.AddSharedSingletonAlias<IZLinkActorManager, ZLinkActorManagerService>();
         }
 
         if (HasActorCapableSpotNode(registration) || registration.Locations.Enabled)
@@ -315,17 +365,13 @@ internal static class ZLinkFrameworkServiceRegistrar
                 provider.GetRequiredService<ZLinkFrameworkRegistration>(),
                 provider.GetService<ZLinkStoreLocationResolvers>()
             ));
-            services.AddSingleton<IZLinkActorResolver>(static provider =>
-                provider.GetRequiredService<ZLinkActorDirectory>()
-            );
+            services.AddSharedSingletonAlias<IZLinkActorResolver, ZLinkActorDirectory>();
         }
 
         if (HasRouterSpotNode(registration) && registration.Locations.Enabled)
         {
             services.AddSingleton<ZLinkActorClient>();
-            services.AddSingleton<IZLinkActorClient>(static provider =>
-                provider.GetRequiredService<ZLinkActorClient>()
-            );
+            services.AddSharedSingletonAlias<IZLinkActorClient, ZLinkActorClient>();
         }
 
         return services;
@@ -433,9 +479,7 @@ internal static class ZLinkFrameworkServiceRegistrar
             services.AddSingleton(static provider => new ZLinkLocationStoreInstanceOwner(
                 provider.GetRequiredService<ZLinkFrameworkRegistration>().Locations
             ));
-            services.AddSingleton<IHostedService>(static provider =>
-                provider.GetRequiredService<ZLinkLocationStoreInstanceOwner>()
-            );
+            services.AddHostedServiceAlias<ZLinkLocationStoreInstanceOwner>();
             services.AddSingleton<IZLinkLocationStore>(store);
             if (locations.RelocationStoreInstance is { } relocationStore)
                 services.AddSingleton<IZLinkRelocationStore>(relocationStore);
@@ -484,9 +528,7 @@ internal static class ZLinkFrameworkServiceRegistrar
             options: provider.GetRequiredService<ZLinkLocationOptions>(),
             errorSink: provider.GetRequiredService<ZLinkFrameworkRuntime>().ErrorSink
         ));
-        services.AddSingleton<IHostedService>(static provider =>
-            provider.GetRequiredService<ZLinkSpotHandleWatchHost>()
-        );
+        services.AddHostedServiceAlias<ZLinkSpotHandleWatchHost>();
         services.AddSingleton(provider => new ZLinkLocationRuntime(
             provider.GetRequiredService<ZLinkLocationOptions>(),
             provider.GetRequiredService<IZLinkLocationRepository>(),
@@ -527,12 +569,14 @@ internal static class ZLinkFrameworkServiceRegistrar
             provider.GetRequiredService<ZLinkLocationRuntime>(),
             provider.GetRequiredService<ZLinkLocationStoreHealth>()
         ));
-        services.AddSingleton<IZLinkLocationRuntimeQuery>(static provider =>
-            provider.GetRequiredService<ZLinkLocationRuntimeQueryService>()
-        );
-        services.AddSingleton<IZLinkLocationDescriptorQuery>(static provider =>
-            provider.GetRequiredService<ZLinkLocationRuntimeQueryService>()
-        );
+        services.AddSharedSingletonAlias<
+            IZLinkLocationRuntimeQuery,
+            ZLinkLocationRuntimeQueryService
+        >();
+        services.AddSharedSingletonAlias<
+            IZLinkLocationDescriptorQuery,
+            ZLinkLocationRuntimeQueryService
+        >();
         services.AddSingleton<IZLinkLocationReadiness>(
             static provider => new ZLinkLocationReadiness(
                 provider.GetRequiredService<IZLinkLocationRuntimeQuery>()
@@ -565,16 +609,18 @@ internal static class ZLinkFrameworkServiceRegistrar
             owner?.RegisterBeforeStoreDispose(host);
             return host;
         });
-        services.AddSingleton<IZLinkAutoConnectTopologyQuery>(static provider =>
-            provider.GetRequiredService<ZLinkLocationAutoConnectHost>()
-        );
+        services.AddSharedSingletonAlias<
+            IZLinkAutoConnectTopologyQuery,
+            ZLinkLocationAutoConnectHost
+        >();
         return services;
     }
 }
 
 internal sealed class ZLinkLocationStoreInstanceOwner(ZLinkLocationRegistration registration)
     : IHostedService,
-        IAsyncDisposable
+        IAsyncDisposable,
+        IDisposable
 {
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
@@ -612,6 +658,8 @@ internal sealed class ZLinkLocationStoreInstanceOwner(ZLinkLocationRegistration 
         start?.TrySetResult();
         return new ValueTask(task);
     }
+
+    public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
 
     private async Task DisposeCoreAsync(Task started)
     {

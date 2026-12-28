@@ -97,6 +97,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private ZLinkRuntimeErrorSink? _generationErrorSink = new();
     private int _lifecyclePhase;
     private ZLinkFrameworkComponentState? _state;
+    private ZLinkClientServerRuntimeService? _clientServerRuntime;
+    private ZLinkAutoConnectLifecycleCoordinator? _autoConnectLifecycle;
+    private ZLinkSpotRetireTargetRuntime? _spotRetireTargetRuntime;
     private ZLinkWorkerPool? _workerPool;
     private ZLinkWorkerPool? _logicalMulticastWorkerPool;
     private TaskCompletionSource? _operationsDrained;
@@ -668,10 +671,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             .SealAndDrainTargetAttemptsAsync(CancellationToken.None)
             .AsTask();
         var spotDrain =
-            Services
-                .GetService<ZLinkSpotRetireTargetRuntime>()
-                ?.DrainTargetAttemptsAsync(ForceStopToken)
-                .AsTask()
+            _spotRetireTargetRuntime?.DrainTargetAttemptsAsync(ForceStopToken).AsTask()
             ?? Task.CompletedTask;
         await Task.WhenAll(actorDrain, spotDrain).ConfigureAwait(false);
     }
@@ -1765,6 +1765,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            _clientServerRuntime ??= Services.GetService<ZLinkClientServerRuntimeService>();
+            _autoConnectLifecycle ??= Services.GetService<ZLinkAutoConnectLifecycleCoordinator>();
+            _spotRetireTargetRuntime ??= Services.GetService<ZLinkSpotRetireTargetRuntime>();
             if (Volatile.Read(ref _lifecyclePhase) == (int)ZLinkRuntimeLifecyclePhase.Running)
                 return;
 
@@ -1866,7 +1869,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     )
     {
         ThrowIfStopRequestedFromOwnedWork();
-        if (Services.GetService<ZLinkClientServerRuntimeService>() is { } clientServerRuntime)
+        if (_clientServerRuntime is { } clientServerRuntime)
             await clientServerRuntime.StopAsync().ConfigureAwait(false);
         await _gate.WaitAsync(cancellationToken);
         try
@@ -1924,7 +1927,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     )
     {
         ThrowIfStopRequestedFromOwnedWork();
-        if (Services.GetService<ZLinkClientServerRuntimeService>() is { } clientServerRuntime)
+        if (_clientServerRuntime is { } clientServerRuntime)
             await clientServerRuntime.StopAsync().ConfigureAwait(false);
         await _gate.WaitAsync().ConfigureAwait(false);
         try
@@ -2064,7 +2067,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         }
         if (_locationLifecycle is not null)
             await CaptureAsync(_locationLifecycle.PauseBackgroundWorkAsync).ConfigureAwait(false);
-        if (Services.GetService<ZLinkAutoConnectLifecycleCoordinator>() is { } autoConnectLifecycle)
+        if (_autoConnectLifecycle is { } autoConnectLifecycle)
             await CaptureAsync(() => autoConnectLifecycle.StopAsync(forceStopToken))
                 .ConfigureAwait(false);
         if (_locationRuntime is { } locations)

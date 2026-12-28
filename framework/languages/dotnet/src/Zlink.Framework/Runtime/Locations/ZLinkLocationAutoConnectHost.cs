@@ -21,7 +21,8 @@ internal sealed class ZLinkRetiringPublicationRollbackException(IReadOnlyList<Ex
 /// </summary>
 internal sealed class ZLinkLocationAutoConnectHost
     : IAsyncDisposable,
-        IZLinkAutoConnectTopologyQuery
+        IZLinkAutoConnectTopologyQuery,
+        IDisposable
 {
     private readonly ZLinkLocationRuntime _runtime;
     private readonly IZLinkMeshNodeLocationResolver _peers;
@@ -443,6 +444,8 @@ internal sealed class ZLinkLocationAutoConnectHost
         start?.TrySetResult();
         return new ValueTask(task);
     }
+
+    public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
 
     private async Task DisposeCoreAsync(Task started)
     {
