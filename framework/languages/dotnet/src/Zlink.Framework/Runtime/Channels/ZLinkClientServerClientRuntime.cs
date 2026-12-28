@@ -10,14 +10,15 @@ namespace Zlink.Framework.Runtime.Channels;
 
 internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 {
-    private sealed class SubmissionCancellation : IDisposable
+    internal sealed class SubmissionCancellation : IDisposable
     {
         private readonly CancellationTokenSource _source = new();
         private readonly CancellationTokenRegistration _callerRegistration;
         private readonly TaskCompletionSource _drainCancellation = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        private int _drainWon;
+        private Task? _admitted;
+        private int _drainCancellationStarted;
         private int _disposed;
 
         internal SubmissionCancellation(CancellationToken callerCancellation)
@@ -31,17 +32,23 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         internal CancellationToken Token => _source.Token;
 
-        internal bool DrainWon => Volatile.Read(ref _drainWon) != 0;
+        internal bool DrainCancellationStarted =>
+            Volatile.Read(ref _drainCancellationStarted) != 0;
 
         internal Task DrainCancellation => _drainCancellation.Task;
 
-        internal void MarkDrainWon() => Interlocked.Exchange(ref _drainWon, 1);
+        internal void SetAdmission(Task admitted) => Volatile.Write(ref _admitted, admitted);
+
+        internal void BeginDrainCancellation() =>
+            Interlocked.Exchange(ref _drainCancellationStarted, 1);
 
         internal void CancelForDrain()
         {
+            var admitted = Volatile.Read(ref _admitted);
             try
             {
-                _source.Cancel();
+                if (admitted is { IsCompleted: false })
+                    _source.Cancel();
             }
             catch (AggregateException)
             {
@@ -51,6 +58,18 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             {
                 _drainCancellation.TrySetResult();
             }
+        }
+
+        internal async Task<bool> WasCanceledByDrainAsync(
+            Task admitted,
+            CancellationToken cancellationToken
+        )
+        {
+            if (!DrainCancellationStarted)
+                return false;
+            await DrainCancellation.ConfigureAwait(false);
+            await Task.WhenAny(admitted).ConfigureAwait(false);
+            return admitted.IsCanceled && !cancellationToken.IsCancellationRequested;
         }
 
         private void Cancel() => _source.Cancel();
@@ -436,12 +455,15 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     {
         try
         {
-            await AwaitBackpressuredSubmissionAsync(
+            var drained = await AwaitBackpressuredSubmissionAsync(
                     submission.Admitted,
                     submissionCancellation,
+                    cancellationToken,
                     outboundDrainingToken
                 )
                 .ConfigureAwait(false);
+            if (drained)
+                return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
             await submission.Admitted.ConfigureAwait(false);
             TraceSentSend(sentPacketName);
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
@@ -455,8 +477,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
         }
         catch (OperationCanceledException)
-            when (submissionCancellation.DrainWon
-                || cancellationToken.IsCancellationRequested
+            when (cancellationToken.IsCancellationRequested
                 || _stopToken.IsCancellationRequested
             )
         {
@@ -474,23 +495,32 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private async Task<bool> AwaitBackpressuredSubmissionAsync(
         Task admitted,
         SubmissionCancellation submissionCancellation,
+        CancellationToken cancellationToken,
         CancellationToken outboundDrainingToken,
         Task? terminal = null
     )
     {
         if (admitted.IsCompleted)
             return false;
-        TrackBackpressuredSubmission(submissionCancellation, outboundDrainingToken);
+        TrackBackpressuredSubmission(submissionCancellation, admitted, outboundDrainingToken);
         try
         {
             if (admitted.IsCompleted)
-                return await CompleteBackpressuredWaitAsync(submissionCancellation)
+                return await CompleteBackpressuredWaitAsync(
+                        admitted,
+                        submissionCancellation,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
             if (terminal is null)
                 await Task.WhenAny(admitted).ConfigureAwait(false);
             else
                 await Task.WhenAny(admitted, terminal).ConfigureAwait(false);
-            return await CompleteBackpressuredWaitAsync(submissionCancellation)
+            return await CompleteBackpressuredWaitAsync(
+                    admitted,
+                    submissionCancellation,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
         finally
@@ -500,22 +530,25 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     }
 
     private async Task<bool> CompleteBackpressuredWaitAsync(
-        SubmissionCancellation submissionCancellation
+        Task admitted,
+        SubmissionCancellation submissionCancellation,
+        CancellationToken cancellationToken
     )
     {
         if (TryRemoveBackpressuredSubmission(submissionCancellation))
             return false;
-        if (!submissionCancellation.DrainWon)
-            return false;
-        await submissionCancellation.DrainCancellation.ConfigureAwait(false);
-        return true;
+        return await submissionCancellation
+            .WasCanceledByDrainAsync(admitted, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private void TrackBackpressuredSubmission(
         SubmissionCancellation submissionCancellation,
+        Task admitted,
         CancellationToken outboundDrainingToken
     )
     {
+        submissionCancellation.SetAdmission(admitted);
         var check = false;
         lock (_outboundDrainGate)
         {
@@ -638,7 +671,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     drained = [.. _backpressuredSubmissions];
                     _backpressuredSubmissions.Clear();
                     foreach (var submission in drained)
-                        submission.MarkDrainWon();
+                        submission.BeginDrainCancellation();
                     StopOutboundDrainObservationUnderLock();
                 }
                 foreach (var submission in drained)
@@ -918,23 +951,21 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var drained = await AwaitBackpressuredSubmissionAsync(
                 submission.Admitted,
                 submissionCancellation,
+                cancellationToken,
                 outboundDrainingToken,
                 completion
             )
             .ConfigureAwait(false);
         if (drained)
         {
-            if (!submission.Admitted.IsFaulted)
-            {
-                entry.Fail(
-                    ZLinkRequestFailureMapper.CreateShutdownRequestException(
-                        $"ClientServer channel '{_channelName}' request was interrupted by host drain."
-                    )
-                );
-                ObserveAbandonedReply(submission.Reply);
-                submissionCancellation.Dispose();
-                return await completion.ConfigureAwait(false);
-            }
+            entry.Fail(
+                ZLinkRequestFailureMapper.CreateShutdownRequestException(
+                    $"ClientServer channel '{_channelName}' request was interrupted by host drain."
+                )
+            );
+            ObserveAbandonedReply(submission.Reply);
+            submissionCancellation.Dispose();
+            return await completion.ConfigureAwait(false);
         }
         var sent = submission.Admitted.IsCompletedSuccessfully && entry.IsPending;
         if (sent)

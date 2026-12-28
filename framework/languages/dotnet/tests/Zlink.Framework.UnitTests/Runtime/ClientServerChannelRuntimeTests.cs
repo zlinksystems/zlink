@@ -575,6 +575,70 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public async Task AcceptedRequestBetweenDrainCancellationsKeepsItsReplyAdmission()
+    {
+        using var first = new ZLinkClientServerClientRuntime.SubmissionCancellation(
+            CancellationToken.None
+        );
+        using var second = new ZLinkClientServerClientRuntime.SubmissionCancellation(
+            CancellationToken.None
+        );
+        var firstAdmission = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var secondAdmission = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        first.SetAdmission(firstAdmission.Task);
+        second.SetAdmission(secondAdmission.Task);
+        using var acceptSecond = first.Token.Register(
+            static state => ((TaskCompletionSource)state!).TrySetResult(),
+            secondAdmission
+        );
+
+        first.BeginDrainCancellation();
+        second.BeginDrainCancellation();
+        first.CancelForDrain();
+        second.CancelForDrain();
+
+        Assert.False(await second.WasCanceledByDrainAsync(secondAdmission.Task, default));
+        Assert.True(secondAdmission.Task.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task ResubmissionFailureAfterDrainCancellationKeepsItsOriginalError()
+    {
+        using var submission = new ZLinkClientServerClientRuntime.SubmissionCancellation(
+            CancellationToken.None
+        );
+        var admitted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var cancellationStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var expected = new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected);
+        submission.SetAdmission(admitted.Task);
+        using var observeCancellation = submission.Token.Register(
+            static state => ((TaskCompletionSource)state!).TrySetResult(),
+            cancellationStarted
+        );
+
+        submission.BeginDrainCancellation();
+        submission.CancelForDrain();
+        await cancellationStarted.Task;
+        Assert.False(admitted.Task.IsCompleted);
+
+        admitted.SetException(expected);
+
+        Assert.False(await submission.WasCanceledByDrainAsync(admitted.Task, default));
+        var observed = await Assert.ThrowsAsync<ZlinkSubmitException>(async () =>
+            await admitted.Task
+        );
+        Assert.Same(expected, observed);
+    }
+
+    [Fact]
     public async Task ProducerWaitingOnItsOwnCompletionDoesNotReclaimTheReply()
     {
         await using var lane = new ZLinkStateLane();
