@@ -27,7 +27,7 @@ static uint64_t compute_application_record_charge_max (int64_t maxmsgsize_)
     const uint64_t payload_limit =
       maxmsgsize_ > 0 ? static_cast<uint64_t> (maxmsgsize_)
                      : zlink::zmp_max_body_size;
-    return zmp_application_record_charge_limit (payload_limit);
+    return zlink::zmp_application_record_charge_limit (payload_limit);
 }
 
 static const unsigned char zmp_flag_sub_or_cancel =
