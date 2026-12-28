@@ -139,7 +139,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
         await WaitUntilAsync(
             () =>
-                hosts.Client.GetRequiredService<ZLinkFrameworkRuntime>().Status.State
+                hosts.Client.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>().Status.State
                 == ZLinkFrameworkRuntimeState.Draining
         );
         hosts.SetServerWeight(0);
