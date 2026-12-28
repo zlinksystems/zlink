@@ -18,6 +18,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         TaskCreationOptions.RunContinuationsAsynchronously
     );
     private TaskCompletionSource? _applicationDrained;
+    private TaskCompletionSource? _hostShutdownApplicationDrained;
 
     private readonly SemaphoreSlim? _drainGate;
     private ZLinkSerialExecutionQueue? _sharedOwner;
@@ -113,6 +114,58 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                         )
                     ).Task;
         }
+    }
+
+    internal Task? ApplicationDrainedForHostShutdown
+    {
+        get
+        {
+            lock (_admissionGate)
+            {
+                if (HostShutdownApplicationDrainCompleteUnderLock())
+                    return null;
+                return (
+                    _hostShutdownApplicationDrained ??= new TaskCompletionSource(
+                        TaskCreationOptions.RunContinuationsAsynchronously
+                    )
+                ).Task;
+            }
+        }
+    }
+
+    internal void MarkRelocationTerminalWithCapturedReservations(ZLinkSerialRelocationSeal seal)
+    {
+        ArgumentNullException.ThrowIfNull(seal);
+        lock (_admissionGate)
+        {
+            if (!Matches(seal))
+                return;
+            _relocation!.TerminalWithCapturedReservations = true;
+            SignalHostShutdownApplicationDrainIfReadyUnderLock();
+        }
+    }
+
+    private bool HostShutdownApplicationDrainCompleteUnderLock()
+    {
+        if (_applicationPendingCount == 0)
+            return true;
+        if (_relocation is not { TerminalWithCapturedReservations: true } relocation)
+            return false;
+        var capturedReservations = relocation.Captured.Count(static item =>
+            item.IsAccepted && item.ReservationHeld
+        );
+        return _applicationPendingCount == capturedReservations;
+    }
+
+    private void SignalHostShutdownApplicationDrainIfReadyUnderLock()
+    {
+        if (
+            _hostShutdownApplicationDrained is null
+            || !HostShutdownApplicationDrainCompleteUnderLock()
+        )
+            return;
+        _hostShutdownApplicationDrained.TrySetResult();
+        _hostShutdownApplicationDrained = null;
     }
 
     public ZLinkSerialExecutionQueue(
@@ -1349,6 +1402,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         pendingCount--;
         if (lane == ZLinkSerialWorkLane.Application && pendingCount == 0)
             _applicationDrained?.TrySetResult();
+        if (lane == ZLinkSerialWorkLane.Application)
+            SignalHostShutdownApplicationDrainIfReadyUnderLock();
     }
 
     private ref int PendingCount(ZLinkSerialWorkLane lane)
@@ -2275,6 +2330,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             firstReservedSequence,
             reservedAcceptedSequences
         );
+        SignalHostShutdownApplicationDrainIfReadyUnderLock();
         return new ZLinkSerialRelocationSeal(
             serial,
             capturedRecords
@@ -2587,6 +2643,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         public ZLinkSerialWorkQueue Held { get; } = held;
 
         public bool IngressFrozen { get; set; }
+        public bool TerminalWithCapturedReservations { get; set; }
         public ZLinkSerialWorkItem? PreparationOwner { get; set; }
     }
 }
@@ -2600,6 +2657,8 @@ internal enum ZLinkSerialGateOperation
     ConsumerAdmissionLock,
     ConsumerTransfer,
     PausedRestored,
+    HostShutdownApplicationDrainWait,
+    HostShutdownBarrierStarted,
 }
 
 internal sealed record ZLinkSerialRelocationSeal(

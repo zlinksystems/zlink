@@ -667,6 +667,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
         try
         {
+            if (
+                closeReason == ZLinkSpotCloseReason.HostShutdown
+                && barrier.ApplicationDrained.Length != 0
+            )
+                _executionGateObserved?.Invoke(
+                    ZLinkSerialGateOperation.HostShutdownApplicationDrainWait
+                );
             if (closeReason == ZLinkSpotCloseReason.HostShutdown)
                 // Do not mark the claim boundary until accepted queue slots drain: a slot may
                 // acquire its claim after an earlier claim reaches zero.
@@ -1415,6 +1422,10 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
         return new ZLinkSpotExecutionRelocationSeal(barrier.Generation, queueSeal);
     }
+
+    internal void MarkRelocationTerminalWithCapturedReservations(
+        ZLinkSpotExecutionRelocationSeal seal
+    ) => _queue.MarkRelocationTerminalWithCapturedReservations(seal.QueueSeal);
 
     internal bool IsRelocationReady =>
         RunBarrierState(() => _relocationBarrier is null && _activeApplicationClaims == 0);
@@ -2396,8 +2407,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 );
 
             var previous = _relocationBarrier;
-            // Snapshot runnable queues with the admission seal in this state-lane turn. A prior
-            // QueueSeal belongs to relocation terminalization, so its held items cannot drain here.
+            // Snapshot each queue with the admission seal in this state-lane turn. A queue sealed
+            // for relocation cannot run its captured application slots during HostShutdown.
             var created = new ZLinkExecutionBarrierState(
                 _nextBarrierGeneration++,
                 allowActorClaims
@@ -2407,18 +2418,28 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 allowActorClaims,
                 kind == ZLinkExecutionSealKind.Quiescent
                 && closeReason == ZLinkSpotCloseReason.HostShutdown
-                && previous?.QueueSeal is null
                     ?
                     [
-                        _queue.ApplicationDrained,
-                        .. _actorLanes.Values.Select(static lane => lane.ApplicationDrained),
-                        .. _timerLanes.Values.Select(static lane => lane.ApplicationDrained),
+                        .. new Task?[] { _queue.ApplicationDrainedForHostShutdown }
+                            .Concat(
+                                _actorLanes.Values.Select(static lane =>
+                                    lane.ApplicationDrainedForHostShutdown
+                                )
+                            )
+                            .Concat(
+                                _timerLanes.Values.Select(static lane =>
+                                    lane.ApplicationDrainedForHostShutdown
+                                )
+                            )
+                            .OfType<Task>(),
                     ]
                     : []
             );
             _relocationBarrier = created;
             _relocationAdmissionQueueOpened = false;
             previous?.ClosingDecision?.TrySetResult(true);
+            if (closeReason == ZLinkSpotCloseReason.HostShutdown)
+                _executionGateObserved?.Invoke(ZLinkSerialGateOperation.HostShutdownBarrierStarted);
             return new BarrierAttempt(created, null, null);
         });
     }

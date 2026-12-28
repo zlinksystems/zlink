@@ -735,10 +735,9 @@ internal sealed class ZLinkSpotRetireScheduler(
                 }
                 catch
                 {
-                    return ZLinkRelocationUnitResult.Terminal(
+                    return TerminalWithUnrestoredSourceSeal(
                         ZLinkFrameworkRelocationReason.RelocationFailed,
-                        ZLinkRelocationCommitKnowledge.Unknown,
-                        sourceTerminalized: false
+                        ZLinkRelocationCommitKnowledge.Unknown
                     );
                 }
             }
@@ -758,12 +757,14 @@ internal sealed class ZLinkSpotRetireScheduler(
                 }
                 catch (Exception exception)
                 {
-                    return ZLinkRelocationUnitResult.Terminal(
-                        MapFailureReason(exception, committed: targetPublished),
-                        targetPublished
-                            ? ZLinkRelocationCommitKnowledge.Committed
-                            : ZLinkRelocationCommitKnowledge.Unknown,
-                        sourceTerminalized: sourceCompleted
+                    return FinishRelocationResult(
+                        ZLinkRelocationUnitResult.Terminal(
+                            MapFailureReason(exception, committed: targetPublished),
+                            targetPublished
+                                ? ZLinkRelocationCommitKnowledge.Committed
+                                : ZLinkRelocationCommitKnowledge.Unknown,
+                            sourceTerminalized: sourceCompleted
+                        )
                     );
                 }
             }
@@ -784,10 +785,9 @@ internal sealed class ZLinkSpotRetireScheduler(
                 catch (Exception exception)
                 {
                     ZLinkFrameworkDebugLog.TaskFailure("spot-relocation-source-restore", exception);
-                    return ZLinkRelocationUnitResult.Terminal(
+                    return TerminalWithUnrestoredSourceSeal(
                         ZLinkFrameworkRelocationReason.RelocationFailed,
-                        ZLinkRelocationCommitKnowledge.Unknown,
-                        sourceTerminalized: false
+                        ZLinkRelocationCommitKnowledge.Unknown
                     );
                 }
             }
@@ -851,6 +851,25 @@ internal sealed class ZLinkSpotRetireScheduler(
                         ClearAbortedSourceProgressAsync
                     )
                     .ConfigureAwait(false);
+            }
+
+            ZLinkRelocationUnitResult TerminalWithUnrestoredSourceSeal(
+                ZLinkFrameworkRelocationReason reason,
+                ZLinkRelocationCommitKnowledge commitKnowledge
+            ) =>
+                FinishRelocationResult(
+                    ZLinkRelocationUnitResult.Terminal(
+                        reason,
+                        commitKnowledge,
+                        sourceTerminalized: false
+                    )
+                );
+
+            ZLinkRelocationUnitResult FinishRelocationResult(ZLinkRelocationUnitResult result)
+            {
+                if (!sourceCompleted && seal is not null)
+                    activation.MarkRelocationTerminalWithCapturedReservations(seal);
+                return result;
             }
 
             // The source takes its work back only while it owns the authority row with this
@@ -1174,7 +1193,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             async ValueTask<ZLinkRelocationUnitResult> CompleteSettledCommitAsync()
             {
                 await CompleteCommittedAsync(sourceStopToken).ConfigureAwait(false);
-                return ZLinkRelocationUnitResult.Completed();
+                return FinishRelocationResult(ZLinkRelocationUnitResult.Completed());
             }
 
             async ValueTask StartActorMessageFollowAsync(
