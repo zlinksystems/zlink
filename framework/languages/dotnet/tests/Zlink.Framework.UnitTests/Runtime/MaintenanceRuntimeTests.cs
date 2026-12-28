@@ -779,6 +779,8 @@ public sealed class MaintenanceRuntimeTests
         using var fixture = Create();
         fixture.Runtime.MarkServing();
         var outboundDraining = fixture.Drain.OutboundDrainingToken;
+        fixture.Drain.ResetOutboundDrainingSignal();
+        Assert.Equal(outboundDraining, fixture.Drain.OutboundDrainingToken);
         fixture.Executor.Complete.TrySetResult(null);
 
         var shutdown = fixture.Runtime.ShutdownAsync().AsTask();
@@ -786,6 +788,9 @@ public sealed class MaintenanceRuntimeTests
         Assert.Equal(ZLinkFrameworkRuntimeState.Draining, fixture.Runtime.Status.State);
         Assert.True(outboundDraining.IsCancellationRequested);
         await shutdown;
+        fixture.Drain.ResetOutboundDrainingSignal();
+        Assert.False(fixture.Drain.OutboundDrainingToken.IsCancellationRequested);
+        Assert.NotEqual(outboundDraining, fixture.Drain.OutboundDrainingToken);
     }
 
     [Fact]

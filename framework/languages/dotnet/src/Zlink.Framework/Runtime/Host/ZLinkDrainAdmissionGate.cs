@@ -185,7 +185,23 @@ internal sealed class ZLinkDrainAdmissionGate
 
     internal void ResetOutboundDrainingSignal()
     {
-        Interlocked.Exchange(ref _outboundDraining, new CancellationTokenSource());
+        while (true)
+        {
+            var current = Volatile.Read(ref _outboundDraining);
+            if (!current.IsCancellationRequested) return;
+            var replacement = new CancellationTokenSource();
+            if (
+                ReferenceEquals(
+                    Interlocked.CompareExchange(ref _outboundDraining, replacement, current),
+                    current
+                )
+            )
+            {
+                current.Dispose();
+                return;
+            }
+            replacement.Dispose();
+        }
     }
 
     public bool IsSealed => (Volatile.Read(ref _admissionState) & SealedBit) != 0;

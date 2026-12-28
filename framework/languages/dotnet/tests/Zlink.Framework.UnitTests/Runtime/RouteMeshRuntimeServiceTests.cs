@@ -1250,7 +1250,6 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
         Assert.Equal(ZLinkRetryAdvice.RetryAfterBackoff, error.RetryAdvice);
 
-        source.Runtime.DrainAdmission.SignalOutboundDraining();
         var sendError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await source
                 .RouteClient.SendToChannel(

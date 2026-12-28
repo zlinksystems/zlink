@@ -223,7 +223,7 @@ public sealed class DurableRequestTests
         var submissions = 0;
 
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-            await ZLinkDurableRequest.RequestAsync(
+            await ZLinkDurableRequest.RequestAsync<string>(
                 [],
                 Stopwatch.GetTimestamp(),
                 TimeSpan.FromSeconds(5),

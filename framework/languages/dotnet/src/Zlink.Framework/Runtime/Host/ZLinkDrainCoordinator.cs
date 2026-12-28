@@ -237,6 +237,8 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
 
     internal void SignalOutboundDraining() => _admission.SignalOutboundDraining();
 
+    internal CancellationToken OutboundDrainingToken => _admission.OutboundDrainingToken;
+
     internal void ResetOutboundDrainingSignal() => _admission.ResetOutboundDrainingSignal();
 
     internal ZLinkDrainForceReason ResolveForceReason(

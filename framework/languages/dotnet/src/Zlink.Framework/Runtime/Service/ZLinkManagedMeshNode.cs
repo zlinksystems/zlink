@@ -5617,7 +5617,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 static failure => failure,
                 requestAdmission: requestAdmission,
                 absoluteDeadline: requestDeadline,
-                originalRequest: pendingRequest
+                originalRequest: pendingRequest,
+                getOutboundDrainingToken: _getOutboundDrainingToken
             )
             .ConfigureAwait(false);
     }
@@ -12174,7 +12175,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 receive,
                 requestAdmission: requestAdmission,
                 absoluteDeadline: requestDeadline,
-                originalRequest: operation
+                originalRequest: operation,
+                getOutboundDrainingToken: _getOutboundDrainingToken
             );
 
             TReply Decode(IReadOnlyList<Message> reply)
@@ -12955,7 +12957,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ZLinkRequestAdmission? requestAdmission = null,
         PendingOperation? ownerOperation = null,
         TimeSpan? absoluteDeadline = null,
-        NativeDurableRequestLifetime? suppliedLifetime = null
+        NativeDurableRequestLifetime? suppliedLifetime = null,
+        Func<CancellationToken>? getOutboundDrainingToken = null
     ) =>
         RequestNativeDurableWireAsync(
             target,
@@ -12971,7 +12974,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             requestAdmission,
             ownerOperation,
             absoluteDeadline,
-            suppliedLifetime
+            suppliedLifetime,
+            getOutboundDrainingToken: getOutboundDrainingToken
         );
 
     private async ValueTask<TReply> RequestNativeDurableWireAsync<TReply, TState>(
@@ -12989,7 +12993,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         PendingOperation? ownerOperation = null,
         TimeSpan? absoluteDeadline = null,
         NativeDurableRequestLifetime? suppliedLifetime = null,
-        PendingOperation<TReply>? originalRequest = null
+        PendingOperation<TReply>? originalRequest = null,
+        Func<CancellationToken>? getOutboundDrainingToken = null
     )
     {
         IReadOnlyList<Message>? ownedWire = wire;
@@ -13093,7 +13098,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                             },
                                             _deadlineTimeProvider,
                                             completion,
-                                            _getOutboundDrainingToken
+                                            getOutboundDrainingToken
                                         )
                                         .AsTask()
                                 );
@@ -13201,8 +13206,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             token,
                             () => ObservePeerRoute(target, targetNodeGeneration),
                             _deadlineTimeProvider,
-                            terminal,
-                            _getOutboundDrainingToken
+                            terminal
                         )
                         .ConfigureAwait(false);
                 }
