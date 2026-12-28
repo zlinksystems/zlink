@@ -126,6 +126,18 @@ original exception is preserved. If it is converted to a Framework exception, th
 exception is linked as its cause, and `ErrorKind` follows this section. Restoring the original
 exception from a remote wire failure is outside this guarantee.
 
+<a id="handler-error-message"></a>
+**The message of an ordinary exception thrown by application code isn't sent to a remote caller.**
+When an exception from a handler, filter, factory, lifecycle or Session callback, or custom codec
+becomes an error response to another node or to a STREAM client, the response carries only the
+`ErrorKind` that the path defines and the fixed text `The request failed.` It doesn't carry the
+exception's type name, message, or stack, because they can hold content that must not leave the
+server, such as an address or a file path. The original exception is kept only in the records of
+the node that ran the code. To tell the caller something, the application returns a Framework
+exception or a rejection, whose kind and message are delivered unchanged. A response sent over the
+wire to another node follows this rule even in the same process, and a call within the same runtime
+preserves the original exception as described above.
+
 <a id="bounded-queue-failure"></a>
 **A full Framework-owned queue is not an error.** The work waits until room appears. There are two ways to slow
 what is coming in: the [`PAUSED`](../01-execution/04-application-job-queue-and-backpressure.en.md#6-pressure-state-and-socket-control)
@@ -219,6 +231,14 @@ item below leads to one contract test.
 **`ErrorKind` values and count**
 
 - Each language's 12 `ErrorKind`s and numbers match.
+
+**Error message sent to a remote caller**
+
+- When a handler throws an ordinary exception with message `X`, callers on another node or a STREAM client, over
+  ClientServer, a RouteMesh channel, Spot, Actor, and STREAM, all receive `InternalFailure` and the fixed text. `X`
+  appears nowhere in the response, and the error record of the node that ran the handler contains `X`. The same holds
+  for an exception that a Session factory throws on the first `Request`.
+- On the same paths, the kind and message of a Framework exception thrown by the handler reach the caller unchanged.
 
 **`Send` completion boundary**
 

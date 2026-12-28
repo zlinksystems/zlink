@@ -62,6 +62,7 @@ class DisconnectReason(IntEnum):
     HANDSHAKE_FAILED = 3
     TRANSPORT_ERROR = 4
     CTX_TERM = 5
+    MESSAGE_TOO_LARGE = 6
 
 __all__ = [
     "CloseResult",

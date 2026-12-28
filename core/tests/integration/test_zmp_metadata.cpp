@@ -907,6 +907,80 @@ void test_completion_lane_rejects_data_and_request_kinds_without_completing_them
     }
 }
 
+void test_completion_lane_record_charge_limit_disconnects_on_empty_reply_parts ()
+{
+    void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
+    const int64_t max_message_size = 1;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (server, ZLINK_OPT_MAXMSGSIZE, &max_message_size,
+                        sizeof (max_message_size)));
+    char endpoint[MAX_SOCKET_STRING];
+    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+
+    const uint64_t pair_id = 1260;
+    // Keep the synthetic Application routing frame within MAXMSGSIZE.
+    const char *const routing_id = "c";
+    fd_t application = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
+    fd_t completion = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
+    TEST_ASSERT_NOT_EQUAL (retired_fd, application);
+    TEST_ASSERT_NOT_EQUAL (retired_fd, completion);
+    TEST_ASSERT_TRUE (send_paired_dealer_handshake (
+      application, routing_id, pair_id, 1, 0, test_zmp_wire::socket_router,
+      NULL, 2));
+    TEST_ASSERT_TRUE (send_paired_dealer_handshake (
+      completion, routing_id, pair_id, 1, 1, test_zmp_wire::socket_router,
+      NULL, 2));
+    TEST_ASSERT_TRUE (wait_for_raw_ready (application));
+    TEST_ASSERT_TRUE (wait_for_raw_ready (completion));
+    TEST_ASSERT_TRUE (wait_for_transport_pair_admission (server, pair_id, 1));
+
+    // The admission helper closes its READY monitor before this probe opens.
+    test_monitor_probe_t probe;
+    void *monitor = open_test_monitor_probe (
+      server, ZLINK_EVENT_DISCONNECTED, &probe);
+    TEST_ASSERT_NOT_NULL (monitor);
+
+    zlink_msg_t request;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&request, 1));
+    *static_cast<unsigned char *> (zlink_msg_data (&request)) = 'q';
+    zlink_completion_id_t completion_id = 0;
+    const zlink_routing_id_t target_rid = make_text_routing_id (routing_id);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_request (server, &target_rid, &request, 1, ZLINK_SEND_FLAGS_NONE,
+                     5000, NULL, &completion_id));
+    TEST_ASSERT_TRUE (completion_id != 0);
+    const uint64_t request_sequence =
+      read_raw_request_sequence (application);
+
+    std::vector<unsigned char> wire = make_zmp_wire_frame (
+      test_zmp_wire::zmp_flag_more, test_zmp_wire::zmp_kind_reply,
+      request_sequence, NULL, 0);
+    const std::vector<unsigned char> empty_more = make_zmp_wire_frame (
+      test_zmp_wire::zmp_flag_more, test_zmp_wire::zmp_kind_data, 0, NULL, 0);
+    for (size_t i = 1; i < 100000; ++i)
+        test_zmp_wire::append_wire_frame (&wire, empty_more);
+    (void) send_all (completion, wire.data (), wire.size ());
+
+    zlink_completion_t result = receive_request_completion_eventually (server);
+    TEST_ASSERT_EQUAL_UINT64 (completion_id, result.completion_id);
+    TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_NOT_CONNECTED, result.request_result);
+    zlink_completion_close (&result);
+
+    int disconnected_index = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_DISCONNECTED, 0, 5000, &disconnected_index));
+    const zlink_monitor_event_t disconnected =
+      test_monitor_probe_record_at (&probe, disconnected_index);
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_MESSAGE_TOO_LARGE,
+                              disconnected.value);
+    close (completion);
+    close (application);
+    close_test_monitor_probe (&monitor, &probe);
+    test_context_socket_close_zero_linger (server);
+}
+
 
 void test_error_reply_completion_decodes_errno_and_hides_invalid_payloads ()
 {
@@ -968,6 +1042,8 @@ int main (void)
     RUN_ZMP_METADATA_TEST (test_selected_route_stays_when_unpaired_lane_ends);
     RUN_ZMP_METADATA_TEST (
       test_completion_lane_rejects_data_and_request_kinds_without_completing_them);
+    RUN_ZMP_METADATA_TEST (
+      test_completion_lane_record_charge_limit_disconnects_on_empty_reply_parts);
     RUN_ZMP_METADATA_TEST (
       test_error_reply_completion_decodes_errno_and_hides_invalid_payloads);
 
