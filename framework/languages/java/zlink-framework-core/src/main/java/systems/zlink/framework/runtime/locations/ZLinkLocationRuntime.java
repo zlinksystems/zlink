@@ -442,7 +442,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             result.whenComplete(
                     (ignored, failure) -> {
                         tracked();
-                        if (result.isCancelled()) creation.toCompletableFuture().cancel(false);
+                        if (result.isCancelled()) {
+                            lost.cancel(false);
+                            creation.toCompletableFuture().cancel(false);
+                        }
                     });
             return result;
         }
@@ -470,7 +473,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             result.completeExceptionally(rightLost());
                         }
                     });
-            return result;
+            return stepUntilLost(result);
         }
 
         /** One step of the creation, which it does not wait for either once the right ended. */

@@ -513,6 +513,44 @@ final class ZLinkAcceptedCreationWaitTest {
         }
     }
 
+    @Test
+    void cancelingAPublicActorCreationReleasesItsPausedReservation() throws Exception {
+        ACTOR_FACTORIES.set(0);
+        try (var fixture = startRuntime("accepted-canceled-owner")) {
+            var actorId = "canceled-actor";
+            var gate =
+                    fixture.store()
+                            .hold(
+                                    ZLinkAuthorityKeyCodec.storeKey(
+                                                    ZLinkAuthorityKeyCodec.actor(actorId))
+                                            .value());
+            var operation =
+                    fixture.runtime()
+                            .actorManager()
+                            .create(actorId, "member")
+                            .submit()
+                            .toCompletableFuture();
+            gate.entered().get(5, TimeUnit.SECONDS);
+            fixture.store().available = false;
+            assertFalse(
+                    await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(fixture.runtime())));
+            fixture.time().advance(INTERVAL.plus(RENEW_TIMEOUT).plusNanos(1));
+            assertFalse(fixture.locationRuntime().isOwnerAdmissionOpen());
+            fixture.store().available = true;
+            gate.release().complete(null);
+            assertFalse(operation.isDone());
+            assertTrue(operation.cancel(false));
+            gate.aborted.get(5, TimeUnit.SECONDS);
+            assertTrue(operation.isCancelled());
+            assertEquals(
+                    0, ZLinkLocationRuntimeTestAccess.pendingCreations(fixture.locationRuntime()));
+            assertTrue(
+                    await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(fixture.runtime())));
+            await(fixture.runtime().actorManager().create(actorId, "member").submit());
+            assertEquals(1, ACTOR_FACTORIES.get());
+        }
+    }
+
     private static RuntimeFixture startRuntime(String owner) throws Exception {
         var time = new ZLinkManualElapsedTime(0);
         var store = new CreationStore();
