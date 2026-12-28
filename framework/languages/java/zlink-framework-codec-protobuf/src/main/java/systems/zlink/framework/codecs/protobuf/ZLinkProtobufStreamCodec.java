@@ -4,10 +4,10 @@ import com.google.protobuf.MessageLite;
 
 import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 import systems.zlink.stream.connector.ZLinkStreamCodec;
+import systems.zlink.stream.connector.ZLinkStreamEncodedPayload;
 import systems.zlink.stream.connector.ZLinkStreamError;
 import systems.zlink.stream.connector.ZLinkStreamErrorCode;
 import systems.zlink.stream.connector.ZLinkStreamException;
-import systems.zlink.stream.connector.ZLinkStreamEncodedPayload;
 import systems.zlink.stream.connector.ZLinkStreamTypedCodec;
 
 enum ZLinkProtobufStreamCodec implements ZLinkStreamTypedCodec {

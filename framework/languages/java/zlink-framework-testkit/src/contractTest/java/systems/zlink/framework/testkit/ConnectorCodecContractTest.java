@@ -67,8 +67,7 @@ final class ConnectorCodecContractTest {
 
                 ZLinkStreamException sendFailure =
                         assertThrows(
-                                ZLinkStreamException.class,
-                                () -> connector.send("plain").submit());
+                                ZLinkStreamException.class, () -> connector.send("plain").submit());
                 assertEquals(ZLinkStreamErrorCode.VALIDATION_FAILED, sendFailure.errorCode());
 
                 ZLinkStreamException requestFailure =
