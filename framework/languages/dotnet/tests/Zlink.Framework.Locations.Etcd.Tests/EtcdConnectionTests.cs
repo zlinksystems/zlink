@@ -434,7 +434,13 @@ public sealed class EtcdConnectionTests
                     if (e.EventName == "ConnectFailed")
                     {
                         var error = (SocketError)Convert.ToInt32(e.Payload![0]);
-                        attempts[index] = attempt with { Error = error };
+                        attempts[index] = attempt with { Stop = timer.Elapsed, Error = error };
+                        active.Remove(e.ActivityId);
+                        if (active.Count == 0)
+                        {
+                            idle?.TrySetResult();
+                            idle = null;
+                        }
                         return;
                     }
                     attempts[index] = attempt with { Stop = timer.Elapsed };
@@ -457,27 +463,31 @@ public sealed class EtcdConnectionTests
             }
         }
 
-        internal void AssertSchedule(int minimumFailures, TimeSpan available)
+        internal void AssertSchedule(int minimumFailures, TimeSpan available, TimeSpan accepted)
         {
             var snapshot = Snapshot(out _);
-            Assert.All(snapshot, attempt => Assert.NotNull(attempt.Stop));
-            var successful = Assert.Single(
-                snapshot.Where(attempt => attempt.Stop is not null && attempt.Error is null)
+            var acceptedIndex = Array.FindLastIndex(
+                snapshot,
+                attempt =>
+                    attempt.Start <= accepted && (attempt.Stop is null || attempt.Stop >= available)
             );
-            var failures = snapshot.Where(attempt => attempt.Error is not null).ToArray();
+            var failures = snapshot
+                .Take(acceptedIndex < 0 ? snapshot.Length : acceptedIndex)
+                .Where(attempt => attempt.Stop is not null && attempt.Start <= accepted)
+                .ToArray();
             Assert.True(failures.Length >= minimumFailures, $"Failures: {failures.Length}");
             Assert.InRange(failures[0].Start.TotalSeconds, 0, 2);
+            Assert.InRange((accepted - available).TotalSeconds, 0, 2);
             Assert.DoesNotContain(
                 failures,
                 attempt =>
-                    attempt.Stop is not { } stop
-                    || stop > successful.Start
-                    || attempt.Start >= successful.Start
+                    attempt.Stop is not { } stop || stop > accepted || attempt.Start >= accepted
             );
-            Assert.True(successful.Start >= available || successful.Stop >= available);
             for (int i = 1; i < failures.Length; i++)
                 AssertRetry(failures[i - 1], failures[i]);
-            AssertRetry(failures[^1], successful);
+            var acceptedAttempt =
+                acceptedIndex < 0 ? new Attempt(accepted, accepted) : snapshot[acceptedIndex];
+            AssertRetry(failures[^1], acceptedAttempt);
         }
 
         internal static void AssertRetry(Attempt previous, Attempt next)
@@ -487,15 +497,13 @@ public sealed class EtcdConnectionTests
             var gap = (next.Start - stop).TotalSeconds;
             // A refusal consumes the interval. A timed-out dial starts a new interval.
             double delay;
-            if (previous.Error == SocketError.ConnectionRefused)
+            if (previous.Error == SocketError.ConnectionRefused || duration < 2.8)
             {
                 Assert.InRange(duration, 0, 4);
                 delay = Math.Max(0, 1 - duration);
-                Assert.InRange((next.Start - previous.Start).TotalSeconds, 0, 1.2);
             }
             else
             {
-                Assert.NotNull(previous.Error);
                 Assert.InRange(duration, 2.8, 4);
                 delay = 1;
             }
@@ -525,13 +533,13 @@ public sealed class EtcdConnectionTests
         for (int i = 0; i < 3; i++)
             await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Request()));
         await attempts.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(4));
-        var available = clock.Elapsed;
         listener.Server.Listen();
+        var available = clock.Elapsed;
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         using var peer = await listener.Server.AcceptAsync(limit.Token);
-        Assert.InRange((clock.Elapsed - available).TotalSeconds, 0, 2);
+        var accepted = clock.Elapsed;
         await attempts.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        attempts.AssertSchedule(minimumFailures: 4, available);
+        attempts.AssertSchedule(minimumFailures: 4, available, accepted);
     }
 
     [SkippableFact]

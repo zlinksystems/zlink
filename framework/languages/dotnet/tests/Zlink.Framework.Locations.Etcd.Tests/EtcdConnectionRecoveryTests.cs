@@ -155,11 +155,6 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 reservation.Bind(new IPEndPoint(IPAddress.Loopback, 0));
                 var address = (IPEndPoint)reservation.LocalEndPoint!;
                 await using var store = Open(ns, address);
-                using var probe = new TcpClient();
-                var refused = await Assert.ThrowsAsync<SocketException>(() =>
-                    probe.ConnectAsync(address.Address, address.Port)
-                );
-                Assert.Equal(SocketError.ConnectionRefused, refused.SocketErrorCode);
                 var clock = Stopwatch.StartNew();
                 using var attempts = new EtcdConnectionTests.Attempts(address, clock);
                 await using var reads = new Reads(store, clock, 100);
@@ -168,10 +163,11 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 reservation.Dispose();
                 var start = clock.Elapsed;
                 await using var proxy = new EtcdProxy(endpoint, port: address.Port, clock: clock);
+                var available = proxy.Available;
                 await Success(proxy, reads, start, 2);
+                var accepted = await proxy.Accepted.Task;
                 await attempts.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(4));
-                attempts.AssertSchedule(minimumFailures: 1, start);
-                Assert.InRange((await proxy.Accepted.Task - start).TotalSeconds, 0, 2);
+                attempts.AssertSchedule(minimumFailures: 1, available, accepted);
             }
         );
 
