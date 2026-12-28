@@ -391,6 +391,7 @@ TEST (FrameworkRelocationSealContract, pending_push_releases_batch_for_another_s
     ASSERT_TRUE (
       host::public_host_runtime_test_access_t::dispatch_claim (*owner, closing).result ());
     EXPECT_EQ (closing->outstanding (), 0u);
+    zlink::framework::test::acknowledge_delivery ();
     const auto drops = events->snapshot ();
     ASSERT_FALSE (drops.empty ());
     EXPECT_EQ (drops.back ().reason, message_flow_reason_t::shutdown);
