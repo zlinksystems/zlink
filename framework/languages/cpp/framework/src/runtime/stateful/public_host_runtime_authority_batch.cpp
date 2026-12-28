@@ -158,7 +158,8 @@ std::shared_ptr<void> public_host_runtime_t::reserve_owned_infrastructure_task (
             return {};
         ++_owned_infrastructure_task_count;
     }
-    return std::shared_ptr<void> (host.get (), [host = std::move (host)] (void *) {
+    auto *const host_pointer = host.get ();
+    return std::shared_ptr<void> (host_pointer, [host = std::move (host)] (void *) {
         host->release_owned_infrastructure_task ();
       });
 }
