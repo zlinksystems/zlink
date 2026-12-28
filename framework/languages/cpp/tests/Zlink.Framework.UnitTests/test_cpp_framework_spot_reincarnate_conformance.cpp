@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <fstream>
 #include <functional>
@@ -157,6 +158,7 @@ struct evidence_t
     std::promise<void> send_terminated;
     std::promise<void> relocation_readiness_held;
     bool throw_initializer = false;
+    std::condition_variable initializer_reported;
     std::string initializer_record;
     std::vector<std::string> send_diagnostics;
     std::vector<std::string> send_error_types;
@@ -1150,6 +1152,7 @@ void configure_app (zf::app_t &app,
                       if (std::string_view (error.what ()) == "private initializer detail") {
                           std::lock_guard lock (evidence->mutex);
                           evidence->initializer_record = error.what ();
+                          evidence->initializer_reported.notify_all ();
                       }
                   }
               }
@@ -1494,7 +1497,10 @@ void check_pending_initializer_two_requests (branch_t kind, bool throw_initializ
                new_authority.owner.lease_generation);
     EXPECT_EQ (exercise->original_authority->allocation.target.node_rid.value (),
                new_authority.allocation.target.node_rid.value ());
-    std::lock_guard lock (evidence->mutex);
+    std::unique_lock lock (evidence->mutex);
+    if (throw_initializer)
+        evidence->initializer_reported.wait_for (
+          lock, request_timeout, [&] { return !evidence->initializer_record.empty (); });
     EXPECT_EQ (evidence->initializing_generation, new_authority.object_generation);
     EXPECT_EQ (evidence->factory_calls_at_close + 1, exercise->factories_before_followup);
     EXPECT_EQ (exercise->factories_before_followup, evidence->factory_calls);
@@ -1508,8 +1514,11 @@ void check_pending_initializer_two_requests (branch_t kind, bool throw_initializ
         for (const auto *result : {&*exercise->intent_result, &*exercise->followup_result}) {
             EXPECT_FALSE (*result);
             EXPECT_NE (nullptr, result->error ());
-            if (throw_initializer && result->error ())
-                EXPECT_STREQ ("The request failed.", result->error ()->what ());
+            if (throw_initializer && result->error ()) {
+                EXPECT_EQ (zf::framework_error_kind_t::internal_failure, result->error_kind ());
+                EXPECT_STREQ ("Instance Spot activation request failed.",
+                              result->error ()->what ());
+            }
             EXPECT_NE (zf::framework_error_kind_t::deadline_exceeded, result->error_kind ());
             EXPECT_NE (zf::framework_error_kind_t::shutting_down, result->error_kind ());
             EXPECT_NE (zf::framework_error_kind_t::not_found, result->error_kind ());
