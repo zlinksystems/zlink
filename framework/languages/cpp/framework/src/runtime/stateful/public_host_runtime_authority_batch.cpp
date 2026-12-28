@@ -463,13 +463,30 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     const foundation::call_id_t operation{local.lifecycle_generation (),
                                                           request.correlation};
                     const auto operations = _transport->operation_registry ();
-                    auto close = co_await _sessions.admit_close_current (
-                      request,
-                      {local.routing_id ().to_bytes (), local.lifecycle_generation (),
-                       owner->owner_id, static_cast<std::uint64_t> (owner->lease_generation), {}, 0},
-                      [operations, operation, same_host_request] {
-                          return !same_host_request || operations->contains (operation);
-                      });
+                    auto admitted_close = co_await runtime::await_result (
+                      _sessions.admit_close_current (
+                        request,
+                        {local.routing_id ().to_bytes (), local.lifecycle_generation (),
+                         owner->owner_id,
+                         static_cast<std::uint64_t> (owner->lease_generation), {}, 0},
+                        [operations, operation, same_host_request] {
+                            return !same_host_request || operations->contains (operation);
+                        }));
+                    if (!admitted_close) {
+                        const auto failure =
+                          messaging::request_failure_mapper_t{}.target_failure_reply (
+                            admitted_close.exception ());
+                        _transport->reply_bound_session_bind (
+                          mailbox_record,
+                          failure ? failure->terminal_result
+                                  : static_cast<std::uint32_t> (
+                                      protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                          failure ? failure->failure_code
+                                  : static_cast<std::uint32_t> (
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
+                        continue;
+                    }
+                    auto close = std::move (admitted_close.value ());
                     auto rejected_record = mailbox_record;
                     if (!track_owned_infrastructure_task (
                           complete_bound_session_close (std::move (mailbox_record),
