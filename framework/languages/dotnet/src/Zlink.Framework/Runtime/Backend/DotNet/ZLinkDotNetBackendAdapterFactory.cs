@@ -1,11 +1,13 @@
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Backend.DotNet.Adapters;
+using Zlink.Framework.Runtime.Host;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet;
 
 internal sealed class ZLinkDotNetBackendAdapterFactory(
     ILoggerFactory? loggerFactory = null,
-    ZLinkTelemetrySubmission? telemetrySubmission = null
+    ZLinkTelemetrySubmission? telemetrySubmission = null,
+    ZLinkDrainAdmissionGate? drainAdmission = null
 ) : IZLinkBackendAdapterFactory
 {
     private static readonly IZLinkMonitoringBackendAdapter MonitoringAdapter =
@@ -14,7 +16,8 @@ internal sealed class ZLinkDotNetBackendAdapterFactory(
     public IZLinkBackendRuntimeContext CreateRuntimeContext() =>
         new ZLinkDotNetBackendRuntimeContext(
             loggerFactory?.CreateLogger<ZLinkManagedMeshNode>(),
-            telemetrySubmission
+            telemetrySubmission,
+            drainAdmission
         );
 
     public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter()

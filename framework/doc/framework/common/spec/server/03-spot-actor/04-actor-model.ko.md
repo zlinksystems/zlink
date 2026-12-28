@@ -510,7 +510,7 @@ Framework는 다음 순서로 destroy를 진행한다.
    상태로 destroy가 진행 중임을 관찰한다(`GetOrCreate`의 대기는 [§6.5](#65-create와-getorcreate의-차이), `Create`의 결과는
    [Location runtime §7](../05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다) 결과 표의 `Closing` 행).
 2. 진행 중인 lifecycle 작업을 정리한다.
-3. Session binding을 제거한다.
+3. Session binding을 제거하고 [Session owner에 알린다](../04-session/02-session-actor-binding.ko.md#actor-destroy-unbound).
 4. Location ownership과 registry entry를 제거한다.
 
 | 상태 | Destroy 결과 |

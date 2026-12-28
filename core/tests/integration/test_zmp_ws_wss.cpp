@@ -499,7 +499,7 @@ void test_zmp_ws_malformed_frame_during_output ()
     int disconnected_index = -1;
     TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
       &probe, ZLINK_EVENT_DISCONNECTED, ready_index + 1, 5000, &disconnected_index));
-    TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_HANDSHAKE_FAILED,
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_TRANSPORT_ERROR,
                               test_monitor_probe_record_at (&probe, disconnected_index).value);
 
     boost::system::error_code ignored;
@@ -773,7 +773,7 @@ void test_zmp_wss_malformed_frame_during_output ()
     int disconnected_index = -1;
     TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
       &probe, ZLINK_EVENT_DISCONNECTED, ready_index + 1, 5000, &disconnected_index));
-    TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_HANDSHAKE_FAILED,
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_TRANSPORT_ERROR,
                               test_monitor_probe_record_at (&probe, disconnected_index).value);
 
     boost::system::error_code ignored;

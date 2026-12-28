@@ -200,7 +200,7 @@ Shared enums referenced across every entry above.
 | `monitor_source_kind` | `monitor_status_t::source_kind` | `socket`(1), `spot_pub`(3), `spot_sub`(4) — the latter two are declared but, like `monitor_target_kind_t::spot`, have no reachable public source in the bindings layer (SPOT/Actor lives only at the framework layer) |
 | `monitor_state` | `monitor_status_t::state_flags` (bitmask) | `ready`(1), `bound_ready`(2), `closed`(8) |
 | `monitor_status_detail` | `monitor_status_t::detail_flags` (bitmask) | `snd_pending_msgs`(2), `rcv_pending_msgs`(4) |
-| `disconnect_reason` | Not reached through any entry documented in this category | `unknown`, `handshake_failed`, `transport_error`, `ctx_term` |
+| `disconnect_reason` | Not reached through any entry documented in this category | `unknown`, `handshake_failed`, `transport_error`, `ctx_term`, `message_too_large` |
 | `poll_source_kind_t` | `poll_event_t::source_kind` | `socket`, `fd`, `timer` |
 | `poll_event_flag_t` | `poller_t::add`/`modify`/`wait`, `poll_item_t`, `zlink::poll` | `none`, `pollin`, `pollout`, `pollerr`, `pollcompletion` (no `pollpri` in this projection, unlike dotnet's `PollEventFlags.PollPri`) |
 

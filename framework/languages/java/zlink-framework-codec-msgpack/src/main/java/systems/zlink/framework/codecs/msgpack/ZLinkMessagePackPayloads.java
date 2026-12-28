@@ -1,38 +1,43 @@
 package systems.zlink.framework.codecs.msgpack;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.util.JsonParserDelegate;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.Module;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+
+import org.msgpack.core.MessagePack;
+import org.msgpack.core.MessageUnpacker;
+import org.msgpack.jackson.dataformat.MessagePackFactory;
 
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
 import systems.zlink.framework.runtime.internal.json.ZLinkProtobufMessageRefusal;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 
 final class ZLinkMessagePackPayloads {
-    private static final ObjectMapper MAPPER =
-            JsonMapper.builder()
-                    .configure(MapperFeature.ACCEPT_CASE_INSENSITIVE_PROPERTIES, true)
-                    .configure(MapperFeature.USE_STD_BEAN_NAMING, true)
-                    .findAndAddModules()
-                    .addModule(ZLinkProtobufMessageRefusal.module("MessagePack codec"))
-                    .build();
+    private static final ObjectMapper MAPPER = mapper();
 
     private ZLinkMessagePackPayloads() {}
 
     static byte[] encode(Object value, String surface) {
-        if (value instanceof byte[] bytes) {
-            return bytes;
-        }
-        if (value instanceof Message message) {
-            return message.toByteArray();
-        }
-        if (value instanceof String text) {
-            return text.getBytes(StandardCharsets.UTF_8);
-        }
         try {
             return MAPPER.writeValueAsBytes(value);
         } catch (JsonProcessingException ex) {
@@ -47,22 +52,200 @@ final class ZLinkMessagePackPayloads {
     }
 
     static <T> T decode(byte[] bytes, Class<T> type, String surface) {
-        if (type == String.class) {
-            return type.cast(new String(bytes, StandardCharsets.UTF_8));
-        }
-        if (type == byte[].class) {
-            return type.cast(bytes);
-        }
-        if (type == Message.class) {
-            return type.cast(Message.from(bytes));
-        }
-        try {
-            return MAPPER.readValue(bytes, type);
+        try (MessageUnpacker unpacker = MessagePack.newDefaultUnpacker(bytes)) {
+            unpacker.skipValue();
+            if (unpacker.hasNext()) {
+                throw new IllegalArgumentException("MessagePack payload contains trailing bytes");
+            }
+            try (JsonParser parser = new CheckedParser(MAPPER.createParser(bytes))) {
+                return MAPPER.readValue(parser, type);
+            }
         } catch (IOException ex) {
             var refusal = ZLinkJsonDiagnostic.fromProtobufRefusal(type, ex);
             if (refusal != null) throw refusal;
             throw new IllegalArgumentException(
                     "failed to decode MessagePack " + surface + " as " + type.getName(), ex);
+        } catch (RuntimeException ex) {
+            throw new IllegalArgumentException(
+                    "failed to decode MessagePack " + surface + " as " + type.getName(), ex);
+        }
+    }
+
+    private static ObjectMapper mapper() {
+        ObjectMapper mapper =
+                JsonMapper.builder(new MessagePackFactory())
+                        .configure(MapperFeature.ACCEPT_CASE_INSENSITIVE_PROPERTIES, false)
+                        .configure(MapperFeature.USE_STD_BEAN_NAMING, true)
+                        .configure(MapperFeature.ALLOW_COERCION_OF_SCALARS, false)
+                        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+                        .configure(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES, false)
+                        .configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, true)
+                        .configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false)
+                        .configure(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS, true)
+                        .configure(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, false)
+                        .propertyNamingStrategy(ZLinkFrameworkJsonProfile.propertyNamingStrategy())
+                        // Let the Kotlin module construct its instantiator before we wrap it.
+                        .addModule(ZLinkFrameworkJsonProfile.optionalPrimitiveValueModule())
+                        .findAndAddModules()
+                        .addModule(new JavaTimeModule())
+                        .addModule(messagePackValueModule())
+                        .addModule(ZLinkFrameworkJsonProfile.routingIdModule())
+                        .addModule(ZLinkProtobufMessageRefusal.module("MessagePack codec"))
+                        .build();
+        ZLinkFrameworkJsonProfile.applyMessagePackConstructorRequiredness(mapper);
+        return mapper;
+    }
+
+    private static Module messagePackValueModule() {
+        SimpleModule module = new SimpleModule("zlink-msgpack-typed-values");
+        module.addDeserializer(byte.class, new CheckedByteDeserializer(byte.class));
+        module.addDeserializer(Byte.class, new CheckedByteDeserializer(Byte.class));
+        module.addDeserializer(
+                String.class,
+                new JsonDeserializer<>() {
+                    @Override
+                    public String deserialize(JsonParser parser, DeserializationContext context)
+                            throws IOException {
+                        if (parser.currentToken() != JsonToken.VALUE_STRING) {
+                            throw JsonMappingException.from(
+                                    parser, "string values require MessagePack str");
+                        }
+                        return parser.getText();
+                    }
+                });
+        module.addDeserializer(
+                byte[].class,
+                new JsonDeserializer<>() {
+                    @Override
+                    public byte[] deserialize(JsonParser parser, DeserializationContext context)
+                            throws IOException {
+                        if (parser.currentToken() != JsonToken.VALUE_EMBEDDED_OBJECT) {
+                            throw JsonMappingException.from(
+                                    parser, "byte arrays require MessagePack bin");
+                        }
+                        return parser.getBinaryValue();
+                    }
+                });
+        module.addSerializer(
+                BigDecimal.class,
+                new JsonSerializer<>() {
+                    @Override
+                    public void serialize(
+                            BigDecimal value,
+                            com.fasterxml.jackson.core.JsonGenerator generator,
+                            SerializerProvider serializers)
+                            throws IOException {
+                        generator.writeString(value.toString());
+                    }
+                });
+        module.addDeserializer(
+                BigDecimal.class,
+                new JsonDeserializer<>() {
+                    @Override
+                    public BigDecimal deserialize(JsonParser parser, DeserializationContext context)
+                            throws IOException {
+                        if (parser.currentToken() != JsonToken.VALUE_STRING) {
+                            throw JsonMappingException.from(
+                                    parser, "framework-json-v1 decimal must be a string");
+                        }
+                        try {
+                            return new BigDecimal(parser.getText());
+                        } catch (NumberFormatException failure) {
+                            throw context.weirdStringException(
+                                    parser.getText(), BigDecimal.class, "invalid decimal string");
+                        }
+                    }
+                });
+        module.addSerializer(
+                Message.class,
+                new JsonSerializer<>() {
+                    @Override
+                    public void serialize(
+                            Message value,
+                            com.fasterxml.jackson.core.JsonGenerator generator,
+                            SerializerProvider serializers)
+                            throws IOException {
+                        throw JsonMappingException.from(
+                                generator, "Message values are not supported by MessagePack");
+                    }
+                });
+        module.addDeserializer(
+                Message.class,
+                new JsonDeserializer<>() {
+                    @Override
+                    public Message deserialize(JsonParser parser, DeserializationContext context)
+                            throws IOException {
+                        throw JsonMappingException.from(
+                                parser, "Message values are not supported by MessagePack");
+                    }
+                });
+        return module;
+    }
+
+    // TokenBuffer replays polymorphic properties with a parser that accepts unsigned bytes.
+    private static final class CheckedByteDeserializer extends StdDeserializer<Byte> {
+        private CheckedByteDeserializer(Class<Byte> type) {
+            super(type);
+        }
+
+        @Override
+        public Byte deserialize(JsonParser parser, DeserializationContext context)
+                throws IOException {
+            if (parser.currentToken() != JsonToken.VALUE_NUMBER_INT) {
+                return (Byte) context.handleUnexpectedToken(handledType(), parser);
+            }
+            int value = parser.getIntValue();
+            if (value < Byte.MIN_VALUE || value > Byte.MAX_VALUE) {
+                throw JsonMappingException.from(parser, "integer value is outside the byte range");
+            }
+            return (byte) value;
+        }
+
+        @Override
+        public Byte getNullValue(DeserializationContext context) throws JsonMappingException {
+            if (handledType().isPrimitive()) {
+                return context.reportInputMismatch(byte.class, "primitive byte cannot be null");
+            }
+            return null;
+        }
+    }
+
+    private static final class CheckedParser extends JsonParserDelegate {
+        private CheckedParser(JsonParser parser) {
+            super(parser);
+        }
+
+        @Override
+        public int getIntValue() throws IOException {
+            return (int) checkedInteger(Integer.MIN_VALUE, Integer.MAX_VALUE);
+        }
+
+        @Override
+        public long getLongValue() throws IOException {
+            return checkedInteger(Long.MIN_VALUE, Long.MAX_VALUE);
+        }
+
+        @Override
+        public short getShortValue() throws IOException {
+            return (short) checkedInteger(Short.MIN_VALUE, Short.MAX_VALUE);
+        }
+
+        @Override
+        public byte getByteValue() throws IOException {
+            return (byte) checkedInteger(Byte.MIN_VALUE, Byte.MAX_VALUE);
+        }
+
+        private long checkedInteger(long minimum, long maximum) throws IOException {
+            if (currentToken() != JsonToken.VALUE_NUMBER_INT) {
+                throw JsonMappingException.from(this, "integer values require an integer");
+            }
+            BigInteger value = getBigIntegerValue();
+            if (value.compareTo(BigInteger.valueOf(minimum)) < 0
+                    || value.compareTo(BigInteger.valueOf(maximum)) > 0) {
+                throw JsonMappingException.from(
+                        this, "integer value is outside the receiving type's range");
+            }
+            return value.longValue();
         }
     }
 

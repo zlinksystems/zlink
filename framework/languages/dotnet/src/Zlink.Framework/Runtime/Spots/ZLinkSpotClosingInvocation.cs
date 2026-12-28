@@ -9,6 +9,7 @@ internal static class ZLinkSpotClosingInvocation
         // The lifecycle caller observes the closing terminal. The activation
         // token belongs to the work the activation is shutting down.
         item.ExecutionToken = CancellationToken.None;
+        item.AllowCancelBeforeStart();
         item.ErrorReporter = static _ => { };
     }
 

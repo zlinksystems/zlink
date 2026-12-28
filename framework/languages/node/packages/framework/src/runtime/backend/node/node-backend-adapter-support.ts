@@ -9,8 +9,8 @@ import { loadBinding } from '../node-backend-adapter';
 import { SubmitResult, ZLinkBackendResultError } from '../runtime-values';
 const nativeErrnoValues = osConstants.errno;
 const completedSend: Promise<void> = Promise.resolve();
-/** Set by the binding's CompletionOwner on a request submission that waits for room. */
-const WITHDRAW_REQUEST = Symbol.for('@zlink-systems/zlink:withdraw-request');
+/** Set by the binding's CompletionOwner on a submission that waits for room. */
+const WITHDRAW_OPERATION = Symbol.for('@zlink-systems/zlink:withdraw-request');
 
 export type ZLinkBindingModule = typeof import('@zlink-systems/zlink');
 export const zlink = loadBinding() as ZLinkBindingModule;
@@ -155,11 +155,15 @@ export function submitBindingSend(
     throw translateBindingResultError(error, 'submit');
   }
   if (submission.result === SubmitResult.Backpressured) {
+    const withdraw = (submission as { readonly [WITHDRAW_OPERATION]?: () => boolean })[
+      WITHDRAW_OPERATION
+    ];
     return {
       result: submission.result,
       admitted: submission.admitted.catch((error) => {
         throw translateBindingResultError(error, 'completion');
-      })
+      }),
+      ...(withdraw === undefined ? {} : { withdraw })
     };
   }
   // Binding SendSubmission is the closed OK | BACKPRESSURED snapshot.
@@ -260,8 +264,8 @@ export function withdrawWithOperation(
   submission: import('@zlink-systems/zlink').RequestSubmission,
   operation: Pick<OperationHandle<unknown>, 'withdraw'>
 ): void {
-  operation.withdraw = (submission as { readonly [WITHDRAW_REQUEST]?: () => boolean })[
-    WITHDRAW_REQUEST
+  operation.withdraw = (submission as { readonly [WITHDRAW_OPERATION]?: () => boolean })[
+    WITHDRAW_OPERATION
   ];
 }
 

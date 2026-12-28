@@ -79,6 +79,10 @@ class EnumValueTests(unittest.TestCase):
         self.assertEqual(int(zlink.ErrorCode.EFSM), 156384763)
         self.assertEqual(int(zlink.ErrorCode.EMTHREAD), 156384766)
 
+    def test_disconnect_reason_values(self):
+        self.assertEqual(int(zlink.DisconnectReason.CTX_TERM), 5)
+        self.assertEqual(int(zlink.DisconnectReason.MESSAGE_TOO_LARGE), 6)
+
     def test_receive_flow_state_values(self):
         # Values mirror zlink_receive_flow_state_t exactly (core-byte-hwm-flow-
         # control-plan.ko.md §5.1).

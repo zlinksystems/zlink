@@ -488,6 +488,7 @@
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceContext.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.SubmittedRequest.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorPreflight.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SpotPreflight.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceCapture.cs"/>

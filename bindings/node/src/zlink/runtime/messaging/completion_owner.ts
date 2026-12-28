@@ -64,11 +64,8 @@ interface RetryState {
 
 const RESOLVED_SEND = Promise.resolve();
 
-/**
- * The Framework's path to CompletionOwner.withdrawRequest, on a submission that
- * waits for room. It is not public: no contract type or package export names it.
- */
-const WITHDRAW_REQUEST = Symbol.for('@zlink-systems/zlink:withdraw-request');
+/** Internal Framework hook for withdrawing a submission that waits for room. */
+const WITHDRAW_OPERATION = Symbol.for('@zlink-systems/zlink:withdraw-request');
 
 function ignoreUnobservedRejection(): void {}
 
@@ -372,7 +369,13 @@ export class CompletionOwner {
       timeoutMs: 0,
     });
     this.managedWritableWaitCount += 1;
-    return { result: SubmitResult.Backpressured, admitted: entry.admitted };
+    const submission: SendSubmission = {
+      result: SubmitResult.Backpressured,
+      admitted: entry.admitted
+    };
+    return Object.defineProperty(submission, WITHDRAW_OPERATION, {
+      value: () => this.withdraw(entry)
+    });
   }
 
   submitRequest(
@@ -449,18 +452,18 @@ export class CompletionOwner {
       admitted: entry.admitted,
       reply: entry.promise,
     };
-    return Object.defineProperty(submission, WITHDRAW_REQUEST, {
-      value: () => this.withdrawRequest(entry),
+    return Object.defineProperty(submission, WITHDRAW_OPERATION, {
+      value: () => this.withdraw(entry),
     });
   }
 
   /**
-   * True: the request waited for room, will never be sent, and both of its
-   * stages are canceled. False: it was sent or has ended, and nothing changes.
+   * True: the operation waited for room and will never be sent. False: retry
+   * submission was already accepted or the operation had already ended.
    */
-  private withdrawRequest(entry: CompletionEntry<Message[]>): boolean {
+  private withdraw(entry: CompletionEntry<unknown>): boolean {
     if (!this.retries.has(entry.token)) return false;
-    entry.fail(new DOMException('request was withdrawn before it was sent', 'AbortError'), true);
+    entry.fail(new DOMException('operation was withdrawn before it was sent', 'AbortError'), true);
     // Core owns the wait token until its WRITABLE record is taken, so the
     // entry stays registered; that record then removes it.
     this.removeRetry(entry);

@@ -342,6 +342,7 @@ public sealed class AdmissionQueueNodeTests
         try
         {
             var node = await QueueAsync(host, token);
+            await node.ReportAsync(default, token);
             var baselineTimers = clock.ActiveTimerCount;
             var first = Join(15);
             var original = await spot.Enqueues.Reader.ReadAsync(token);
@@ -370,6 +371,29 @@ public sealed class AdmissionQueueNodeTests
             foreach (var request in activeRequests)
                 request.Reply.SetResult();
             await Task.WhenAll(active.Concat(new[] { survivor, waiting })).WaitAsync(token);
+            await node.ReportAsync(default, token);
+            if (clock.ActiveTimerCount != baselineTimers)
+            {
+                var timersReturnedToBaseline = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                void OnTimerDisposed()
+                {
+                    if (clock.ActiveTimerCount == baselineTimers)
+                        timersReturnedToBaseline.TrySetResult();
+                }
+
+                clock.TimerDisposed += OnTimerDisposed;
+                try
+                {
+                    OnTimerDisposed();
+                    await timersReturnedToBaseline.Task.WaitAsync(token);
+                }
+                finally
+                {
+                    clock.TimerDisposed -= OnTimerDisposed;
+                }
+            }
             Assert.Equal(baselineTimers, clock.ActiveTimerCount);
             await host.StopAsync(CancellationToken.None);
             Assert.Equal(0, clock.ActiveTimerCount);

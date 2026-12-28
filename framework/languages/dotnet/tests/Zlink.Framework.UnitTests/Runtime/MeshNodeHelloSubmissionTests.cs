@@ -11,6 +11,100 @@ public sealed class MeshNodeHelloSubmissionTests
     private const string MeshName = "hello-submission";
     private static readonly TimeSpan ObservationTimeout = TimeSpan.FromSeconds(2);
 
+    [Fact]
+    public async Task IntentRemovalDuringAdmissionWaitEndsRequestBeforeRouteRemoval()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var peer = context.CreateRouterSocket();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        var suffix = Guid.NewGuid().ToString("N");
+        var peerRid = RoutingId.From($"admission-wait-peer-{suffix}");
+        var endpoint = $"inproc://admission-wait-peer-{suffix}";
+        peer.SetRoutingId(peerRid);
+        peer.Bind(endpoint);
+        poller.Add(peer, PollEventFlags.PollIn, 1);
+        node.SetRoutingId(RoutingId.From($"admission-wait-local-{suffix}"));
+        node.Start();
+        var intent = node.ConnectPeer(endpoint, peerRid);
+        Assert.Equal(WireCommand.Hello, ReceiveAdmission(peer, poller).Command);
+        await CompleteSubmissions(node);
+        var route = node.ObservePeerRoute(peerRid);
+        Assert.NotEqual(0UL, route.SelectedGeneration);
+        Assert.Equal(0UL, route.ReadyGeneration);
+
+        using var payload = Message.From("waiting-for-admit");
+        var request = node.RequestToNodeDirectAsync(
+                peerRid,
+                [payload],
+                SendFlags.None,
+                null,
+                ObservationTimeout,
+                CancellationToken.None
+            )
+            .AsTask();
+        using var registrationBound = new CancellationTokenSource(ObservationTimeout);
+        while (node.PendingOperationCount == 0)
+        {
+            registrationBound.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
+        node.RemovePeerConnection(intent);
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            request.WaitAsync(ObservationTimeout)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.Equal(0, node.PendingOperationCount);
+    }
+
+    [Fact]
+    public async Task RemovingUnresolvedIntentRetiresItsHelloSubmission()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var peer = context.CreateRouterSocket();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        using var releaseOwner = new ManualResetEventSlim();
+        var suffix = Guid.NewGuid().ToString("N");
+        var peerRid = RoutingId.From($"unresolved-peer-{suffix}");
+        var endpoint = $"inproc://unresolved-peer-{suffix}";
+        peer.SetRoutingId(peerRid);
+        peer.Bind(endpoint);
+        poller.Add(peer, PollEventFlags.PollIn, 1);
+        node.SetRoutingId(RoutingId.From($"unresolved-local-{suffix}"));
+        node.Start();
+
+        var intent = node.ConnectPeer(endpoint);
+        Assert.Equal(WireCommand.Hello, ReceiveAdmission(peer, poller).Command);
+        await CompleteSubmissions(node);
+
+        var ownerHeld = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var held = 0;
+        node.SetPeerAdmissionSealGate(() =>
+        {
+            if (Interlocked.Exchange(ref held, 1) == 0)
+            {
+                ownerHeld.TrySetResult();
+                releaseOwner.Wait();
+            }
+            return false;
+        });
+        node.SignalReceiveOwner();
+        try
+        {
+            await ownerHeld.Task.WaitAsync(ObservationTimeout);
+            node.RemovePeerConnection(intent);
+            Assert.Equal(-1, node._admissionActivityTicks);
+        }
+        finally
+        {
+            releaseOwner.Set();
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -738,7 +832,15 @@ public sealed class MeshNodeHelloSubmissionTests
             Assert.Equal(WireCommand.Update, ReceiveAdmission(peer, poller).Command);
         }
         else
+        {
             node.RemovePeerConnection(intent);
+            using var routeEndBound = new CancellationTokenSource(ObservationTimeout);
+            while (node.ObservePeerRoute(peerRid).SelectedGeneration != 0)
+            {
+                routeEndBound.Token.ThrowIfCancellationRequested();
+                await Task.Yield();
+            }
+        }
         Assert.Equal(-1, node._admissionActivityTicks);
         for (var period = 0; period < periods; period++)
         {
@@ -1208,8 +1310,8 @@ public sealed class MeshNodeHelloSubmissionTests
             await ownerHeld.Task.WaitAsync(ObservationTimeout);
             node.RemovePeerConnection(intent);
             node.ConnectPeer(endpoint, knownRoutingId ? peerRid : null);
-            // Core can select the replacement before its sole observer resumes.
-            // This HELLO belongs to the still-observed epoch, not the next one.
+            // Core selects the replacement before its sole observer resumes.
+            // The submitted HELLO still uses the observed epoch's descriptor.
             ManagementTurn(node);
             await CompleteSubmissions(node);
             var beforeObservation = ReceiveAdmission(peer, poller);
