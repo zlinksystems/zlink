@@ -14,7 +14,7 @@ namespace Zlink.Framework.UnitTests;
 public sealed class SpotShutdownExecutionTests
 {
     [Fact]
-    public async Task Forced_stop_skips_closing_for_spot_created_after_shutdown_snapshot()
+    public async Task Host_relocation_14_shutdown_cleanup_A()
     {
         var probe = new LateSpotProbe();
         using var host = new HostBuilder()
@@ -89,7 +89,7 @@ public sealed class SpotShutdownExecutionTests
     }
 
     [Fact]
-    public async Task Forced_stop_skips_closing_when_failed_close_falls_back_after_cancellation()
+    public async Task Host_relocation_14_shutdown_cleanup_B()
     {
         var probe = new LateSpotProbe();
         using var host = new HostBuilder()
