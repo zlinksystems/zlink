@@ -326,9 +326,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         await runtime
             .EnsureActorNotDestroyedInCurrentTurnAsync(actorId, createOnly)
             .ConfigureAwait(false);
-        var acceptedCreationTerm = runtime.LocationLifecycle is { } locationLifecycle
-            ? locationLifecycle.CaptureOwnerExecutionTerm()
-            : runtime.CurrentLocationExecutionTerm;
         var deadlineAt = DateTimeOffset.UtcNow.Add(timeout);
         var started = Stopwatch.GetTimestamp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -342,7 +339,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 timeout,
                 deadlineAt,
                 started,
-                acceptedCreationTerm,
                 deadline.Token,
                 cancellationToken
             )
@@ -376,13 +372,15 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         TimeSpan timeout,
         DateTimeOffset deadlineAt,
         long started,
-        long acceptedCreationTerm,
         CancellationToken deadlineToken,
         CancellationToken cancellationToken
     )
     {
         using var lease = runtime.DrainAdmission.EnterActorAdmission();
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
+        var acceptedCreationTerm = runtime.LocationLifecycle is { } locationLifecycle
+            ? locationLifecycle.CaptureOwnerExecutionTerm()
+            : runtime.CurrentLocationExecutionTerm;
         var source = runtime.ResolveActorCreationSource(meshName);
         var store =
             runtime.Registration.Locations.ResolveStore()
