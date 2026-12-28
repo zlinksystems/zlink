@@ -229,6 +229,9 @@ public sealed partial class RelocationBehaviorConformanceTests
         var sourceSpot = new TaskCompletionSource<ZLinkUserSpotActivation>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var targetSpot = new TaskCompletionSource<ZLinkUserSpotActivation>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var trace = new RelocationBehaviorTrace();
         trace.HoldShutdownSaved = completion == "throw";
         trace.ReleaseJoinHandler.TrySetResult();
@@ -275,9 +278,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async();
         if (observeWork)
         {
-            trace.InitializeTarget = async (_, _) =>
+            trace.InitializeTarget = async (context, _) =>
             {
                 trace.Record("initialize");
+                targetSpot.TrySetResult((ZLinkUserSpotActivation)context);
                 await releaseInitialize.Task;
                 trace.Record("initialized");
                 if (failure is not null)
@@ -369,11 +373,18 @@ public sealed partial class RelocationBehaviorConformanceTests
                 releaseInitialize.TrySetResult();
                 await trace.ShutdownSavedStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             }
+            ZLinkSpotActivation? targetShutdownActivation = null;
+            if (failure is not null)
+            {
+                targetShutdownActivation = await targetSpot.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
             var shutdown = target
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
                 .ShutdownAsync(TimeSpan.FromSeconds(expire ? 1 : 3))
                 .AsTask();
             await WaitUntilAsync(() => target.Runtime.DrainAdmission.IsSealedForShutdown);
+            if (failure is not null)
+                await WaitUntilAsync(() => targetShutdownActivation!._serial.HasClosingSeal);
             if (completion is not null && failure is null)
             {
                 Assert.Equal(1, stage!.RelocationReadyDelivered);

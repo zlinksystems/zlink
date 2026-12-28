@@ -441,6 +441,97 @@ public sealed class SerialExecutorLayerContractTests
         await completion.WaitAsync(TestTimeout);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostShutdown_releases_unknown_relocation_captured_reservations(
+        bool unknownAfterShutdownStarts
+    )
+    {
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        var consumerAtAdmission = NewSignal();
+        var releaseConsumer = NewSignal();
+        var applicationDrainWaitStarted = NewSignal();
+        var shutdownBarrierStarted = NewSignal();
+        var consumerSelections = 0;
+        await using var executor = CreateSpotExecutor(
+            errorSink,
+            ZLinkUserSpotExecutionMode.PerActor,
+            executionGateObserved: operation =>
+            {
+                if (operation == ZLinkSerialGateOperation.HostShutdownApplicationDrainWait)
+                    applicationDrainWaitStarted.TrySetResult();
+                if (operation == ZLinkSerialGateOperation.HostShutdownBarrierStarted)
+                    shutdownBarrierStarted.TrySetResult();
+                if (
+                    operation == ZLinkSerialGateOperation.ConsumerAdmissionLock
+                    && Interlocked.Increment(ref consumerSelections) == 1
+                )
+                {
+                    consumerAtAdmission.TrySetResult();
+                    releaseConsumer.Task.GetAwaiter().GetResult();
+                }
+            }
+        );
+        var capturedStarted = NewSignal();
+        Assert.Equal(
+            ZLinkAcceptedWorkAdmission.Accepted,
+            executor.QueueAccepted(
+                ReadOnlyMemory<byte>.Empty,
+                (_, _) =>
+                {
+                    capturedStarted.TrySetResult();
+                    return ValueTask.CompletedTask;
+                },
+                static () => { },
+                out _
+            )
+        );
+        await consumerAtAdmission.Task.WaitAsync(TestTimeout);
+        var sealTask = executor.TrySealRelocationAsync().AsTask();
+        releaseConsumer.TrySetResult();
+        var seal = Assert.IsType<ZLinkSpotExecutionRelocationSeal>(
+            await sealTask.WaitAsync(TestTimeout)
+        );
+        Assert.Single(seal.QueueSeal.Captured);
+
+        if (!unknownAfterShutdownStarts)
+            executor.MarkRelocationTerminalWithCapturedReservations(seal);
+        var closing = NewSignal();
+        var shutdown = executor
+            .ExecuteQuiescentLifecycleAsync(
+                (_, _) =>
+                {
+                    closing.TrySetResult();
+                    return ValueTask.FromResult(true);
+                },
+                CancellationToken.None,
+                ZLinkSpotCloseReason.HostShutdown
+            )
+            .AsTask();
+        await shutdownBarrierStarted.Task.WaitAsync(TestTimeout);
+        if (unknownAfterShutdownStarts)
+            await applicationDrainWaitStarted.Task.WaitAsync(TestTimeout);
+        Assert.Equal(
+            ZLinkAcceptedWorkAdmission.Closed,
+            executor.QueueAccepted(
+                ReadOnlyMemory<byte>.Empty,
+                static (_, _) => ValueTask.CompletedTask,
+                static () => { },
+                out _
+            )
+        );
+        if (unknownAfterShutdownStarts)
+        {
+            Assert.False(closing.Task.IsCompleted);
+            executor.MarkRelocationTerminalWithCapturedReservations(seal);
+        }
+
+        await shutdown.WaitAsync(TestTimeout);
+        Assert.True(closing.Task.IsCompletedSuccessfully);
+        Assert.False(capturedStarted.Task.IsCompleted);
+    }
+
     [Fact]
     public async Task ActorMailboxQueuesSameActorWorkInBothModes()
     {
