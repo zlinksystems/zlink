@@ -439,15 +439,23 @@ final class ZLinkChannelHandlerInvoker {
                         + ":"
                         + packetName
                         + "'.";
-        ZLinkMessageSerializer selectedSerializer =
+        return isFrameworkDecodeDiagnostic(wireContentType, cause)
+                ? new FrameworkPayloadDecodeException(message, cause)
+                : new PayloadDecodeDispatchException(message, cause);
+    }
+
+    private boolean isFrameworkDecodeDiagnostic(String wireContentType, RuntimeException cause) {
+        // A framework rejection, such as an unregistered content type, has no
+        // serializer to look up again.
+        if (cause instanceof ZLinkFrameworkException || cause instanceof ZLinkJsonDiagnostic) {
+            return true;
+        }
+        ZLinkMessageSerializer selected =
                 wireContentType == null
                         ? serializer
                         : ZLinkCodecRegistration.serializerForReceivedContentType(
                                 serializer, wireContentType);
-        return cause instanceof ZLinkJsonDiagnostic
-                        || selectedSerializer instanceof ZLinkJsonMessageSerializer
-                ? new FrameworkPayloadDecodeException(message, cause)
-                : new PayloadDecodeDispatchException(message, cause);
+        return selected instanceof ZLinkJsonMessageSerializer;
     }
 
     private String contentTypeFor(Class<?> payloadType) {
