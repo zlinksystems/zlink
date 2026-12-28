@@ -258,14 +258,16 @@ void spot_context_state_t::run_local_close_steps (
                 throw;
             }
             catch (const std::exception &error) {
-                // Async creation bypasses run_blocking_step's synchronous
-                // catch; Close consumers require the same Framework failure.
-                throw detail::with_cause (
-                  framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
+                // The target records activation failures marked as application errors.
+                throw detail::with_cause (detail::with_error_origin (
+                  framework_exception_t (framework_error_kind_t::internal_failure, error.what ()),
+                  detail::error_origin_t::application));
             }
             catch (...) {
-                throw detail::with_cause (framework_exception_t (
-                  framework_error_kind_t::internal_failure, "Spot creation failed"));
+                throw detail::with_cause (detail::with_error_origin (
+                  framework_exception_t (framework_error_kind_t::internal_failure,
+                                         "Spot creation failed"),
+                  detail::error_origin_t::application));
             }
         }
     };
