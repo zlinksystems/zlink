@@ -796,6 +796,8 @@ CAS succeeds for every unit does the host transition to `Relocated` and return
 Without waiting for a separate target reply, the source confirms the authoritative owner
 result under [Location runtime §10](01-location-runtime.en.md#10-when-a-store-response-isnt-received).
 Descriptor, owner lease, listener, and transport resources remain.
+The source Spot's `OnClosing(RelocationOut)` isn't part of this condition. The result doesn't
+change when that callback finishes late, fails, or runs past its deadline.
 
 | Completion point | Observer | Meaning |
 |---|---|---|
