@@ -704,9 +704,7 @@ public final class ZLinkFrameworkJsonProfile {
                             com.fasterxml.jackson.databind.DeserializationConfig config,
                             com.fasterxml.jackson.databind.BeanDescription beanDescription,
                             ValueInstantiator valueInstantiator) {
-                        Class<?> beanType = beanDescription.getBeanClass();
-                        return beanType.isRecord()
-                                        || KotlinAwareLowerCamelCaseStrategy.isKotlinClass(beanType)
+                        return beanDescription.getBeanClass().isRecord()
                                 ? new OptionalPrimitiveValueInstantiator(valueInstantiator)
                                 : valueInstantiator;
                     }
