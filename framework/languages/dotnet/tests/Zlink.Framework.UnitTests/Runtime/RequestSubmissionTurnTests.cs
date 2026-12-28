@@ -10,17 +10,16 @@ public sealed class RequestSubmissionTurnTests
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(10);
 
     [Fact]
-    public async Task Owner_resolved_lifecycle_request_keeps_waiting_after_the_host_drain_signal()
+    public async Task Owner_resolved_lifecycle_request_submits_after_the_host_drain_signal()
     {
         await using var pair = await Pair.CreateAsync(connect: false);
-        using var cancellation = new CancellationTokenSource();
         using var payload = Message.From("lifecycle-request");
         var request = pair
             .Source.RequestToOwnerNodeAsync(
                 pair.Target.RoutingId,
                 [payload],
                 Budget,
-                cancellation.Token
+                CancellationToken.None
             )
             .AsTask();
         await Pair.UntilAsync(() => pair.Source.PendingOperationCount == 1);
@@ -28,8 +27,17 @@ public sealed class RequestSubmissionTurnTests
         pair.OutboundDraining.Cancel();
 
         Assert.False(request.IsCompleted);
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        pair.Connect();
+        await pair.ReadyAsync();
+        using var received = new MeshReceiveBatch();
+        await pair.ReceiveAsync(received);
+        using var reply = Message.From("lifecycle-reply");
+        Assert.Equal(SubmitResult.Ok, received[0].Reply([reply]));
+        using var result = await request.WaitAsync(Budget);
+        Assert.Equal(
+            "lifecycle-reply",
+            System.Text.Encoding.UTF8.GetString(result.ApplicationPayloadView!.Value.GetSpan(0))
+        );
     }
 
 #if DEBUG

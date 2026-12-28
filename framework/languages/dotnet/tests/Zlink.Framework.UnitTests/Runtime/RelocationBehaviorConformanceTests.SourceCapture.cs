@@ -12,6 +12,133 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class RelocationBehaviorConformanceTests
 {
+    [Fact]
+    public async Task Remote_actor_request_waiting_for_peer_ends_when_its_host_drains()
+    {
+        const string mesh = RelocationBehaviorHost.MeshName;
+        var actorId = $"draining-actor-{Guid.NewGuid():N}";
+        var trace = new RelocationBehaviorTrace { ActorId = actorId };
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        var connect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            autoConnectGate: connect.Task
+        );
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            autoConnectGate: connect.Task,
+            hiddenAutoConnectPeer: source.LocalNodeRid
+        );
+        _ = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await target
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+                .InMesh(mesh)
+                .Request(new BehaviorCreate(7))
+                .Async()
+        );
+
+        try
+        {
+            var request = source
+                .Services.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(actorId, new BehaviorWork("waiting-for-peer"))
+                .Timeout(TimeSpan.FromSeconds(30))
+                .Async<BehaviorAck>()
+                .AsTask();
+            await WaitUntilAsync(
+                () => source.Runtime.GetMeshNodeRuntime(mesh).Node.PendingOperationCount > 0,
+                TimeSpan.FromSeconds(5)
+            );
+            var shutdown = source.Runtime.ShutdownAsync(TimeSpan.FromSeconds(3)).AsTask();
+            var failure = await Record.ExceptionAsync(() =>
+                request.WaitAsync(TimeSpan.FromSeconds(8))
+            );
+            Assert.Equal(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                Assert.IsType<ZLinkFrameworkException>(failure).Kind
+            );
+            Assert.Equal(
+                ZLinkFrameworkTerminationOutcome.Stopped,
+                (await shutdown.WaitAsync(TimeSpan.FromSeconds(8))).Outcome
+            );
+        }
+        finally
+        {
+            connect.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Remote_instance_spot_request_waiting_for_peer_ends_when_its_host_drains()
+    {
+        const string mesh = RelocationBehaviorHost.MeshName;
+        var spotId = $"draining-instance-{Guid.NewGuid():N}";
+        var trace = new RelocationBehaviorTrace();
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        var connect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            autoConnectGate: connect.Task
+        );
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false,
+            autoConnectGate: connect.Task,
+            hiddenAutoConnectPeer: source.LocalNodeRid,
+            registerCaptureInstanceSpot: true
+        );
+
+        try
+        {
+            var request = source
+                .Services.GetRequiredService<IZLinkSpotClient>()
+                .RequestToSpot(spotId, new CaptureInstanceSpotRequest())
+                .InstanceSpot(CaptureInstanceSpot.StableType)
+                .InMesh(mesh)
+                .Timeout(TimeSpan.FromSeconds(30))
+                .Async<string>()
+                .AsTask();
+            await WaitUntilAsync(
+                () => source.Runtime.GetMeshNodeRuntime(mesh).Node.PendingOperationCount > 0,
+                TimeSpan.FromSeconds(5)
+            );
+            var shutdown = source.Runtime.ShutdownAsync(TimeSpan.FromSeconds(3)).AsTask();
+            var failure = await Record.ExceptionAsync(() =>
+                request.WaitAsync(TimeSpan.FromSeconds(8))
+            );
+            Assert.Equal(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                Assert.IsType<ZLinkFrameworkException>(failure).Kind
+            );
+            Assert.Equal(
+                ZLinkFrameworkTerminationOutcome.Stopped,
+                (await shutdown.WaitAsync(TimeSpan.FromSeconds(8))).Outcome
+            );
+        }
+        finally
+        {
+            connect.TrySetResult();
+        }
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]

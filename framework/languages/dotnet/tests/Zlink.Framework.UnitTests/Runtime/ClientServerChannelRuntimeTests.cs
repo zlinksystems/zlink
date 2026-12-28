@@ -575,6 +575,27 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public void CallerCancellationWithdrawsBeforeTheLaterEntryCallbackDisposesTheSubmission()
+    {
+        using var caller = new CancellationTokenSource();
+        using var submission = new ZLinkClientServerClientRuntime.SubmissionCancellation(
+            caller.Token
+        );
+        var withdrawnBeforeEntryEnded = false;
+        using var entryCancellation = caller.Token.Register(
+            () =>
+            {
+                submission.Dispose();
+                withdrawnBeforeEntryEnded = submission.Token.IsCancellationRequested;
+            }
+        );
+
+        caller.Cancel();
+
+        Assert.True(withdrawnBeforeEntryEnded);
+    }
+
+    [Fact]
     public async Task AcceptedRequestBetweenDrainCancellationsKeepsItsReplyAdmission()
     {
         using var errors = new ZLinkRuntimeErrorSink();
