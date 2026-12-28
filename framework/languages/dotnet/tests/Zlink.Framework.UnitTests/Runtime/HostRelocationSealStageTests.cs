@@ -1619,11 +1619,9 @@ public sealed partial class HostRelocationSealStageTests
                         token
                     );
                     replyStore.Release.TrySetResult();
-                    await trace.WaitAsync("sealStagePushed:after-source-stop@target");
-                    // With no reservation 36 reaches the client. With it 36 queues behind 33.
-                    await WaitUntilAsync(() =>
-                        binding.EgressLane.QueuedWorkCount != 0 || received.Task.IsCompleted
-                    );
+                    await trace.WaitAsync("sealStagePushStarted:after-source-stop@target");
+                    // With the reply slot held, 36 is queued behind 33 until delivery opens.
+                    Assert.False(received.Task.IsCompleted);
                     allowDelivery.TrySetResult();
                     Assert.Equal("direct", (await request.WaitAsync(token)).Marker);
                     await result.Task.WaitAsync(token);
@@ -2103,6 +2101,7 @@ internal static class SealStagePushHandlerSupport
     {
         trace.Record("overlapHandlerStarted");
         await trace.ReleaseSealStageWork.Task.WaitAsync(cancellationToken);
+        trace.Record($"sealStagePushStarted:{request.Marker}@{node.Name}");
         try
         {
             await actor.Context.BoundSession.Send(new BehaviorAck(request.Marker)).Async();
