@@ -477,8 +477,12 @@ public sealed class SpotShutdownExecutionTests
         );
         runtime.ErrorSink.UnhandledCallbackException += error =>
         {
-            if (error.Message == "late closing failure")
-                reported.TrySetResult(error);
+            IReadOnlyList<Exception> failures = error is AggregateException aggregate
+                ? aggregate.Flatten().InnerExceptions
+                : [error];
+            foreach (var failure in failures)
+                if (failure.Message == "late closing failure")
+                    reported.TrySetResult(failure);
         };
         var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
         var catalog = runtime.GetSpotNodeRuntime("forced-close").Catalog;
@@ -488,6 +492,11 @@ public sealed class SpotShutdownExecutionTests
         await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await probe.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         using var forceStop = new CancellationTokenSource();
+        // Let the source observe cancellation while the target reports its closing failure.
+        catalog.BeforeShutdownCloseForTest = activation =>
+            activation.SpotId == probe.Target
+                ? ValueTask.CompletedTask
+                : new ValueTask(probe.ReleaseClosing.Task);
         var stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
         try
         {
