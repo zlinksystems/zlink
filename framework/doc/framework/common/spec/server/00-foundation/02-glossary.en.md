@@ -1065,9 +1065,9 @@ path is currently usable. The public framework error kind is `Unavailable`.
 <a id="shutdown"></a>
 ### Shutdown
 
-A state where the runtime is proceeding with shutdown and can't accept new operation
-admission. A new one-way call completes with a `ShuttingDown` exception. The runtime
-termination reason and outcome are owned by a separate lifecycle result.
+A state where the runtime is proceeding with shutdown and doesn't accept new work.
+[Host relocation §15](../05-location-relocation/05-host-relocation-flow.en.md#outgoing-calls-while-draining) defines the calls that leave this
+host meanwhile. The runtime termination reason and outcome are owned by a separate lifecycle result.
 
 ## 4. Channel and Logical Multicast
 

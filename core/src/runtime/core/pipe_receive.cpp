@@ -48,20 +48,19 @@ void observe_decoder_credit (zlink::pipe_t *pipe_,
 //  The single decoder admission decision. Every check samples the ledger
 //  again and asks this function. The decoder is the only writer of its
 //  direction and _bytes_written counts complete records only, so nothing in
-//  flight means that the record being decoded is the only one left. The frame
-//  that completes it then enters even above the HWM.
+//  flight means that the record being decoded is the only one left. Every
+//  frame of that record is eligible for the same empty-direction exception.
 bool decoder_admission_ready (uint64_t hwm_,
                               uint64_t bytes_written_,
                               uint64_t peers_bytes_read_,
-                              uint64_t candidate_bytes_,
-                              bool more_)
+                              uint64_t candidate_bytes_)
 {
     if (hwm_ == 0)
         return true;
     const uint64_t in_flight = bytes_written_ > peers_bytes_read_
                                  ? bytes_written_ - peers_bytes_read_
                                  : 0;
-    if (!more_ && in_flight == 0)
+    if (in_flight == 0)
         return true;
     return candidate_bytes_ != UINT64_MAX && in_flight <= hwm_
            && candidate_bytes_ <= hwm_ - in_flight;
@@ -431,13 +430,12 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
           || _out_incomplete_bytes > UINT64_MAX - frame_bytes
         ? UINT64_MAX
         : _out_incomplete_bytes + frame_bytes;
-    const bool more = (msg_flags_ & msg_t::more) != 0;
     const auto admission_ready = [&] {
         return decoder_admission_ready (
           _out_planned_hwm->load (std::memory_order_acquire),
           _bytes_written.load (std::memory_order_acquire),
           _peers_bytes_read.load (std::memory_order_acquire),
-          candidate_bytes, more);
+          candidate_bytes);
     };
     if (!admission_ready ()) {
         refresh_peer_credit_snapshot_unlocked ();

@@ -10,6 +10,7 @@ param(
     [int]$Parallel = 8,
     [string[]]$Target = @(),
     [switch]$IncludeTests,
+    [switch]$WithEtcd,
     # Builds the product libraries and only the tests whose name matches this regular expression.
     [string]$OnlyTests = "",
     # In a build with tests, sources of up to this many KB compile together. 0 compiles each one alone.
@@ -141,6 +142,7 @@ if ($OnlyTests) {
 }
 $InstallEnabled = if ($IncludeTests) { "OFF" } else { "ON" }
 $TestsEnabled = if ($IncludeTests) { "ON" } else { "OFF" }
+$EtcdEnabled = if ($WithEtcd) { "ON" } else { "OFF" }
 
 $ConfigureArguments = @(
     "-S", $CppRoot, "-B", $BuildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=$Configuration",
@@ -151,6 +153,7 @@ $ConfigureArguments = @(
     "-DVCPKG_TARGET_TRIPLET=x64-windows",
     "-DVCPKG_MANIFEST_MODE=OFF",
     "-DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON",
+    "-DZLINK_FRAMEWORK_CPP_WITH_ETCD=$EtcdEnabled",
     "-Dzlink_DIR=$CoreCMakeDir",
     "-DCMAKE_CXX_FLAGS=/EHsc /utf-8 /bigobj /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0A00",
     # /Ob1 expands functions declared inline. Their copies in every object made the objects half

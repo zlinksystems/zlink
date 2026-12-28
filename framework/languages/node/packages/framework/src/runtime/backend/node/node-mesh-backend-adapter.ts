@@ -38,7 +38,8 @@ export class ZLinkNodeMeshBackendAdapter implements ZLinkMeshBackendAdapter {
       undefined,
       options.diagnosticLease,
       options.entrySpotId,
-      options.preSubmitAbortSignal
+      options.preSubmitAbortSignal,
+      options.applicationPreSubmitAbortSignal
     );
   }
 }

@@ -28,6 +28,7 @@ export interface PeerRouteObservation {
 export interface DurableServiceRequestPort {
   readonly requestStopSignal?: AbortSignal;
   readonly preSubmitAbortSignal?: AbortSignal;
+  readonly applicationPreSubmitSignal?: AbortSignal;
   observePeerRoute(target: string, lifecycleGeneration?: bigint): PeerRouteObservation;
   observePeerRouteChanged(listener: (target: string) => void): () => void;
   observePeerConnectionIntentRemoved(listener: (target: string) => void): () => void;
@@ -59,6 +60,7 @@ export function admitServiceRequest(
     DurableServiceRequestPort,
     | 'requestStopSignal'
     | 'preSubmitAbortSignal'
+    | 'applicationPreSubmitSignal'
     | 'observePeerRoute'
     | 'observePeerRouteChanged'
     | 'observePeerConnectionIntentRemoved'
@@ -67,11 +69,14 @@ export function admitServiceRequest(
   pending: OperationHandle<unknown>,
   start: (remainingMs: number, finished: () => void) => void,
   failed: (error: unknown) => void,
-  operationKind = 'Request',
+  operationKind: string | number = 'Request',
   targetNodeGeneration?: bigint | (() => bigint | undefined),
   preSubmitAbortSignal?: AbortSignal
 ): void {
-  const portPreSubmitAbortSignal = port.preSubmitAbortSignal;
+  const portPreSubmitAbortSignal =
+    isApplicationRequest(operationKind) && port.applicationPreSubmitSignal !== undefined
+      ? port.applicationPreSubmitSignal
+      : port.preSubmitAbortSignal;
   const callerPreSubmitAbortSignal =
     preSubmitAbortSignal === portPreSubmitAbortSignal ? undefined : preSubmitAbortSignal;
   const isPreSubmitAborted = () =>
@@ -128,8 +133,8 @@ export function admitServiceRequest(
   // An explicit caller preSubmitAbortSignal (distinct from the port signal)
   // owns the pre-submit abort error kind regardless of which signal fires
   // first or listener registration order. Otherwise, a framework error carried
-  // by port.preSubmitAbortSignal governs so host shutdown and draining
-  // publication produce the same result.
+  // by the port signal governs so host shutdown and draining publication
+  // produce the same result.
   const preSubmitAborted = () => {
     if (submitted) return;
     if (callerPreSubmitAbortSignal !== undefined) {
@@ -158,7 +163,10 @@ export function admitServiceRequest(
       return true;
     }
     try {
-      const remaining = remainingRequestTimeout(operationKind, pending.deadlineMs)!;
+      const remaining = remainingRequestTimeout(
+        typeof operationKind === 'number' ? 'Request' : operationKind,
+        pending.deadlineMs
+      )!;
       const generation =
         typeof targetNodeGeneration === 'function' ? targetNodeGeneration() : targetNodeGeneration;
       if (typeof targetNodeGeneration === 'function' && generation === undefined) {
@@ -257,6 +265,15 @@ export function admitServiceRequest(
   addPreSubmitAbort();
   if (port.requestStopSignal?.aborted === true) stopped();
   else check();
+}
+
+function isApplicationRequest(operationKind: string | number): boolean {
+  return (
+    typeof operationKind === 'number' ||
+    operationKind === 'spotRequest' ||
+    operationKind === 'actorRequest' ||
+    operationKind === 'instanceSpotRequest'
+  );
 }
 
 /** The lifecycle adapter preserves its physical reply decoder and sender operation. */

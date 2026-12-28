@@ -170,7 +170,8 @@ internal sealed class ZLinkRelocationWorkloadCoordinator(
                     committed
                 ),
                 priorAuthorityError,
-                priorHasNonCancelUnknownCommit
+                priorHasNonCancelUnknownCommit,
+                actors.WaitingForTarget
             );
         if (control.StopRequested())
             return new ZLinkRelocationWorkloadDrainResult(

@@ -12,7 +12,7 @@ internal sealed class ZLinkSpotHandleWatchHost(
     ZLinkSpotHandleRegistry? handles,
     ZLinkLocationOptions options,
     IZLinkRuntimeFailureReporter errorSink
-) : IHostedService, IAsyncDisposable
+) : IHostedService, IAsyncDisposable, IDisposable
 {
     private readonly object _lifecycleGate = new();
     private CancellationTokenSource? _stop;
@@ -51,6 +51,8 @@ internal sealed class ZLinkSpotHandleWatchHost(
     {
         await ShutdownAsync().ConfigureAwait(false);
     }
+
+    public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
 
     private Task ShutdownAsync()
     {

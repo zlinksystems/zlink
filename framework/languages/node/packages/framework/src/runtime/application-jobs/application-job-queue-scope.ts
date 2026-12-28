@@ -4,16 +4,22 @@ import type { ApplicationJobOrigin, ApplicationJobPermitPort } from './contracts
 
 const applicationJobPermitScope = new FrameworkContextField<ApplicationJobPermitPort | undefined>();
 
-function releasePermitTurn(): void {
-  releaseApplicationJobPermitTurn(applicationJobPermitScope.getStore());
-}
-
-/** Ends the internal processing of one record turn unless its handler detached the permit. */
+/** Ends one record turn unless its handler detached the permit. */
 export function releaseApplicationJobPermitTurn(
-  permit: ApplicationJobPermitPort | undefined
+  permit: ApplicationJobPermitPort | undefined = applicationJobPermitScope.getStore()
 ): void {
   if (permit !== undefined && !permit.detachedForHandlerTurn)
     permit.releaseAfterInternalProcessing();
+}
+
+function releasePermitTurn(): void {
+  releaseApplicationJobPermitTurn();
+}
+
+/** Releases the current ingress permit before publishing its terminal error reply. */
+export function writeApplicationJobErrorReply<TResult>(writeReply: () => TResult): TResult {
+  releaseApplicationJobPermitTurn();
+  return writeReply();
 }
 
 /**

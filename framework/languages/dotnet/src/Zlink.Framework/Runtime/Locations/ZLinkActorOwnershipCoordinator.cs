@@ -38,7 +38,7 @@ internal readonly record struct ZLinkActorClaimActivation<TActor>(
 internal sealed class ZLinkActorOwnershipCoordinator(
     ZLinkLocationRuntime runtime,
     ZLinkStoreLocationResolvers resolver
-) : IZLinkActorLocationLifecycle, IAsyncDisposable
+) : IZLinkActorLocationLifecycle, IAsyncDisposable, IDisposable
 {
     private readonly ZLinkStateLane _lane = new();
     private readonly SemaphoreSlim _backgroundDrainGate = new(1, 1);
@@ -1488,7 +1488,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                         ZLinkFrameworkDebugLog.SpotDiscovery(
                             $"failed actor activation claim release retry for '{actorId}': {exception.Message}"
                         ),
-                    stopToken
+                    stopToken,
+                    exception => !ZLinkLocationStoreFailure.IsUnavailable(exception, stopToken)
                 )
                 .ConfigureAwait(false);
         }
@@ -1514,6 +1515,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         }
         return new ValueTask(completion.Task);
     }
+
+    public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
 
     private async Task CompleteDisposeAsync(TaskCompletionSource completion)
     {

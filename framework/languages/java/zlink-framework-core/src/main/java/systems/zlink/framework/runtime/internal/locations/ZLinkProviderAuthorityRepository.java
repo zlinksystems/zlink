@@ -1235,10 +1235,7 @@ final class ZLinkProviderAuthorityRepository {
                                                 completed(new ZLinkObjectConflict(current));
                                         case OWNER_LIVE, NOT_RECLAIMABLE ->
                                                 reserveExisting(
-                                                        key,
-                                                        exact,
-                                                        current,
-                                                        opaqueCancellation);
+                                                        key, exact, current, opaqueCancellation);
                                     });
         }
         if (reclaimVersion != null)

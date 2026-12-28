@@ -123,7 +123,7 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         SendChannel(replacement, "locally-admitted");
         Assert.Equal("locally-admitted", await fixture.NextDeliveryAsync());
 
-        fixture.SendAdmission(replacement, WireCommand.Admit);
+        await fixture.AnswerHelloAsync(replacement);
         await WaitUntilAsync(() => fixture.Route.ReadyGeneration != 0);
         Assert.False(fixture.Claims(generation, WireCommand.ChannelSend));
         SendChannel(replacement, "replacement");
@@ -359,10 +359,22 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
             dealer.Send().Message(head).Submit();
         }
 
+        internal async Task AnswerHelloAsync(IDealerSocket dealer)
+        {
+            using var response = await RawMeshPeerAdmission.CompleteAsync(
+                dealer,
+                () =>
+                {
+                    SendAdmission(dealer, WireCommand.Admit);
+                    return Task.CompletedTask;
+                }
+            );
+        }
+
         internal async Task<ulong> AdmitAsync(IDealerSocket dealer)
         {
             SendAdmission(dealer, WireCommand.Hello);
-            SendAdmission(dealer, WireCommand.Admit);
+            await AnswerHelloAsync(dealer);
             await WaitUntilAsync(() => Route.ReadyGeneration != 0);
             return Route.ReadyGeneration;
         }

@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Systems.Zlink;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Configuration;
+using Zlink.Framework.Runtime.Host;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet.Adapters;
 
@@ -14,23 +15,32 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
     private readonly IContext _context;
     private readonly ILogger<ZLinkManagedMeshNode>? _meshNodeLogger;
     private readonly ZLinkTelemetrySubmission? _telemetrySubmission;
+    private readonly ZLinkDrainAdmissionGate? _drainAdmission;
     private ZLinkApplicationJobQueue? _applicationJobQueue;
     private Task? _disposeTask;
 
     public ZLinkDotNetBackendRuntimeContext(
         ILogger<ZLinkManagedMeshNode>? meshNodeLogger = null,
-        ZLinkTelemetrySubmission? telemetrySubmission = null
+        ZLinkTelemetrySubmission? telemetrySubmission = null,
+        ZLinkDrainAdmissionGate? drainAdmission = null
     )
-        : this(Systems.Zlink.Zlink.CreateContext(), meshNodeLogger, telemetrySubmission) { }
+        : this(
+            Systems.Zlink.Zlink.CreateContext(),
+            meshNodeLogger,
+            telemetrySubmission,
+            drainAdmission
+        ) { }
 
     internal ZLinkDotNetBackendRuntimeContext(
         IContext context,
         ILogger<ZLinkManagedMeshNode>? meshNodeLogger = null,
-        ZLinkTelemetrySubmission? telemetrySubmission = null
+        ZLinkTelemetrySubmission? telemetrySubmission = null,
+        ZLinkDrainAdmissionGate? drainAdmission = null
     )
     {
         _meshNodeLogger = meshNodeLogger;
         _telemetrySubmission = telemetrySubmission;
+        _drainAdmission = drainAdmission;
         _context = context;
         try
         {
@@ -109,7 +119,10 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
                 meshName,
                 applicationJobQueue: _applicationJobQueue,
                 logger: _meshNodeLogger,
-                telemetrySubmission: _telemetrySubmission
+                telemetrySubmission: _telemetrySubmission,
+                getOutboundDrainingToken: _drainAdmission is null
+                    ? null
+                    : () => _drainAdmission.OutboundDrainingToken
             ),
             _applicationJobQueue
         );

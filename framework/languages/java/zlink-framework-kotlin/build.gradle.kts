@@ -21,6 +21,7 @@ dependencies {
     testImplementation("systems.zlink:zlink")
     testImplementation(project(":zlink-framework-spring-boot-starter"))
     testImplementation(project(":zlink-framework-testkit"))
+    testImplementation(project(":zlink-framework-codec-msgpack"))
     testImplementation(testFixtures(project(":zlink-framework-core")))
     add("contractTestImplementation", testFixtures(project(":zlink-framework-locations-etcd")))
     testImplementation(coreSourceSets["test"].output)

@@ -103,6 +103,10 @@ set(unittests
     unittest_unreliable_channel_queue
     unittest_stream_unreliable_outbox)
 
+if(UNIX)
+  list(APPEND unittests unittest_asio_socket_cloexec)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Count the existing epoch observation without instrumenting production Core.
   list(APPEND unittests unittest_request_writable_registration)

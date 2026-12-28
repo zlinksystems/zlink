@@ -15,7 +15,8 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal ValueTask<ZLinkOneWaySubmitResult> SendClientServerChannelAsync(
         string channelName,
         Message record,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken outboundDrainingToken
     )
     {
         ZLinkClientServerClientRuntime clientRuntime;
@@ -29,7 +30,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             record.Dispose();
             throw;
         }
-        return clientRuntime.SendRecordAsync(record, cancellationToken);
+        return clientRuntime.SendRecordAsync(record, cancellationToken, outboundDrainingToken);
     }
 
     internal ValueTask<IReadOnlyList<Message>> RequestClientServerChannelAsync(
@@ -37,6 +38,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         Message record,
         TimeSpan timeout,
         CancellationToken cancellationToken,
+        CancellationToken outboundDrainingToken,
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
@@ -55,7 +57,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             record,
             timeout,
             cancellationToken,
-            requestAdmission
+            requestAdmission,
+            outboundDrainingToken
         );
     }
 
@@ -90,7 +93,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 throw;
             }
             return await clientRuntime
-                .SendRecordAsync(parts[0], cancellationToken)
+                .SendRecordAsync(parts[0], cancellationToken, OutboundDrainingToken)
                 .ConfigureAwait(false);
         }
 
@@ -183,7 +186,13 @@ internal sealed partial class ZLinkFrameworkRuntime
                 throw new ArgumentException("ClientServer request record must contain one part.");
             }
             var reply = await clientRuntime
-                .RequestRecordAsync(parts[0], timeout, cancellationToken, requestAdmission)
+                .RequestRecordAsync(
+                    parts[0],
+                    timeout,
+                    cancellationToken,
+                    requestAdmission,
+                    OutboundDrainingToken
+                )
                 .ConfigureAwait(false);
             try
             {

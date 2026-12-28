@@ -183,6 +183,7 @@ export interface RawServiceMeshRuntimeOptions {
   readonly applicationJobQueue?: ApplicationJobQueuePort;
   readonly peerAdmissionSealed?: () => boolean;
   readonly preSubmitAbortSignal?: AbortSignal;
+  readonly applicationPreSubmitAbortSignal?: AbortSignal;
   readonly onReceiveFlowConfigFailure?: (error: unknown) => void;
   readonly onMailboxReady?: (domain: 'application' | 'infrastructure') => void;
   readonly onPeerNotRequired?: (nodeRoutingId: string, endpoint: string) => void;
@@ -214,6 +215,8 @@ interface ControlSendState {
   current?: () => boolean;
   // Admission owns the first HELLO until ADMIT or route termination.
   hello?: ServiceNodeDescriptor;
+  helloSubmitted?: boolean;
+  admitIgnored?: boolean;
 }
 
 export interface PeerLocationState {
@@ -275,7 +278,9 @@ export class RawServiceMeshRuntime {
   private readonly peerAdmissionSealed?: () => boolean;
   private readonly applicationJobStop = new AbortController();
   private readonly drainingStop = new AbortController();
+  private readonly localApplicationDrain = new AbortController();
   private readonly hostPreSubmitAbortSignal?: AbortSignal;
+  private readonly combinedApplicationPreSubmitSignal: AbortSignal;
   private readonly onHostPreSubmitAbort = () => {
     this.abortPreSubmitRequests(this.hostPreSubmitAbortSignal?.reason);
   };
@@ -328,6 +333,14 @@ export class RawServiceMeshRuntime {
     this.applicationJobQueue = options.applicationJobQueue;
     this.peerAdmissionSealed = options.peerAdmissionSealed;
     this.hostPreSubmitAbortSignal = options.preSubmitAbortSignal;
+    // Application requests end on Draining and on every stop that also ends lifecycle requests.
+    this.combinedApplicationPreSubmitSignal = AbortSignal.any([
+      this.localApplicationDrain.signal,
+      this.drainingStop.signal,
+      ...(options.applicationPreSubmitAbortSignal === undefined
+        ? []
+        : [options.applicationPreSubmitAbortSignal])
+    ]);
     if (this.hostPreSubmitAbortSignal !== undefined) {
       if (this.hostPreSubmitAbortSignal.aborted) {
         this.abortPreSubmitRequests(this.hostPreSubmitAbortSignal.reason);
@@ -616,6 +629,10 @@ export class RawServiceMeshRuntime {
     return this.drainingStop.signal;
   }
 
+  get applicationPreSubmitSignal(): AbortSignal | undefined {
+    return this.combinedApplicationPreSubmitSignal;
+  }
+
   private abortPreSubmitRequests(reason?: unknown): void {
     if (this.drainingStop.signal.aborted) return;
     this.drainingStop.abort(
@@ -625,6 +642,16 @@ export class RawServiceMeshRuntime {
             ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
             'Request peer route is not ready during host shutdown.'
           )
+    );
+  }
+
+  private abortApplicationPreSubmitRequests(): void {
+    if (this.localApplicationDrain.signal.aborted) return;
+    this.localApplicationDrain.abort(
+      createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        'Application requests stop when the host is draining.'
+      )
     );
   }
 
@@ -718,7 +745,7 @@ export class RawServiceMeshRuntime {
     readonly state?: 'serving' | 'draining';
   }): Promise<void> {
     if (options.state === 'draining') {
-      this.abortPreSubmitRequests();
+      this.abortApplicationPreSubmitRequests();
     }
     const current = this.topology.localDescriptor();
     const channels =
@@ -1575,7 +1602,7 @@ export class RawServiceMeshRuntime {
       this.progressPeerAdmission(nowMs);
       return 'infrastructure';
     } finally {
-      // A received ADMIT can finish the exchange before a first HELLO is needed.
+      // An early ADMIT still leaves the new route due for its first HELLO.
       if (changes !== 0 && !hello) await this.announceSelectedRoutes(selected);
     }
   }
@@ -1599,6 +1626,15 @@ export class RawServiceMeshRuntime {
     }
     const helloKey = controlSendKey(received.sourceRid, ServiceWireCommand.hello);
     const exchange = this.controlSends.get(helloKey);
+    // Core may deliver an earlier route's ADMIT on its replacement (MeshNode §7.1).
+    if (
+      header.command === ServiceWireCommand.admit &&
+      exchange?.helloSubmitted !== true &&
+      this.isPeerAnnouncementCurrent(received.sourceRid, received.routeGeneration)
+    ) {
+      if (exchange !== undefined) exchange.admitIgnored = true;
+      return 'dropped';
+    }
     const result = this.admitPeer(
       descriptor,
       received.routeGeneration,
@@ -1876,7 +1912,8 @@ export class RawServiceMeshRuntime {
         // An unsent HELLO intent may resume after the host admission seal opens.
         // Only retransmission of submitted bytes waits for the management cadence.
         if (exchange?.current?.() === true) {
-          if (exchange.hello === undefined) this.announcePeer(nodeRoutingId);
+          if (exchange.hello === undefined || exchange.admitIgnored === true)
+            this.announcePeer(nodeRoutingId);
           pending = true;
         }
       }
@@ -1986,6 +2023,7 @@ export class RawServiceMeshRuntime {
           )
         );
         this.abortPreSubmitRequests();
+        this.abortApplicationPreSubmitRequests();
         this.receivePermit?.releaseAfterInternalProcessing();
         this.receivePermit?.releaseStorage?.();
         this.receivePermit = undefined;
@@ -2224,7 +2262,8 @@ export class RawServiceMeshRuntime {
           failed(error);
         }
       },
-      failed
+      failed,
+      operationKind ?? 'Request'
     );
     return pending;
   }
@@ -2427,19 +2466,21 @@ export class RawServiceMeshRuntime {
       }
       return true;
     }
+    const state: ControlSendState = existing ?? { current, hello };
+    if (hello !== undefined) state.admitIgnored = false;
     const first = attempt();
     if (typeof first === 'boolean') {
-      if (hello !== undefined) this.controlSends.set(key, { current, hello });
+      if (hello !== undefined && first) state.helloSubmitted = true;
       return first;
     }
     const owner = this;
-    const state: ControlSendState = { current, hello };
     const completeSend = () => {
       if (owner.controlSends.get(key) !== state) return;
       if (hello !== undefined) delete state.task;
       else owner.controlSends.delete(key);
     };
     const task = first.then(function drain(accepted): boolean | Promise<boolean> {
+      if (hello !== undefined && accepted) state.helloSubmitted = true;
       if (!owner.closed && state.next !== undefined) {
         const next = state.next;
         delete state.next;

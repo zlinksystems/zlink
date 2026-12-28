@@ -1,6 +1,7 @@
 package systems.zlink.framework.testkit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.protobuf.StringValue;
 
@@ -13,7 +14,10 @@ import systems.zlink.stream.connector.ZLinkStreamConnector;
 import systems.zlink.stream.connector.ZLinkStreamConnectorFactory;
 import systems.zlink.stream.connector.ZLinkStreamConnectorOptions;
 import systems.zlink.stream.connector.ZLinkStreamEncodedPayload;
+import systems.zlink.stream.connector.ZLinkStreamErrorCode;
+import systems.zlink.stream.connector.ZLinkStreamException;
 import systems.zlink.stream.connector.ZLinkStreamJson;
+import systems.zlink.stream.connector.ZLinkStreamTypedCodec;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -50,12 +54,32 @@ final class ConnectorCodecContractTest {
                 ZLinkMessagePackCodec.defaultCodec().encode("MsgpackPacket", "msgpack-body"),
                 "msgpack-body",
                 payload -> ZLinkMessagePackCodec.defaultCodec().decode(payload, String.class));
-        assertCodecRoundtrip(
-                "ProtobufPacket",
-                ZLinkStreamCodec.PROTOBUF,
-                ZLinkProtobufCodec.defaultCodec().encode("ProtobufPacket", "protobuf-body"),
-                "protobuf-body",
-                payload -> ZLinkProtobufCodec.defaultCodec().decode(payload, String.class));
+    }
+
+    @Test
+    void protobufStreamCodecRejectsNonMessagesBeforeWritingAnyPacket() throws Exception {
+        try (TcpServer server = new TcpServer()) {
+            ZLinkStreamConnector connector =
+                    ZLinkStreamConnectorFactory.create(
+                            options(server.endpoint(), ZLinkProtobufCodec.defaultCodec()));
+            try {
+                connector.connect().submit().toCompletableFuture().join();
+
+                ZLinkStreamException sendFailure =
+                        assertThrows(
+                                ZLinkStreamException.class, () -> connector.send("plain").submit());
+                assertEquals(ZLinkStreamErrorCode.VALIDATION_FAILED, sendFailure.errorCode());
+
+                ZLinkStreamException requestFailure =
+                        assertThrows(
+                                ZLinkStreamException.class,
+                                () -> connector.request("plain").submit(String.class));
+                assertEquals(ZLinkStreamErrorCode.VALIDATION_FAILED, requestFailure.errorCode());
+                assertThrows(SocketTimeoutException.class, server::readFrame);
+            } finally {
+                connector.close().submit().toCompletableFuture().join();
+            }
+        }
     }
 
     @Test
@@ -155,6 +179,11 @@ final class ConnectorCodecContractTest {
     }
 
     private static ZLinkStreamConnectorOptions options(URI endpoint) {
+        return options(endpoint, null);
+    }
+
+    private static ZLinkStreamConnectorOptions options(
+            URI endpoint, ZLinkStreamTypedCodec typedCodec) {
         //  `createDefault`에서 시작해 이 테스트가 다르게 쓰는 값만 바꾼다. 위치 인자를
         //  전부 나열하면 record 구성이 늘 때마다 이 자리가 깨진다.
         ZLinkStreamConnectorOptions defaults = ZLinkStreamConnectorOptions.createDefault(endpoint);
@@ -176,7 +205,7 @@ final class ConnectorCodecContractTest {
                 defaults.compression(),
                 defaults.compressionCodec(),
                 defaults.nameResolver(),
-                defaults.typedCodec());
+                typedCodec == null ? defaults.typedCodec() : typedCodec);
     }
 
     private static void awaitPendingDispatch(ZLinkStreamConnector connector) {
