@@ -146,8 +146,7 @@ void mesh_node_runtime_t::settle_application_actor_creation (const actor_ref_t &
           actor, runtime::serial_execution_queue_t::execution_status_t::stopped,
           framework_error_kind_t::not_found);
         detail::observe_task_completion (
-          discarded, [state = _state->spot_state] (
-                       const result_t<result_t<bool>> &completion) {
+          discarded, [state = _state->spot_state] (const result_t<result_t<bool>> &completion) {
               if (auto failure =
                     completion ? completion.value ().exception () : completion.exception ())
                   state->runtime_failures ()->report_diagnostic (std::move (failure));
@@ -165,20 +164,34 @@ void mesh_node_runtime_t::settle_application_actor_creation (const actor_ref_t &
     });
 }
 
-task_t<result_t<std::pair<bool, bool>>> mesh_node_runtime_t::begin_local_object_creation_retirement (
-  std::string actor_id,
-  std::uint64_t object_generation,
-  std::chrono::steady_clock::time_point deadline)
+task_t<result_t<spot_node_runtime_t::local_object_creation_admission_t>>
+mesh_node_runtime_t::admit_local_object_creation (std::string actor_id,
+                                                  std::uint64_t object_generation,
+                                                  std::chrono::steady_clock::time_point deadline)
 {
     co_return co_await spot_node_runtime_t (_state->spot_state)
-      .begin_local_object_creation_retirement (std::move (actor_id), object_generation, deadline);
+      .admit_local_object_creation (std::move (actor_id), object_generation, deadline);
 }
 
-void mesh_node_runtime_t::finish_local_object_creation_retirement (
-  std::string actor_id, std::uint64_t object_generation) noexcept
+void mesh_node_runtime_t::complete_local_actor_creation (std::string actor_id,
+                                                         std::uint64_t object_generation) noexcept
 {
     spot_node_runtime_t (_state->spot_state)
-      .finish_local_object_creation_retirement (std::move (actor_id), object_generation);
+      .complete_local_object_creation ("actor:" + std::move (actor_id), object_generation);
+}
+
+void mesh_node_runtime_t::begin_local_actor_cleanup (std::string actor_id,
+                                                     std::uint64_t object_generation) noexcept
+{
+    spot_node_runtime_t (_state->spot_state)
+      .begin_local_object_cleanup ("actor:" + std::move (actor_id), object_generation);
+}
+
+void mesh_node_runtime_t::complete_local_object_cleanup (std::string actor_id,
+                                                         std::uint64_t object_generation) noexcept
+{
+    spot_node_runtime_t (_state->spot_state)
+      .complete_local_object_cleanup (std::move (actor_id), object_generation);
 }
 
 task_t<result_t<void>> mesh_node_runtime_t::submit_application_actor_entry_spot_join (

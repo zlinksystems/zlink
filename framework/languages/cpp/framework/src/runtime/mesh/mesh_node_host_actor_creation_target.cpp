@@ -107,18 +107,21 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
 
     std::optional<actor_ref_t> actor;
     std::shared_ptr<void> admission;
-    bool owns_retirement = false;
+    bool owns_creation = false;
     const auto finish = [&] (host::actor_create_operation_result_t result, bool ready = false) {
         ready = ready && !attempt.discarded ();
         admission.reset ();
         if (actor && !ready)
             node->settle_application_actor_creation (*actor, false);
-        else if (!actor && owns_retirement)
-            node->finish_local_object_creation_retirement ("actor:" + request.actor_id,
-                                                          fence.object_generation);
+        else if (!actor && owns_creation)
+            node->complete_local_object_cleanup ("actor:" + request.actor_id,
+                                                 fence.object_generation);
         completion (std::move (result));
-        if (actor && ready)
+        if (actor && ready) {
             node->settle_application_actor_creation (*actor, true);
+            if (owns_creation)
+                node->complete_local_actor_creation (request.actor_id, fence.object_generation);
+        }
     };
     const messaging::request_failure_mapper_t failure_mapper;
     const auto abort = [&] (auto failure) {
@@ -236,15 +239,15 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         co_await abort (admission_failure);
         co_return;
     }
-    auto retirement = co_await node->begin_local_object_creation_retirement (
+    auto creation_admission = co_await node->admit_local_object_creation (
       "actor:" + request.actor_id, fence.object_generation,
       messaging::request_deadline_from_unix_ms (request.deadline_unix_ms));
-    if (!retirement) {
-        co_await abort (retirement.exception ());
+    if (!creation_admission) {
+        co_await abort (creation_admission.exception ());
         co_return;
     }
-    owns_retirement = retirement.value ().first;
-    if (retirement.value ().second) {
+    owns_creation = creation_admission.value ().owns;
+    if (creation_admission.value ().waited) {
         if (const auto interrupted = creation_interruption (attempt, deadline)) {
             co_await abort (*interrupted);
             co_return;

@@ -85,12 +85,13 @@ record_user_spot_creation_terminal (
       stored->terminal_envelope, request);
 }
 
-task_t<user_spot_materialize_result_t> materialize_user_spot (user_spot_materializer_t materializer,
-                                                              stateful::object_ref_t object,
-                                                              std::string stable_type,
-                                                              std::vector<std::byte> payload,
-                                                              std::string content_type,
-                                                              std::chrono::steady_clock::time_point deadline)
+task_t<user_spot_materialize_result_t>
+materialize_user_spot (user_spot_materializer_t materializer,
+                       stateful::object_ref_t object,
+                       std::string stable_type,
+                       std::vector<std::byte> payload,
+                       std::string content_type,
+                       std::chrono::steady_clock::time_point deadline)
 {
     // The callback can settle after its caller has timed out. Keep its inputs alive.
     co_return co_await materializer (object, stable_type, payload, content_type, deadline);
@@ -1325,10 +1326,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     continue;
                 }
                 auto materialization = co_await observe_until (
-                  materialize_user_spot (materializer, exact_ref, request.stable_type,
-                                         creation_payload->body, creation_payload->content_type,
-                                         messaging::request_deadline_from_unix_ms (
-                                           request.deadline_unix_ms)),
+                  materialize_user_spot (
+                    materializer, exact_ref, request.stable_type, creation_payload->body,
+                    creation_payload->content_type,
+                    messaging::request_deadline_from_unix_ms (request.deadline_unix_ms)),
                   messaging::request_deadline_from_unix_ms (request.deadline_unix_ms),
                   attempt.stop (), std::chrono::steady_clock::now,
                   [] (const user_spot_materialize_result_t &late) {

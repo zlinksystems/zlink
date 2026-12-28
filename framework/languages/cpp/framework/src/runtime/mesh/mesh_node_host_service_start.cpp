@@ -205,29 +205,30 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                      std::chrono::steady_clock::time_point deadline)
                 {
                     detail::spot_node_runtime_t spots (registration->spot_state);
-                    auto retirement = co_await spots.begin_local_object_creation_retirement (
+                    auto admission = co_await spots.admit_local_object_creation (
                       "spot:" + object.key, object.object_generation, deadline);
-                    if (!retirement)
+                    if (!admission)
                         co_return detail::propagate_failure<host::user_spot_materialize_result_t> (
-                          retirement, "User Spot retirement wait failed");
-                    const bool owns_retirement = retirement.value ().first;
-                    struct retirement_guard_t
+                          admission, "User Spot local cleanup wait failed");
+                    const bool owns_creation = admission.value ().owns;
+                    struct cleanup_guard_t
                     {
                         detail::spot_node_runtime_t &runtime;
                         std::string key;
                         std::uint64_t generation;
                         bool active;
-                        ~retirement_guard_t ()
+                        ~cleanup_guard_t ()
                         {
                             if (active)
-                                runtime.finish_local_object_creation_retirement (key, generation);
+                                runtime.complete_local_object_cleanup (key, generation);
                         }
-                    } retirement_guard{spots, "spot:" + object.key, object.object_generation,
-                                       owns_retirement};
-                    if (retirement.value ().second) {
-                        const auto current = co_await store->read_authority (
-                          spot_authority_key (object.key));
-                        const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
+                    } cleanup_guard{spots, "spot:" + object.key, object.object_generation,
+                                    owns_creation};
+                    if (admission.value ().waited) {
+                        const auto current = co_await await_result (
+                          store->read_authority (spot_authority_key (object.key)));
+                        const auto *snapshot =
+                          current ? std::get_if<authority_snapshot_t> (&current.value ()) : nullptr;
                         if (!snapshot
                             || snapshot->allocation.object_kind
                                  != placement_object_kind_t::user_spot
@@ -283,15 +284,15 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                         });
                         std::rethrow_exception (failure);
                     }
-                    if (created->accepted && owns_retirement) {
+                    if (created->accepted && owns_creation) {
                         struct settle_retirement_t
                         {
-                            static task_t<void> run (
-                              std::shared_ptr<detail::spot_node_builder_state_t> state,
-                              std::string key,
-                              std::uint64_t generation,
-                              std::function<task_t<void> (bool)> terminal,
-                              bool accepted)
+                            static task_t<void>
+                            run (std::shared_ptr<detail::spot_node_builder_state_t> state,
+                                 std::string key,
+                                 std::uint64_t generation,
+                                 std::function<task_t<void> (bool)> terminal,
+                                 bool accepted)
                             {
                                 std::exception_ptr failure;
                                 try {
@@ -301,9 +302,11 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                 catch (...) {
                                     failure = std::current_exception ();
                                 }
-                                if (!accepted)
-                                    detail::spot_node_runtime_t (state)
-                                      .finish_local_object_creation_retirement (key, generation);
+                                auto runtime = detail::spot_node_runtime_t (state);
+                                if (accepted && !failure)
+                                    runtime.complete_local_object_creation (key, generation);
+                                else
+                                    runtime.complete_local_object_cleanup (key, generation);
                                 if (failure)
                                     std::rethrow_exception (failure);
                             }
@@ -328,18 +331,17 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                         || created->state == spot_create_state_t::existing,
                       std::move (application_reply), std::move (preparation_terminal)};
                     if (created->accepted)
-                        retirement_guard.active = false;
+                        cleanup_guard.active = false;
                     co_return result;
                 }
             };
             _nodes[index]->configure_user_spot_operations (
               store,
               [this, weak_registration = std::weak_ptr (registration),
-               weak_source = std::weak_ptr (source), store] (
-                const stateful::object_ref_t &object, const std::string &stable_type,
-                const std::vector<std::byte> &payload,
-                const std::string &content_type,
-                std::chrono::steady_clock::time_point deadline)
+               weak_source = std::weak_ptr (source),
+               store] (const stateful::object_ref_t &object, const std::string &stable_type,
+                       const std::vector<std::byte> &payload, const std::string &content_type,
+                       std::chrono::steady_clock::time_point deadline)
                 -> task_t<host::user_spot_materialize_result_t> {
                   return materialize_user_spot_t::run (
                     detail::lock_runtime_owner (weak_source),

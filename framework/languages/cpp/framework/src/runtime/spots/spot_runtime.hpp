@@ -261,16 +261,17 @@ class spot_node_builder_state_t
     std::map<std::string, std::uint64_t> actor_generations;
     std::map<std::string, std::uint64_t> actor_creation_sequences;
     std::map<std::string, runtime::protocol::actor_route_fence_t> actor_authority_fences;
-    struct local_object_creation_retirement_t
+    struct local_object_settlement_t
     {
         std::uint64_t object_generation = 0;
+        bool creation_in_progress = true;
+        bool cleanup_in_progress = false;
         std::shared_ptr<task_completion_source_t<void>> terminal =
           std::make_shared<task_completion_source_t<void>> ();
     };
-    // One local creation per kind-qualified object ID. A higher ObjectGeneration waits until the
-    // old callback and its local cleanup have ended.
-    std::map<std::string, std::shared_ptr<local_object_creation_retirement_t>>
-      local_object_creation_retirements;
+    // Creation and local cleanup share one fence per kind-qualified ID. A higher generation waits
+    // only while either phase is still running.
+    std::map<std::string, std::shared_ptr<local_object_settlement_t>> local_object_settlements;
     // A remote Actor PREPARE owns its target Context before user lifecycle
     // work leaves the node lane.  The reservation contributes to actor_count
     // so close/idle eviction cannot observe the Context as empty between
@@ -1466,12 +1467,21 @@ class spot_node_runtime_t
     std::optional<actor_ref_t> current_actor_ref (const actor_ref_t &actor_ref) const;
     void attach_native_node (std::shared_ptr<service::mesh_node_t> node);
     void detach_native_node ();
-    task_t<result_t<std::pair<bool, bool>>> begin_local_object_creation_retirement (
-      std::string object_key,
-      std::uint64_t object_generation,
-      std::chrono::steady_clock::time_point deadline);
-    void finish_local_object_creation_retirement (std::string object_key,
-                                                 std::uint64_t object_generation) noexcept;
+    struct local_object_creation_admission_t
+    {
+        bool owns;
+        bool waited;
+    };
+    task_t<result_t<local_object_creation_admission_t>>
+    admit_local_object_creation (std::string object_key,
+                                 std::uint64_t object_generation,
+                                 std::chrono::steady_clock::time_point deadline);
+    void complete_local_object_creation (std::string object_key,
+                                         std::uint64_t object_generation) noexcept;
+    void begin_local_object_cleanup (std::string object_key,
+                                     std::uint64_t object_generation) noexcept;
+    void complete_local_object_cleanup (std::string object_key,
+                                        std::uint64_t object_generation) noexcept;
     void evict_idle_spots () noexcept;
     void record_core_actor_transfer_activation (std::string actor_id,
                                                 std::uint64_t membership_epoch);

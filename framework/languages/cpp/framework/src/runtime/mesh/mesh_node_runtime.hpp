@@ -367,12 +367,15 @@ class mesh_node_runtime_t
                                                         std::string actor_id,
                                                         std::uint64_t object_generation,
                                                         std::uint64_t authority_owner_generation);
-    task_t<result_t<std::pair<bool, bool>>>
-    begin_local_object_creation_retirement (std::string actor_id,
-                                           std::uint64_t object_generation,
-                                           std::chrono::steady_clock::time_point deadline);
-    void finish_local_object_creation_retirement (std::string actor_id,
-                                                 std::uint64_t object_generation) noexcept;
+    task_t<result_t<spot_node_runtime_t::local_object_creation_admission_t>>
+    admit_local_object_creation (std::string actor_id,
+                                 std::uint64_t object_generation,
+                                 std::chrono::steady_clock::time_point deadline);
+    void complete_local_actor_creation (std::string actor_id,
+                                        std::uint64_t object_generation) noexcept;
+    void begin_local_actor_cleanup (std::string actor_id, std::uint64_t object_generation) noexcept;
+    void complete_local_object_cleanup (std::string actor_id,
+                                        std::uint64_t object_generation) noexcept;
     task_t<actor_join_reply_t> fail_actor_join_start (
       actor_ref_t actor, std::chrono::steady_clock::time_point deadline, std::exception_ptr error);
     task_t<actor_join_reply_t> join_application_actor_to_entry_spot (

@@ -152,8 +152,8 @@ void drain_spot_node_executors (spot_node_builder_state_t &node,
         std::shared_ptr<runtime::offload_executor_t> deadline_executor;
         std::shared_ptr<runtime::offload_executor_t> worker_executor;
         std::stop_source cancellation;
-        std::vector<std::shared_ptr<spot_node_builder_state_t::local_object_creation_retirement_t>>
-          local_actor_creations;
+        std::vector<std::shared_ptr<spot_node_builder_state_t::local_object_settlement_t>>
+          local_object_settlements;
     };
     auto plan = node.lane.run_sync ([&] {
         drain_plan_t result;
@@ -178,15 +178,15 @@ void drain_spot_node_executors (spot_node_builder_state_t &node,
         result.cancellation = node.worker_cancellation;
         result.deadline_executor = node.deadline_executor;
         result.worker_executor = node.worker_executor;
-        for (auto &[_, creation] : node.local_object_creation_retirements)
-            result.local_actor_creations.push_back (std::move (creation));
-        node.local_object_creation_retirements.clear ();
+        for (auto &[_, creation] : node.local_object_settlements)
+            result.local_object_settlements.push_back (std::move (creation));
+        node.local_object_settlements.clear ();
         return result;
     });
 
-    for (const auto &creation : plan.local_actor_creations)
-        creation->terminal->complete (result_t<void>::failure (
-          framework_error_kind_t::shutting_down, "Spot host is stopping"));
+    for (const auto &creation : plan.local_object_settlements)
+        creation->terminal->complete (
+          result_t<void>::failure (framework_error_kind_t::shutting_down, "Spot host is stopping"));
 
     // Host relocation §14: accepted work retains its execution resources
     // until it settles, including cancellation after the host deadline.
@@ -1698,6 +1698,23 @@ void spot_context_state_t::close_application_then_release_location (
     // result does not change (Spot address messaging §7 step 3).
     if (closing_error)
         report_spot_close_diagnostic (owner, rid, "on_closing_failed", closing_error);
+
+    std::string cleanup_key;
+    if (!is_entry_spot () && !is_instance_spot ()) {
+        cleanup_key = "spot:" + rid;
+        spot_node_runtime_t (owner).begin_local_object_cleanup (cleanup_key, object_generation);
+    }
+    struct cleanup_guard_t
+    {
+        std::shared_ptr<spot_node_builder_state_t> owner;
+        std::string key;
+        std::uint64_t generation;
+        ~cleanup_guard_t ()
+        {
+            if (!key.empty ())
+                spot_node_runtime_t (owner).complete_local_object_cleanup (key, generation);
+        }
+    } cleanup_guard{owner, cleanup_key, object_generation};
 
     auto *location_lifecycle =
       owner->lane

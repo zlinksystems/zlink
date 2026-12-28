@@ -237,18 +237,19 @@ task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
   framework_error_kind_t disposal)
 {
     const auto state = _state;
-    struct retirement_guard_t
+    begin_local_object_cleanup ("actor:" + std::string (actor.actor_id ().value ()),
+                                actor.object_generation ());
+    struct cleanup_guard_t
     {
         std::shared_ptr<spot_node_builder_state_t> state;
         actor_ref_t actor;
-        ~retirement_guard_t ()
+        ~cleanup_guard_t ()
         {
             if (!detail::actor_ref_access_t::empty (actor))
-                spot_node_runtime_t (state).finish_local_object_creation_retirement (
-                  "actor:" + std::string (actor.actor_id ().value ()),
-                  actor.object_generation ());
+                spot_node_runtime_t (state).complete_local_object_cleanup (
+                  "actor:" + std::string (actor.actor_id ().value ()), actor.object_generation ());
         }
-    } retirement_guard{state, actor};
+    } cleanup_guard{state, actor};
     auto [selected, queue] = co_await state->lane.run_task ([state, actor] {
         const auto selected =
           spot_node_runtime_t (state).validate_local_actor_release_on_lane (actor);
@@ -303,18 +304,19 @@ task_t<void> spot_node_runtime_t::finish_actor_destroy (
   actor_ref_t actor, std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation)
 {
     const auto state = _state;
-    struct retirement_guard_t
+    begin_local_object_cleanup ("actor:" + std::string (actor.actor_id ().value ()),
+                                actor.object_generation ());
+    struct cleanup_guard_t
     {
         std::shared_ptr<spot_node_builder_state_t> state;
         actor_ref_t actor;
-        ~retirement_guard_t ()
+        ~cleanup_guard_t ()
         {
             if (!detail::actor_ref_access_t::empty (actor))
-                spot_node_runtime_t (state).finish_local_object_creation_retirement (
-                  "actor:" + std::string (actor.actor_id ().value ()),
-                  actor.object_generation ());
+                spot_node_runtime_t (state).complete_local_object_cleanup (
+                  "actor:" + std::string (actor.actor_id ().value ()), actor.object_generation ());
         }
-    } retirement_guard{state, actor};
+    } cleanup_guard{state, actor};
     auto [native, services, remove_authority] = co_await state->lane.run_task ([state] {
         return std::tuple{state->native_node.lock (), state->root_services,
                           state->delete_actor_authority};
