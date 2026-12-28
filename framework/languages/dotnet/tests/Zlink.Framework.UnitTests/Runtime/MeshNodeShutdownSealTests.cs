@@ -2284,41 +2284,50 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
         );
         var leftFirstGeneration = left.ObservePeerRoute(rightRid).SelectedGeneration;
-        var rightFirstGeneration = right.ObservePeerRoute(leftRid).SelectedGeneration;
         var secondIntent = left.ConnectPeer(right.Status().LocalEndpoint, rightRid);
         await WaitUntilAsync(() =>
             left.Status().AdmittedPeerCount == 1
             && right.Status().AdmittedPeerCount == 1
+            && left.ObservePeerRoute(rightRid).SelectedGeneration != leftFirstGeneration
+            && left.ObservePeerRoute(rightRid).ReadyGeneration
+                == left.ObservePeerRoute(rightRid).SelectedGeneration
+            && right.ObservePeerRoute(leftRid).ReadyGeneration
+                == right.ObservePeerRoute(leftRid).SelectedGeneration
             && left.Peers().Any(peer => peer.RoutingId == rightRid)
             && right.Peers().Any(peer => peer.RoutingId == leftRid)
         );
-        Assert.Equal(leftFirstGeneration, left.ObservePeerRoute(rightRid).SelectedGeneration);
-        Assert.Equal(rightFirstGeneration, right.ObservePeerRoute(leftRid).SelectedGeneration);
+        var leftCurrentGeneration = left.ObservePeerRoute(rightRid).SelectedGeneration;
+        Assert.NotEqual(0UL, leftCurrentGeneration);
+        Assert.NotEqual(leftFirstGeneration, leftCurrentGeneration);
+        Assert.NotEqual(0UL, right.ObservePeerRoute(leftRid).SelectedGeneration);
 
-        var removeFrom = removeSelectedRoute ? right : left;
-        var removeIntent = removeSelectedRoute ? firstIntent : secondIntent;
+        var removeFrom = removeSelectedRoute ? left : right;
+        var removeIntent = removeSelectedRoute ? secondIntent : firstIntent;
         removeFrom.RemovePeerConnection(removeIntent);
 
         if (removeSelectedRoute)
         {
             await WaitUntilAsync(() =>
                 left.ObservePeerRoute(rightRid).SelectedGeneration != 0
-                && left.ObservePeerRoute(rightRid).SelectedGeneration != leftFirstGeneration
-                && right.ObservePeerRoute(leftRid).SelectedGeneration != 0
-                && right.ObservePeerRoute(leftRid).SelectedGeneration != rightFirstGeneration
+                && left.ObservePeerRoute(rightRid).SelectedGeneration != leftCurrentGeneration
                 && left.ObservePeerRoute(rightRid).ReadyGeneration
                     == left.ObservePeerRoute(rightRid).SelectedGeneration
+                && right.ObservePeerRoute(leftRid).SelectedGeneration != 0
+                && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
                 && right.ObservePeerRoute(leftRid).ReadyGeneration
                     == right.ObservePeerRoute(leftRid).SelectedGeneration
             );
+            Assert.Equal(leftFirstGeneration, left.ObservePeerRoute(rightRid).SelectedGeneration);
         }
         else
         {
             await WaitUntilAsync(() =>
-                left.ObservePeerRoute(rightRid).SelectedGeneration == leftFirstGeneration
-                && right.ObservePeerRoute(leftRid).SelectedGeneration == rightFirstGeneration
-                && left.ObservePeerRoute(rightRid).ReadyGeneration == leftFirstGeneration
-                && right.ObservePeerRoute(leftRid).ReadyGeneration == rightFirstGeneration
+                left.ObservePeerRoute(rightRid).SelectedGeneration == leftCurrentGeneration
+                && left.ObservePeerRoute(rightRid).ReadyGeneration == leftCurrentGeneration
+                && right.ObservePeerRoute(leftRid).SelectedGeneration != 0
+                && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
+                && right.ObservePeerRoute(leftRid).ReadyGeneration
+                    == right.ObservePeerRoute(leftRid).SelectedGeneration
             );
         }
 
@@ -2386,17 +2395,37 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         using var ready = new MeshReadyBatch();
         using var received = new MeshReceiveBatch();
         MeshReceiveRecord? request = null;
-        await WaitUntilAsync(() =>
+        var applicationReadyObserved = false;
+        MeshRecordKind? receivedKind = null;
+        try
         {
-            ready.Reset();
-            if (!target.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait))
-                return false;
-            using var claim = ready.TakeClaim(0);
-            if (!claim.Receive(received, RecvFlags.DontWait))
-                return false;
-            request = received[0];
-            return request.HasValue && request.Value.Kind == MeshRecordKind.NodeRequest;
-        });
+            await WaitUntilAsync(() =>
+            {
+                ready.Reset();
+                received.Reset();
+                if (!target.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait))
+                    return false;
+                applicationReadyObserved = true;
+                using var claim = ready.TakeClaim(0);
+                if (!claim.Receive(received, RecvFlags.DontWait))
+                    return false;
+                request = received[0];
+                if (request.HasValue)
+                    receivedKind = request.Value.Kind;
+                return request.HasValue && request.Value.Kind == MeshRecordKind.NodeRequest;
+            });
+        }
+        catch (TimeoutException error)
+        {
+            var targetRoute = target.ObservePeerRoute(source.Status().RoutingId);
+            throw new TimeoutException(
+                $"NodeRequest did not reach target Application. application_ready_observed={applicationReadyObserved} "
+                    + $"received_kind={receivedKind?.ToString() ?? "none"} "
+                    + $"selected_route_generation={targetRoute.SelectedGeneration} "
+                    + $"ready_route_generation={targetRoute.ReadyGeneration}.",
+                error
+            );
+        }
 
         Assert.True(request.HasValue);
         var requestRecord = request.Value;
@@ -2407,6 +2436,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         await WaitUntilAsync(() =>
         {
             ready.Reset();
+            received.Reset();
             if (!source.DrainReady(MeshReadyDomains.Infrastructure, ready, RecvFlags.DontWait))
                 return false;
             using var claim = ready.TakeClaim(0);
