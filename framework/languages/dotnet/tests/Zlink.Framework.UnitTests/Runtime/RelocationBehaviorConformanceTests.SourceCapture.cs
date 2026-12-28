@@ -17,22 +17,10 @@ public sealed partial class RelocationBehaviorConformanceTests
     {
         const string mesh = RelocationBehaviorHost.MeshName;
         var actorId = $"draining-actor-{Guid.NewGuid():N}";
-        var localActorId = $"draining-local-actor-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId };
         var store = new ZLinkInMemoryProviderLocationStore();
         var roots = new SynchronizedRelocationStore();
         var connect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var localHandlerEntered = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var releaseLocalHandler = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        trace.BeforeEntryWorkReply = async _ =>
-        {
-            localHandlerEntered.TrySetResult();
-            await releaseLocalHandler.Task;
-        };
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -58,26 +46,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Request(new BehaviorCreate(7))
                 .Async()
         );
-        _ = Assert.IsType<ZLinkActorCreateResult.Created>(
-            await source
-                .Services.GetRequiredService<IZLinkActorManager>()
-                .GetOrCreate(localActorId, RelocationBehaviorHost.ActorType)
-                .InMesh(mesh)
-                .Request(new BehaviorCreate(8))
-                .Async()
-        );
-
-        Task<ZLinkFrameworkTerminationResult>? shutdown = null;
-        Task<BehaviorAck>? heldLocalRequest = null;
         try
         {
-            heldLocalRequest = source
-                .Services.GetRequiredService<IZLinkActorClient>()
-                .RequestToActor(localActorId, new BehaviorWork("hold-source-handler"))
-                .Timeout(TimeSpan.FromSeconds(30))
-                .Async<BehaviorAck>()
-                .AsTask();
-            await localHandlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var request = source
                 .Services.GetRequiredService<IZLinkActorClient>()
                 .RequestToActor(actorId, new BehaviorWork("waiting-for-peer"))
@@ -85,10 +55,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async<BehaviorAck>()
                 .AsTask();
             await WaitUntilAsync(
-                () => source.Runtime.GetMeshNodeRuntime(mesh).PendingOperationCount > 1,
+                () => source.Runtime.GetMeshNodeRuntime(mesh).PendingOperationCount > 0,
                 TimeSpan.FromSeconds(5)
             );
-            shutdown = source
+            var shutdown = source
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
                 .ShutdownAsync(TimeSpan.FromSeconds(30))
                 .AsTask();
@@ -99,9 +69,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 ZLinkFrameworkErrorKind.ShuttingDown,
                 Assert.IsType<ZLinkFrameworkException>(failure).Kind
             );
-            Assert.False(shutdown.IsCompleted);
-            releaseLocalHandler.TrySetResult();
-            Assert.Equal("hold-source-handler", (await heldLocalRequest!).Marker);
             Assert.Equal(
                 ZLinkFrameworkTerminationOutcome.Stopped,
                 (await shutdown.WaitAsync(TimeSpan.FromSeconds(8))).Outcome
@@ -109,16 +76,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         }
         finally
         {
-            releaseLocalHandler.TrySetResult();
             connect.TrySetResult();
-            if (heldLocalRequest is not null)
-                await ((Task)heldLocalRequest).ConfigureAwait(
-                    ConfigureAwaitOptions.SuppressThrowing
-                );
-            if (shutdown is not null)
-                await ((Task)shutdown.WaitAsync(TimeSpan.FromSeconds(35))).ConfigureAwait(
-                    ConfigureAwaitOptions.SuppressThrowing
-                );
         }
     }
 

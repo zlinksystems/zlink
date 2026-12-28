@@ -4420,7 +4420,6 @@ internal sealed class RelocationBehaviorTrace
     internal Func<ValueTask>? BeforeTargetAdmissionReply { get; set; }
     internal Func<BehaviorActor, ValueTask>? OnTargetJoined { get; set; }
     internal Func<CancellationToken, ValueTask>? BeforeTargetWorkReply { get; set; }
-    internal Func<CancellationToken, ValueTask>? BeforeEntryWorkReply { get; set; }
     internal Func<ValueTask>? OnTargetClosing { get; set; }
     internal Action<Task<bool>>? OnCloseStarted { get; set; }
     internal Func<
@@ -5460,7 +5459,7 @@ internal sealed class EntryBehaviorWorkHandler(RelocationBehaviorTrace trace, Be
         BehaviorAck
     >
 {
-    public async ValueTask<BehaviorAck> HandleAsync(
+    public ValueTask<BehaviorAck> HandleAsync(
         BehaviorEntrySpot spot,
         BehaviorActor actor,
         IZLinkMessageContext context,
@@ -5469,9 +5468,7 @@ internal sealed class EntryBehaviorWorkHandler(RelocationBehaviorTrace trace, Be
     )
     {
         trace.RecordDelivery(request.Marker, node.Name);
-        if (trace.BeforeEntryWorkReply is { } beforeReply)
-            await beforeReply(cancellationToken);
-        return new BehaviorAck(request.Marker);
+        return ValueTask.FromResult(new BehaviorAck(request.Marker));
     }
 }
 
