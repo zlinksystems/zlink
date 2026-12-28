@@ -50,9 +50,12 @@ final class ZLinkMessagePackPayloads {
                 throw new IllegalArgumentException("MessagePack payload contains trailing bytes");
             }
             return MAPPER.readValue(bytes, type);
-        } catch (IOException | RuntimeException ex) {
+        } catch (IOException ex) {
             var refusal = ZLinkJsonDiagnostic.fromProtobufRefusal(type, ex);
             if (refusal != null) throw refusal;
+            throw new IllegalArgumentException(
+                    "failed to decode MessagePack " + surface + " as " + type.getName(), ex);
+        } catch (RuntimeException ex) {
             throw new IllegalArgumentException(
                     "failed to decode MessagePack " + surface + " as " + type.getName(), ex);
         }
