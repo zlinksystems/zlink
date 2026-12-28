@@ -878,7 +878,19 @@ export class ZLinkActorHandoffCoordinator {
   failPending(actorId: string, reason: unknown): void {
     const handoff = this.active.get(actorId);
     if (handoff === undefined) return;
-    for (const pending of handoff.pending.splice(0)) this.failReleasedPending(pending, reason);
+    for (const pending of handoff.pending.splice(0)) {
+      if (
+        pending.packet.index <= handoff.snapshotIndex &&
+        pending.packet.messageFollowOrigin?.boundSession !== undefined &&
+        pending.packet.source !== undefined
+      ) {
+        // Neither owner was confirmed. The original Core deadline still owns this request.
+        this.removeReplyRoute(pending.packet.source);
+        pending.resolve?.(RELOCATED_REQUEST_OWNED_BY_REQUESTER);
+      } else {
+        this.failReleasedPending(pending, reason);
+      }
+    }
     handoff.snapshotIndex = -1;
     handoff.pendingBytes = 0;
   }
@@ -1220,6 +1232,7 @@ export class ZLinkActorHandoffCoordinator {
     for (let i = 0; i <= handoff.snapshotIndex; i++) {
       const pending = handoff.pending[i];
       if (pending.packet.messageFollowOrigin?.requestSource !== undefined) {
+        pending.packet.messageFollowOrigin.acknowledgeBoundRequest?.();
         pending.resolve?.(RELOCATED_REQUEST_OWNED_BY_REQUESTER);
         continue;
       }
@@ -1881,6 +1894,9 @@ export class ZLinkActorHandoffCoordinator {
           hopCount: wire.hopCount
         });
         if (packet.requestOperation === undefined) requestOperation.complete(response);
+        if (response === RELOCATED_REQUEST_OWNED_BY_REQUESTER) {
+          packet.messageFollowOrigin?.acknowledgeBoundRequest?.();
+        }
         resolve(response);
       })
       .catch((error) => {

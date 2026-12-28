@@ -17,6 +17,7 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { routingIdsEqual } from '../routing-id';
+import type { ServiceSessionRelocationSeal } from '../foundation/service-stateful-wire-codec';
 import type { DefaultZLinkActorContext } from './actor-context';
 import { lookupNativeActorRef } from './actor-native-lookup';
 
@@ -34,6 +35,7 @@ export interface ZLinkRemoteBoundSessionTarget {
   readonly previousOwnerLeaseGeneration?: bigint;
   readonly relocationSealId?: string;
   readonly serviceWireRelocation?: {
+    readonly seal?: ServiceSessionRelocationSeal;
     readonly relocation: {
       readonly high: bigint;
       readonly low: bigint;

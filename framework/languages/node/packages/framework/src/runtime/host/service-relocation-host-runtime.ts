@@ -254,6 +254,7 @@ import {
   SessionRoutePreSendError,
   type ZLinkActorTransferRuntime
 } from './actor-transfer-runtime';
+import type { BoundSessionKey } from '../foundation/bound-session-order';
 import { BoundedReplayMap } from './bounded-replay-map';
 import {
   ZLinkRelocationInFlightBudget,
@@ -312,6 +313,12 @@ type PreviousActorMembership = Pick<
 
 const actorRetireCommand = serviceWireCase(COMMANDS.actor_left);
 const sessionRelocationSealCommand = serviceWireCase(COMMANDS.session_relocation_seal);
+const replyRelayCommand = serviceWireCase(COMMANDS.reply_relay);
+
+/** Controls whose completion the receive dispatcher must not wait for. */
+export function completesAfterReceive(command: unknown): boolean {
+  return command === replyRelayCommand || command === sessionRelocationSealCommand;
+}
 
 export class ZLinkRelocationStateIncompatibleError extends Error {
   constructor(message: string) {
@@ -566,6 +573,7 @@ interface PendingRelocationReplyRelay {
 interface PendingSessionRelocation {
   readonly targetNodeRid: string;
   readonly request: ServiceSessionRelocationSeal;
+  submitted: boolean;
   readonly requestFingerprint: string;
   readonly promise: Promise<ServiceSessionRelocationSealed>;
   readonly resolve: (response: ServiceSessionRelocationSealed) => void;
@@ -606,6 +614,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   );
   readonly targetPrepareOperations = new Map<string, TargetPrepareOperation>();
   private readonly pendingReplyRelays = new Map<string, PendingRelocationReplyRelay>();
+  readonly waitingSessionSeals = new Map<string, ServiceSessionRelocationSeal>();
   readonly pendingSessionRelocations = new Map<string, PendingSessionRelocation>();
   private readonly terminalSessionRelocations = new BoundedReplayMap<
     string,
@@ -884,6 +893,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       pending.reject(stopped);
     }
     this.pendingSessionRelocations.clear();
+    this.waitingSessionSeals.clear();
     this.terminalSessionRelocations.clear();
     await this.drainActorJoinSources();
     await this.options.boundSessionRelocation?.clear?.();
@@ -1284,7 +1294,21 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         wire[actorRetireCommand] as ActorLeftRecord
       );
     }
-    return this.handleControl(meshName, record, wire, ingress.parts, signal);
+    const handled = this.handleControl(meshName, record, wire, ingress.parts, signal);
+    if (!completesAfterReceive(command)) return handled;
+    return handled.catch((error: unknown) => {
+      this.diagnostic(
+        'warn',
+        command === replyRelayCommand
+          ? '[zlink.runtime.relocation.reply_relay_failed]'
+          : '[zlink.runtime.relocation.session_seal_failed]',
+        {
+          detail: { command },
+          error
+        }
+      );
+      throw error;
+    });
   }
 
   private async handleControl(
@@ -1295,13 +1319,37 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     signal?: AbortSignal
   ): Promise<boolean> {
     const command = wire.command;
-    if (command === 'replyRelay') {
-      await this.handleReplyRelay(
-        meshName,
-        projectMaintenanceReplyRelay(wire, payload),
-        record.sourceNodeRid,
-        signal
-      );
+    if (command === replyRelayCommand) {
+      const relay = projectMaintenanceReplyRelay(wire, payload);
+      const node = this.requireMeshNode(meshName);
+      const reservation = node.takeRelocatedTerminalReservation?.(relay.operation);
+      let accepted: {
+        readonly terminal: Promise<ServiceMaintenanceReplyRelayAck['status']>;
+        readonly requestSource: ServiceMaintenanceReplyRelayAck['requestSource'];
+      };
+      try {
+        accepted = await this.handleReplyRelay(meshName, relay, record.sourceNodeRid, signal);
+      } catch (error) {
+        reservation?.release();
+        throw error;
+      }
+      void accepted.terminal
+        .then((status) =>
+          this.sendReplyRelayAck(
+            meshName,
+            relay,
+            record.sourceNodeRid,
+            status,
+            accepted.requestSource
+          )
+        )
+        .catch((error: unknown) =>
+          this.diagnostic('warn', '[zlink.runtime.relocation.reply_relay_failed]', {
+            detail: { operation: relay.operation },
+            error
+          })
+        )
+        .finally(() => reservation?.release());
       return true;
     }
     if (command === 'sessionRelocationSealed') {
@@ -1313,18 +1361,26 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     if (command === sessionRelocationSealCommand) {
       const request = projectSessionRelocationSeal(wire);
-      let response: ServiceSessionRelocationSealed | undefined;
-      try {
-        response = await this.handleSessionRelocationSeal(
-          meshName,
-          request,
-          record.sourceNodeRid,
-          signal
+      const key = serviceSessionRelocationIdentityKey(request);
+      const source = record.sourceNodeRid;
+      const resume = () => {
+        if (this.waitingSessionSeals.get(key) !== request) return;
+        this.waitingSessionSeals.delete(key);
+        if (signal?.aborted === true) return;
+        void this.runSessionRelocationSeal(meshName, request, source, signal).catch(
+          (error: unknown) =>
+            this.diagnostic('warn', '[zlink.runtime.relocation.session_seal_failed]', {
+              detail: { key },
+              error
+            })
         );
+      };
+      try {
+        this.validateSealSender(meshName, request, source);
       } catch (error) {
         traceSessionBindingControlDrop(
           this.options.messageFlow?.(),
-          record.sourceNodeRid ?? '',
+          source ?? '',
           request.actor.actor.actorId,
           sessionRelocationSealCommand,
           error instanceof ZLinkFrameworkException &&
@@ -1335,13 +1391,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         );
         throw error;
       }
-      if (response !== undefined) {
-        await this.sendSessionRelocationResponse(
-          meshName,
-          record.sourceNodeRid,
-          encodeSessionRelocationSealed(response)
-        );
+      if (this.requireMeshNode(meshName).deferBindingSeal?.(request, resume) === true) {
+        this.waitingSessionSeals.set(key, request);
+        return true;
       }
+      await this.runSessionRelocationSeal(meshName, request, source, signal);
       return true;
     }
     if (command === 'sessionRelocationRoute') {
@@ -1666,6 +1720,23 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
   }
 
+  async confirmSessionOrder(
+    target: ZLinkRemoteBoundSessionTarget | undefined,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const request = target?.serviceWireRelocation?.seal;
+    if (target === undefined || request === undefined) return;
+    if (this.requireMeshNode(target.routerChannelId).sessionOrder === undefined) return;
+    // The second 42 has the same identity but needs a fresh acknowledgment.
+    this.terminalSessionRelocations.delete(sessionRelocationPendingKey(request));
+    await this.requestSessionRelocationSeal(
+      target.routerChannelId,
+      target.targetNodeRid,
+      request,
+      signal
+    );
+  }
+
   private requestSessionRelocationSealControl(
     meshName: string,
     targetNodeRid: RoutingId,
@@ -1713,10 +1784,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       rejectPromise = reject;
     });
     let abortListener: (() => void) | undefined;
+    let releaseRoute: (() => void) | undefined;
     let settled = false;
     const finish = (action: () => void) => {
       if (settled) return;
       settled = true;
+      releaseRoute?.();
       const current = this.pendingSessionRelocations.get(key);
       if (current === pending) {
         if (current.deadlineTimer !== undefined) current.deadlineTimer.cancel();
@@ -1731,15 +1804,23 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const registration = Object.hasOwn(this.options, 'registration')
       ? this.options.registration
       : undefined;
+    const locations =
+      registration === undefined
+        ? undefined
+        : (Object.getOwnPropertyDescriptor(registration, 'locations')?.value as
+            typeof registration.locations | undefined);
     const sealTimeoutMs =
-      registration?.locations.options.sessionRelocationSealTimeoutMs ??
+      locations?.options.sessionRelocationSealTimeoutMs ??
       zlinkRuntimeDefaultLocationOptions.sessionRelocationSealTimeoutMs;
+    const mesh = this.requireMeshNode(meshName);
+    const localRid = mesh.status().routingId;
+    const local = encodeRoutingIdStorageHex(localRid) === expectedTarget;
     const send = async (): Promise<void> => {
+      if (settled) return;
       //  A seal whose session owner IS this node has no RouteMesh self
       //  connection (NotConnected); dispatch through the inbound handler
       //  locally instead of the wire.
-      const localRid = this.requireMeshNode(meshName).status().routingId;
-      if (encodeRoutingIdStorageHex(localRid) === expectedTarget) {
+      if (local) {
         try {
           const response = await this.handleSessionRelocationSeal(
             meshName,
@@ -1755,7 +1836,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       try {
         const submitted = await this.sendInfrastructureControl(meshName, targetNodeRid, bytes);
-        if (submitted !== SubmitResult.Ok) {
+        if (submitted === SubmitResult.Ok) {
+          pending.submitted = true;
+        } else {
           pending.reject(
             createInternalFrameworkException(
               ZLinkFrameworkInternalErrorKind.RelocationTargetUnavailable,
@@ -1777,6 +1860,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     };
     pending = {
       targetNodeRid: expectedTarget,
+      submitted: false,
       request,
       requestFingerprint,
       promise,
@@ -1818,11 +1902,25 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       return promise;
     }
     signal?.addEventListener('abort', abortListener, { once: true });
-    void send();
+    const order = local ? undefined : mesh.sessionOrder;
+    if (order === undefined) {
+      void send().catch(pending.reject);
+    } else {
+      releaseRoute = order.watchRoute(request.session.sessionOwnerNodeRid, () =>
+        pending.reject(
+          createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.RelocationTargetUnavailable,
+            `Session route ended before seal '${key}' was acknowledged.`,
+            true
+          )
+        )
+      );
+      void order.submit(request.session, send).catch(pending.reject);
+    }
     return promise;
   }
 
-  private acceptSessionRelocationResponse(
+  acceptSessionRelocationResponse(
     response: ServiceSessionRelocationSealed,
     sourceNodeRid: RoutingId | null
   ): void {
@@ -1831,10 +1929,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (pending === undefined) {
       const terminal = this.terminalSessionRelocations.get(key);
       if (terminal === undefined) return;
-      // Session–Actor binding §8.3: the first command 43 is final for this participant.
+      // Only an outstanding 42 can consume a 43. A cached first result is not a barrier.
       this.terminalSessionRelocations.touch(key);
       return;
     }
+    if (!pending.submitted) return;
     if (
       sourceNodeRid === null ||
       encodeRoutingIdStorageHex(sourceNodeRid) !== pending.targetNodeRid
@@ -1871,31 +1970,78 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       ?.lifecycleGeneration;
   }
 
+  private runSessionRelocationSeal(
+    meshName: string,
+    request: ServiceSessionRelocationSeal,
+    sourceNodeRid: RoutingId | null,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const barrier = this.requireMeshNode(meshName).waitForSessionBindingEgress?.(request);
+    return (barrier ?? Promise.resolve()).then(() =>
+      this.answerSessionSeal(meshName, request, sourceNodeRid, signal)
+    );
+  }
+
+  private async answerSessionSeal(
+    meshName: string,
+    request: ServiceSessionRelocationSeal,
+    source: RoutingId | null,
+    signal?: AbortSignal
+  ): Promise<void> {
+    try {
+      const response = await this.handleSessionRelocationSeal(meshName, request, source, signal);
+      if (response !== undefined && source !== null) {
+        await this.sendSessionRelocationResponse(
+          meshName,
+          source,
+          encodeSessionRelocationSealed(response)
+        );
+      }
+    } catch (error) {
+      traceSessionBindingControlDrop(
+        this.options.messageFlow?.(),
+        source ?? '',
+        request.actor.actor.actorId,
+        sessionRelocationSealCommand,
+        error instanceof ZLinkFrameworkException &&
+          error.kind === ZLinkFrameworkErrorKind.Unavailable
+          ? 'location_unavailable'
+          : 'stale_target',
+        error
+      );
+      throw error;
+    }
+  }
+
+  private validateSealSender(
+    meshName: string,
+    request: ServiceSessionRelocationSeal,
+    sourceNodeRid: RoutingId | null
+  ): void {
+    if (
+      sourceNodeRid === null ||
+      !routingIdsEqual(sourceNodeRid, request.coordinator.nodeRid) ||
+      !routingIdsEqual(sourceNodeRid, request.actor.actor.nodeRid)
+    ) {
+      throw new ServiceWireProtocolError('Session relocation seal source has a mismatched fence.');
+    }
+    this.validateSessionOwnerFence(meshName, request.session);
+    const generation = this.sourceLifecycleGeneration(meshName, sourceNodeRid);
+    if (
+      generation !== request.actor.targetNodeGeneration ||
+      generation !== request.coordinator.nodeGeneration
+    ) {
+      throw new ServiceWireProtocolError('Session relocation seal source generation is stale.');
+    }
+  }
+
   private async handleSessionRelocationSeal(
     meshName: string,
     request: ServiceSessionRelocationSeal,
     sourceNodeRid: RoutingId | null,
     signal?: AbortSignal
   ): Promise<ServiceSessionRelocationSealed | undefined> {
-    if (
-      sourceNodeRid === null ||
-      !routingIdsEqual(sourceNodeRid, request.coordinator.nodeRid) ||
-      !routingIdsEqual(sourceNodeRid, request.actor.actor.nodeRid)
-    ) {
-      throw new ServiceWireProtocolError(
-        'Session relocation seal source does not match its coordinator and Actor fence.'
-      );
-    }
-    this.validateSessionOwnerFence(meshName, request.session);
-    const sealSourceGeneration = this.sourceLifecycleGeneration(meshName, sourceNodeRid);
-    if (
-      sealSourceGeneration !== request.actor.targetNodeGeneration ||
-      sealSourceGeneration !== request.coordinator.nodeGeneration
-    ) {
-      throw new ServiceWireProtocolError(
-        'Session relocation seal source lifecycle generation is stale.'
-      );
-    }
+    this.validateSealSender(meshName, request, sourceNodeRid);
     const handler = this.options.boundSessionRelocation?.receiveSeal;
     if (handler === undefined) {
       throw new Error('Session relocation seal ingress is not configured.');
@@ -1942,6 +2088,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const handler = this.options.boundSessionRelocation?.receiveRoute;
     if (handler === undefined) {
       throw new Error('Session relocation route ingress is not configured.');
+    }
+    if (
+      request.route.action === 'abort' &&
+      this.waitingSessionSeals.delete(serviceSessionRelocationIdentityKey(request))
+    ) {
+      return;
     }
     await handler(request);
   }
@@ -3456,6 +3608,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         // queue and the assembly on the target), then stream the payload chunks
         // on the same ordered connection. The Ready reply arrives only after
         // the target assembled, verified, and restored the payload.
+        await Promise.all(
+          sessions.map(({ prepared }) => this.confirmSessionOrder(prepared.target, restoreSignal))
+        );
         const ready = await this.sendControl(
           meshName,
           target.rid,
@@ -3798,8 +3953,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     };
   }
 
-  /** Streams the payload chunks of one stage under the effective in-flight budgets. */
-  private async sendRelocationStateChunks(
+  /**
+   * @internal
+   * Streams the payload chunks of one stage under the effective in-flight budgets.
+   */
+  async sendRelocationStateChunks(
     meshName: string,
     target: ZLinkMeshNodeDescriptor,
     identity: {
@@ -5489,17 +5647,26 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     relay: ServiceMaintenanceReplyRelay,
     sourceNodeRid: RoutingId | null,
     signal?: AbortSignal
-  ): Promise<void> {
+  ): Promise<{
+    readonly terminal: Promise<ServiceMaintenanceReplyRelayAck['status']>;
+    readonly requestSource: ServiceMaintenanceReplyRelayAck['requestSource'];
+  }> {
     if (sourceNodeRid === null) {
       throw new Error('Relocation reply relay has no authenticated target node.');
     }
     await this.requireAdmittedPeer(meshName, sourceNodeRid, relay.coordinator, signal);
     const node = this.requireMeshNode(meshName);
-    const localStatus = node.status();
     const localOwner = this.options.currentOwner();
     if (localOwner === undefined)
       throw new Error('Relocation requester owner lease is unavailable.');
-    let status = node.acceptRelocatedActorTerminal?.(relay.operation, relay.replyRouteId, {
+    const localStatus = node.status();
+    const requestSource: ServiceMaintenanceReplyRelayAck['requestSource'] = {
+      ownerId: localOwner.ownerId,
+      leaseGeneration: localOwner.leaseGeneration,
+      nodeRid: localStatus.routingId,
+      nodeGeneration: localStatus.lifecycleGeneration
+    };
+    const terminal = node.acceptRelocatedActorTerminal?.(relay.operation, relay.replyRouteId, {
       terminalResult: relay.terminalResult,
       failureCode: relay.failureCode,
       ...(relay.payload === undefined
@@ -5512,7 +5679,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             }
           })
     });
-    if (status === undefined) {
+    let status: ServiceMaintenanceReplyRelayAck['status'] | Promise<'terminalReceived'>;
+    if (terminal !== undefined) {
+      status = terminal;
+    } else {
       const accepted = this.options.actorTransfer.relayCanonicalMaintenanceTerminal(
         relay.operation.high.toString(16).padStart(16, '0') +
           relay.operation.low.toString(16).padStart(16, '0'),
@@ -5525,17 +5695,25 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       status = accepted;
     }
+    return { terminal: Promise.resolve(status), requestSource };
+  }
+
+  private async sendReplyRelayAck(
+    meshName: string,
+    relay: ServiceMaintenanceReplyRelay,
+    sourceNodeRid: RoutingId | null,
+    status: ServiceMaintenanceReplyRelayAck['status'],
+    requestSource: ServiceMaintenanceReplyRelayAck['requestSource']
+  ): Promise<void> {
+    if (sourceNodeRid === null) {
+      throw new Error('Relocation reply relay has no authenticated target node.');
+    }
     const ack: ServiceMaintenanceReplyRelayAck = {
       relocation: relay.relocation,
       coordinator: relay.coordinator,
       operation: relay.operation,
       replyRouteId: relay.replyRouteId,
-      requestSource: {
-        ownerId: localOwner.ownerId,
-        leaseGeneration: localOwner.leaseGeneration,
-        nodeRid: localStatus.routingId,
-        nodeGeneration: localStatus.lifecycleGeneration
-      },
+      requestSource,
       status
     };
     if (
@@ -5555,16 +5733,23 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     request: ServiceMaintenanceReplyRelay,
     expectedRequestSource: ServiceWireRequestSourceFence,
     signal?: AbortSignal,
-    retainReply?: () => Promise<boolean>
+    retainReply?: () => Promise<boolean>,
+    admitted?: () => void,
+    binding?: BoundSessionKey
   ): Promise<RelocationReplyDelivery | undefined> {
     const key = replyRelayPendingKey(ackTargetNodeRid, request);
     if (this.pendingReplyRelays.has(key)) {
       throw new Error(`Relocation reply relay ACK '${key}' is already pending.`);
     }
     return await new Promise<RelocationReplyDelivery | undefined>((resolve, reject) => {
+      let unregister: (() => void) | undefined;
+      let releaseReplay: (() => void) | undefined;
       const finish = (action: () => void) => {
+        unregister?.();
+        releaseReplay?.();
         const pending = this.pendingReplyRelays.get(key);
         if (pending?.timer !== undefined) clearTimeout(pending.timer);
+        signal?.removeEventListener('abort', stop);
         this.pendingReplyRelays.delete(key);
         action();
       };
@@ -5573,7 +5758,16 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         resolve: (delivery) => finish(() => resolve(delivery)),
         reject: (error) => finish(() => reject(error))
       };
-      const send = async (): Promise<void> => {
+      let activeSend: Promise<void> | undefined;
+      const send = (): Promise<void> => {
+        if (activeSend !== undefined) return activeSend;
+        activeSend = submit().finally(() => {
+          activeSend = undefined;
+        });
+        return activeSend;
+      };
+      const submit = async (): Promise<void> => {
+        if (this.pendingReplyRelays.get(key) !== pending) return;
         try {
           if (signal?.aborted === true) {
             pending.reject(signal.reason);
@@ -5587,11 +5781,36 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             pending.resolve('sourceLeaseExpired');
             return;
           }
-          await this.sendInfrastructureControl(
+          if (this.pendingReplyRelays.get(key) !== pending) return;
+          const order =
+            binding === undefined ? undefined : this.requireMeshNode(meshName).sessionOrder;
+          if (binding !== undefined && unregister === undefined) {
+            const replay = order?.replayBeforeSubmit(binding);
+            if (replay !== undefined) {
+              await replay;
+              if (this.pendingReplyRelays.get(key) !== pending) return;
+            }
+          }
+          const submitted = await this.sendInfrastructureControl(
             meshName,
             ackTargetNodeRid,
             encodeMaintenanceReplyRelay(request)
           );
+          if (submitted === SubmitResult.Ok && this.pendingReplyRelays.get(key) === pending) {
+            admitted?.();
+            releaseReplay?.();
+            releaseReplay = undefined;
+            if (binding !== undefined && unregister === undefined) {
+              unregister = order?.retain(binding, key, () => {
+                if (this.pendingReplyRelays.get(key) !== pending) return Promise.resolve();
+                if (pending.timer !== undefined) clearTimeout(pending.timer);
+                return new Promise<void>((release) => {
+                  releaseReplay = release;
+                  void send();
+                });
+              });
+            }
+          }
           if (this.pendingReplyRelays.get(key) === pending) {
             pending.timer = setTimeout(() => void send(), REPLY_RELAY_RESEND_DELAY_MS);
           }
@@ -5615,11 +5834,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         }
       };
       this.pendingReplyRelays.set(key, pending);
+      const stop = () => pending.reject(signal?.reason);
+      signal?.addEventListener('abort', stop, { once: true });
       void send();
     });
   }
 
-  private acceptReplyRelayAck(ack: ServiceMaintenanceReplyRelayAck, record: ReceiveRecord): void {
+  /** @internal */
+  acceptReplyRelayAck(ack: ServiceMaintenanceReplyRelayAck, record: ReceiveRecord): void {
     const { sourceNodeRid, sourceNodeGeneration } = record;
     if (sourceNodeRid === null) return;
     const pending = this.pendingReplyRelays.get(replyRelayPendingKey(sourceNodeRid, ack));
@@ -5706,7 +5928,20 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       (_value, index) => BigInt(index + 1) === participantId
     );
     if (participant === undefined) return relocationReplyDataLost('Reply participant is missing.');
-    await this.publishReplayReply(meshName, stage, participant.key, source, relay);
+    const bound = packet.messageFollowOrigin?.boundSession;
+    const order = bound === undefined ? undefined : this.requireMeshNode(meshName).sessionOrder;
+    if (bound === undefined || order === undefined) {
+      await this.publishReplayReply(meshName, stage, participant.key, source, relay);
+      return;
+    }
+    const binding = {
+      ...bound,
+      sessionOwnerNodeRid: source.nodeRid,
+      sessionOwnerNodeGeneration: source.nodeGeneration
+    };
+    await order.publish(binding, (admitted) =>
+      this.publishReplayReply(meshName, stage, participant.key, source, relay, admitted, binding)
+    );
   }
 
   /** A reply that cannot be encoded becomes the error reply of an Actor that did not move. */
@@ -5755,7 +5990,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     stage: LocalStage,
     objectKey: string,
     source: ServiceWireRequestSourceFence,
-    relay: ServiceMaintenanceReplyRelay
+    relay: ServiceMaintenanceReplyRelay,
+    admitted?: () => void,
+    binding?: BoundSessionKey
   ): Promise<void> {
     const identity = relocationReplyIdentity(
       stage.staging.envelope.aggregateId,
@@ -5812,7 +6049,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       stored,
       source,
       signal,
-      () => store.retain(identity, writer, signal)
+      () => store.retain(identity, writer, signal),
+      admitted,
+      binding
     );
     if (delivery !== undefined) await store.acknowledge(identity, writer, delivery, signal);
   }
@@ -7355,7 +7594,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     };
   }
 
-  private requireMeshNode(meshName: string): ZLinkBackendMeshNode {
+  /** @internal */
+  requireMeshNode(meshName: string): ZLinkBackendMeshNode {
     const value = this.options.meshNode(meshName);
     if (value === undefined) throw new Error(`RouteMesh '${meshName}' is not started.`);
     return value;
@@ -8358,6 +8598,7 @@ function decodeMultipartHandoffPacket(
   const messageFollowOrigin = request
     ? {
         requestSource: frozen.source,
+        boundSession: frozen.boundSession,
         sourceNodeRid: frozen.source.nodeRid,
         originalOperation: operationId,
         originalReplyRouteId: replyRouteId,
@@ -9062,6 +9303,7 @@ function canonicalQueuedFrozenRecord(
       ownerLeaseGeneration: target.ownerLeaseGeneration
     },
     operationId,
+    boundSession: packet.messageFollowOrigin?.boundSession,
     ...(packet.returnResponse ? { replyRouteId: BigInt(packet.source!.replyRouteId) } : {}),
     payload: {
       packetName: '__zlink.actor.handoff.accepted',

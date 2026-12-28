@@ -24,6 +24,7 @@ import {
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
 import type { Message } from '../../contracts/Common/Message';
+import type { ZLinkBoundSessionSubmissionTurn } from './bound-session-response-target';
 import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind
@@ -263,8 +264,16 @@ export class ZLinkManagedStream implements ZLinkStream {
     return this.socket.send(this.backendRoutingId(), payload, flags ?? 0);
   }
 
-  captureBoundSessionSubmission(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult> {
-    return this.captureBoundActorSubmission(actorId, (payload) => this.submitRaw(payload));
+  captureBoundSessionSubmission(
+    actorId: string
+  ): (payload: Message, turn?: ZLinkBoundSessionSubmissionTurn) => Promise<ZLinkSubmitResult> {
+    if (this.sendTerminal() !== undefined) return (payload) => this.submitRaw(payload);
+    const enqueue = this.boundActorEgress(actorId);
+    if (enqueue === undefined) return (payload) => this.submitRaw(payload);
+    if (enqueue === null)
+      return () => Promise.resolve({ status: ZLinkSubmitStatus.RouteNotConnected });
+    return (payload, turn) =>
+      enqueue(() => this.submitRaw(payload), turn).catch(classifyStreamSubmitError);
   }
 
   captureBoundActorSubmission<T>(
