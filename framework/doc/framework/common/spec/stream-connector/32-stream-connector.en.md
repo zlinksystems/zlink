@@ -495,6 +495,12 @@ protocol interworking.
 The MessagePack payload format is defined by
 [Framework API §12.1](../server/00-foundation/06-framework-api.en.md#messagepack-payload).
 
+**The Protobuf codec encodes and decodes a value only when the value itself is a Protobuf
+message.** Sending any other value ends with `ValidationFailed` before transmission; the value
+isn't converted to JSON or another format. Reading a received packet as a type that isn't a
+Protobuf message fails to decode. A payload that isn't Protobuf is exchanged as a raw encoded
+payload.
+
 The TypeScript package root exports a browser-safe
 `ZlinkStreamPayloadCodec`, injected as the `codec` option when building
 a connector. Node framework serializer registration uses the same
@@ -1141,6 +1147,7 @@ test name differs, the meaning must be the same.
 | Item | Verification |
 |---|---|
 | Transport frame | Frame/header encoding/decoding follows §4 |
+| Protobuf codec values | A send or request with a value that isn't a Protobuf message ends with `ValidationFailed` before transmission, and the peer receives no packet. Reading as a type that isn't a Protobuf message fails to decode (§5.4) |
 | **Per-environment transport availability** | **The TypeScript package root rejects `tcp://`/`tls://` as a configuration error** |
 | **Browser bundle** | **The TypeScript package root bundle doesn't include a platform-only socket module** |
 | Typed request/reply | Correlation and matching rule follows §5.2 |
