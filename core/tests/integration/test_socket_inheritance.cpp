@@ -454,6 +454,10 @@ pid_t start_exec_child (int *stdin_fd_)
     TEST_ASSERT_EQUAL_INT (0, pipe (pipe_fds));
     TEST_ASSERT_EQUAL_INT (0, fcntl (pipe_fds[0], F_SETFD, FD_CLOEXEC));
     TEST_ASSERT_EQUAL_INT (0, fcntl (pipe_fds[1], F_SETFD, FD_CLOEXEC));
+    int exec_fds[2];
+    TEST_ASSERT_EQUAL_INT (0, pipe (exec_fds));
+    TEST_ASSERT_EQUAL_INT (0, fcntl (exec_fds[0], F_SETFD, FD_CLOEXEC));
+    TEST_ASSERT_EQUAL_INT (0, fcntl (exec_fds[1], F_SETFD, FD_CLOEXEC));
     const pid_t child = fork ();
     TEST_ASSERT_TRUE (child >= 0);
     if (child == 0) {
@@ -465,6 +469,11 @@ pid_t start_exec_child (int *stdin_fd_)
         _exit (127);
     }
     close (pipe_fds[0]);
+    close (exec_fds[1]);
+    // The child holds every descriptor until exec closes the non-inheritable ones.
+    char byte;
+    TEST_ASSERT_EQUAL_INT (0, static_cast<int> (read (exec_fds[0], &byte, 1)));
+    close (exec_fds[0]);
     *stdin_fd_ = pipe_fds[1];
     return child;
 }
