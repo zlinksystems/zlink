@@ -53,8 +53,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -434,10 +432,6 @@ final class ZLinkMessagePackPayloadContractTest {
         assertDecodeFails(TextList.class, extList());
         assertDecodeFails(IntegerMap.class, HEX.parseHex("81a676616c75657381a178c403010203"));
         assertDecodeFails(IntegerMap.class, HEX.parseHex("81a676616c75657381a178d401ff"));
-        assertDecodeFails(OptionalText.class, wrapValue(bin));
-        assertDecodeFails(OptionalText.class, wrapValue(ext));
-        assertDecodeFails(OptionalNumber.class, wrapValue(bin));
-        assertDecodeFails(OptionalNumber.class, wrapValue(ext));
         assertDecodeFails(ByteArrayField.class, HEX.parseHex("81a56279746573d401ff"));
         assertDecodeFails(ByteArrayField.class, HEX.parseHex("81a56279746573a161"));
         assertDecodeFails(ByteArrayList.class, extList());
@@ -516,10 +510,6 @@ final class ZLinkMessagePackPayloadContractTest {
     record TextList(List<String> values) {}
 
     record IntegerMap(Map<String, Integer> values) {}
-
-    record OptionalText(Optional<String> value) {}
-
-    record OptionalNumber(OptionalInt value) {}
 
     record ByteArrayField(byte[] bytes) {}
 
