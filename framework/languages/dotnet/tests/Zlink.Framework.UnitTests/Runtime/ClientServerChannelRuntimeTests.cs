@@ -597,6 +597,17 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public void CallerCancellationAfterTheSubmissionFinishedDoesNotThrow()
+    {
+        var submission = new ZLinkClientServerClientRuntime.SubmissionCancellation(
+            CancellationToken.None
+        );
+        submission.Dispose();
+
+        submission.CancelForCaller();
+    }
+
+    [Fact]
     public async Task AcceptedRequestBetweenDrainCancellationsKeepsItsReplyAdmission()
     {
         using var errors = new ZLinkRuntimeErrorSink();

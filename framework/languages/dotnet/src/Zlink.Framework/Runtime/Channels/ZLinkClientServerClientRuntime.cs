@@ -75,6 +75,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             {
                 // The caller cancellation has already withdrawn the submission.
             }
+            catch (ObjectDisposedException)
+            {
+                // The submission already finished, so there is nothing to withdraw.
+            }
         }
 
         internal async Task<bool> WasCanceledByDrainAsync(
