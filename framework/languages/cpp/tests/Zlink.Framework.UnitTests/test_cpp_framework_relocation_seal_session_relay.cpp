@@ -402,10 +402,11 @@ TEST (FrameworkRelocationSealContract, pending_push_releases_batch_for_another_s
     ASSERT_EQ (host::public_host_runtime_test_access_t::owned_infrastructure_tasks (*owner), 1u);
     ASSERT_EQ (sessions.bind_remote (c, actor_c, 13, 17, {}, 33).first,
                stateful::stateful_error_t::none);
+    // The bind returns before the deferred push finishes on its scheduler.
+    host::public_host_runtime_test_access_t::drain_owned_infrastructure_tasks (*owner);
     EXPECT_EQ (host::public_host_runtime_test_access_t::owned_infrastructure_tasks (*owner), 0u);
     EXPECT_EQ (rejected->outstanding (), 0u);
     EXPECT_EQ (*calls, expected);
-    host::public_host_runtime_test_access_t::drain_owned_infrastructure_tasks (*owner);
     enqueue (actor_b, 32);
     auto closing = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 1, 65536);
     ASSERT_TRUE (closing);
