@@ -4873,11 +4873,43 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 session.sessionOwnerLeaseGeneration())) return unconfirmedSessionFence();
         if (session.sessionOwnerNodeRid().equals(routingId)) {
             var requestTerminal = new CompletableFuture<Void>();
-            acceptBoundSessionClose(request, () -> !requestTerminal.isDone())
+            var key =
+                    new ZLinkBindingSubmissions.Binding(
+                            session.sessionOwnerNodeRid(),
+                            session.sessionRid(),
+                            session.retiredBindingGeneration());
+            sessionSubmissions
+                    .submit(
+                            key,
+                            () -> {
+                                if (requestTerminal.isDone())
+                                    return CompletableFuture.completedFuture(null);
+                                if (!sessionFenceCurrent(
+                                        session.sessionOwnerNodeRid(),
+                                        session.sessionOwnerNodeGeneration(),
+                                        session.sessionOwnerId(),
+                                        session.sessionOwnerLeaseGeneration())) {
+                                    unconfirmedSessionFence()
+                                            .whenComplete(
+                                                    (ignored, failure) ->
+                                                            requestTerminal.completeExceptionally(
+                                                                    failure));
+                                    return CompletableFuture.completedFuture(null);
+                                }
+                                acceptBoundSessionClose(request, () -> !requestTerminal.isDone())
+                                        .whenComplete(
+                                                (ignored, failure) -> {
+                                                    if (failure == null)
+                                                        requestTerminal.complete(null);
+                                                    else
+                                                        requestTerminal.completeExceptionally(
+                                                                failure);
+                                                });
+                                return CompletableFuture.completedFuture(null);
+                            })
                     .whenComplete(
                             (ignored, failure) -> {
-                                if (failure == null) requestTerminal.complete(null);
-                                else requestTerminal.completeExceptionally(failure);
+                                if (failure != null) requestTerminal.completeExceptionally(failure);
                             });
             return ZLinkExecutionSubmission.orTimeout(
                             requestTerminal, timeout.toNanos(), TimeUnit.NANOSECONDS)
@@ -5047,7 +5079,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     @Override
     public ZLinkBindingSubmissions.Relay reserveSessionReply(
             RoutingId owner, RoutingId session, long generation) {
-        if (owner.equals(routingId)) return null;
         return sessionSubmissions.reserveRelay(
                 new ZLinkBindingSubmissions.Binding(owner, session, generation));
     }
@@ -5084,7 +5115,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         }
         var relay = reply.relay();
         if (requesterNodeRid.equals(routingId)) {
-            var local = acceptRelocationReply(routingId, null, reply);
+            if (!currentAttempt.getAsBoolean()) {
+                var failure = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+                if (submitted != null) submitted.completeExceptionally(failure);
+                return CompletableFuture.failedFuture(failure);
+            }
+            CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck> local =
+                    ((ZLinkJavaRawSpotNode) spotNode())
+                            .stateLane
+                            .<CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck>>
+                                    runAsync(() -> acceptRelocationReply(routingId, null, reply))
+                            .thenCompose(Function.identity());
             if (submitted != null) submitted.complete(null);
             return local.thenApply(
                             ack -> {
@@ -5273,7 +5314,44 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         var session = command.session();
         if (session.nodeRid().equals(routingId)) {
             operation.submitted = true;
-            return answerSessionRelocationSeal(routingId, command);
+            var result = new CompletableFuture<Void>();
+            var key =
+                    new ZLinkBindingSubmissions.Binding(
+                            session.nodeRid(), session.sessionRid(), session.bindingGeneration());
+            sessionSubmissions
+                    .submit(
+                            key,
+                            () -> {
+                                if (operation.isDone())
+                                    return CompletableFuture.completedFuture(null);
+                                if (!sessionFenceCurrent(
+                                        session.nodeRid(),
+                                        session.nodeGeneration(),
+                                        session.ownerId(),
+                                        session.ownerLeaseGeneration())) {
+                                    unconfirmedSessionFence()
+                                            .whenComplete(
+                                                    (ignored, failure) ->
+                                                            result.completeExceptionally(
+                                                                    requestFailure(failure)));
+                                    return CompletableFuture.completedFuture(null);
+                                }
+                                answerSessionRelocationSeal(routingId, command)
+                                        .whenComplete(
+                                                (ignored, failure) -> {
+                                                    if (failure == null) result.complete(null);
+                                                    else
+                                                        result.completeExceptionally(
+                                                                requestFailure(failure));
+                                                });
+                                return CompletableFuture.completedFuture(null);
+                            })
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null)
+                                    result.completeExceptionally(requestFailure(failure));
+                            });
+            return result;
         }
         var key =
                 new ZLinkBindingSubmissions.Binding(
@@ -5931,6 +6009,34 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             bindingKey(binding),
                             () -> {
                                 var destination = binding.sessionOwnerNodeRid();
+                                if (routingId.equals(destination)) {
+                                    if (!matchesLocalSessionOwner(
+                                            destination,
+                                            binding.sessionOwnerNodeGeneration(),
+                                            binding.sessionOwnerId(),
+                                            binding.sessionOwnerLeaseGeneration())) {
+                                        return CompletableFuture.failedFuture(
+                                                new ZlinkSubmitException(
+                                                        SubmitResult.NOT_CONNECTED));
+                                    }
+                                    var encoded = ByteBuffer.wrap(frame);
+                                    var payload = ZLinkRecordCodec.decode(encoded).payload();
+                                    var record = ZLinkServiceM6AWireCodec.decodeRecord(encoded);
+                                    if (!record.hasBoundSessionReply()) {
+                                        return CompletableFuture.failedFuture(
+                                                new IllegalStateException(
+                                                        "encoded bound reply record is missing"));
+                                    }
+                                    return ((ZLinkJavaRawSpotNode) spotNode())
+                                            .stateLane.runAsync(
+                                                    () -> {
+                                                        acceptBoundSessionReply(
+                                                                operations,
+                                                                record.getBoundSessionReply(),
+                                                                payload);
+                                                        return null;
+                                                    });
+                                }
                                 if (!sessionOwnerRouteReady(
                                         destination, binding.sessionOwnerNodeGeneration())) {
                                     return CompletableFuture.failedFuture(
@@ -5971,6 +6077,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                         binding.actorOwnerLeaseGeneration()),
                         binding.bindingGeneration(),
                         channel);
+        var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts);
         if (localSessionOwner) {
             var local = localDescriptor;
             var handler = boundSessionSendHandler;
@@ -5980,19 +6087,51 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 return CompletableFuture.failedFuture(
                         new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
             }
-            return handler.handle(
-                            sessionOwner,
-                            sessionOwnerGeneration,
-                            ZLinkRouteMeshApplicationWire.boundSession(
-                                    command.getBoundSessionSend()),
-                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts),
-                            false)
-                    .thenAccept(
-                            accepted -> {
-                                if (!accepted) {
-                                    throw new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+            var sent = new CompletableFuture<Void>();
+            sessionSubmissions
+                    .submit(
+                            bindingKey(binding),
+                            () -> {
+                                if (!matchesLocalSessionOwner(
+                                        sessionOwner,
+                                        sessionOwnerGeneration,
+                                        binding.sessionOwnerId(),
+                                        binding.sessionOwnerLeaseGeneration())) {
+                                    sent.completeExceptionally(
+                                            new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
+                                    return CompletableFuture.completedFuture(null);
                                 }
+                                CompletionStage<Boolean> receiving;
+                                try {
+                                    receiving =
+                                            handler.handle(
+                                                    sessionOwner,
+                                                    sessionOwnerGeneration,
+                                                    ZLinkRouteMeshApplicationWire.boundSession(
+                                                            command.getBoundSessionSend()),
+                                                    payload,
+                                                    false);
+                                } catch (RuntimeException failure) {
+                                    sent.completeExceptionally(failure);
+                                    return CompletableFuture.completedFuture(null);
+                                }
+                                receiving.whenComplete(
+                                        (accepted, failure) -> {
+                                            if (failure != null)
+                                                sent.completeExceptionally(unwrap(failure));
+                                            else if (!accepted)
+                                                sent.completeExceptionally(
+                                                        new ZlinkSubmitException(
+                                                                SubmitResult.NOT_CONNECTED));
+                                            else sent.complete(null);
+                                        });
+                                return CompletableFuture.completedFuture(null);
+                            })
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null) sent.completeExceptionally(unwrap(failure));
                             });
+            return sent;
         }
         if (channel >= 0) {
             return sendApplication(

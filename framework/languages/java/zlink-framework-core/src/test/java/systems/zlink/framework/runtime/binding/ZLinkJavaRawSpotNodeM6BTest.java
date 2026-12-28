@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -34,6 +35,7 @@ import systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
@@ -57,6 +59,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAcce
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
+import systems.zlink.framework.runtime.internal.service.ZLinkBindingSubmissions;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -64,6 +67,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
@@ -106,6 +110,26 @@ import java.util.logging.Logger;
 
 final class ZLinkJavaRawSpotNodeM6BTest {
     private static final Duration MULTICAST_TIMEOUT = Duration.ofSeconds(5);
+
+    private static ZLinkJavaRawSpotNode.ActorSessionBinding localSessionBinding(
+            ZLinkBackendActorRef actor,
+            RoutingId nodeRid,
+            long lifecycle,
+            ZLinkInternalMeshNode.PeerAuthorityFence owner,
+            RoutingId sessionRid) {
+        return new ZLinkJavaRawSpotNode.ActorSessionBinding(
+                nodeRid,
+                lifecycle,
+                owner.ownerId(),
+                owner.ownerLeaseGeneration(),
+                sessionRid,
+                actor,
+                lifecycle,
+                5,
+                41,
+                7,
+                true);
+    }
 
     @Test
     void sharedBindRegistrationContractVectors() throws Exception {
@@ -3092,6 +3116,500 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         SubmitResult.NOT_CONNECTED,
                         ((ZlinkSubmitException) refused.getCause()).getResult());
             }
+        }
+    }
+
+    @RepeatedTest(20)
+    void transferredReplyToRelocatedActorUsesLocalSessionReplyPath() throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            RoutingId nodeRid = RoutingId.from("jvm-m6b-transferred-reply-owner");
+            node.setRoutingId(nodeRid);
+            node.setBind("inproc://jvm-m6b-transferred-reply-" + System.nanoTime());
+            node.start();
+            ZLinkTestSessionOwners.install(node);
+
+            var target = (ZLinkJavaRawSpotNode) node.spotNode();
+            ZLinkBackendActorRef actor;
+            try (Message create = Message.from("create")) {
+                actor = target.createActor("transferred-reply-actor", create);
+            }
+            long lifecycle = node.lifecycleGeneration();
+            var localOwner = ZLinkTestSessionOwners.token(nodeRid, lifecycle);
+            var route = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, lifecycle, 41, 7);
+            var sessionRid = RoutingId.from("jvm-m6b-transferred-reply-session");
+            target.installRelocatingActorBoundSession(
+                            route,
+                            new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                                    nodeRid,
+                                    lifecycle,
+                                    localOwner.ownerId(),
+                                    localOwner.ownerLeaseGeneration(),
+                                    sessionRid,
+                                    5),
+                            new ZLinkBoundSessionSequence())
+                    .toCompletableFuture()
+                    .join();
+
+            UUID operation = UUID.randomUUID();
+            var caller =
+                    new ZLinkServiceOperationRegistry.OrderedSessionRequest<List<Message>>(
+                            operation, 5, 3);
+            ZLinkCompletionBridge.await(
+                    node.operationRegistry()
+                            .<List<Message>>submitTerminal(
+                                    operation,
+                                    Duration.ofMinutes(1),
+                                    ignored -> null,
+                                    frames -> frames.forEach(Message::close),
+                                    caller));
+            var order = new CopyOnWriteArrayList<String>();
+            var pushCount = new AtomicInteger();
+            caller.thenAccept(
+                    frames -> {
+                        try {
+                            assertArrayEquals(
+                                    "reply".getBytes(StandardCharsets.UTF_8),
+                                    frames.getFirst().toByteArray());
+                            order.add("reply");
+                        } finally {
+                            frames.forEach(Message::close);
+                        }
+                    });
+            node.setBoundSessionSendHandler(
+                    (source, sourceGeneration, command, payload, traceDrops) -> {
+                        order.add(
+                                pushCount.getAndIncrement() == 0
+                                        ? "push-before-reply"
+                                        : "push-after-reply");
+                        return CompletableFuture.completedFuture(true);
+                    });
+            var tail = new ZLinkServiceM6BWireCodec.BoundSessionTail(sessionRid, 5, 3);
+            Throwable replyFailure = null;
+            try (Message before = Message.from("before");
+                    Message reply = Message.from("reply");
+                    Message after = Message.from("after")) {
+                target.sendRemoteActorBoundSession(actor, List.of(before))
+                        .toCompletableFuture()
+                        .join();
+                try {
+                    target.submitTransferredBoundSessionReply(
+                                    actor,
+                                    operation.getMostSignificantBits(),
+                                    operation.getLeastSignificantBits(),
+                                    tail,
+                                    List.of(reply))
+                            .toCompletableFuture()
+                            .join();
+                } catch (java.util.concurrent.CompletionException failure) {
+                    replyFailure = failure.getCause();
+                }
+                target.sendRemoteActorBoundSession(actor, List.of(after))
+                        .toCompletableFuture()
+                        .join();
+            }
+
+            assertEquals(List.of("push-before-reply", "reply", "push-after-reply"), order);
+            assertNull(replyFailure);
+            assertEquals(0, node.operationRegistry().pendingCount());
+
+            UUID forwardedOperation = UUID.randomUUID();
+            var forwardedCaller =
+                    new ZLinkServiceOperationRegistry.OrderedSessionRequest<List<Message>>(
+                            forwardedOperation, 5, 4);
+            ZLinkCompletionBridge.await(
+                    node.operationRegistry()
+                            .<List<Message>>submitTerminal(
+                                    forwardedOperation,
+                                    Duration.ofMinutes(1),
+                                    ignored -> null,
+                                    frames -> frames.forEach(Message::close),
+                                    forwardedCaller));
+            var forwardedRequest =
+                    new ZLinkServiceM6BWireCodec.ActorMessage(
+                            true,
+                            null,
+                            forwardedOperation.getMostSignificantBits(),
+                            forwardedOperation.getLeastSignificantBits(),
+                            0,
+                            new ZLinkServiceM6BWireCodec.ActorIdentity(
+                                    actor.actorId(), actor.generation()),
+                            route,
+                            new ZLinkServiceM6BWireCodec.BoundSessionTail(sessionRid, 5, 4));
+            var forwardedBinding = target.remoteReplyBinding(forwardedRequest);
+            assertNotNull(forwardedBinding);
+            var receiptCount = new AtomicInteger();
+            var forwardedDone = new CompletableFuture<Void>();
+            try (Message reply = Message.from("forwarded reply")) {
+                node.submitBoundTerminal(
+                        forwardedBinding,
+                        forwardedRequest,
+                        List.of(reply),
+                        null,
+                        () -> {
+                            receiptCount.incrementAndGet();
+                            forwardedDone.complete(null);
+                        },
+                        forwardedDone::completeExceptionally);
+                forwardedDone.get(2, TimeUnit.SECONDS);
+            }
+            assertTrue(forwardedCaller.isDone());
+            assertEquals(1, receiptCount.get());
+            assertEquals(0, node.operationRegistry().pendingCount());
+        }
+    }
+
+    @RepeatedTest(20)
+    void localBindingLanePlacesPushBeforeCloseAndSealWithoutWaitingForStreamCompletion()
+            throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            var nodeRid = RoutingId.from("jvm-m6b-local-lane-owner");
+            node.setRoutingId(nodeRid);
+            node.setBind("inproc://jvm-m6b-local-lane-" + System.nanoTime());
+            node.start();
+            ZLinkTestSessionOwners.install(node);
+            var target = (ZLinkJavaRawSpotNode) node.spotNode();
+            ZLinkBackendActorRef actor;
+            try (Message create = Message.from("create")) {
+                actor = target.createActor("local-lane-actor", create);
+            }
+            long lifecycle = node.lifecycleGeneration();
+            var localOwner = ZLinkTestSessionOwners.token(nodeRid, lifecycle);
+            var sessionRid = RoutingId.from("jvm-m6b-local-lane-session");
+            var route = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, lifecycle, 41, 7);
+            var session =
+                    new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                            nodeRid,
+                            lifecycle,
+                            localOwner.ownerId(),
+                            localOwner.ownerLeaseGeneration(),
+                            sessionRid,
+                            5);
+            target.installRelocatingActorBoundSession(
+                            route, session, new ZLinkBoundSessionSequence())
+                    .toCompletableFuture()
+                    .join();
+
+            var events = new CopyOnWriteArrayList<String>();
+            var pushIndex = new AtomicInteger();
+            var firstPushCompletion = new CompletableFuture<Boolean>();
+            var secondPushCompletion = new CompletableFuture<Boolean>();
+            var closeCompletion = new CompletableFuture<Void>();
+            node.setBoundSessionSendHandler(
+                    (source, sourceGeneration, command, payload, traceDrops) -> {
+                        events.add("push-" + pushIndex.getAndIncrement());
+                        return events.size() == 1 ? firstPushCompletion : secondPushCompletion;
+                    });
+            node.setBoundSessionCloseHandler(
+                    (request, pending) -> {
+                        events.add("close");
+                        return closeCompletion;
+                    });
+            try (Message first = Message.from("first");
+                    Message second = Message.from("second")) {
+                node.sendBoundSession(
+                        localSessionBinding(actor, nodeRid, lifecycle, localOwner, sessionRid),
+                        List.of(first),
+                        -1);
+                var close =
+                        node.requestBoundSessionClose(
+                                new ZLinkServiceM6BWireCodec.BoundSessionClose(
+                                        1,
+                                        actor.actorId(),
+                                        actor.generation(),
+                                        new ZLinkServiceM6BWireCodec.RetiredSessionRouteFence(
+                                                nodeRid,
+                                                lifecycle,
+                                                localOwner.ownerId(),
+                                                localOwner.ownerLeaseGeneration(),
+                                                sessionRid,
+                                                5)),
+                                Duration.ofSeconds(5));
+                assertEquals(List.of("push-0", "close"), events);
+                firstPushCompletion.complete(true);
+                closeCompletion.complete(null);
+                close.toCompletableFuture().join();
+
+                node.setSessionRelocationSealHandler(
+                        (source, command) -> {
+                            events.add("seal");
+                            return CompletableFuture.completedFuture(
+                                    new ZLinkServiceM6BWireCodec.SessionRelocationSealed(
+                                            command.relocation(),
+                                            command.coordinator(),
+                                            command.actor(),
+                                            command.session(),
+                                            zlink.framework.service.v1.ServiceWireV1
+                                                    .SessionSealResult.SESSION_SEAL_RESULT_SEALED));
+                        });
+                node.sendBoundSession(
+                        localSessionBinding(actor, nodeRid, lifecycle, localOwner, sessionRid),
+                        List.of(second),
+                        -1);
+                var seal =
+                        new ZLinkServiceM6BWireCodec.SessionRelocationSeal(
+                                new ZLinkServiceM6BWireCodec.RelocationIdentity(3, 4),
+                                new ZLinkServiceM6BWireCodec.RelocationCoordinatorFence(
+                                        localOwner.ownerId(),
+                                        localOwner.ownerLeaseGeneration(),
+                                        nodeRid,
+                                        lifecycle,
+                                        "store-v5"),
+                                ZLinkServiceM6BWireCodec.RelocationRole.SOURCE,
+                                route,
+                                session,
+                                RoutingId.from("jvm-m6b-local-lane-target"),
+                                2);
+                node.sealSessionRelocation(nodeRid, seal, Duration.ofSeconds(5))
+                        .toCompletableFuture()
+                        .join();
+                assertEquals(List.of("push-0", "close", "push-1", "seal"), events);
+                secondPushCompletion.complete(true);
+            }
+        }
+    }
+
+    @RepeatedTest(20)
+    void localStoredReplyReservationKeepsLaterPushBehindCommand33Handoff() throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            var nodeRid = RoutingId.from("jvm-m6b-local-replay-owner");
+            node.setRoutingId(nodeRid);
+            node.setBind("inproc://jvm-m6b-local-replay-" + System.nanoTime());
+            node.start();
+            ZLinkTestSessionOwners.install(node);
+            var target = (ZLinkJavaRawSpotNode) node.spotNode();
+            ZLinkBackendActorRef actor;
+            try (Message create = Message.from("create")) {
+                actor = target.createActor("local-replay-actor", create);
+            }
+            long lifecycle = node.lifecycleGeneration();
+            var localOwner = ZLinkTestSessionOwners.token(nodeRid, lifecycle);
+            var sessionRid = RoutingId.from("jvm-m6b-local-replay-session");
+            var route = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, lifecycle, 41, 7);
+            target.installRelocatingActorBoundSession(
+                            route,
+                            new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                                    nodeRid,
+                                    lifecycle,
+                                    localOwner.ownerId(),
+                                    localOwner.ownerLeaseGeneration(),
+                                    sessionRid,
+                                    5),
+                            new ZLinkBoundSessionSequence())
+                    .toCompletableFuture()
+                    .join();
+
+            var reservation = node.reserveSessionReply(nodeRid, sessionRid, 5);
+            var events = new CopyOnWriteArrayList<String>();
+            node.setBoundSessionSendHandler(
+                    (source, sourceGeneration, command, payload, traceDrops) -> {
+                        events.add("36 push");
+                        return CompletableFuture.completedFuture(true);
+                    });
+            node.setBoundSessionCloseHandler(
+                    (request, pending) -> {
+                        events.add("54 close");
+                        return CompletableFuture.completedFuture(null);
+                    });
+            node.setSessionRelocationSealHandler(
+                    (source, command) -> {
+                        events.add("42 seal");
+                        return CompletableFuture.completedFuture(
+                                new ZLinkServiceM6BWireCodec.SessionRelocationSealed(
+                                        command.relocation(),
+                                        command.coordinator(),
+                                        command.actor(),
+                                        command.session(),
+                                        zlink.framework.service.v1.ServiceWireV1.SessionSealResult
+                                                .SESSION_SEAL_RESULT_SEALED));
+                    });
+            try (Message push = Message.from("after replay")) {
+                node.sendBoundSession(
+                        localSessionBinding(actor, nodeRid, lifecycle, localOwner, sessionRid),
+                        List.of(push),
+                        -1);
+                var close =
+                        node.requestBoundSessionClose(
+                                new ZLinkServiceM6BWireCodec.BoundSessionClose(
+                                        1,
+                                        actor.actorId(),
+                                        actor.generation(),
+                                        new ZLinkServiceM6BWireCodec.RetiredSessionRouteFence(
+                                                nodeRid,
+                                                lifecycle,
+                                                localOwner.ownerId(),
+                                                localOwner.ownerLeaseGeneration(),
+                                                sessionRid,
+                                                5)),
+                                Duration.ofSeconds(2));
+                var seal =
+                        new ZLinkServiceM6BWireCodec.SessionRelocationSeal(
+                                new ZLinkServiceM6BWireCodec.RelocationIdentity(2, 4),
+                                new ZLinkServiceM6BWireCodec.RelocationCoordinatorFence(
+                                        localOwner.ownerId(),
+                                        localOwner.ownerLeaseGeneration(),
+                                        nodeRid,
+                                        lifecycle,
+                                        "store-v5"),
+                                ZLinkServiceM6BWireCodec.RelocationRole.SOURCE,
+                                route,
+                                new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                                        nodeRid,
+                                        lifecycle,
+                                        localOwner.ownerId(),
+                                        localOwner.ownerLeaseGeneration(),
+                                        sessionRid,
+                                        5),
+                                RoutingId.from("jvm-m6b-local-replay-target"),
+                                2);
+                var sealed = node.sealSessionRelocation(nodeRid, seal, Duration.ofSeconds(2));
+                var coordinator =
+                        new ZLinkServiceRelocationWireCodec.CoordinatorFence(
+                                localOwner.ownerId(),
+                                localOwner.ownerLeaseGeneration(),
+                                nodeRid,
+                                lifecycle,
+                                "store-v5");
+                var expectedSource =
+                        new ZLinkServiceRelocationWireCodec.RequestSourceFence(
+                                localOwner.ownerId(),
+                                localOwner.ownerLeaseGeneration(),
+                                nodeRid,
+                                lifecycle);
+                var relay =
+                        new ZLinkServiceRelocationWireCodec.ReplyRelay(
+                                new ZLinkServiceRelocationWireCodec.Operation(7, 9),
+                                1,
+                                new ZLinkServiceRelocationWireCodec.RelocationId(2, 3),
+                                1,
+                                coordinator,
+                                4,
+                                1,
+                                RequestResult.OK.value(),
+                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
+                var stored = new ZLinkServiceRelocationWireCodec.StoredReply(relay, null, null);
+                ZLinkBindingSubmissions.submitRelay(
+                                reservation,
+                                (submitted, current) -> {
+                                    events.add("33 handoff");
+                                    return node.requestRelocationReplyRelay(
+                                            nodeRid,
+                                            expectedSource,
+                                            stored,
+                                            Duration.ofSeconds(1),
+                                            submitted,
+                                            current);
+                                })
+                        .toCompletableFuture()
+                        .join();
+                close.toCompletableFuture().join();
+                sealed.toCompletableFuture().join();
+            }
+
+            assertEquals(List.of("33 handoff", "36 push", "54 close", "42 seal"), events);
+        }
+    }
+
+    @RepeatedTest(20)
+    void expiredLocalSessionRequestReplyDoesNotHoldLaterPushOrClose() throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            var nodeRid = RoutingId.from("jvm-m6b-expired-reply-owner");
+            node.setRoutingId(nodeRid);
+            node.setBind("inproc://jvm-m6b-expired-reply-" + System.nanoTime());
+            node.start();
+            ZLinkTestSessionOwners.install(node);
+            var target = (ZLinkJavaRawSpotNode) node.spotNode();
+            ZLinkBackendActorRef actor;
+            try (Message create = Message.from("create")) {
+                actor = target.createActor("expired-reply-actor", create);
+            }
+            long lifecycle = node.lifecycleGeneration();
+            var localOwner = ZLinkTestSessionOwners.token(nodeRid, lifecycle);
+            var sessionRid = RoutingId.from("jvm-m6b-expired-reply-session");
+            var route = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, lifecycle, 41, 7);
+            target.installRelocatingActorBoundSession(
+                            route,
+                            new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                                    nodeRid,
+                                    lifecycle,
+                                    localOwner.ownerId(),
+                                    localOwner.ownerLeaseGeneration(),
+                                    sessionRid,
+                                    5),
+                            new ZLinkBoundSessionSequence())
+                    .toCompletableFuture()
+                    .join();
+
+            UUID operation = UUID.randomUUID();
+            var caller =
+                    new ZLinkServiceOperationRegistry.OrderedSessionRequest<List<Message>>(
+                            operation, 5, 3);
+            ZLinkCompletionBridge.await(
+                    node.operationRegistry()
+                            .<List<Message>>submitTerminal(
+                                    operation,
+                                    Duration.ofMillis(20),
+                                    ignored -> null,
+                                    frames -> frames.forEach(Message::close),
+                                    caller));
+            assertThrows(ExecutionException.class, () -> caller.get(2, TimeUnit.SECONDS));
+
+            var events = new CopyOnWriteArrayList<String>();
+            node.setBoundSessionSendHandler(
+                    (source, sourceGeneration, command, payload, traceDrops) -> {
+                        events.add("push");
+                        return CompletableFuture.completedFuture(true);
+                    });
+            node.setBoundSessionCloseHandler(
+                    (request, pending) -> {
+                        events.add("close");
+                        return CompletableFuture.completedFuture(null);
+                    });
+            try (Message reply = Message.from("late reply");
+                    Message push = Message.from("push")) {
+                Throwable lateReplyFailure = null;
+                try {
+                    target.submitTransferredBoundSessionReply(
+                                    actor,
+                                    operation.getMostSignificantBits(),
+                                    operation.getLeastSignificantBits(),
+                                    new ZLinkServiceM6BWireCodec.BoundSessionTail(sessionRid, 5, 3),
+                                    List.of(reply))
+                            .toCompletableFuture()
+                            .join();
+                } catch (java.util.concurrent.CompletionException failure) {
+                    lateReplyFailure = failure.getCause();
+                }
+                node.sendBoundSession(
+                                localSessionBinding(
+                                        actor, nodeRid, lifecycle, localOwner, sessionRid),
+                                List.of(push),
+                                -1)
+                        .toCompletableFuture()
+                        .join();
+                assertNull(lateReplyFailure);
+            }
+            node.requestBoundSessionClose(
+                            new ZLinkServiceM6BWireCodec.BoundSessionClose(
+                                    1,
+                                    actor.actorId(),
+                                    actor.generation(),
+                                    new ZLinkServiceM6BWireCodec.RetiredSessionRouteFence(
+                                            nodeRid,
+                                            lifecycle,
+                                            localOwner.ownerId(),
+                                            localOwner.ownerLeaseGeneration(),
+                                            sessionRid,
+                                            5)),
+                            Duration.ofSeconds(2))
+                    .toCompletableFuture()
+                    .join();
+
+            assertEquals(List.of("push", "close"), events);
+            assertEquals(0, node.operationRegistry().pendingCount());
         }
     }
 
