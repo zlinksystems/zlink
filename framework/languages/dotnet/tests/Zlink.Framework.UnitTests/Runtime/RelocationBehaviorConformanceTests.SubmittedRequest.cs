@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 
@@ -69,7 +70,9 @@ public sealed partial class RelocationBehaviorConformanceTests
                 node.MeshPeers(),
                 candidate => candidate.State == MeshPeerState.Admitted
             );
-            node.DisconnectPeerLifetime(peer.RoutingId, peer.Endpoint, peer.LifecycleGeneration);
+            Assert
+                .IsType<ZLinkBackendSpotNodeWrapper>(node)
+                .NativeNode.DisconnectPeer(peer.RoutingId);
 
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 request.WaitAsync(timeout)

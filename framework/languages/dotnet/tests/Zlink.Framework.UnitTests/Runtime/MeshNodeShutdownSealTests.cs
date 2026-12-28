@@ -2253,9 +2253,14 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RemovingOneEndpointIntent_PreservesTheOtherRoute(bool removeSelectedRoute)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task RemovingOneEndpointIntent_PreservesTheOtherRoute(
+        bool removeSelectedRoute,
+        bool byLifetime
+    )
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var left = new ZLinkManagedMeshNode(context, MeshName);
@@ -2303,7 +2308,17 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
 
         var removeFrom = removeSelectedRoute ? left : right;
         var removeIntent = removeSelectedRoute ? secondIntent : firstIntent;
-        removeFrom.RemovePeerConnection(removeIntent);
+        if (byLifetime)
+        {
+            var peer = removeSelectedRoute ? right : left;
+            removeFrom.DisconnectPeer(
+                peer.RoutingId,
+                peer.Status().LifecycleGeneration,
+                peer.Status().LocalEndpoint
+            );
+        }
+        else
+            removeFrom.RemovePeerConnection(removeIntent);
 
         if (removeSelectedRoute)
         {

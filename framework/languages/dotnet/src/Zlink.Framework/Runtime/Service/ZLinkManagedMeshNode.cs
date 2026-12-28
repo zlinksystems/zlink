@@ -958,7 +958,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 foreach (var intent in intents)
                     DisconnectTransport(intent);
                 RetirePeerConnectionIntent(peerRid, ref notify);
-                if (lifecycleGeneration != 0 || endpoint is null)
+                // Mesh Node §7.1: retiring one endpoint of a lifetime keeps a route the
+                // peer made. The route observer retires the peer when no route remains.
+                if (
+                    endpoint is null
+                    || (lifecycleGeneration != 0 && _selectedRoutes.GenerationOf(peerRid) == 0)
+                )
                     DisconnectAdmittedPeer(peerRid);
             });
         }
@@ -13413,15 +13418,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return (RequestResult)(int)result;
     }
 
-    private bool AcceptsApplicationOperations
-    {
-        get
-        {
-            return RunState(() =>
-                _state is MeshNodeState.Started or MeshNodeState.PartialReady or MeshNodeState.Ready
-            );
-        }
-    }
+    // The published node state is read directly; no state turn is needed.
+    private bool AcceptsApplicationOperations =>
+        _state is MeshNodeState.Started or MeshNodeState.PartialReady or MeshNodeState.Ready;
 
     internal void CompleteNativeApplicationRequest(
         PendingOperation pending,

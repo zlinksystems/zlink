@@ -356,6 +356,56 @@ public sealed class RequestSubmissionTurnTests
     }
 
     [Fact]
+    public async Task Native_request_failure_follows_error_model_section_5()
+    {
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        var node = new ZLinkManagedMeshNode(context, "completion-turn");
+        var registered = new TaskCompletionSource<ZLinkManagedMeshNode.PendingOperation<int>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var request = node.RunDeadlineRequestAsync(
+            Budget,
+            CancellationToken.None,
+            completion => completion.Parts.Count,
+            produce: (operation, _) =>
+            {
+                registered.SetResult(operation);
+                return observed.Task;
+            }
+        );
+        var pending = await registered.Task.WaitAsync(Budget);
+        var otherLane = new ZLinkStateLane();
+        var turn = Task.Run(() =>
+            node
+                ._lane.RunAsync(() =>
+                {
+                    _ = otherLane.RunAsync(() =>
+                    {
+                        _ = node.ObserveNativeDeadlineReplyAsync(
+                            pending,
+                            Task.FromException<IReadOnlyList<Message>>(
+                                new ZlinkRequestException(ZlinkRequestException.ErrorCode.NotFound)
+                            ),
+                            completion => completion.Parts.Count
+                        );
+                    });
+                })
+                .AsTask()
+        );
+
+        await turn.WaitAsync(Budget);
+        observed.SetResult();
+        var failure = await Assert.ThrowsAsync<ZlinkRequestException>(() =>
+            request.WaitAsync(Budget)
+        );
+        Assert.Equal(ZlinkRequestException.ErrorCode.NotConnected, failure.Result);
+        // An unfinished turn would hold disposal, so dispose only after it has ended.
+        await otherLane.DisposeAsync();
+        await node.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Intent_retirement_follows_queued_registration_without_a_lifetime_observer()
     {
         await using var pair = await Pair.CreateAsync();
