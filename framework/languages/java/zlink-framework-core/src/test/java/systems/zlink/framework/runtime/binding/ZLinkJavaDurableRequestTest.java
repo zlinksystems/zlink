@@ -30,6 +30,24 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkJavaDurableRequestTest {
     @Test
+    void aDeadlineCannotObserveAnInFlightSubmissionThatThenBacksOut() {
+        var deadline = new java.util.concurrent.TimeoutException();
+        var request =
+                new ZLinkServiceOperationRegistry.Operation<Void>(true, UUID.randomUUID()) {
+                    @Override
+                    public boolean isDone() {
+                        if (!wasDefinitelyNotSubmitted()) completeExceptionally(deadline);
+                        return super.isDone();
+                    }
+                };
+        var abort = request.handle((value, failure) -> request.wasDefinitelyNotSubmitted());
+        boolean submitting = request.tryMarkSubmissionStarted();
+        request.completeExceptionally(deadline);
+        assertEquals(!submitting, abort.join());
+        assertEquals(!submitting, request.wasDefinitelyNotSubmitted());
+    }
+
+    @Test
     void submissionDispositionUsesStartAndAdmissionFacts() {
         var waiting = ZLinkServiceOperationRegistry.<Object>prepareOperation(UUID.randomUUID());
         assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(waiting));

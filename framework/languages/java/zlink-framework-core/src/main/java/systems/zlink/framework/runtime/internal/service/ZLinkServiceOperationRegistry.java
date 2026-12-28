@@ -1119,6 +1119,10 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
 
         @Override
         protected void beforeCompletion(Throwable failure) {
+            if (failure != null) {
+                submissionState.compareAndSet(
+                        SubmissionState.NOT_STARTED, SubmissionState.REJECTED);
+            }
             observeTerminal(failure);
             if (failure == null) markSubmissionAccepted();
             if (SENT.getAndSet(this, ENDED) instanceof ZLinkSentRequests requests) requests.end();
@@ -1164,14 +1168,8 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         }
 
         public boolean tryMarkSubmissionStarted() {
-            if (!submissionState.compareAndSet(
-                    SubmissionState.NOT_STARTED, SubmissionState.IN_FLIGHT)) return false;
-            if (isDone()) {
-                submissionState.compareAndSet(
-                        SubmissionState.IN_FLIGHT, SubmissionState.NOT_STARTED);
-                return false;
-            }
-            return true;
+            return submissionState.compareAndSet(
+                    SubmissionState.NOT_STARTED, SubmissionState.IN_FLIGHT);
         }
 
         public void markSubmissionAccepted() {
