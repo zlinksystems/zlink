@@ -433,7 +433,8 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
         if (object == object_t::actor) {
             auto call =
               services.get_required<fw::actor_manager_t> ()
-                .get_or_create (fw::actor_id_t (object_id.empty () ? created_actor : object_id),
+                .get_or_create (fw::actor_id_t (std::string (
+                                  object_id.empty () ? std::string_view (created_actor) : object_id)),
                                 actor_type)
                 .timeout (timeout)
                 .async ();
@@ -471,7 +472,9 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
     {
         if (object == object_t::actor)
             return services.get_required<fw::actor_client_t> ()
-              .request (fw::actor_id_t (object_id.empty () ? created_actor : object_id), probe_t{})
+              .request (fw::actor_id_t (std::string (
+                          object_id.empty () ? std::string_view (created_actor) : object_id)),
+                        probe_t{})
               .timeout (wait_budget)
               .async<probe_t> ()
               .result ();
@@ -642,7 +645,8 @@ TEST_P (LocationOutageDuringCreation, SameIdWaitsForDiscardedLocalCleanup)
         EXPECT_EQ (fw::runtime::stateful::stateful_error_t::generation_stale,
                    mesh->native_node ()
                      .destroy_application_actor_async (created_actor, reserved->object_generation)
-                     .result ());
+                     .result ()
+                     .error_kind ());
         const auto still_live = ask (caller (), object);
         ASSERT_TRUE (still_live) << (still_live.error () ? still_live.error ()->what () : "");
         EXPECT_EQ (reply.value ().value, still_live.value ().value);
