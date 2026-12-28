@@ -180,6 +180,7 @@ IDE가 같은 `build/`를 이어서 쓴다. 이 파일은 bootstrap이 매번 �
 | 증상 | 원인과 조치 |
 |---|---|
 | `bootstrap: framework prebuilt is unavailable for this host platform: https://github.com/...` | GitHub Release에 닿지 못했거나 이 platform archive가 없다. 프록시·방화벽, release version, 지원 platform을 확인하고 다시 실행한다 |
+| `C++ framework samples require the etcd Location Store provider` | 소스 빌드에서 etcd 없이 `ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES`를 켰다. `-DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON -DVCPKG_MANIFEST_FEATURES=etcd`를 넣어 다시 구성한다. `build-windows.ps1`에서는 `-WithEtcd`를 준다 |
 | `CMake Error ... No CMAKE_CXX_COMPILER could be found` / `Visual Studio 17 2022 could not find any instance` | 컴파일러가 없다. Windows는 **Desktop development with C++** 워크로드, Linux는 `g++`를 설치한다 |
 | `No configured build tree at .../build.` (Linux) / `Missing executable: ... Build C++ samples first or set ZLINK_CPP_BUILD_DIR.` (Windows) | 설치나 빌드를 건너뛰었다. `cmake -P bootstrap.cmake`, Windows는 이어서 `cmake --build build --config Release`를 실행한다 |
 | Windows에서 역할 process가 즉시 끝나고 로그가 비어 있다. runner가 `Timed out waiting for <역할>`로 끝난다 (종료 코드 `-1073741515`, `STATUS_DLL_NOT_FOUND`) | `zlink.dll`이 실행 파일 옆에 없다. `cmake --build build --config Release`를 다시 실행하면 post-build 단계가 `build\Release\`에 복사한다 |

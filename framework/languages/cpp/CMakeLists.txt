@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
 project(zlink_framework_cpp VERSION 0.36.0 LANGUAGES C CXX)
+option(ZLINK_FRAMEWORK_CPP_WITH_ETCD "Build the etcd location store extension (requires gRPC)" OFF)
+option(ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES "Build C++ framework samples (opt-in; samples/sample-build-common.sh enables it for each samples/<Sample>/run_sample.sh)" OFF)
+if(ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES AND NOT ZLINK_FRAMEWORK_CPP_WITH_ETCD)
+  message(FATAL_ERROR
+    "C++ framework samples require the etcd Location Store provider. Configure with "
+    "-DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON and enable the vcpkg etcd feature with "
+    "-DVCPKG_MANIFEST_FEATURES=etcd.")
+endif()
 add_compile_definitions($<$<CONFIG:Debug>:ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD>)
 set(ZLINK_FRAMEWORK_CPP_DIR "${CMAKE_CURRENT_LIST_DIR}")
 # Reject an installable instrumented build before the defaults fetch any dependency.
@@ -49,10 +57,8 @@ set(ZLINK_FRAMEWORK_CPP_ONLY_TESTS "" CACHE STRING
 if(NOT "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}" STREQUAL "" AND NOT ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   message(FATAL_ERROR "ZLINK_FRAMEWORK_CPP_ONLY_TESTS requires ZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON")
 endif()
-option(ZLINK_FRAMEWORK_CPP_WITH_ETCD "Build the etcd location store extension (requires gRPC)" OFF)
 option(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL "Build the PostgreSQL location store extension (requires libpq)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS "Build isolated C++ service foundation tests" ON)
-option(ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES "Build C++ framework samples (opt-in; samples/sample-build-common.sh enables it for each samples/<Sample>/run_sample.sh)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE "Build the C++ cross-language e2e host" ON)
 if(ZLINK_FRAMEWORK_CPP_CONAN_PROTOBUF)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
@@ -2783,7 +2789,15 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIMEOUT 60)
   set(ZLINK_FRAMEWORK_CPP_TOOLING_CONTRACT_ARGS
     -D ZLINK_FRAMEWORK_CPP_SOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}
-    -D ZLINK_FRAMEWORK_CPP_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR})
+    -D ZLINK_FRAMEWORK_CPP_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+    -D ZLINK_FRAMEWORK_CPP_TOOLING_WITH_ETCD=${ZLINK_FRAMEWORK_CPP_WITH_ETCD})
+  if(VCPKG_MANIFEST_FEATURES)
+    string(REPLACE ";" "\\;" tooling_vcpkg_manifest_features
+      "${VCPKG_MANIFEST_FEATURES}")
+    list(APPEND ZLINK_FRAMEWORK_CPP_TOOLING_CONTRACT_ARGS
+      -D
+      "ZLINK_FRAMEWORK_CPP_TOOLING_VCPKG_MANIFEST_FEATURES=${tooling_vcpkg_manifest_features}")
+  endif()
   if(WIN32)
     # The Windows smoke checks the solution of the vs2022 preset, whichever generator builds this tree.
     list(APPEND ZLINK_FRAMEWORK_CPP_TOOLING_CONTRACT_ARGS

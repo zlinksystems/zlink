@@ -16,6 +16,8 @@
         "CMAKE_CXX_EXTENSIONS": "OFF",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_BUILD_TYPE": "Debug",
+        "VCPKG_MANIFEST_FEATURES": "etcd",
+        "ZLINK_FRAMEWORK_CPP_WITH_ETCD": "ON",
         "ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES": "ON",
         "ZLINK_FRAMEWORK_CPP_BUILD_TESTS": "ON",
         "ZLINK_FRAMEWORK_CPP_TEST_PROBES": "ON",
@@ -90,6 +92,8 @@
       "inherits": "base",
       "generator": "Ninja",
       "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "",
+        "ZLINK_FRAMEWORK_CPP_WITH_ETCD": "OFF",
         "ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES": "OFF",
         "ZLINK_FRAMEWORK_CPP_BUILD_TESTS": "ON",
         "ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS": "ON",

@@ -104,6 +104,8 @@ zlink_cpp_sample_prepare_repository_build() {
       -DZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON
       -DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=ON
       -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON
+      -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON
+      -DVCPKG_MANIFEST_FEATURES=etcd
     )
     if [[ -n "$toolchain_file" ]]; then
       cmake_args+=("-DCMAKE_TOOLCHAIN_FILE=$toolchain_file")
