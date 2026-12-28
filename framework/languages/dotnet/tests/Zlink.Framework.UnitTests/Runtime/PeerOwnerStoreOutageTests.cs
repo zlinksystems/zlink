@@ -633,6 +633,7 @@ public sealed class PeerOwnerStoreOutageTests
         const string meshName = "prefetch-mesh";
         var localRid = RoutingId.From("prefetch-local");
         var peerRid = RoutingId.From("prefetch-peer");
+        var endpoint = $"inproc://prefetch-peer-{Guid.NewGuid():N}";
         const ulong peerGeneration = 7;
         var time = new ManualTimeProvider();
         var confirmedStoreTime = time.GetUtcNow();
@@ -641,7 +642,7 @@ public sealed class PeerOwnerStoreOutageTests
             peerRid,
             peerGeneration,
             1,
-            "tcp://127.0.0.1:7450",
+            endpoint,
             new Dictionary<string, int>(),
             "plain",
             "peer-owner",
@@ -671,7 +672,12 @@ public sealed class PeerOwnerStoreOutageTests
         var resolver = new ZLinkRequestSourceFenceResolver(peers, leases, meshName);
 
         await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var peer = context.CreateRouterSocket();
         await using var node = new ZLinkManagedMeshNode(context, meshName);
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        peer.SetRoutingId(peerRid);
+        peer.Bind(endpoint);
+        poller.Add(peer, PollEventFlags.PollIn, 1);
         node.SetRoutingId(localRid);
         node.PeerOwnerPrefetchCallback = resolver.Prefetch;
         node.Start();
@@ -679,7 +685,7 @@ public sealed class PeerOwnerStoreOutageTests
         var admission = new ZLinkServiceWireCodec.AdmissionRecord(
             meshName,
             ZLinkServiceSecurityIdentity.Plaintext,
-            "tcp://127.0.0.1:7450",
+            endpoint,
             peerGeneration,
             1,
             new Dictionary<string, uint> { ["worker"] = 1 },
@@ -693,12 +699,34 @@ public sealed class PeerOwnerStoreOutageTests
             0,
             null
         );
-        node.ConnectPeer("tcp://127.0.0.1:7450", peerRid);
+        node.ConnectPeer(endpoint, peerRid);
+        var events = new PollEvent[1];
+        Assert.NotEqual(0, poller.Wait(events, TimeSpan.FromSeconds(2)));
+        using (var received = Received.Create())
+        {
+            Assert.True(peer.Recv(received, RecvFlags.DontWait));
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeRouteAdmission(
+                    RawMeshPeerAdmission.ServiceHead(received.Parts),
+                    out var command,
+                    out _,
+                    out _
+                )
+            );
+            Assert.Equal(
+                Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase.Hello,
+                command
+            );
+        }
+        var submissions = await node._inboundOperationLane.RunAsync(() =>
+            node._inboundOperations.ToArray()
+        );
+        await Task.WhenAll(submissions).WaitAsync(TimeSpan.FromSeconds(2));
 
         // Admission must return immediately even while the Store descriptor read stays blocked.
         node.ProcessAdmission(
             peerRid,
-            1,
+            node.ObservePeerRoute(peerRid).SelectedGeneration,
             Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase.Admit,
             admission,
             null

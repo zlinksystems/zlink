@@ -1360,7 +1360,6 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
     public async Task Canonical_prepare_ignores_one_way_relocation_terminals(bool failed)
     {
         await using var fixture = new CanonicalPhysicalRequest(useNativeContext: true);
-        await fixture.MakeReadyAsync();
         await fixture.AdmitTransportPeerAsync().WaitAsync(TimeSpan.FromSeconds(5));
         using var monitor = fixture.Node.OpenMonitor();
         using var cancellation = new CancellationTokenSource();
@@ -1586,6 +1585,9 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             Node.SetRoutingId(RoutingId.From("late-physical-source"));
             var endpoint = $"inproc://late-physical-{Guid.NewGuid():N}";
             Node.SetBind(endpoint);
+            // Include the channel in the first HELLO before the transport can select a route.
+            if (useNativeContext)
+                Node.AddChannel("physical-ready");
             Node.Start();
             _server = _native.CreateRouterSocket();
             _server.SetRoutingId(target);
@@ -1746,21 +1748,49 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
 
         internal async Task AdmitTransportPeerAsync()
         {
-            using var head = ZLinkRecordCodec.Encode(
-                ZLinkRecordKind.Service,
-                ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    WireCommand.Admit,
-                    MeshName,
-                    "inproc://late-physical-target",
-                    lifecycleGeneration: 1,
-                    descriptorRevision: 1,
-                    new Dictionary<string, uint>(),
-                    objectRole: (byte)ZLinkMeshNodeObjectRole.Server
-                )
-            );
-            SendOneWay(head);
-            while (_peer.Admission is null)
+            void SendDescriptor(WireCommand command)
+            {
+                using var head = ZLinkRecordCodec.Encode(
+                    ZLinkRecordKind.Service,
+                    ZLinkServiceWireCodec.EncodeRouteAdmission(
+                        command,
+                        MeshName,
+                        "inproc://late-physical-target",
+                        lifecycleGeneration: 1,
+                        descriptorRevision: 1,
+                        new Dictionary<string, uint>(),
+                        objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+                    )
+                );
+                SendOneWay(head);
+            }
+
+            await WaitForSelectedRouteAsync(Node, _peer.RoutingId);
+            SendDescriptor(WireCommand.Hello);
+            using var record = Received.Create();
+            while (true)
+            {
+                if (!_server.Recv(record, RecvFlags.DontWait))
+                {
+                    await Task.Yield();
+                    continue;
+                }
+                Assert.True(
+                    ZLinkServiceWireCodec.TryDecodeRouteAdmission(
+                        RawMeshPeerAdmission.ServiceHead(record.Parts),
+                        out var command,
+                        out _,
+                        out _
+                    )
+                );
+                if (command == WireCommand.Hello)
+                    break;
+                Assert.Equal(WireCommand.Admit, command);
+            }
+            SendDescriptor(WireCommand.Admit);
+            while (Node.ObservePeerRoute(_peer.RoutingId).ReadyGeneration == 0)
                 await Task.Yield();
+            Assert.NotNull(_peer.Admission);
         }
 
         public async ValueTask DisposeAsync()
