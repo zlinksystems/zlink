@@ -162,15 +162,34 @@ function application(label, request) {
   );
 }
 
-async function targetFixture(kind, queuedMessages, seen, sendReply) {
+async function targetFixture(kind, queuedMessages, seen, sendReply, shutdown) {
   const key = authorityKey(kind);
   const jobs = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}, () => 1n));
   let permitsAcquired = 0;
-  class Room {}
+  class Room {
+    onClosing(context) {
+      shutdown?.events.push(context.reason);
+    }
+  }
   class RoomPacket {
     handle(spot, message) {
       assert.equal(permitsAcquired, seen.length + 1);
       seen.push([spot, message.label]);
+      if (shutdown && message.label === 'saved-send') {
+        shutdown.started.resolve();
+        return shutdown.release.promise.then(() => {
+          shutdown.events.push('A');
+          return { echoed: message.label };
+        });
+      }
+      if (shutdown && ['B', 'C'].includes(message.label)) {
+        return (async () => {
+          for (let turn = 0; turn < 3; turn++) await new Promise(setImmediate);
+          shutdown.events.push(message.label);
+          return { echoed: message.label };
+        })();
+      }
+      shutdown?.events.push(message.label);
       return { echoed: message.label };
     }
   }
@@ -344,21 +363,27 @@ function receiveControl(runtime, sender, frames) {
   }));
 }
 
-for (const [kind, relay] of [
+for (const [kind, relay, closing] of [
   ['instance_spot', false],
   ['instance_spot', true],
   ['user_spot', false],
-  ['user_spot', true]
+  ['user_spot', true],
+  ['user_spot', false, true]
 ]) {
   const name = kind === 'user_spot' ? 'User' : 'Instance';
   const freeze = kind === 'user_spot' ? userSpotRecord : frozenRecord;
   test(
-    relay
+    closing
+      ? 'HostShutdown drains accepted Spot turns before OnClosing'
+      : relay
       ? `cutover replays command 31 ${name} Spot send and request after saved work`
       : `saved work replays ${name} Spot send and request on the restored handler`,
     async () => {
       const key = authorityKey(kind);
       const object = objects[kind];
+      const shutdown = closing
+        ? { events: [], started: Promise.withResolvers(), release: Promise.withResolvers() }
+        : undefined;
       const seen = [];
       let originalRequest;
       const requester = new ServiceStatefulRuntime(
@@ -382,7 +407,13 @@ for (const [kind, relay] of [
         operation: originalRequest.operation,
         replyRouteId: originalRequest.replyRouteId
       });
-      const saved = (relay ? [savedSend] : [savedSend, request]).map((payload, index) => ({
+      const messages = relay ? [savedSend] : [savedSend, request];
+      if (closing) {
+        messages.splice(1, 0, ...['B', 'C'].map((label) => freeze(false, {
+          application: application(label, false)
+        })));
+      }
+      const saved = messages.map((payload, index) => ({
         sequence: BigInt(index + 1),
         payload
       }));
@@ -421,7 +452,7 @@ for (const [kind, relay] of [
         replyFrames = frames;
         await receiveControl(caller, target, frames);
         return SubmitResult.Ok;
-      });
+      }, shutdown);
       const stagingId = '1:2:29';
       stage.runtime.targetStages.set(stagingId, stage);
       try {
@@ -482,6 +513,58 @@ for (const [kind, relay] of [
           ),
           true
         );
+        if (closing) {
+          const framework = require('../../packages/framework/dist/internal');
+          const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
+            builder.addRouteMesh('mesh').listen(`inproc://closing-${process.pid}`).routingId('target');
+          });
+          const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+          host.setSpotManager(stage.spotManager);
+          try {
+            await host.start();
+            await stage.finalize;
+            await shutdown.started.promise;
+            const activation = stage.spotManager.resolveRelocationActivation('mesh', 'room');
+            const pending = [];
+            activation.serial.visitPendingApplication((record) => pending.push(record));
+            assert.equal(pending.length, 3);
+            const stopping = host.shutdown({ deadlineMs: 1000 });
+            let terminal;
+            void stopping.then((result) => (terminal = result));
+            while (stage.spotManager.closeOperations.size === 0) {
+              assert.equal(terminal, undefined, 'Host stopped before accepting Close');
+              await new Promise(setImmediate);
+            }
+            assert.ok(host.admission.isSealed('mesh'));
+            shutdown.events.push('sealed');
+            shutdown.release.resolve();
+            const result = await stopping;
+            const response = await reply.then(
+              (value) => value,
+              (error) => ({ kind: error.kind, message: error.message })
+            );
+            const order = JSON.stringify({ events: shutdown.events, response, result }, (_, value) =>
+              typeof value === 'bigint' ? String(value) : value
+            );
+            assert.ok(shutdown.events.includes('request'), order);
+            assert.deepEqual(
+              shutdown.events,
+              ['sealed', 'A', 'B', 'C', 'request', framework.ZLinkSpotCloseReason.HostShutdown],
+              order
+            );
+            assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped, order);
+            assert.deepEqual(
+              decodeChannelReply(
+                decodeMultipartParts(response.payload.payload, ZLinkBufferMessage.fromOwned)
+              ),
+              { echoed: 'request' }
+            );
+            return;
+          } finally {
+            shutdown.release.resolve();
+            await host.stop();
+          }
+        }
         await stage.finalize;
         await stage.staging.hidden.get(key.value).replayCompletion;
         assert.deepEqual(
