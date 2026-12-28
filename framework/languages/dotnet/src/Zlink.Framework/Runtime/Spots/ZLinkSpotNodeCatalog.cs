@@ -523,21 +523,46 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     internal Func<ZLinkSpotActivation, ValueTask>? BeforeShutdownCloseForTest { get; set; }
 
-    internal async ValueTask CloseLifecycleAsync(ZLinkSpotClosingDeadline deadline)
+    internal async ValueTask CloseLifecycleAsync(
+        ZLinkSpotClosingDeadline deadline,
+        CancellationToken forceStopToken = default
+    )
     {
         await StopIdleEvictionAsync().ConfigureAwait(false);
         var activations = await SnapshotActivationsAsync().ConfigureAwait(false);
-        List<Exception>? failures = null;
-        foreach (var activation in activations)
+        var outcomes = await Task.WhenAll(activations.Select(CaptureCloseActivationAsync))
+            .ConfigureAwait(false);
+        var failures = outcomes.OfType<Exception>().ToArray();
+        if (failures.Length == 1)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures.Length > 1)
+            throw new AggregateException(failures);
+
+        async Task<Exception?> CaptureCloseActivationAsync(ZLinkSpotActivation activation)
         {
+            try
+            {
+                await CloseActivationAsync(activation).ConfigureAwait(false);
+                return null;
+            }
+            catch (Exception exception)
+            {
+                return exception;
+            }
+        }
+
+        async Task CloseActivationAsync(ZLinkSpotActivation activation)
+        {
+            var failures = new ZLinkFailureCollector();
             var spotId = activation.SpotId;
             var registration = await _lane
                 .RunAsync(() => RegisterCloseLocked(spotId, null, CancellationToken.None))
                 .ConfigureAwait(false);
             if (registration.Owner is null && registration.Joined is null)
-                continue;
+                return;
 
-            await CaptureAsync(async () =>
+            await failures
+                .CaptureAsync(async () =>
                 {
                     if (registration.Owner is { } owner)
                     {
@@ -550,7 +575,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                                 ZLinkSpotCloseReason.HostShutdown,
                                 deadline: null,
                                 requireNoActors: false,
-                                closingDeadline: deadline
+                                closingDeadline: deadline,
+                                cancellationToken: forceStopToken
                             )
                             .ConfigureAwait(false);
                     }
@@ -563,28 +589,19 @@ internal sealed class ZLinkSpotNodeCatalog(
                 .RunAsync(() => _spots.ContainsKey(spotId))
                 .ConfigureAwait(false);
             if (stillTracked)
-                await CaptureAsync(() => ForceCloseForShutdownAsync(activation, deadline))
+                await failures
+                    .CaptureAsync(() =>
+                        ForceCloseForShutdownAsync(activation, deadline, forceStopToken)
+                    )
                     .ConfigureAwait(false);
-        }
-
-        if (failures is { Count: 1 })
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        if (failures is { Count: > 1 })
-            throw new AggregateException(failures);
-        return;
-
-        async ValueTask CaptureAsync(Func<ValueTask> cleanup)
-        {
-            try
-            {
-                await cleanup().ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                (failures ??= []).Add(exception);
-            }
+            failures.ThrowIfAny();
         }
     }
+
+    internal ValueTask CloseCreationAdmissionAsync() =>
+        _lane.RunAsync(CloseCreationAdmissionLocked);
+
+    private void CloseCreationAdmissionLocked() => _closed = true;
 
     public ValueTask DisposeAsync() =>
         DisposeAsync(
@@ -594,7 +611,10 @@ internal sealed class ZLinkSpotNodeCatalog(
             )
         );
 
-    internal ValueTask DisposeAsync(ZLinkSpotClosingDeadline deadline)
+    internal ValueTask DisposeAsync(
+        ZLinkSpotClosingDeadline deadline,
+        CancellationToken forceStopToken = default
+    )
     {
         return new ValueTask(
             AwaitStateLane(
@@ -604,7 +624,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                         return _disposeTask;
 
                     Task creationsDrained;
-                    _closed = true;
+                    CloseCreationAdmissionLocked();
                     creationsDrained =
                         _activeCreations == 0
                             ? Task.CompletedTask
@@ -615,19 +635,24 @@ internal sealed class ZLinkSpotNodeCatalog(
                             ).Task;
                     using (ExecutionContext.SuppressFlow())
                         return _disposeTask = Task.Run(() =>
-                            DisposeCoreAsync(creationsDrained, deadline)
+                            DisposeCoreAsync(creationsDrained, deadline, forceStopToken)
                         );
                 })
             )
         );
     }
 
-    private async Task DisposeCoreAsync(Task creationsDrained, ZLinkSpotClosingDeadline deadline)
+    private async Task DisposeCoreAsync(
+        Task creationsDrained,
+        ZLinkSpotClosingDeadline deadline,
+        CancellationToken forceStopToken
+    )
     {
         List<Exception>? failures = null;
         await CaptureAsync(StopIdleEvictionAsync).ConfigureAwait(false);
         await CaptureAsync(() => new ValueTask(creationsDrained)).ConfigureAwait(false);
-        await CaptureAsync(() => CloseLifecycleAsync(deadline)).ConfigureAwait(false);
+        await CaptureAsync(() => CloseLifecycleAsync(deadline, forceStopToken))
+            .ConfigureAwait(false);
 
         ZLinkSpotActivation[] activations;
         activations = await _lane.RunAsync(() => _spots.Values.ToArray()).ConfigureAwait(false);
@@ -2102,7 +2127,8 @@ internal sealed class ZLinkSpotNodeCatalog(
         DateTimeOffset? deadline,
         bool releaseLocation = true,
         bool requireNoActors = true,
-        ZLinkSpotClosingDeadline? closingDeadline = null
+        ZLinkSpotClosingDeadline? closingDeadline = null,
+        CancellationToken cancellationToken = default
     )
     {
         try
@@ -2126,7 +2152,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                                     )
                             ),
                         requireNoActors,
-                        CancellationToken.None
+                        cancellationToken
                     )
                     .ConfigureAwait(false);
             }
@@ -2134,6 +2160,15 @@ internal sealed class ZLinkSpotNodeCatalog(
             {
                 var failures = new ZLinkFailureCollector(exception);
                 await failures.CaptureAsync(activation.DisposeAsync).ConfigureAwait(false);
+                if (releaseLocation)
+                    await failures
+                        .CaptureAsync(() =>
+                            ReleaseSpotLocationAsync(
+                                ZLinkSpotId.FromBoundary(spotId, nameof(spotId)),
+                                hostShutdown: true
+                            )
+                        )
+                        .ConfigureAwait(false);
                 failures.ThrowIfAny();
                 throw;
             }
@@ -2947,7 +2982,8 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     private async ValueTask ForceCloseForShutdownAsync(
         ZLinkSpotActivation activation,
-        ZLinkSpotClosingDeadline deadline
+        ZLinkSpotClosingDeadline deadline,
+        CancellationToken forceStopToken
     )
     {
         var failures = new ZLinkFailureCollector();
@@ -2956,7 +2992,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                 activation.CloseAsync(
                     ZLinkSpotCloseReason.HostShutdown,
                     deadline,
-                    CancellationToken.None
+                    forceStopToken
                 )
             )
             .ConfigureAwait(false);

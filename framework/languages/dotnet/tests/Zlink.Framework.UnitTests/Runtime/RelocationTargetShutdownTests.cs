@@ -372,6 +372,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             {
                 Assert.False(shutdown.IsCompleted);
                 Assert.Equal(1, stage!.RelocationReadyDelivered);
+                await WaitUntilAsync(() => stage.RelocatedInitialization is not null);
                 Assert.False(stage.RelocatedInitialization!.IsCompleted);
                 Assert.Equal(0, stage.Published);
                 Assert.DoesNotContain("saved", trace.Events);
@@ -397,6 +398,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                     return;
                 }
                 releaseInitialize.TrySetResult();
+                if (completion == "return")
+                    await stage!.RelocatedInitialization!.WaitAsync(TimeSpan.FromSeconds(5));
             }
             if (order == 3)
             {
