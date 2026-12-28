@@ -332,16 +332,16 @@ TEST (ActorMaintenanceJoin, RemoteJoinReturnsToPreviousSourceNode)
     ASSERT_TRUE (ready (first));
     auto services = first.app.advanced ().services ().build_provider ();
     auto &spots = services.get_required<fw::spot_manager_t> ();
-    ASSERT_TRUE (spots.get_or_create (fw::spot_id_t (local_spot), room_type).async ().result ());
+    ASSERT_TRUE (spots.get_or_create (fw::spot_id_t (previous_spot), room_type).async ().result ());
     ASSERT_TRUE (spots.get_or_create (fw::spot_id_t (source_spot), room_type).async ().result ());
     ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
                    .get_or_create (fw::actor_id_t (actor_id), actor_type)
                    .async ()
                    .result ());
     auto &client = services.get_required<fw::actor_client_t> ();
-    ASSERT_TRUE (move_to (client, evidence, local_spot, 1));
+    ASSERT_TRUE (move_to (client, evidence, previous_spot, 1));
     ASSERT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (evidence.completions.at (0)));
-    EXPECT_EQ (evidence.completion_spots.at (0), fw::spot_id_t (local_spot));
+    EXPECT_EQ (evidence.completion_spots.at (0), fw::spot_id_t (previous_spot));
     configure (second, evidence_owner, second_rid, store, relocations);
     second.start ();
     ASSERT_TRUE (ready (second));
@@ -356,8 +356,13 @@ TEST (ActorMaintenanceJoin, RemoteJoinReturnsToPreviousSourceNode)
     ASSERT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (evidence.completions.at (1)));
     EXPECT_EQ (evidence.completion_owners.at (1), second_rid);
     EXPECT_EQ (evidence.completion_spots.at (1), fw::spot_id_t (current_spot));
+    {
+        std::unique_lock lock (evidence.mutex);
+        ASSERT_TRUE (
+          evidence.changed.wait_for (lock, wait_budget, [&] { return evidence.leave_entered; }));
+    }
     // Return through the public Deferred Join immediately after Accepted.
-    // Source OnLeave and stale instance destruction remain independent.
+    // The previous source's leave remains held; equal ObjectGeneration must not wait for it.
     ASSERT_TRUE (
       move_to (second_services.get_required<fw::actor_client_t> (), evidence, source_spot, 3));
     ASSERT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (evidence.completions.at (2)))

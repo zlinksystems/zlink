@@ -3,6 +3,7 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/location_runtime_outage_fixture.hpp"
+#include "../support/route_mesh_runtime_service_test_access.hpp"
 #include "../support/owner_lease_options.hpp"
 #include "../support/spot_authority_fixture.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -28,7 +29,9 @@ namespace rt = fw::runtime;
 
 constexpr auto creation_mesh = "creation-outage";
 constexpr auto created_actor = "created-actor";
+constexpr auto created_other_actor = "created-other-actor";
 constexpr auto created_room = "created-room";
+constexpr auto created_other_room = "created-other-room";
 constexpr auto created_quest = "created-quest";
 constexpr auto quest_type = "quest";
 // Longer than any wait of a test: a creation that ends on its deadline is a failure.
@@ -54,12 +57,34 @@ struct creation_gate_t
 
     void release () { released.complete (fw::result_t<void>::success ()); }
 
+    fw::task_t<void> hold_cleanup ()
+    {
+        const bool fail = fail_cleanup_next.exchange (false);
+        if (!hold_cleanup_next.exchange (false)) {
+            if (fail)
+                throw fw::framework_exception_t (fw::framework_error_kind_t::internal_failure,
+                                                 "injected local cleanup failure");
+            co_return;
+        }
+        cleanup_entered.complete (fw::result_t<void>::success ());
+        co_await cleanup_released.task ();
+        if (fail)
+            throw fw::framework_exception_t (fw::framework_error_kind_t::internal_failure,
+                                             "injected local cleanup failure");
+    }
+
+    void release_cleanup () { cleanup_released.complete (fw::result_t<void>::success ()); }
+
     std::mutex mutex;
     std::function<void ()> on_enter;
     std::atomic<bool> hold_next{false};
+    std::atomic<bool> hold_cleanup_next{false};
+    std::atomic<bool> fail_cleanup_next{false};
     std::atomic<int> instances{0};
     fw::task_completion_source_t<void> entered;
     fw::task_completion_source_t<void> released;
+    fw::task_completion_source_t<void> cleanup_entered;
+    fw::task_completion_source_t<void> cleanup_released;
 };
 
 class member_t final : public fw::actor_t
@@ -112,7 +137,7 @@ class lobby_t final : public fw::entry_spot_t<member_t>
         co_return fw::actor_create_response_t::accept ();
     }
     fw::task_t<void> on_actor_joined (member_t &) override { co_return; }
-    fw::task_t<void> on_leave_actor (member_t &) override { co_return; }
+    fw::task_t<void> on_leave_actor (member_t &) override { co_await _gate->hold_cleanup (); }
 
   private:
     fw::entry_spot_context_t _context;
@@ -134,6 +159,10 @@ class chamber_t final : public fw::spot_t<member_t>
     {
         co_await _gate->enter ();
         co_return fw::spot_create_response_t::accept ();
+    }
+    fw::task_t<void> on_closing (const fw::spot_closing_context_t &, std::stop_token) override
+    {
+        co_await _gate->hold_cleanup ();
     }
     fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
                                                             const fw::message_t &) override
@@ -180,6 +209,7 @@ class reply_holding_store_t final : public fw::location_store_t
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
     {
         bool hold = false;
+        std::function<void ()> observed;
         {
             std::lock_guard lock (_mutex);
             const bool authority =
@@ -190,9 +220,12 @@ class reply_holding_store_t final : public fw::location_store_t
             if (authority) {
                 ++_puts;
                 hold = std::exchange (_hold_next, false);
+                observed = std::move (_on_authority_write);
             }
         }
         const auto written = co_await _inner->write (std::move (request));
+        if (observed)
+            observed ();
         if (hold) {
             applied.complete (fw::result_t<void>::success ());
             co_await reply.task ();
@@ -205,7 +238,9 @@ class reply_holding_store_t final : public fw::location_store_t
         return _inner->scan (std::move (request));
     }
 
-    void watch (const fw::authority_key_t &key, bool hold_next)
+    void watch (const fw::authority_key_t &key,
+                bool hold_next,
+                std::function<void ()> on_authority_write = {})
     {
         const auto decoded = rt::authority_key_codec_detail::decode_authority_key (key.value);
         if (!decoded)
@@ -216,6 +251,7 @@ class reply_holding_store_t final : public fw::location_store_t
         _key = std::string ("authority") + '\0' + kind + '\0' + decoded->object_id;
         _hold_next = hold_next;
         _puts = 0;
+        _on_authority_write = std::move (on_authority_write);
     }
 
     int puts ()
@@ -234,6 +270,7 @@ class reply_holding_store_t final : public fw::location_store_t
     std::string _key;
     bool _hold_next = false;
     int _puts = 0;
+    std::function<void ()> _on_authority_write;
 };
 
 enum class object_t
@@ -357,13 +394,13 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
         return owner_services->get_required<rt::location_runtime_t> ();
     }
 
-    static fw::authority_key_t key_of (object_t object)
+    static fw::authority_key_t key_of (object_t object, std::string_view object_id = {})
     {
         switch (object) {
             case object_t::actor:
-                return rt::actor_authority_key (created_actor);
+                return rt::actor_authority_key (object_id.empty () ? created_actor : object_id);
             case object_t::user_spot:
-                return rt::spot_authority_key (created_room);
+                return rt::spot_authority_key (object_id.empty () ? created_room : object_id);
             default:
                 return rt::spot_authority_key (created_quest);
         }
@@ -387,25 +424,38 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
     }
 
     // The request that activates an Instance Spot is its creation.
-    static creation_outcome_t create (fw::service_provider_t &services, object_t object)
+    static creation_outcome_t create (
+      fw::service_provider_t &services,
+      object_t object,
+      std::string_view object_id = {},
+      std::chrono::milliseconds timeout = creation_timeout,
+      std::function<void ()> submitted = {})
     {
         if (object == object_t::actor) {
-            const auto result = services.get_required<fw::actor_manager_t> ()
-                                  .get_or_create (fw::actor_id_t (created_actor), actor_type)
-                                  .timeout (creation_timeout)
-                                  .async ()
-                                  .result ();
+            auto call = services.get_required<fw::actor_manager_t> ()
+                          .get_or_create (
+                            fw::actor_id_t (object_id.empty () ? created_actor : object_id),
+                            actor_type)
+                          .timeout (timeout)
+                          .async ();
+            if (submitted)
+                submitted ();
+            const auto result = call.result ();
             if (!result)
                 return failure (result);
             return {
               true, std::holds_alternative<fw::actor_create_created_t> (result.value ()), {}, {}};
         }
         if (object == object_t::user_spot) {
-            const auto result = services.get_required<fw::spot_manager_t> ()
-                                  .get_or_create (fw::spot_id_t (created_room), room_type)
-                                  .timeout (creation_timeout)
-                                  .async ()
-                                  .result ();
+            auto call = services.get_required<fw::spot_manager_t> ()
+                          .get_or_create (
+                            fw::spot_id_t (object_id.empty () ? created_room : object_id),
+                            room_type)
+                          .timeout (timeout)
+                          .async ();
+            if (submitted)
+                submitted ();
+            const auto result = call.result ();
             if (!result)
                 return failure (result);
             return {true, result.value ().state == fw::spot_create_state_t::created, {}, {}};
@@ -417,17 +467,20 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
     }
 
     // The number of the instance that answers.
-    static fw::result_t<probe_t> ask (fw::service_provider_t &services, object_t object)
+    static fw::result_t<probe_t> ask (fw::service_provider_t &services,
+                                      object_t object,
+                                      std::string_view object_id = {})
     {
         if (object == object_t::actor)
             return services.get_required<fw::actor_client_t> ()
-              .request (fw::actor_id_t (created_actor), probe_t{})
+              .request (fw::actor_id_t (object_id.empty () ? created_actor : object_id), probe_t{})
               .timeout (wait_budget)
               .async<probe_t> ()
               .result ();
         if (object == object_t::user_spot)
             return services.get_required<fw::route_client_t> ()
-              .request_to_spot (fw::spot_id_t (created_room), probe_t{})
+              .request_to_spot (fw::spot_id_t (object_id.empty () ? created_room : object_id),
+                                probe_t{})
               .timeout (wait_budget)
               .async<probe_t> ()
               .result ();
@@ -470,13 +523,13 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
     }
 
     // Only an object created after the discard answers under the same ID.
-    void expect_new_object (object_t object)
+    void expect_new_object (object_t object, std::string_view object_id = {})
     {
         const auto before = gate->instances.load ();
-        const auto again = create (caller (), object);
+        const auto again = create (caller (), object, object_id);
         ASSERT_TRUE (again.succeeded) << again.message;
         EXPECT_TRUE (again.created);
-        const auto reply = ask (caller (), object);
+        const auto reply = ask (caller (), object, object_id);
         ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "");
         EXPECT_EQ (before + 1, reply.value ().value);
     }
@@ -518,6 +571,217 @@ TEST_P (LocationOutageDuringCreation, UnfinishedCreationEndsWithoutTheApplicatio
     renew ();
     EXPECT_EQ (0, store->puts ());
     expect_new_object (object);
+}
+
+TEST_P (LocationOutageDuringCreation, SameIdWaitsForDiscardedLocalCleanup)
+{
+    const auto [object, remote] = GetParam ();
+    if (object == object_t::instance_spot)
+        GTEST_SKIP ();
+    ASSERT_NO_FATAL_FAILURE (start_hosts (remote));
+    gate->on_enter = [this, object] { store->watch (key_of (object), false); };
+    gate->hold_next = true;
+    auto pending = std::async (std::launch::async,
+                               [this, object] { return create (caller (), object); });
+    const auto entered = gate->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+    const auto key = key_of (object);
+    const auto reserved = read (key);
+    ASSERT_TRUE (reserved);
+    ASSERT_EQ (fw::placement_allocation_state_t::reserved, reserved->allocation.state);
+
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    ASSERT_EQ (std::future_status::ready, pending.wait_for (wait_budget));
+    const auto outcome = pending.get ();
+    ASSERT_FALSE (outcome.succeeded) << outcome.message;
+    ASSERT_EQ (fw::framework_error_kind_t::unavailable, outcome.error) << outcome.message;
+    ASSERT_TRUE (renew_until_removed (key));
+
+    gate->hold_cleanup_next = true;
+    std::promise<void> reservation_written;
+    auto reservation_write_task = reservation_written.get_future ();
+    store->watch (key, false, [&reservation_written] { reservation_written.set_value (); });
+    std::promise<void> submitted;
+    auto submitted_task = submitted.get_future ();
+    auto retry = std::async (std::launch::async, [this, object, &submitted] {
+        return create (caller (), object, {}, creation_timeout, [&submitted] {
+            submitted.set_value ();
+        });
+    });
+    ASSERT_EQ (std::future_status::ready, submitted_task.wait_for (wait_budget));
+    ASSERT_EQ (std::future_status::ready, reservation_write_task.wait_for (wait_budget));
+    const auto next_reservation = read (key);
+    ASSERT_TRUE (next_reservation);
+    ASSERT_GT (next_reservation->object_generation, reserved->object_generation);
+    EXPECT_EQ (std::future_status::timeout, retry.wait_for (std::chrono::milliseconds (0)));
+
+    // The original application callback still owns the old Actor/Spot at this point.
+    gate->release ();
+    const auto cleanup = gate->cleanup_entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (cleanup && *cleanup) << "old local cleanup did not reach its held phase";
+    EXPECT_EQ (std::future_status::timeout, retry.wait_for (std::chrono::milliseconds (0)));
+
+    const auto other_id = object == object_t::actor ? created_other_actor : created_other_room;
+    const auto other = create (caller (), object, other_id);
+    ASSERT_TRUE (other.succeeded) << other.message;
+    ASSERT_TRUE (other.created);
+    const auto other_reply = ask (caller (), object, other_id);
+    ASSERT_TRUE (other_reply) << (other_reply.error () ? other_reply.error ()->what () : "");
+
+    gate->release_cleanup ();
+    ASSERT_EQ (std::future_status::ready, retry.wait_for (wait_budget));
+    const auto recreated = retry.get ();
+    ASSERT_TRUE (recreated.succeeded) << recreated.message;
+    ASSERT_TRUE (recreated.created);
+    const auto reply = ask (caller (), object);
+    ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "");
+    EXPECT_EQ (other_reply.value ().value + 1, reply.value ().value);
+    if (object == object_t::actor) {
+        auto &route_mesh = dynamic_cast<fw::runtime::route_mesh_runtime_service_t &> (
+          owner_services->get_required<fw::route_mesh_runtime_t> ());
+        auto mesh = fw::runtime::route_mesh_runtime_service_test_access_t::node (route_mesh,
+                                                                                 creation_mesh);
+        ASSERT_TRUE (mesh);
+        EXPECT_EQ (fw::runtime::stateful::stateful_error_t::generation_stale,
+                   mesh->native_node ()
+                     .destroy_application_actor_async (created_actor,
+                                                       reserved->object_generation)
+                     .result ());
+        const auto still_live = ask (caller (), object);
+        ASSERT_TRUE (still_live) << (still_live.error () ? still_live.error ()->what () : "");
+        EXPECT_EQ (reply.value ().value, still_live.value ().value);
+    }
+}
+
+TEST_P (LocationOutageDuringCreation, SameIdWaitUsesItsDeadline)
+{
+    const auto [object, remote] = GetParam ();
+    if (object == object_t::instance_spot)
+        GTEST_SKIP ();
+    ASSERT_NO_FATAL_FAILURE (start_hosts (remote));
+    gate->on_enter = [this, object] { store->watch (key_of (object), false); };
+    gate->hold_next = true;
+    auto pending = std::async (std::launch::async,
+                               [this, object] { return create (caller (), object); });
+    const auto entered = gate->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+    const auto key = key_of (object);
+    ASSERT_TRUE (read (key));
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    ASSERT_EQ (std::future_status::ready, pending.wait_for (wait_budget));
+    ASSERT_FALSE (pending.get ().succeeded);
+    ASSERT_TRUE (renew_until_removed (key));
+
+    std::promise<void> reservation_written;
+    auto reservation_write_task = reservation_written.get_future ();
+    store->watch (key, false, [&reservation_written] { reservation_written.set_value (); });
+    std::promise<void> submitted;
+    auto submitted_task = submitted.get_future ();
+    auto retry = std::async (std::launch::async, [this, object, &submitted] {
+        return create (caller (), object, {}, std::chrono::milliseconds (250), [&submitted] {
+            submitted.set_value ();
+        });
+    });
+    ASSERT_EQ (std::future_status::ready, submitted_task.wait_for (wait_budget));
+    ASSERT_EQ (std::future_status::ready, reservation_write_task.wait_for (wait_budget));
+    ASSERT_EQ (std::future_status::ready, retry.wait_for (wait_budget));
+    const auto expired = retry.get ();
+    EXPECT_FALSE (expired.succeeded);
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, expired.error) << expired.message;
+    EXPECT_FALSE (read (key));
+    gate->release ();
+}
+
+TEST_P (LocationOutageDuringCreation, SameIdWaitIsReleasedWhenOldCleanupFails)
+{
+    const auto [object, remote] = GetParam ();
+    if (object == object_t::instance_spot)
+        GTEST_SKIP ();
+    ASSERT_NO_FATAL_FAILURE (start_hosts (remote));
+    gate->on_enter = [this, object] { store->watch (key_of (object), false); };
+    gate->hold_next = true;
+    auto pending = std::async (std::launch::async,
+                               [this, object] { return create (caller (), object); });
+    const auto entered = gate->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+    const auto key = key_of (object);
+    ASSERT_TRUE (read (key));
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    ASSERT_EQ (std::future_status::ready, pending.wait_for (wait_budget));
+    ASSERT_FALSE (pending.get ().succeeded);
+    ASSERT_TRUE (renew_until_removed (key));
+
+    gate->hold_cleanup_next = true;
+    gate->fail_cleanup_next = true;
+    std::promise<void> reservation_written;
+    auto reservation_write_task = reservation_written.get_future ();
+    store->watch (key, false, [&reservation_written] { reservation_written.set_value (); });
+    std::promise<void> submitted;
+    auto submitted_task = submitted.get_future ();
+    auto retry = std::async (std::launch::async, [this, object, &submitted] {
+        return create (caller (), object, {}, creation_timeout, [&submitted] {
+            submitted.set_value ();
+        });
+    });
+    ASSERT_EQ (std::future_status::ready, submitted_task.wait_for (wait_budget));
+    ASSERT_EQ (std::future_status::ready, reservation_write_task.wait_for (wait_budget));
+    gate->release ();
+    const auto cleanup = gate->cleanup_entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (cleanup && *cleanup);
+    gate->release_cleanup ();
+
+    ASSERT_EQ (std::future_status::ready, retry.wait_for (wait_budget));
+    const auto outcome = retry.get ();
+    // Cleanup failure must wake the waiter; the retry reports the local object's actual state.
+    EXPECT_TRUE (outcome.succeeded || outcome.error == fw::framework_error_kind_t::unavailable)
+      << outcome.message;
+    if (!outcome.succeeded)
+        EXPECT_FALSE (read (key));
+}
+
+TEST_P (LocationOutageDuringCreation, SameIdWaitEndsWhenHostShutsDown)
+{
+    const auto [object, remote] = GetParam ();
+    if (object == object_t::instance_spot)
+        GTEST_SKIP ();
+    ASSERT_NO_FATAL_FAILURE (start_hosts (remote));
+    gate->on_enter = [this, object] { store->watch (key_of (object), false); };
+    gate->hold_next = true;
+    auto pending = std::async (std::launch::async,
+                               [this, object] { return create (caller (), object); });
+    const auto entered = gate->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+    const auto key = key_of (object);
+    ASSERT_TRUE (read (key));
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    ASSERT_EQ (std::future_status::ready, pending.wait_for (wait_budget));
+    ASSERT_FALSE (pending.get ().succeeded);
+    ASSERT_TRUE (renew_until_removed (key));
+
+    std::promise<void> reservation_written;
+    auto reservation_write_task = reservation_written.get_future ();
+    store->watch (key, false, [&reservation_written] { reservation_written.set_value (); });
+    std::promise<void> submitted;
+    auto submitted_task = submitted.get_future ();
+    auto retry = std::async (std::launch::async, [this, object, &submitted] {
+        return create (caller (), object, {}, creation_timeout, [&submitted] {
+            submitted.set_value ();
+        });
+    });
+    ASSERT_EQ (std::future_status::ready, submitted_task.wait_for (wait_budget));
+    ASSERT_EQ (std::future_status::ready, reservation_write_task.wait_for (wait_budget));
+    auto shutdown = std::async (std::launch::async, [this] {
+        return owner.app.shutdown (wait_budget).result ();
+    });
+    ASSERT_EQ (std::future_status::ready, retry.wait_for (wait_budget));
+    const auto stopped = retry.get ();
+    EXPECT_FALSE (stopped.succeeded);
+    EXPECT_EQ (fw::framework_error_kind_t::shutting_down, stopped.error) << stopped.message;
+    EXPECT_FALSE (read (key));
+
+    gate->release ();
+    ASSERT_EQ (std::future_status::ready, shutdown.wait_for (wait_budget));
+    EXPECT_TRUE (shutdown.get ());
 }
 
 TEST_P (LocationOutageDuringCreation, ReadyReplyArrivesAfterTheDiscard)
