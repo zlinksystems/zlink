@@ -18,8 +18,8 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.deser.BeanDeserializerModifier;
 import com.fasterxml.jackson.databind.deser.std.DelegatingDeserializer;
-import com.fasterxml.jackson.databind.deser.std.FromStringDeserializer;
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
+import com.fasterxml.jackson.databind.deser.std.StdScalarDeserializer;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -112,8 +112,22 @@ final class ZLinkMessagePackPayloads {
                             DeserializationConfig config,
                             BeanDescription description,
                             JsonDeserializer<?> deserializer) {
-                        return deserializer instanceof FromStringDeserializer<?>
-                                ? new CheckedTextDeserializer(deserializer)
+                        Class<?> type = description.getBeanClass();
+                        return deserializer instanceof StdScalarDeserializer<?>
+                                        && type != byte[].class
+                                        && type != java.nio.ByteBuffer.class
+                                ? new CheckedEmbeddedValueDeserializer(deserializer)
+                                : deserializer;
+                    }
+
+                    @Override
+                    public JsonDeserializer<?> modifyArrayDeserializer(
+                            DeserializationConfig config,
+                            com.fasterxml.jackson.databind.type.ArrayType type,
+                            BeanDescription description,
+                            JsonDeserializer<?> deserializer) {
+                        return type.getRawClass() == char[].class
+                                ? new CheckedEmbeddedValueDeserializer(deserializer)
                                 : deserializer;
                     }
                 });
@@ -229,23 +243,38 @@ final class ZLinkMessagePackPayloads {
         }
     }
 
-    private static final class CheckedTextDeserializer extends DelegatingDeserializer {
-        private CheckedTextDeserializer(JsonDeserializer<?> delegate) {
+    private static final class CheckedEmbeddedValueDeserializer extends DelegatingDeserializer {
+        private CheckedEmbeddedValueDeserializer(JsonDeserializer<?> delegate) {
             super(delegate);
         }
 
         @Override
         protected JsonDeserializer<?> newDelegatingInstance(JsonDeserializer<?> delegate) {
-            return new CheckedTextDeserializer(delegate);
+            return new CheckedEmbeddedValueDeserializer(delegate);
         }
 
         @Override
         public Object deserialize(JsonParser parser, DeserializationContext context)
                 throws IOException {
-            if (parser.currentToken() == JsonToken.VALUE_EMBEDDED_OBJECT) {
-                throw JsonMappingException.from(parser, "text values require MessagePack str");
-            }
+            rejectEmbeddedValue(parser);
             return super.deserialize(parser, context);
+        }
+
+        @Override
+        public Object deserializeWithType(
+                JsonParser parser,
+                DeserializationContext context,
+                com.fasterxml.jackson.databind.jsontype.TypeDeserializer typeDeserializer)
+                throws IOException {
+            rejectEmbeddedValue(parser);
+            return super.deserializeWithType(parser, context, typeDeserializer);
+        }
+
+        private static void rejectEmbeddedValue(JsonParser parser) throws JsonMappingException {
+            if (parser.currentToken() == JsonToken.VALUE_EMBEDDED_OBJECT) {
+                throw JsonMappingException.from(
+                        parser, "scalar values do not accept MessagePack bin or ext");
+            }
         }
     }
 
@@ -271,6 +300,46 @@ final class ZLinkMessagePackPayloads {
                 }
             }
             return token;
+        }
+
+        @Override
+        public JsonParser skipChildren() throws IOException {
+            if (currentToken() == JsonToken.START_OBJECT
+                    || currentToken() == JsonToken.START_ARRAY) {
+                int open = 1;
+                while (open > 0) {
+                    JsonToken token = nextToken();
+                    if (token == null) return this;
+                    if (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) {
+                        open++;
+                    } else if (token == JsonToken.END_OBJECT || token == JsonToken.END_ARRAY) {
+                        open--;
+                    }
+                }
+            }
+            return this;
+        }
+
+        @Override
+        public JsonToken nextValue() throws IOException {
+            JsonToken token = nextToken();
+            return token == JsonToken.FIELD_NAME ? nextToken() : token;
+        }
+
+        @Override
+        public String nextFieldName() throws IOException {
+            return nextToken() == JsonToken.FIELD_NAME ? currentName() : null;
+        }
+
+        @Override
+        public boolean nextFieldName(com.fasterxml.jackson.core.SerializableString expected)
+                throws IOException {
+            return expected.getValue().equals(nextFieldName());
+        }
+
+        @Override
+        public String nextTextValue() throws IOException {
+            return nextToken() == JsonToken.VALUE_STRING ? getText() : null;
         }
 
         @Override

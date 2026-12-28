@@ -23,11 +23,15 @@ import systems.zlink.contracts.messaging.Message;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.Period;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Currency;
 import java.util.HexFormat;
 import java.util.List;
@@ -250,6 +254,90 @@ final class ZLinkMessagePackPayloadContractTest {
             assertDecodeFails(type, HEX.parseHex("d401ff"));
         }
     }
+
+    @Test
+    void validatesScalarPayloadTypes() {
+        byte[] bin = HEX.parseHex("c403010203");
+        byte[] ext = HEX.parseHex("d401ff");
+        assertEquals(
+                ZoneId.of("UTC"),
+                ZLinkMessagePackPayloads.decode(HEX.parseHex("a3555443"), ZoneId.class, "payload"));
+        assertEquals(
+                ZoneOffset.of("+01:00"),
+                ZLinkMessagePackPayloads.decode(
+                        HEX.parseHex("a62b30313a3030"), ZoneOffset.class, "payload"));
+        assertEquals(
+                Period.parse("P1D"),
+                ZLinkMessagePackPayloads.decode(HEX.parseHex("a3503144"), Period.class, "payload"));
+        assertEquals(
+                "text",
+                ZLinkMessagePackPayloads.decode(
+                                HEX.parseHex("a474657874"), CharSequence.class, "payload")
+                        .toString());
+        assertArrayEquals(
+                "text".toCharArray(),
+                ZLinkMessagePackPayloads.decode(
+                        HEX.parseHex("a474657874"), char[].class, "payload"));
+        assertAll(
+                () -> assertDecodeFails(ZoneId.class, bin),
+                () -> assertDecodeFails(ZoneId.class, ext),
+                () -> assertDecodeFails(ZoneOffset.class, bin),
+                () -> assertDecodeFails(ZoneOffset.class, ext),
+                () -> assertDecodeFails(Period.class, bin),
+                () -> assertDecodeFails(Period.class, ext),
+                () -> assertDecodeFails(CharSequence.class, bin),
+                () -> assertDecodeFails(CharSequence.class, ext),
+                () -> assertDecodeFails(char[].class, bin),
+                () -> assertDecodeFails(char[].class, ext),
+                () ->
+                        assertDecodeFails(
+                                TemporalValues.class,
+                                HEX.parseHex("82a57a6f6e657391c403010203a7706572696f647390")),
+                () ->
+                        assertDecodeFails(
+                                TemporalValues.class,
+                                HEX.parseHex("82a57a6f6e657390a7706572696f647391c403010203")),
+                () ->
+                        assertDecodeFails(
+                                TemporalValues.class,
+                                HEX.parseHex("82a57a6f6e657391d401ffa7706572696f647390")),
+                () ->
+                        assertDecodeFails(
+                                TemporalValues.class,
+                                HEX.parseHex("82a57a6f6e657390a7706572696f647391d401ff")));
+        assertEquals(
+                new TemporalValues(List.of(ZoneId.of("UTC")), List.of(Period.parse("P1D"))),
+                ZLinkMessagePackPayloads.decode(
+                        HEX.parseHex("82a57a6f6e657391a3555443a7706572696f647391a3503144"),
+                        TemporalValues.class,
+                        "payload"));
+        assertEquals(
+                ByteBuffer.wrap(new byte[] {1, 2, 3}),
+                ZLinkMessagePackPayloads.decode(bin, ByteBuffer.class, "payload"));
+        assertEquals(
+                ByteBuffer.wrap(new byte[] {(byte) 0xff}),
+                ZLinkMessagePackPayloads.decode(ext, ByteBuffer.class, "payload"));
+    }
+
+    @Test
+    void validatesUnknownFieldValues() {
+        assertEquals(
+                new Known(1),
+                ZLinkMessagePackPayloads.decode(
+                        HEX.parseHex("82a16101a17a81a17801"), Known.class, "payload"));
+        assertEquals(
+                new Known(1),
+                ZLinkMessagePackPayloads.decode(
+                        HEX.parseHex("82a17a810101a16101"), Known.class, "payload"));
+        for (String value : List.of("c4016101", "d401ff01")) {
+            assertDecodeFails(Known.class, HEX.parseHex("82a17a81" + value + "a16101"));
+            assertDecodeFails(Known.class, HEX.parseHex("82a16101a17a81" + value));
+        }
+    }
+
+    record TemporalValues(List<ZoneId> zones, List<Period> periods) {}
+
+    record Known(int a) {}
 
     @Test
     void checksByteRangeWhenTypeDiscriminatorFollowsValue() {
