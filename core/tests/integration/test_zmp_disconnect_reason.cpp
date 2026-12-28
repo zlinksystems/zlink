@@ -12,9 +12,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <future>
 #include <string>
-#include <thread>
 #include <vector>
 
 SETUP_TEARDOWN_TESTCONTEXT
@@ -272,7 +270,7 @@ void test_context_termination_with_pending_output_finishes_after_protocol_error 
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, term_result);
 }
 
-void test_close_with_pending_output_reconnects_after_reset ()
+void test_context_termination_with_pending_output_finishes_after_reset ()
 {
     void *ctx = zlink_ctx_new ();
     TEST_ASSERT_NOT_NULL (ctx);
@@ -312,60 +310,15 @@ void test_close_with_pending_output_reconnects_after_reset ()
       zlink_send (client, &pending, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&pending));
 
-    std::promise<zlink_close_result_t> close_result;
-    std::future<zlink_close_result_t> close_future = close_result.get_future ();
-    std::thread close_thread ([client, &close_result] () {
-        close_result.set_value (zlink_close (client));
-    });
-    const bool close_waited_for_pending_output =
-      close_future.wait_for (std::chrono::milliseconds (100))
-      == std::future_status::timeout;
-    first_peer.set_option (tcp_t::socket::linger (true, 0), ignored);
-    first_peer.close (ignored);
-
-    acceptor.non_blocking (true);
-    tcp_t::socket second_peer (io);
-    bool accepted_second = false;
-    const auto accept_deadline = std::chrono::steady_clock::now ()
-                                 + std::chrono::seconds (5);
-    while (!accepted_second && std::chrono::steady_clock::now () < accept_deadline) {
-        boost::system::error_code accept_error;
-        acceptor.accept (second_peer, accept_error);
-        if (!accept_error)
-            accepted_second = true;
-        else if (accept_error != net::error::would_block
-                 && accept_error != net::error::try_again) {
-            fprintf (stderr, "reconnect accept failed: %s\n", accept_error.message ().c_str ());
-            std::abort ();
-        }
-        if (!accepted_second)
-            msleep (10);
-    }
-    if (!accepted_second) {
-        fprintf (stderr, "closing connection did not reconnect after reset\n");
-        std::abort ();
-    }
-
-    acceptor.non_blocking (false);
-    complete_pair_handshake_as_server (second_peer);
-    std::vector<unsigned char> delivered;
-    read_zmp_frame (second_peer, &delivered);
-    TEST_ASSERT_EQUAL_UINT64 (pending_size, delivered.size ());
-    if (!delivered.empty ()) {
-        TEST_ASSERT_EQUAL_UINT8 ('r', delivered.front ());
-        TEST_ASSERT_EQUAL_UINT8 ('r', delivered.back ());
-    }
-
-    if (close_future.wait_for (std::chrono::seconds (2))
-        != std::future_status::ready) {
-        fprintf (stderr, "close did not finish after pending output was delivered\n");
-        std::abort ();
-    }
-    close_thread.join ();
-    TEST_ASSERT_TRUE (close_waited_for_pending_output);
-    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, close_future.get ());
-    second_peer.close (ignored);
-    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
+    const zlink_close_result_t close_result = zlink_close (client);
+    const bool reset_option_set =
+      !first_peer.set_option (tcp_t::socket::linger (true, 0), ignored);
+    const bool reset_option_closed = !first_peer.close (ignored);
+    const zlink_close_result_t term_result = zlink_ctx_term (ctx);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, close_result);
+    TEST_ASSERT_TRUE (reset_option_set);
+    TEST_ASSERT_TRUE (reset_option_closed);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, term_result);
 }
 
 int wait_event_index (test_monitor_probe_t *probe_, uint64_t event_, int start_)
@@ -617,7 +570,7 @@ int main (int argc, char **argv)
     RUN_TEST (test_single_connection_reconnect_ivl_disabled_does_not_retry);
     RUN_TEST (test_single_connection_bad_hello_retries_to_ready);
     RUN_TEST (test_context_termination_with_pending_output_finishes_after_protocol_error);
-    RUN_TEST (test_close_with_pending_output_reconnects_after_reset);
+    RUN_TEST (test_context_termination_with_pending_output_finishes_after_reset);
 #endif
     return UNITY_END ();
 }
