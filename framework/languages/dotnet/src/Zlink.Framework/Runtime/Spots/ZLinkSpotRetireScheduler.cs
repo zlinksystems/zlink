@@ -868,7 +868,7 @@ internal sealed class ZLinkSpotRetireScheduler(
             ZLinkRelocationUnitResult FinishRelocationResult(ZLinkRelocationUnitResult result)
             {
                 if (!sourceCompleted && seal is not null)
-                    activation.MarkRelocationTerminalWithCapturedReservations(seal);
+                    activation.MarkRelocationTerminalWithUnrestoredWork(seal);
                 return result;
             }
 

@@ -811,6 +811,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
     internal Task PendingApplicationCompletion => _queue.ApplicationDrained;
 
+    internal Task? ApplicationDrainedForHostShutdown => _queue.ApplicationDrainedForHostShutdown;
+
     internal async ValueTask AwaitStartedCloseCallsAsync(CancellationToken cancellationToken)
     {
         var barrier =
@@ -1423,9 +1425,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         return new ZLinkSpotExecutionRelocationSeal(barrier.Generation, queueSeal);
     }
 
-    internal void MarkRelocationTerminalWithCapturedReservations(
-        ZLinkSpotExecutionRelocationSeal seal
-    ) => _queue.MarkRelocationTerminalWithCapturedReservations(seal.QueueSeal);
+    internal void MarkRelocationTerminalWithUnrestoredWork(ZLinkSpotExecutionRelocationSeal seal) =>
+        _queue.MarkRelocationTerminalWithUnrestoredWork(seal.QueueSeal);
 
     internal bool IsRelocationReady =>
         RunBarrierState(() => _relocationBarrier is null && _activeApplicationClaims == 0);

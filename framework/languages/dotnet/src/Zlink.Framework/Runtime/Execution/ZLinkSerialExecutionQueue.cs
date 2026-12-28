@@ -133,14 +133,14 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         }
     }
 
-    internal void MarkRelocationTerminalWithCapturedReservations(ZLinkSerialRelocationSeal seal)
+    internal void MarkRelocationTerminalWithUnrestoredWork(ZLinkSerialRelocationSeal seal)
     {
         ArgumentNullException.ThrowIfNull(seal);
         lock (_admissionGate)
         {
             if (!Matches(seal))
                 return;
-            _relocation!.TerminalWithCapturedReservations = true;
+            _relocation!.TerminalWithUnrestoredWork = true;
             SignalHostShutdownApplicationDrainIfReadyUnderLock();
         }
     }
@@ -149,12 +149,13 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         if (_applicationPendingCount == 0)
             return true;
-        if (_relocation is not { TerminalWithCapturedReservations: true } relocation)
+        if (_relocation is not { TerminalWithUnrestoredWork: true } relocation)
             return false;
-        var capturedReservations = relocation.Captured.Count(static item =>
-            item.IsAccepted && item.ReservationHeld
-        );
-        return _applicationPendingCount == capturedReservations;
+        relocation.Held.ImportPublished();
+        var unrestoredReservations =
+            relocation.Captured.Count(static item => item.IsAccepted && item.ReservationHeld)
+            + relocation.Held.Count(static item => item.IsAccepted && item.ReservationHeld);
+        return _applicationPendingCount == unrestoredReservations;
     }
 
     private void SignalHostShutdownApplicationDrainIfReadyUnderLock()
@@ -2643,7 +2644,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         public ZLinkSerialWorkQueue Held { get; } = held;
 
         public bool IngressFrozen { get; set; }
-        public bool TerminalWithCapturedReservations { get; set; }
+        public bool TerminalWithUnrestoredWork { get; set; }
         public ZLinkSerialWorkItem? PreparationOwner { get; set; }
     }
 }

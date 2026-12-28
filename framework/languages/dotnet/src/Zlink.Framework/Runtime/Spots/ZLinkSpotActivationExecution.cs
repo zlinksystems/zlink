@@ -2933,10 +2933,10 @@ internal abstract partial class ZLinkSpotActivation
         return true;
     }
 
-    internal void MarkRelocationTerminalWithCapturedReservations(ZLinkSpotRelocationSeal seal)
+    internal void MarkRelocationTerminalWithUnrestoredWork(ZLinkSpotRelocationSeal seal)
     {
         ArgumentNullException.ThrowIfNull(seal);
-        _serial.MarkRelocationTerminalWithCapturedReservations(seal.QueueSeal);
+        _serial.MarkRelocationTerminalWithUnrestoredWork(seal.QueueSeal);
     }
 
     internal async ValueTask<bool> OpenRelocationTargetAdmissionAsync(
