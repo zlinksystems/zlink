@@ -37,6 +37,7 @@
 
 #include <chrono>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <exception>
@@ -1023,6 +1024,13 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                     mesh::service_mailbox_t::application_dispatch_t resume = {});
 
   private:
+    bool track_owned_infrastructure_task (task_t<void> task);
+    void drain_owned_infrastructure_tasks () noexcept;
+    task_t<void> complete_session_relocation_seal (
+      protocol::session_relocation_seal_t seal,
+      location_owner_token_t owner,
+      std::vector<std::uint8_t> response_routing_id,
+      std::function<void (const std::vector<std::uint8_t> &)> reconcile);
     template <typename Parts> bool reply_parts (const reply_token_t &token, Parts &&parts);
     mesh::service_node_descriptor_t
     expected_peer_descriptor (const std::string &endpoint,
@@ -1264,6 +1272,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::shared_ptr<const bound_session_operations_t> _bound_session_operations;
     std::function<void (const protocol::session_relocation_route_t &)>
       _late_session_route_update_reporter;
+    std::mutex _owned_infrastructure_mutex;
+    std::condition_variable _owned_infrastructure_changed;
+    std::vector<std::shared_ptr<task_t<void>>> _owned_infrastructure_tasks;
+    bool _owned_infrastructure_closing = false;
     using session_seal_local_completion_t = std::function<void (
       foundation::operation_terminal_t, std::optional<protocol::session_relocation_sealed_t>)>;
     struct session_seal_terminal_record_t
@@ -1282,7 +1294,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::map<session_relocation_key_t,
              std::pair<protocol::session_relocation_seal_t, session_relocation_seal_result_t>>
       _session_journal_terminals;
-    std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>
+    task_t<std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>>
     admit_session_relocation_seal (
       const protocol::session_relocation_seal_t &seal,
       const location_owner_token_t &session_owner,

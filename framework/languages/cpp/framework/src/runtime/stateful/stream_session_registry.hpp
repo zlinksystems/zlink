@@ -173,6 +173,18 @@ class stream_session_registry_t
                                                      const std::string &actor_id,
                                                      std::uint64_t object_generation,
                                                      std::uint64_t expected_owner_lease_generation);
+    task_t<stream_route_seal_admission_t>
+    seal_remote_route (const std::string &connection_id,
+                       std::uint64_t binding_generation,
+                       const std::string &actor_id,
+                       std::uint64_t object_generation,
+                       std::uint64_t expected_owner_lease_generation,
+                       protocol::relocation_id_t relocation);
+    void abort_remote_route_seal (const std::string &connection_id,
+                                  std::uint64_t binding_generation,
+                                  const std::string &actor_id,
+                                  std::uint64_t object_generation,
+                                  protocol::relocation_id_t relocation);
     bool remote_route_seal_ready (const stream_barrier_t &barrier) const;
     bool close_remote_route_seal (const stream_barrier_t &barrier);
     bool remote_route_sealed (const std::string &actor_id) const;
@@ -282,9 +294,14 @@ class stream_session_registry_t
     {
         using completion_list_t = std::vector<std::function<void ()>>;
         using operation_t = std::function<void (const stream_binding_t *, completion_list_t &)>;
+        struct operation_record_t
+        {
+            operation_t invoke;
+            std::optional<protocol::relocation_id_t> relocation;
+        };
         stream_connection_t connection;
         std::uint64_t object_generation = 0;
-        std::vector<operation_t> operations;
+        std::vector<operation_record_t> operations;
     };
 
     static bool exact_actor (const object_ref_t &left, const object_ref_t &right);
@@ -306,6 +323,12 @@ class stream_session_registry_t
     stream_route_admission_t finish_remote_route (const std::string &actor_id,
                                                   stream_route_admission_t admission,
                                                   std::exception_ptr hook_error);
+    stream_route_seal_admission_t seal_remote_route_unlocked (
+      const std::string &connection_id,
+      std::uint64_t binding_generation,
+      const std::string &actor_id,
+      std::uint64_t object_generation,
+      std::uint64_t expected_owner_lease_generation);
     task_t<void> drain_held_relays (std::string actor_id, std::uint64_t barrier_token);
     void notify_changed () noexcept;
 

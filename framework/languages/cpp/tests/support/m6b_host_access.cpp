@@ -12,9 +12,11 @@ public_host_runtime_test_access_t::admit_seal (public_host_runtime_t &host,
                                                const protocol::session_relocation_seal_t &seal)
 {
     return host.admit_session_relocation_seal (
-      seal,
-      {seal.session_owner_id, static_cast<std::int64_t> (seal.session_owner_lease_generation)}, {},
-      {}, {});
+             seal,
+             {seal.session_owner_id, static_cast<std::int64_t> (seal.session_owner_lease_generation)},
+             {}, {}, {})
+      .result ()
+      .value ();
 }
 
 void public_host_runtime_test_access_t::expire_seal_results (public_host_runtime_t &host)

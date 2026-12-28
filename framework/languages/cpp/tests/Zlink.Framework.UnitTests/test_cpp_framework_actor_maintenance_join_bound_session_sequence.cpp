@@ -1252,6 +1252,119 @@ TEST (SessionActorBinding, PendingCloseThatExpiresBeforeBindDoesNotCloseSession)
     EXPECT_EQ (push_count.load (std::memory_order_relaxed), 1);
 }
 
+TEST (SessionActorBinding, PendingPushCloseSealPreservesOrder)
+{
+    using namespace zlink::framework;
+    namespace st = runtime::stateful;
+    const auto owner_rid = zlink::routing_id_t::from ("pending-seal-order-owner");
+    const auto client_rid = zlink::routing_id_t::from ("pending-seal-order-client");
+    const st::object_ref_t actor{st::object_kind_t::actor,
+                                 "pending-seal-order-actor",
+                                 7,
+                                 13,
+                                 "pending-seal-order",
+                                 "actor-owner"};
+    st::stream_session_registry_t sessions (
+      [actor] (const std::string &key) -> std::optional<st::object_ref_t> {
+          return key == actor.key ? std::optional (actor) : std::nullopt;
+      });
+    std::mutex order_mutex;
+    std::vector<std::string> order;
+    const auto connection = sessions.open (client_rid.to_hex (), {}, owner_rid, 11, [&] {
+        std::lock_guard lock (order_mutex);
+        order.push_back ("close");
+        return task_t<void> (result_t<void>::success ());
+    });
+    ASSERT_EQ (sessions.begin_bind (connection, actor.key, actor.object_generation, 63),
+               st::stateful_error_t::none);
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    const auto push = [&order_mutex, &order] (const st::stream_binding_t &,
+                                              st::stream_push_diagnostics_t *) -> task_t<void> {
+        std::lock_guard lock (order_mutex);
+        order.push_back ("push");
+        co_return;
+    };
+    auto pending_push = sessions.submit_outbound (actor.key, actor.object_generation, 63,
+                                                  dispatch_options_t{}, push);
+    auto push_done = std::async (std::launch::async,
+                                 [pending = std::move (pending_push)] () mutable {
+                                     return std::move (pending).result ();
+                                 });
+    ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
+      sessions, 1, deadline));
+    const runtime::protocol::retired_bound_session_route_fence_t fence{
+      owner_rid.to_bytes (), 11, "session-owner", 23, client_rid.to_bytes (), 63};
+    auto pending_close = sessions.close_current (
+      runtime::protocol::bound_session_close_t{0, actor.key, actor.object_generation, fence}, fence);
+    auto close_done = std::async (std::launch::async,
+                                  [close = std::move (pending_close)] () mutable {
+                                      return close.result ();
+                                  });
+    ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
+      sessions, 2, deadline));
+    auto pending_seal = sessions.seal_remote_route (
+      connection.connection_id, 63, actor.key, actor.object_generation, 23,
+      runtime::protocol::relocation_id_t{17, 29});
+    auto seal_done = std::async (std::launch::async,
+                                 [seal = std::move (pending_seal)] () mutable {
+                                     return seal.result ();
+                                 });
+    ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
+      sessions, 3, deadline));
+
+    const auto [bind_error, binding] = sessions.bind_remote (connection, actor, 17, 19, {}, 63);
+    ASSERT_EQ (bind_error, st::stateful_error_t::none);
+    ASSERT_TRUE (push_done.get ());
+    ASSERT_TRUE (close_done.get ());
+    const auto sealed = seal_done.get ();
+    ASSERT_TRUE (sealed);
+    EXPECT_EQ (sealed.value ().last_accepted_sequence, 0);
+    EXPECT_TRUE (sessions.remote_route_sealed (actor.key));
+    std::lock_guard lock (order_mutex);
+    EXPECT_EQ (order, (std::vector<std::string>{"push", "close"}));
+}
+
+TEST (SessionActorBinding, AbortDropsPendingSealBeforeBind)
+{
+    using namespace zlink::framework;
+    namespace st = runtime::stateful;
+    const auto owner_rid = zlink::routing_id_t::from ("aborted-seal-owner");
+    const auto client_rid = zlink::routing_id_t::from ("aborted-seal-client");
+    const st::object_ref_t actor{st::object_kind_t::actor,
+                                 "aborted-seal-actor",
+                                 7,
+                                 13,
+                                 "aborted-seal",
+                                 "actor-owner"};
+    st::stream_session_registry_t sessions (
+      [actor] (const std::string &key) -> std::optional<st::object_ref_t> {
+          return key == actor.key ? std::optional (actor) : std::nullopt;
+      });
+    const auto connection = sessions.open (client_rid.to_hex (), {}, owner_rid, 11);
+    ASSERT_EQ (sessions.begin_bind (connection, actor.key, actor.object_generation, 64),
+               st::stateful_error_t::none);
+    auto pending_seal = sessions.seal_remote_route (
+      connection.connection_id, 64, actor.key, actor.object_generation, 23,
+      runtime::protocol::relocation_id_t{31, 37});
+    auto seal_done = std::async (std::launch::async,
+                                 [seal = std::move (pending_seal)] () mutable {
+                                     return seal.result ();
+                                 });
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
+      sessions, 1, deadline));
+    sessions.abort_remote_route_seal (connection.connection_id, 64, actor.key,
+                                      actor.object_generation,
+                                      runtime::protocol::relocation_id_t{31, 37});
+    const auto [bind_error, binding] = sessions.bind_remote (connection, actor, 17, 19, {}, 64);
+    ASSERT_EQ (bind_error, st::stateful_error_t::none);
+    const auto sealed = seal_done.get ();
+    ASSERT_TRUE (sealed);
+    EXPECT_EQ (sealed.value ().seal_result,
+               runtime::protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT);
+    EXPECT_FALSE (sessions.remote_route_sealed (actor.key));
+}
+
 TEST (SessionActorBinding, PendingCloseDoesNotNeedHandlerExecutor)
 {
     using namespace zlink::framework;

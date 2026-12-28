@@ -157,7 +157,7 @@ void public_host_runtime_t::configure_session_route_owner (
       [&] { _session_route_owner_resolver = std::move (owner_resolver); });
 }
 
-std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>
+task_t<std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>>
 public_host_runtime_t::admit_session_relocation_seal (
   const protocol::session_relocation_seal_t &seal,
   const location_owner_token_t &session_owner,
@@ -181,7 +181,7 @@ public_host_runtime_t::admit_session_relocation_seal (
            static_cast<std::uint64_t> (session_owner.lease_generation),
            {},
            0})) {
-        return {false, std::nullopt};
+        co_return std::pair{false, std::optional<protocol::session_relocation_sealed_t>{}};
     }
 
     flush_pending_session_relocation_seals ();
@@ -217,17 +217,17 @@ public_host_runtime_t::admit_session_relocation_seal (
                 detail::diagnostic_event_sink_t::log_if_configured (
                   logger, log_level_t::warn, "late_session_relocation_seal", {});
         }
-        return {existing_result->accepted, std::move (existing_result->immediate)};
+        co_return std::pair{existing_result->accepted, std::move (existing_result->immediate)};
     }
 
     const auto session_id = stateful::stream_session_registry_t::connection_key (
       zlink::routing_id_t::from (seal.session_routing_id));
-    const auto admission =
-      _sessions.seal_remote_route (session_id, seal.binding_generation, seal.actor.actor_id,
-                                   seal.actor.object_generation, seal.actor.owner_lease_generation);
+    const auto admission = co_await _sessions.seal_remote_route (
+      session_id, seal.binding_generation, seal.actor.actor_id, seal.actor.object_generation,
+      seal.actor.owner_lease_generation, seal.relocation);
     if (admission.error != stateful::stateful_error_t::none
         && admission.error != stateful::stateful_error_t::backpressured) {
-        return {false, std::nullopt};
+        co_return std::pair{false, std::optional<protocol::session_relocation_sealed_t>{}};
     }
 
     const protocol::session_relocation_sealed_t ack{seal.relocation,
@@ -293,10 +293,10 @@ public_host_runtime_t::admit_session_relocation_seal (
             return stored != _session_seal_terminals.end () && stored->second.seal == seal;
         });
         if (!stored_matches)
-            return {false, std::nullopt};
+            co_return std::pair{false, std::optional<protocol::session_relocation_sealed_t>{}};
     }
     request_peer_reconcile (seal.target_node_routing_id, seal.target_node_generation, reconcile);
-    return {true, std::move (immediate)};
+    co_return std::pair{true, std::move (immediate)};
 }
 
 task_t<bool>
@@ -402,8 +402,8 @@ public_host_runtime_t::seal_session_remote (zlink::routing_id_t session_owner_no
         const auto local_completion = [response] (auto terminal, auto sealed) {
             (*response) (terminal, std::move (sealed));
         };
-        auto [accepted, immediate] =
-          admit_session_relocation_seal (seal, *owner, {}, local_completion, reconcile);
+        auto [accepted, immediate] = co_await admit_session_relocation_seal (
+          seal, *owner, {}, local_completion, reconcile);
         if (!accepted)
             co_return false;
         if (immediate)

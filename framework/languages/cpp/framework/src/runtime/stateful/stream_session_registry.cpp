@@ -135,7 +135,7 @@ stream_session_registry_t::close_current (protocol::bound_session_close_t reques
                     && pending->second.object_generation == request.object_generation) {
                     auto completion = std::make_shared<
                       task_completion_source_t<std::shared_ptr<pending_close_result_t>>> ();
-                    pending->second.operations.emplace_back (
+                    pending->second.operations.emplace_back (pending_submission_t::operation_record_t{
                       [this, request, owner, completion,
                        request_pending] (const stream_binding_t *binding,
                                          pending_submission_t::completion_list_t &completions) {
@@ -166,7 +166,8 @@ stream_session_registry_t::close_current (protocol::bound_session_close_t reques
                                 result_t<std::shared_ptr<pending_close_result_t>>::success (
                                   result));
                           });
-                      });
+                      },
+                      std::nullopt});
                     notify_changed ();
                     close_step_t step;
                     step.pending = std::move (completion);
@@ -244,7 +245,7 @@ stream_session_registry_t::open (std::string connection_id,
                    pending != _pending_bindings.end ();) {
                   if (pending->second.connection == previous->second.connection) {
                       for (auto &operation : pending->second.operations)
-                          operation (nullptr, pending_resume);
+                          operation.invoke (nullptr, pending_resume);
                       pending = _pending_bindings.erase (pending);
                   } else
                       ++pending;
@@ -291,7 +292,7 @@ stream_close_result_t stream_session_registry_t::close (const stream_connection_
         for (auto pending = _pending_bindings.begin (); pending != _pending_bindings.end ();) {
             if (pending->second.connection == connection) {
                 for (auto &operation : pending->second.operations)
-                    operation (nullptr, pending_resume);
+                    operation.invoke (nullptr, pending_resume);
                 pending = _pending_bindings.erase (pending);
             } else
                 ++pending;
@@ -389,7 +390,7 @@ void stream_session_registry_t::cancel_bind (const stream_connection_t &connecti
         if (current == _connections.end () || current->second.connection != connection)
             return resume;
         for (auto &operation : pending->second.operations)
-            operation (nullptr, resume);
+            operation.invoke (nullptr, resume);
         _pending_bindings.erase (pending);
         notify_changed ();
         return resume;
@@ -517,7 +518,7 @@ stream_session_registry_t::bind_verified (const stream_connection_t &connection,
             _pending_bindings.find (std::make_pair (actor_id, binding.binding_generation));
           if (pending != _pending_bindings.end ()) {
               for (auto &operation : pending->second.operations)
-                  operation (&binding, resume);
+                  operation.invoke (&binding, resume);
               _pending_bindings.erase (pending);
           }
           notify_changed ();
@@ -795,47 +796,146 @@ stateful_error_t stream_session_registry_t::commit_barrier (const stream_barrier
     return result;
 }
 
-stream_route_seal_admission_t
+stream_route_seal_admission_t stream_session_registry_t::seal_remote_route (
+  const std::string &connection_id,
+  std::uint64_t binding_generation,
+  const std::string &actor_id,
+  std::uint64_t object_generation,
+  std::uint64_t expected_owner_lease_generation)
+{
+    return _lane.run_sync ([this, &connection_id, binding_generation, &actor_id, object_generation,
+                            expected_owner_lease_generation] {
+        return seal_remote_route_unlocked (connection_id, binding_generation, actor_id,
+                                           object_generation,
+                                           expected_owner_lease_generation);
+    });
+}
+
+task_t<stream_route_seal_admission_t>
 stream_session_registry_t::seal_remote_route (const std::string &connection_id,
                                               std::uint64_t binding_generation,
                                               const std::string &actor_id,
                                               std::uint64_t object_generation,
-                                              std::uint64_t expected_owner_lease_generation)
+                                              std::uint64_t expected_owner_lease_generation,
+                                              protocol::relocation_id_t relocation)
 {
-    return _lane.run_sync ([this, &connection_id, binding_generation, &actor_id, object_generation,
-                            expected_owner_lease_generation] () -> stream_route_seal_admission_t {
-        auto *aggregate = current_aggregate_unlocked (actor_id);
-        if (aggregate == nullptr)
-            return {stateful_error_t::none,
-                    std::nullopt,
-                    {},
-                    0,
-                    protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT};
+    using completion_t = task_completion_source_t<stream_route_seal_admission_t>;
+    std::shared_ptr<completion_t> pending;
+    const auto admitted = co_await _lane.run_task ([&] {
+        if (current_aggregate_unlocked (actor_id) != nullptr)
+            return std::optional (seal_remote_route_unlocked (
+              connection_id, binding_generation, actor_id, object_generation,
+              expected_owner_lease_generation));
+        const auto key = std::make_pair (actor_id, binding_generation);
+        const auto binding = _pending_bindings.find (key);
         const auto connection = _connections.find (connection_id);
-        if (connection == _connections.end ()
-            || aggregate->binding.connection != connection->second.connection
-            || aggregate->binding.binding_generation != binding_generation) {
-            return {stateful_error_t::not_found, std::nullopt, {}, 0};
-        }
-        const auto last_sequence = aggregate->next_inbound_sequence - 1;
-        const auto active = !aggregate->ingress_drain->active.empty ();
-        /* Session-Actor binding §8.1: the Session owner checks only its own
-           * binding values. Authority, node and lease fences belong to the
-           * transport and the target owner CAS. */
-        if (aggregate->binding.actor.kind != object_kind_t::actor
-            || aggregate->binding.actor.key != actor_id
-            || aggregate->binding.actor.object_generation != object_generation
-            || expected_owner_lease_generation < aggregate->binding.owner_lease_generation
-            || aggregate->barrier_token || _next_barrier_token == 0) {
-            return {stateful_error_t::conflict, aggregate->binding, {}, last_sequence};
-        }
-        const auto token = _next_barrier_token++;
-        const stream_barrier_t barrier{token, aggregate->binding.actor};
-        aggregate->barrier_token = token;
-        _barriers.emplace (token, aggregate->binding.actor);
-        return {active ? stateful_error_t::backpressured : stateful_error_t::none,
-                aggregate->binding, barrier, last_sequence};
+        if (binding == _pending_bindings.end () || connection == _connections.end ()
+            || binding->second.object_generation != object_generation
+            || binding->second.connection != connection->second.connection)
+            return std::optional (stream_route_seal_admission_t{
+              stateful_error_t::none, std::nullopt, {}, 0,
+              protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT});
+        pending = std::make_shared<completion_t> ();
+        binding->second.operations.emplace_back (pending_submission_t::operation_record_t{
+          [this, connection_id, binding_generation, actor_id, object_generation,
+           expected_owner_lease_generation, pending] (
+            const stream_binding_t *resolved, pending_submission_t::completion_list_t &completions) {
+              auto result = std::make_shared<result_t<stream_route_seal_admission_t>> (
+                result_t<stream_route_seal_admission_t>::success (stream_route_seal_admission_t{}));
+              try {
+                  *result = result_t<stream_route_seal_admission_t>::success (
+                    resolved == nullptr
+                      ? stream_route_seal_admission_t{
+                          stateful_error_t::none, std::nullopt, {}, 0,
+                          protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT}
+                      : seal_remote_route_unlocked (connection_id, binding_generation, actor_id,
+                                                    object_generation,
+                                                    expected_owner_lease_generation));
+              }
+              catch (...) {
+                  *result = detail::result_access_t::failure<stream_route_seal_admission_t> (
+                    std::current_exception ());
+              }
+              completions.emplace_back ([pending, result] {
+                  if (*result)
+                      pending->complete (result_t<stream_route_seal_admission_t>::success (
+                        std::move (*result).value ()));
+                  else
+                      pending->complete (
+                        detail::result_access_t::failure<stream_route_seal_admission_t> (
+                          result->exception ()));
+              });
+          },
+          relocation});
+        notify_changed ();
+        return std::optional<stream_route_seal_admission_t>{};
     });
+    if (admitted)
+        co_return *admitted;
+    co_return co_await pending->task ();
+}
+
+void stream_session_registry_t::abort_remote_route_seal (
+  const std::string &connection_id,
+  std::uint64_t binding_generation,
+  const std::string &actor_id,
+  std::uint64_t object_generation,
+  protocol::relocation_id_t relocation)
+{
+    std::vector<std::function<void ()>> completions;
+    _lane.run_sync ([&] {
+        const auto pending = _pending_bindings.find (std::make_pair (actor_id, binding_generation));
+        if (pending == _pending_bindings.end () || pending->second.object_generation != object_generation)
+            return;
+        const auto connection = _connections.find (connection_id);
+        if (connection == _connections.end () || connection->second.connection != pending->second.connection)
+            return;
+        auto &operations = pending->second.operations;
+        for (auto operation = operations.begin (); operation != operations.end (); ++operation) {
+            if (operation->relocation && *operation->relocation == relocation) {
+                operation->invoke (nullptr, completions);
+                operations.erase (operation);
+                notify_changed ();
+                break;
+            }
+        }
+    });
+    for (auto &complete : completions)
+        complete ();
+}
+
+stream_route_seal_admission_t stream_session_registry_t::seal_remote_route_unlocked (
+  const std::string &connection_id,
+  std::uint64_t binding_generation,
+  const std::string &actor_id,
+  std::uint64_t object_generation,
+  std::uint64_t expected_owner_lease_generation)
+{
+    auto *aggregate = current_aggregate_unlocked (actor_id);
+    if (aggregate == nullptr)
+        return {stateful_error_t::none, std::nullopt, {}, 0,
+                protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT};
+    const auto connection = _connections.find (connection_id);
+    if (connection == _connections.end ()
+        || aggregate->binding.connection != connection->second.connection
+        || aggregate->binding.binding_generation != binding_generation)
+        return {stateful_error_t::not_found, std::nullopt, {}, 0};
+    const auto last_sequence = aggregate->next_inbound_sequence - 1;
+    const auto active = !aggregate->ingress_drain->active.empty ();
+    /* Session-Actor binding §8.1: authority and lease fences belong to the
+       transport and the target owner CAS. */
+    if (aggregate->binding.actor.kind != object_kind_t::actor
+        || aggregate->binding.actor.key != actor_id
+        || aggregate->binding.actor.object_generation != object_generation
+        || expected_owner_lease_generation < aggregate->binding.owner_lease_generation
+        || aggregate->barrier_token || _next_barrier_token == 0)
+        return {stateful_error_t::conflict, aggregate->binding, {}, last_sequence};
+    const auto token = _next_barrier_token++;
+    const stream_barrier_t barrier{token, aggregate->binding.actor};
+    aggregate->barrier_token = token;
+    _barriers.emplace (token, aggregate->binding.actor);
+    return {active ? stateful_error_t::backpressured : stateful_error_t::none,
+            aggregate->binding, barrier, last_sequence};
 }
 
 bool stream_session_registry_t::remote_route_seal_ready (const stream_barrier_t &barrier) const
@@ -935,7 +1035,7 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                     pending_completion =
                       std::make_shared<task_completion_source_t<pending_push_result_t>> ();
                     auto *diagnostics = &push_diagnostics;
-                    pending->second.operations.emplace_back (
+                    pending->second.operations.emplace_back (pending_submission_t::operation_record_t{
                       [this, actor_id, context, submit, diagnostics, trace_transport_drop,
                        pending_completion] (const stream_binding_t *binding,
                                             pending_submission_t::completion_list_t &completions) {
@@ -962,7 +1062,8 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                               pending_completion->complete (
                                 result_t<pending_push_result_t>::success (std::move (*result)));
                           });
-                      });
+                      },
+                      std::nullopt});
                     queued = true;
                     notify_changed ();
                 }
@@ -1286,7 +1387,7 @@ void stream_session_registry_t::force_close_all () noexcept
     std::vector<std::function<void ()>> pending_completions;
     for (auto &[_, pending] : closed.second)
         for (auto &operation : pending.operations)
-            operation (nullptr, pending_completions);
+            operation.invoke (nullptr, pending_completions);
     for (auto &complete : pending_completions)
         complete ();
     for (auto &[_, connection] : closed.first)

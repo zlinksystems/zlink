@@ -615,6 +615,10 @@ void public_host_runtime_t::start ()
         if (_started || _closing) {
             return task_t<void> (result_t<void>::success ());
         }
+        {
+            const std::lock_guard lock (_owned_infrastructure_mutex);
+            _owned_infrastructure_closing = false;
+        }
         _instance_activation_metrics.connect (_options.mesh.metric_provider);
         auto configured = _objects.configure_population_metrics (_options.mesh.descriptor.mesh_name,
                                                                  _options.mesh.metric_provider);
@@ -650,6 +654,10 @@ void public_host_runtime_t::close (
         if (!closing_started)
             return;
     }
+    {
+        const std::lock_guard lock (_owned_infrastructure_mutex);
+        _owned_infrastructure_closing = true;
+    }
     if (maintenance_closing) {
         try {
             maintenance_closing ();
@@ -658,6 +666,7 @@ void public_host_runtime_t::close (
             _options.mesh.runtime_failures->report (std::current_exception ());
         }
     }
+    drain_owned_infrastructure_tasks ();
     const auto already_sealed =
       _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire);
     auto target_terminal = seal_relocation_targets ();
