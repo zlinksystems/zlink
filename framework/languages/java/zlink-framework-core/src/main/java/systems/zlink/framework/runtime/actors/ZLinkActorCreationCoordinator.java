@@ -401,56 +401,33 @@ public final class ZLinkActorCreationCoordinator
                                                                         remainingTimeout(deadline),
                                                                         terminal,
                                                                         acceptedCreation);
-                                                return submittedRequest
-                                                        .thenApply(
-                                                                ZLinkInternalMeshNode
-                                                                                .ActorCreateResponse
-                                                                        ::terminalEnvelope)
-                                                        .exceptionallyCompose(
-                                                                failure ->
-                                                                        ZLinkStoreLifetime
-                                                                                .afterFailure(
-                                                                                        unwrap(
-                                                                                                failure),
-                                                                                        locations
-                                                                                                .readCreationTerminal(
-                                                                                                        operation,
-                                                                                                        OPEN))
-                                                                                .thenCompose(
-                                                                                        read ->
-                                                                                                read
-                                                                                                                instanceof
-                                                                                                                ZLinkCreationTerminalFound
-                                                                                                                        found
-                                                                                                        ? CompletableFuture
-                                                                                                                .completedFuture(
-                                                                                                                        found
-                                                                                                                                .terminalEnvelope())
-                                                                                                        : Creation
-                                                                                                                .failAfterSubmission(
-                                                                                                                        acceptedCreation,
-                                                                                                                        locations,
-                                                                                                                        reservation,
-                                                                                                                        submittedRequest,
-                                                                                                                        failure)))
+                                                return settleSubmission(
+                                                                operation,
+                                                                target,
+                                                                acceptedCreation,
+                                                                reservation,
+                                                                submittedRequest)
                                                         .thenCompose(
-                                                                envelope ->
-                                                                        completedOrExcluded(
-                                                                                envelope,
-                                                                                target,
-                                                                                () ->
-                                                                                        resumeOrCreate(
-                                                                                                newOperation(),
-                                                                                                actorId,
-                                                                                                actorType,
-                                                                                                requestEnvelope,
-                                                                                                getOrCreate,
-                                                                                                deadline,
-                                                                                                excluding(
-                                                                                                        excludedTargets,
-                                                                                                        target),
-                                                                                                terminal,
-                                                                                                acceptedCreation)));
+                                                                outcome -> {
+                                                                    if (outcome.isPresent()) {
+                                                                        return CompletableFuture
+                                                                                .completedFuture(
+                                                                                        outcome
+                                                                                                .get());
+                                                                    }
+                                                                    return resumeOrCreate(
+                                                                            newOperation(),
+                                                                            actorId,
+                                                                            actorType,
+                                                                            requestEnvelope,
+                                                                            getOrCreate,
+                                                                            deadline,
+                                                                            excluding(
+                                                                                    excludedTargets,
+                                                                                    target),
+                                                                            terminal,
+                                                                            acceptedCreation);
+                                                                });
                                             });
                         });
     }
@@ -470,15 +447,44 @@ public final class ZLinkActorCreationCoordinator
     }
 
     /**
-     * A target that registers no Entry Spot type accepting the Actor type refuses before the
-     * factory runs (Actor model section 6.3); the requester then excludes that host run generation,
-     * as for a failed Reserve, and picks another candidate.
+     * A target can lose the answer to Ready and send a failure terminal. Resolve that answer or a
+     * failed request under this operation before the caller tries another target (section 7).
      */
-    private CompletionStage<ZLinkActorCreateResult> completedOrExcluded(
-            byte[] envelope,
+    private CompletionStage<Optional<ZLinkActorCreateResult>> settleSubmission(
+            ZLinkCreationOperationIdentity operation,
             ZLinkMeshNodeDescriptor target,
-            Supplier<CompletionStage<ZLinkActorCreateResult>> retry) {
-        return completedResult(envelope, target.meshName(), target.rid(), retry);
+            Creation creation,
+            ZLinkObjectReservation reservation,
+            CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> request) {
+        return request.thenCompose(
+                        response ->
+                                decodeResult(
+                                        response.terminalEnvelope(),
+                                        target.meshName(),
+                                        target.rid(),
+                                        true))
+                .exceptionallyCompose(
+                        failure ->
+                                ZLinkStoreLifetime.afterFailure(
+                                                unwrap(failure),
+                                                locations.readCreationTerminal(operation, OPEN))
+                                        .thenCompose(
+                                                read ->
+                                                        read
+                                                                        instanceof
+                                                                        ZLinkCreationTerminalFound
+                                                                                found
+                                                                ? decodeResult(
+                                                                        found.terminalEnvelope(),
+                                                                        target.meshName(),
+                                                                        target.rid(),
+                                                                        false)
+                                                                : Creation.failAfterSubmission(
+                                                                        creation,
+                                                                        locations,
+                                                                        reservation,
+                                                                        request,
+                                                                        failure)));
     }
 
     private static Duration remainingTimeout(long deadlineUnixMs) {
@@ -1020,21 +1026,20 @@ public final class ZLinkActorCreationCoordinator
 
     private CompletionStage<ZLinkActorCreateResult> completedResult(
             byte[] envelope, String targetMeshName, RoutingId targetNodeRid) {
-        return completedResult(envelope, targetMeshName, targetNodeRid, null);
+        return decodeResult(envelope, targetMeshName, targetNodeRid, false)
+                .thenApply(Optional::orElseThrow);
     }
 
-    private CompletionStage<ZLinkActorCreateResult> completedResult(
-            byte[] envelope,
-            String targetMeshName,
-            RoutingId targetNodeRid,
-            Supplier<CompletionStage<ZLinkActorCreateResult>> retry) {
+    /** Only a placement refusal before the factory permits another target (Actor model 6.3). */
+    private CompletionStage<Optional<ZLinkActorCreateResult>> decodeResult(
+            byte[] envelope, String targetMeshName, RoutingId targetNodeRid, boolean mayExclude) {
         try {
             var terminal =
                     wire.decodeCreationOperationTerminal(envelope, targetMeshName, targetNodeRid);
-            if (retry != null
+            if (mayExclude
                     && terminal.terminalResult() == RequestResult.INTERNAL_ERROR.value()
                     && terminal.failureCode() == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE) {
-                return retry.get();
+                return CompletableFuture.completedFuture(Optional.empty());
             }
             if (terminal.terminalResult() != RequestResult.OK.value()
                     || terminal.creation() == null) {
@@ -1061,7 +1066,7 @@ public final class ZLinkActorCreationCoordinator
                             ? null
                             : ZLinkMessage.fromEncoded(
                                     ZLinkEncodedPayload.from(application.payload()), serializer);
-            return CompletableFuture.completedFuture(
+            ZLinkActorCreateResult result =
                     switch (terminal.creation().result()) {
                         case EXISTING ->
                                 new ZLinkActorCreateResult.Existing(terminal.creation().actor());
@@ -1069,7 +1074,8 @@ public final class ZLinkActorCreationCoordinator
                                 new ZLinkActorCreateResult.Created(
                                         terminal.creation().actor(), reply);
                         case REJECTED -> new ZLinkActorCreateResult.Rejected(reply);
-                    });
+                    };
+            return CompletableFuture.completedFuture(Optional.of(result));
         } catch (ZLinkFrameworkException framework) {
             return CompletableFuture.failedFuture(framework);
         } catch (IllegalArgumentException decode) {
