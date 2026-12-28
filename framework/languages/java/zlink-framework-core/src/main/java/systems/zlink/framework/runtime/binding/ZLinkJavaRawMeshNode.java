@@ -4938,7 +4938,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         sessionSubmissions
                 .submit(
                         key,
-                        () -> {
+                        current -> {
                             if (submitted.isDone()) return CompletableFuture.completedFuture(null);
                             var remaining = timeout.minusNanos(System.nanoTime() - started);
                             if (remaining.isNegative() || remaining.isZero()) {
@@ -4951,7 +4951,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                             session.sessionOwnerNodeRid(),
                                             List.of(statefulWire.encodeBoundSessionClose(request)),
                                             remaining,
-                                            admitted);
+                                            admitted,
+                                            current);
+                            submitted.whenComplete(
+                                    (ignored, failure) -> {
+                                        if (failure != null)
+                                            closing.toCompletableFuture().cancel(false);
+                                    });
                             ZLinkCompletionBridge.forwardCancellation(
                                     submitted, closing.toCompletableFuture());
                             closing.whenComplete(
@@ -6032,18 +6038,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             sessionSubmissions
                     .submit(
                             bindingKey(binding),
-                            () -> {
+                            current -> {
                                 var destination = binding.sessionOwnerNodeRid();
                                 if (routingId.equals(destination)) {
-                                    if (!matchesLocalSessionOwner(
-                                            destination,
-                                            binding.sessionOwnerNodeGeneration(),
-                                            binding.sessionOwnerId(),
-                                            binding.sessionOwnerLeaseGeneration())) {
-                                        return CompletableFuture.failedFuture(
-                                                new ZlinkSubmitException(
-                                                        SubmitResult.NOT_CONNECTED));
-                                    }
                                     var encoded = ByteBuffer.wrap(frame);
                                     var payload = ZLinkRecordCodec.decode(encoded).payload();
                                     var record = ZLinkServiceM6AWireCodec.decodeRecord(encoded);
@@ -6072,7 +6069,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                     return CompletableFuture.failedFuture(
                                             new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
                                 }
-                                return sendApplication(destination, List.of(frame));
+                                return sendApplication(destination, List.of(frame), current);
                             })
                     .whenComplete(
                             (ignored, rejected) -> {
@@ -6122,11 +6119,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     .submit(
                             bindingKey(binding),
                             () -> {
-                                if (!matchesLocalSessionOwner(
-                                        sessionOwner,
-                                        sessionOwnerGeneration,
-                                        binding.sessionOwnerId(),
-                                        binding.sessionOwnerLeaseGeneration())) {
+                                var current = localDescriptor;
+                                var currentHandler = boundSessionSendHandler;
+                                if (current == null
+                                        || current.lifecycleGeneration() != sessionOwnerGeneration
+                                        || currentHandler == null) {
                                     sent.completeExceptionally(
                                             new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
                                     return CompletableFuture.completedFuture(null);
@@ -6134,7 +6131,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 CompletionStage<Boolean> receiving;
                                 try {
                                     receiving =
-                                            handler.handle(
+                                            currentHandler.handle(
                                                     sessionOwner,
                                                     sessionOwnerGeneration,
                                                     ZLinkRouteMeshApplicationWire.boundSession(
@@ -10722,6 +10719,36 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 timeout,
                 messages -> messages.stream().map(Message::toByteArray).toList(),
                 requestAdmission);
+    }
+
+    private CompletionStage<List<byte[]>> requestApplication(
+            RoutingId target,
+            List<byte[]> frames,
+            Duration timeout,
+            CompletableFuture<Void> requestAdmission,
+            BooleanSupplier current) {
+        ZLinkServiceOperationRegistry.Operation<List<byte[]>> caller =
+                ZLinkServiceOperationRegistry.prepareOperation(ZLinkServiceOperationIds.next());
+        return this.<List<byte[]>, List<byte[]>>requestDurable(
+                target,
+                () -> frames,
+                (prepared, remaining, admission, terminal) -> {
+                    if (!current.getAsBoolean())
+                        throw new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+                    return port.requestTo(
+                            requireStarted(),
+                            target,
+                            prepared,
+                            remaining,
+                            messages -> messages.stream().map(Message::toByteArray).toList(),
+                            admission,
+                            terminal,
+                            caller);
+                },
+                timeout,
+                requestAdmission,
+                0,
+                caller);
     }
 
     // Read from Core only by this socket's receive observer. Owned by the transport lane.

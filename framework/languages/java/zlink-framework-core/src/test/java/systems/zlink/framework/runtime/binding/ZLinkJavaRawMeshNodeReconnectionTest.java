@@ -264,6 +264,142 @@ public final class ZLinkJavaRawMeshNodeReconnectionTest {
         }
     }
 
+    @Test
+    void staleBoundReplyIsNotSubmittedAfterAdmissionEnds() throws Exception {
+        try (var fixture = new Fixture(false, true)) {
+            fixture.node.setRoutingId(fixture.localRid);
+            fixture.admitRoute();
+            var session = RoutingId.from("reply-session");
+            var actor = new ZLinkBackendActorRef(fixture.localRid, "actor", 6);
+            var binding =
+                    new ZLinkJavaRawSpotNode.ActorSessionBinding(
+                            fixture.peerRid, 1, "owner", 1, session, actor, 1, 1, 1, 1, true);
+            var route = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, 1, 1, 1);
+            var request = new ZLinkServiceM6BWireCodec.ActorMessage(true, 7L, null, route);
+            var laneEntered = new CompletableFuture<Void>();
+            var releaseLane = new CompletableFuture<Void>();
+            var laneBlocker =
+                    new Thread(
+                            () ->
+                                    fixture.port
+                                            .stateLane()
+                                            .runAsync(
+                                                    () -> {
+                                                        laneEntered.complete(null);
+                                                        releaseLane.join();
+                                                    }));
+            laneBlocker.start();
+            laneEntered.get(5, TimeUnit.SECONDS);
+            var received = new CompletableFuture<Void>();
+            var rejected = new CompletableFuture<Throwable>();
+            var disconnected =
+                    fixture.port
+                            .stateLane()
+                            .runAsync(
+                                    () ->
+                                            fixture.node.disconnectAdmitted(
+                                                    fixture.peerRid,
+                                                    ZLinkJavaRawMeshNode.routeConnectionId(
+                                                            fixture.localRoute)));
+            var submissionStarted = new CompletableFuture<Void>();
+            var replyThread =
+                    new Thread(
+                            () -> {
+                                try (var payload = Message.from("old reply")) {
+                                    fixture.node.submitBoundTerminal(
+                                            binding,
+                                            request,
+                                            List.of(payload),
+                                            null,
+                                            () -> received.complete(null),
+                                            rejected::complete);
+                                    submissionStarted.complete(null);
+                                } catch (Throwable failure) {
+                                    submissionStarted.completeExceptionally(failure);
+                                }
+                            });
+            try {
+                replyThread.start();
+                submissionStarted.get(5, TimeUnit.SECONDS);
+                releaseLane.complete(null);
+                assertTrue(disconnected.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                assertFalse(fixture.peerPort.waitForReadable(fixture.peer, Duration.ofMillis(100)));
+                assertNotNull(rejected.get(5, TimeUnit.SECONDS));
+                assertFalse(received.isDone());
+            } finally {
+                releaseLane.complete(null);
+                laneBlocker.join(5_000);
+                replyThread.join(5_000);
+            }
+        }
+    }
+
+    @Test
+    void staleBoundCloseIsNotRetriedAfterAdmissionEnds() throws Exception {
+        try (var fixture = new Fixture(false, true)) {
+            fixture.admitRoute();
+            var session =
+                    new ZLinkServiceM6BWireCodec.RetiredSessionRouteFence(
+                            fixture.peerRid, 1, "owner", 1, RoutingId.from("close-session"), 1);
+            var laneEntered = new CompletableFuture<Void>();
+            var releaseLane = new CompletableFuture<Void>();
+            var laneBlocker =
+                    new Thread(
+                            () ->
+                                    fixture.port
+                                            .stateLane()
+                                            .runAsync(
+                                                    () -> {
+                                                        laneEntered.complete(null);
+                                                        releaseLane.join();
+                                                    }));
+            laneBlocker.start();
+            laneEntered.get(5, TimeUnit.SECONDS);
+            var disconnected =
+                    fixture.port
+                            .stateLane()
+                            .runAsync(
+                                    () ->
+                                            fixture.node.disconnectAdmitted(
+                                                    fixture.peerRid,
+                                                    ZLinkJavaRawMeshNode.routeConnectionId(
+                                                            fixture.localRoute)));
+            var closingResult = new CompletableFuture<CompletionStage<Void>>();
+            var closeEntered = new CompletableFuture<Void>();
+            var closeThread =
+                    new Thread(
+                            () -> {
+                                closeEntered.complete(null);
+                                try {
+                                    closingResult.complete(
+                                            fixture.node.requestBoundSessionClose(
+                                                    new ZLinkServiceM6BWireCodec.BoundSessionClose(
+                                                            9, "actor", 1, session),
+                                                    WAIT));
+                                } catch (Throwable failure) {
+                                    closingResult.completeExceptionally(failure);
+                                }
+                            });
+            try {
+                closeThread.start();
+                closeEntered.get(5, TimeUnit.SECONDS);
+                long deadline = System.nanoTime() + WAIT.toNanos();
+                while (closeThread.getState() != Thread.State.WAITING
+                        && System.nanoTime() < deadline) Thread.yield();
+                assertEquals(Thread.State.WAITING, closeThread.getState());
+                releaseLane.complete(null);
+                assertTrue(disconnected.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                var closing = closingResult.get(5, TimeUnit.SECONDS);
+                assertFalse(fixture.peerPort.waitForReadable(fixture.peer, Duration.ofMillis(100)));
+                assertTrue(closing.toCompletableFuture().isCompletedExceptionally());
+            } finally {
+                releaseLane.complete(null);
+                laneBlocker.join(5_000);
+                closeThread.join(5_000);
+            }
+        }
+    }
+
     private static ZLinkServiceM6BWireCodec.SessionRelocationSeal seal(Fixture fixture) {
         var actor = new ZLinkBackendActorRef(fixture.localRid, "actor", 6);
         return new ZLinkServiceM6BWireCodec.SessionRelocationSeal(
