@@ -829,6 +829,7 @@ public final class ZLinkActorCreationCoordinator
         }
         return ownerOpen.thenCompose(
                 opened -> {
+                    if (creation != null) creation.requireHeld(reservation.targetOwner());
                     if (System.currentTimeMillis() >= request.intent().deadlineUnixMs()) {
                         return CompletableFuture.failedFuture(
                                 ZLinkObjectCreationDeadline.exceeded(null));
