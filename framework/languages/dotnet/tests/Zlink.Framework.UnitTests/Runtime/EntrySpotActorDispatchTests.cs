@@ -11062,7 +11062,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var decoded = DecodeReplyFrame<ZLinkStreamWireError>(Assert.Single(reply.Parts));
             Assert.Equal(ZlinkStreamMessageKind.Error, decoded.Header.Kind);
             Assert.Equal("internal_failure", decoded.Payload.Code);
-            Assert.Contains("boom", decoded.Payload.Message, StringComparison.Ordinal);
+            Assert.Equal("The request failed.", decoded.Payload.Message);
             Assert.Empty(node.BoundSessionReplies);
             Assert.False(runtime.TryGetActorBoundSession(actorRef.ActorId, out _));
 
@@ -11071,6 +11071,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             Assert.Equal("actor", observed.Surface);
             Assert.Equal("request", observed.MessageKind);
             Assert.Equal("handler_exception", observed.Reason);
+            Assert.Equal("boom", observed.ErrorMessage);
             Assert.Equal("reply_error", observed.Action);
             Assert.Equal("throw", observed.PacketName);
             Assert.Equal("actor-a", observed.ActorId);

@@ -65,7 +65,7 @@ public sealed class SessionJobQueueLoadTests
                     if (handlerFailure)
                     {
                         Assert.Equal(ZlinkStreamErrorCode.RemoteError, result.Error!.Code);
-                        Assert.Contains("wrapper-lifetime-handler-failure", result.Error.Message);
+                        Assert.Equal("The request failed.", result.Error.Message);
                     }
                     else
                         Assert.Equal(index, result.Value!.Value);
