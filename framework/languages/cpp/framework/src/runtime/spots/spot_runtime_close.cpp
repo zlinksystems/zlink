@@ -187,9 +187,7 @@ void spot_context_state_t::close_now (
        cleanup_cancellation,
        member_disposal] (result_t<runtime::host::spot_close_commit_t> commit) mutable {
           if (!commit) {
-              settle (result_t<bool>::failure (detail::failure_kind (commit),
-                                               commit.error () ? commit.error ()->what ()
-                                                               : "Spot Close step 1 failed"));
+              settle (detail::propagate_failure<bool> (commit, "Spot Close step 1 failed"));
               return;
           }
           if (!commit.value ().release) {
@@ -260,14 +258,16 @@ void spot_context_state_t::run_local_close_steps (
                 throw;
             }
             catch (const std::exception &error) {
-                // Async creation bypasses run_blocking_step's synchronous
-                // catch; Close consumers require the same Framework failure.
-                throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                             error.what ());
+                // The target records activation failures marked as application errors.
+                throw detail::with_cause (detail::with_error_origin (
+                  framework_exception_t (framework_error_kind_t::internal_failure, error.what ()),
+                  detail::error_origin_t::application));
             }
             catch (...) {
-                throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                             "Spot creation failed");
+                throw detail::with_cause (detail::with_error_origin (
+                  framework_exception_t (framework_error_kind_t::internal_failure,
+                                         "Spot creation failed"),
+                  detail::error_origin_t::application));
             }
         }
     };
@@ -302,8 +302,7 @@ void spot_context_state_t::run_local_close_steps (
           [self, owner, done, release, reincarnate, discard_reincarnation, resume,
            operation] (result_t<std::shared_ptr<const void>> probed) mutable {
               if (!probed) {
-                  done (result_t<bool>::failure (detail::failure_kind (probed),
-                                                 probed.error ()->what ()));
+                  done (detail::propagate_failure<bool> (probed, "Spot probe failed"));
                   return;
               }
               const auto original = probed.value ();
@@ -322,22 +321,23 @@ void spot_context_state_t::run_local_close_steps (
                             report_spot_close_diagnostic (owner, std::string (self->spot_id),
                                                           "pending_query_failed",
                                                           messages.exception ());
-                            done (result_t<bool>::failure (detail::failure_kind (messages),
-                                                           messages.error ()->what ()));
+                            done (detail::propagate_failure<bool> (messages,
+                                                                   "Spot pending query failed"));
                             return;
                         }
-                        const auto kind = failure ? framework_error_kind_t::internal_failure
-                                                  : detail::failure_kind (failure);
-                        const auto message =
-                          failure.error () ? std::string (failure.error ()->what ())
-                                           : "Spot initialization did not create an incarnation";
+
                         for (const auto &retained : messages.value ()) {
                             const auto command =
                               std::static_pointer_cast<const instance_spot_retained_message_t> (
                                 retained);
                             if (command->completion)
                                 command->completion->complete (
-                                  result_t<zlink::message_t>::failure (kind, message));
+                                  failure ? result_t<zlink::message_t>::failure (
+                                              framework_error_kind_t::internal_failure,
+                                              "Spot initialization did not create an incarnation")
+                                          : detail::propagate_failure<zlink::message_t> (
+                                              failure,
+                                              "Spot initialization did not create an incarnation"));
                         }
                         owner->lane
                           .run ([&] {
@@ -374,10 +374,8 @@ void spot_context_state_t::run_local_close_steps (
                     [self, owner, done, resume, original, discard_reincarnation, fail_pending,
                      operation] (result_t<authority_snapshot_t> snapshot) {
                         if (!snapshot) {
-                            const auto failure = result_t<bool>::failure (
-                              detail::failure_kind (snapshot), snapshot.error ()
-                                                                 ? snapshot.error ()->what ()
-                                                                 : "Spot Reincarnate failed");
+                            const auto failure =
+                              detail::propagate_failure<bool> (snapshot, "Spot Reincarnate failed");
                             fail_pending (failure, failure);
                             return;
                         }
@@ -637,12 +635,13 @@ void spot_context_state_t::run_serial_task_async (
             completion (detail::result_access_t::failure<void> (error));
         }
         catch (const std::exception &error) {
-            completion (
-              result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ()));
+            completion (detail::result_access_t::failure<void> (detail::with_cause (
+              framework_exception_t (framework_error_kind_t::internal_failure, error.what ()))));
         }
         catch (...) {
-            completion (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                 "spot lifecycle callback failed"));
+            completion (
+              detail::result_access_t::failure<void> (detail::with_cause (framework_exception_t (
+                framework_error_kind_t::internal_failure, "spot lifecycle callback failed"))));
         }
         return;
     }
@@ -1012,13 +1011,14 @@ void spot_context_state_t::run_relocation_ready_completion (
                   release (detail::result_access_t::failure<void> (error));
               }
               catch (const std::exception &error) {
-                  release (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                    error.what ()));
+                  release (detail::result_access_t::failure<void> (
+                    detail::with_cause (framework_exception_t (
+                      framework_error_kind_t::internal_failure, error.what ()))));
               }
               catch (...) {
-                  release (
-                    result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                             "relocation readiness completion callback failed"));
+                  release (detail::result_access_t::failure<void> (detail::with_cause (
+                    framework_exception_t (framework_error_kind_t::internal_failure,
+                                           "relocation readiness completion callback failed"))));
               }
           });
         if (!activated) {

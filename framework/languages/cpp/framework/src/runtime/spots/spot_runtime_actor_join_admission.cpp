@@ -146,7 +146,7 @@ result_t<std::string> actor_type_from_authority (runtime::live_location_reader_t
     }
     catch (const framework_exception_t &error) {
         if (error.kind () == framework_error_kind_t::data_lost)
-            return result_t<std::string>::failure (error.kind (), error.what ());
+            return detail::result_access_t::failure<std::string> (error);
         return result_t<std::string>::failure (
           framework_error_kind_t::unavailable,
           "remote Actor Join could not read its Authority row");

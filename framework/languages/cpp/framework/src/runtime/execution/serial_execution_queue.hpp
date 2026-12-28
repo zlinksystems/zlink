@@ -413,8 +413,9 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
                       completion->complete (detail::result_access_t::failure<T> (error));
                   }
                   catch (const std::exception &error) {
-                      completion->complete (result_t<T>::failure (
-                        framework_error_kind_t::internal_failure, error.what ()));
+                      completion->complete (detail::result_access_t::failure<T> (
+                        detail::with_cause (framework_exception_t (
+                          framework_error_kind_t::internal_failure, error.what ()))));
                   }
               },
               nullptr, {}))

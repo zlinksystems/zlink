@@ -322,7 +322,8 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
                   .actor_id = actor_id,
                   .exception = std::make_exception_ptr (error)};
             });
-            completion->complete (detail::result_access_t::failure<void> (error));
+            completion->complete (
+              detail::result_access_t::failure<void> (runtime::messaging::handler_failure (error)));
         }
         catch (const std::exception &) {
             const framework_exception_t failure =
@@ -1210,8 +1211,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                      co_return detail::current_exception_result<void> ();
                  }
                  catch (const std::exception &error) {
-                     co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                        error.what ());
+                     co_return detail::result_access_t::failure<void> (
+                       detail::with_cause (framework_exception_t (
+                         framework_error_kind_t::internal_failure, error.what ())));
                  }
              },
              std::move (complete), !local_submission},
@@ -1668,10 +1670,8 @@ task_t<void> session_actor_t::relay_internal (
                   dispatcher (actor, std::move (*actor_context), relay_header, payload,
                               std::move (relay_source), std::chrono::milliseconds::zero ()));
                 if (!dispatched) {
-                    co_return result_t<void>::failure (detail::failure_kind (dispatched),
-                                                       dispatched.error () != nullptr
-                                                         ? dispatched.error ()->what ()
-                                                         : "actor session relay failed");
+                    co_return detail::propagate_failure<void> (dispatched,
+                                                               "actor session relay failed");
                 }
                 co_return result_t<void>::success ();
             });

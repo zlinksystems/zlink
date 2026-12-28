@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/messaging/application_failure.hpp"
 #include "spot_runtime_internal.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
@@ -713,12 +714,13 @@ task_t<void> spot_node_runtime_t::replay_actor_handoff_batch (actor_ref_t actor_
         }
         catch (const framework_exception_t &error) {
             replay_exception = std::current_exception ();
-            result = result_t<zlink::message_t>::failure (error.kind (), error.what ());
+            result = detail::result_access_t::failure<zlink::message_t> (
+              runtime::messaging::handler_failure (error));
         }
-        catch (const std::exception &error) {
+        catch (...) {
             replay_exception = std::current_exception ();
-            result = result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                          error.what ());
+            result = detail::result_access_t::failure<zlink::message_t> (
+              runtime::messaging::application_failure_from_current_exception ());
         }
         if (replay_operation) {
             const auto dedup_key = actor_request_dedup_key (key, *replay_operation);

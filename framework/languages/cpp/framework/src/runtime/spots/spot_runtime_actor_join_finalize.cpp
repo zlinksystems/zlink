@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_internal.hpp"
+#include "runtime/messaging/application_failure.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 
@@ -72,6 +73,21 @@ namespace zlink::framework
 
 namespace
 {
+// The terminal crosses the delivery fence and becomes the commit reply.
+std::string commit_failure_message (const framework_exception_t &error)
+{
+    return std::string (runtime::messaging::remote_failure_message (error));
+}
+
+template <typename T> std::string commit_failure_message (const result_t<T> &result)
+{
+    if (result)
+        return {};
+    if (const auto *error = result.error ())
+        return commit_failure_message (*error);
+    return std::string (runtime::messaging::remote_application_failure_message);
+}
+
 class remote_actor_commit_turn_state_t
 {
   public:
@@ -460,7 +476,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
     auto joined_callback = plan.joined_callback;
     std::shared_ptr<join_completion_delivery_fence_scope_t> delivery_scope;
     auto fail_delivery_setup = [node = _state, transfer_id, complete_result] (
-                                 framework_error_kind_t kind, const char *error) mutable noexcept {
+                                 framework_error_kind_t kind, std::string error) mutable noexcept {
         try {
             fail_handoff_backlog (
               node, node->actor_transfer_coordinator->fail_commit (transfer_id, true));
@@ -478,9 +494,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
             const auto updated = actor_gateway_owner->update_actor_ref (committed);
             if (!updated) {
                 fail_delivery_setup (detail::failure_kind (updated),
-                                     updated.error () != nullptr
-                                       ? updated.error ()->what ()
-                                       : "target actor gateway ref update failed");
+                                     commit_failure_message (updated));
                 return;
             }
             if (joined_callback) {
@@ -492,11 +506,13 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
             }
         }
         catch (const framework_exception_t &error) {
-            fail_delivery_setup (error.kind (), error.what ());
+            fail_delivery_setup (error.kind (), commit_failure_message (error));
             return;
         }
-        catch (const std::exception &error) {
-            fail_delivery_setup (framework_error_kind_t::internal_failure, error.what ());
+        catch (const std::exception &) {
+            fail_delivery_setup (
+              framework_error_kind_t::internal_failure,
+              std::string (runtime::messaging::remote_application_failure_message));
             return;
         }
         catch (...) {
@@ -575,8 +591,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                         if (!settled) {
                             outcome = remote_actor_commit_turn_state_t::outcome_t{
                               false, detail::failure_kind (settled),
-                              settled.error () != nullptr ? settled.error ()->what ()
-                                                          : "bound Session delivery failed"};
+                              commit_failure_message (settled)};
                         }
                         finish_terminal (std::move (outcome));
                     }
@@ -704,17 +719,14 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                 update_actor_location_after_move (node, committed, *target_state, false);
               if (!location_updated) {
                   fail_precommit (detail::failure_kind (location_updated),
-                                  location_updated.error () != nullptr
-                                    ? location_updated.error ()->what ()
-                                    : "actor committed location update failed");
+                                  commit_failure_message (location_updated));
                   return;
               }
               if (update_actor_ref) {
                   const auto updated = update_actor_ref (committed);
                   if (!updated) {
                       fail_precommit (detail::failure_kind (updated),
-                                      updated.error () != nullptr ? updated.error ()->what ()
-                                                                  : "actor ref update failed");
+                                      commit_failure_message (updated));
                       return;
                   }
               }
@@ -774,17 +786,19 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                                     ->seal_failed_join_completion (key, transfer_id)
                                                     .result ()
                                                     .value ();
+                                    report_spot_dispatch_error (
+                                      node, dispatch_error_surface_t::actor_relocation,
+                                      dispatch_message_kind_t::control,
+                                      dispatch_error_reason_t::handler_exception,
+                                      sealed ? dispatch_error_action_t::drop
+                                             : dispatch_error_action_t::reply_error,
+                                      "OnJoinCompleted", {}, {},
+                                      std::string (committed.actor_id ().value ()),
+                                      delivered.exception (), transfer_id);
                                     if (sealed) {
                                         fail_handoff_backlog (node, std::move (*sealed),
                                                               &committed);
                                         confirm_execution_ready ();
-                                        report_spot_dispatch_error (
-                                          node, dispatch_error_surface_t::actor_relocation,
-                                          dispatch_message_kind_t::control,
-                                          dispatch_error_reason_t::handler_exception,
-                                          dispatch_error_action_t::drop, "OnJoinCompleted", {}, {},
-                                          std::string (committed.actor_id ().value ()),
-                                          delivered.exception (), {});
                                         settle_turn (remote_actor_commit_turn_state_t::outcome_t{
                                           .success = true});
                                         return;
@@ -794,9 +808,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                               transfer_id, true));
                                     settle_turn (remote_actor_commit_turn_state_t::outcome_t{
                                       false, detail::failure_kind (delivered),
-                                      delivered.error () != nullptr
-                                        ? delivered.error ()->what ()
-                                        : "remote Actor Join completion callback failed"});
+                                      commit_failure_message (delivered)});
                                     return;
                                 }
                                 auto replay = node->actor_transfer_coordinator
@@ -817,14 +829,22 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                 auto replay_task = replay_owner->replay_actor_handoff_batch (
                                   committed, std::move (*replay), services, transfer_id, true, {});
                                 detail::observe_task_completion (
-                                  replay_task, [settle_turn, replay_owner] (
-                                                 const result_t<void> &result) mutable {
+                                  replay_task,
+                                  [settle_turn, replay_owner, node, committed,
+                                   transfer_id] (const result_t<void> &result) mutable {
+                                      if (!result)
+                                          report_spot_dispatch_error (
+                                            node, dispatch_error_surface_t::actor_relocation,
+                                            dispatch_message_kind_t::control,
+                                            dispatch_error_reason_t::handler_exception,
+                                            dispatch_error_action_t::reply_error, "Replay", {}, {},
+                                            std::string (committed.actor_id ().value ()),
+                                            result.exception (), transfer_id);
                                       settle_turn (remote_actor_commit_turn_state_t::outcome_t{
                                         static_cast<bool> (result),
                                         result ? framework_error_kind_t::internal_failure
                                                : detail::failure_kind (result),
-                                        result.error () ? result.error ()->what ()
-                                                        : std::string{}});
+                                        commit_failure_message (result)});
                                   });
                             }
                             catch (const framework_exception_t &error) {
@@ -836,9 +856,9 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                 catch (...) {
                                 }
                                 settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                                  false, error.kind (), error.what ()});
+                                  false, error.kind (), commit_failure_message (error)});
                             }
-                            catch (const std::exception &error) {
+                            catch (const std::exception &) {
                                 try {
                                     fail_handoff_backlog (
                                       node, node->actor_transfer_coordinator->fail_commit (
@@ -847,7 +867,9 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                 catch (...) {
                                 }
                                 settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                                  false, framework_error_kind_t::internal_failure, error.what ()});
+                                  false, framework_error_kind_t::internal_failure,
+                                  std::string (
+                                    runtime::messaging::remote_application_failure_message)});
                             }
                             catch (...) {
                                 try {
@@ -872,10 +894,10 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                       }
                       catch (...) {
                       }
-                      settle_turn (remote_actor_commit_turn_state_t::outcome_t{false, error.kind (),
-                                                                               error.what ()});
+                      settle_turn (remote_actor_commit_turn_state_t::outcome_t{
+                        false, error.kind (), commit_failure_message (error)});
                   }
-                  catch (const std::exception &error) {
+                  catch (const std::exception &) {
                       try {
                           fail_handoff_backlog (
                             node,
@@ -884,7 +906,8 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                       catch (...) {
                       }
                       settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                        false, framework_error_kind_t::internal_failure, error.what ()});
+                        false, framework_error_kind_t::internal_failure,
+                        std::string (runtime::messaging::remote_application_failure_message)});
                   }
                   catch (...) {
                       try {
@@ -908,8 +931,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                     node, message_flow_outcome_t::completed, dispatch_error_surface_t::spot_actor,
                     dispatch_message_kind_t::control, "spot_actor_leave_submit", {}, {},
                     actor_ref.actor_id ().value (), transfer_id, message_flow_result_t::failed,
-                    std::nullopt, "leave_submit_failed",
-                    submitted.error () ? std::make_exception_ptr (*submitted.error ()) : nullptr);
+                    std::nullopt, "leave_submit_failed", submitted.exception ());
               };
               auto finish_join_callback = [node, committed, target_spot_id, transfer_id, deadline,
                                            submit_source_leave = std::move (submit_source_leave),
@@ -937,18 +959,8 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                             });
                           return;
                       }
-                      catch (const framework_exception_t &error) {
-                          report_source_leave_failure (
-                            detail::result_access_t::failure<void> (error));
-                      }
-                      catch (const std::exception &error) {
-                          report_source_leave_failure (result_t<void>::failure (
-                            framework_error_kind_t::internal_failure, error.what ()));
-                      }
                       catch (...) {
-                          report_source_leave_failure (
-                            result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                     "source Actor leave submission failed"));
+                          report_source_leave_failure (detail::current_exception_result<void> ());
                       }
                   }
                   continue_after_joined ();
@@ -966,10 +978,11 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
               }
           }
           catch (const framework_exception_t &error) {
-              fail_precommit (error.kind (), error.what ());
+              fail_precommit (error.kind (), commit_failure_message (error));
           }
-          catch (const std::exception &error) {
-              fail_precommit (framework_error_kind_t::internal_failure, error.what ());
+          catch (const std::exception &) {
+              fail_precommit (framework_error_kind_t::internal_failure,
+                              std::string (runtime::messaging::remote_application_failure_message));
           }
           catch (...) {
               fail_precommit (framework_error_kind_t::internal_failure,
@@ -980,10 +993,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
       runtime::serial_work_options_t{runtime::serial_work_lane_t::application});
     if (!submitted) {
         commit_state->settle (remote_actor_commit_turn_state_t::outcome_t{
-          false, detail::failure_kind (submitted),
-          submitted.error () != nullptr
-            ? submitted.error ()->what ()
-            : "remote Actor handoff replay owner could not be reserved"});
+          false, detail::failure_kind (submitted), commit_failure_message (submitted)});
         return;
     }
     commit_state->track_submission (submitted.value ().queue, submitted.value ().id);
