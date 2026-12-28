@@ -414,7 +414,8 @@ MessagePack payload의 형식은 [Framework API §12.1](../server/00-foundation/
 
 **Protobuf codec은 값 자체가 Protobuf message일 때만 encode하고 decode한다.** 다른 값을 보내면 전송 전에
 `ValidationFailed`로 끝나며, JSON이나 다른 형식으로 바꿔 보내지 않는다. 받은 packet을 Protobuf message가 아닌
-type으로 읽으면 decode는 실패한다. Protobuf가 아닌 payload는 raw encoded payload로 주고받는다.
+type으로 읽으면 decode는 실패한다. Node.js는 codec에 지정한 message type에 맞는 plain object도 그 message로 encode하고, 맞지
+않는 값은 거부한다. Protobuf가 아닌 payload는 raw encoded payload로 주고받는다.
 
 TypeScript package root는 browser-safe `ZlinkStreamPayloadCodec`을 내보내며 connector를 만들 때
 `codec` option으로 주입한다. Node framework serializer 등록은 같은 package의 `./framework` subpath를

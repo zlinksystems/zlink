@@ -498,8 +498,9 @@ The MessagePack payload format is defined by
 **The Protobuf codec encodes and decodes a value only when the value itself is a Protobuf
 message.** Sending any other value ends with `ValidationFailed` before transmission; the value
 isn't converted to JSON or another format. Reading a received packet as a type that isn't a
-Protobuf message fails to decode. A payload that isn't Protobuf is exchanged as a raw encoded
-payload.
+Protobuf message fails to decode. Node.js also encodes a plain object that matches the message
+type given to the codec, and rejects a value that doesn't match it. A payload that isn't Protobuf
+is exchanged as a raw encoded payload.
 
 The TypeScript package root exports a browser-safe
 `ZlinkStreamPayloadCodec`, injected as the `codec` option when building
