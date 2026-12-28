@@ -188,6 +188,10 @@ absolute deadline을 전달한다.
 | 2 | `RelocationOut` | X | O | O | User·Instance Spot owner를 target으로 commit한 뒤 source local instance를 정리할 때 호출한다. |
 | 3 | `IdleEvicted` | X | X | O | Instance Spot이 사용하지 않고 남아 있는 시간 기준을 넘겨 local instance를 내릴 때 호출한다. |
 
+`RelocationOut`의 deadline은 Framework가 callback을 호출하는 시각에 source host의 기본 request timeout을
+더한 값이다. 이동 operation의 deadline을 이어 쓰지 않으므로, 이동이 그 deadline 뒤에 확정돼도 callback을
+호출한다. Host가 `Draining`이고 stop deadline이 더 이르면 stop deadline을 쓴다.
+
 User Spot에 Actor membership이 남아 있어 explicit close가 `false`로 끝나면
 `OnClosingAsync`를 호출하지 않는다. Standalone Actor만 다른 Entry Spot으로 이동하는
 작업도 Entry Spot instance를 닫지 않으므로 Entry Spot의 `OnClosingAsync`를 호출하지
@@ -560,6 +564,9 @@ relocation 결과)만으로 다음을 확인한다.
   identity로 준비한다.
 - User Spot은 member Actor와 aggregate로 이동하고 Instance Spot은 Actor가 없는
   단일 relocation unit으로 이동한다.
+- 이동 operation의 deadline이 지난 뒤 이동이 확정돼도 source Spot의 `OnClosingAsync(RelocationOut)`를 한 번
+  호출한다. Host의 stop deadline이 지나지 않았으면 받은 deadline은 호출한 시각보다 뒤이고 cancellation은 아직
+  요청되지 않았다. 이 callback이 실패해도 `Relocate`의 결과는 같다.
 
 Entry Spot ID 형식, replacement lifecycle과 active conflict의 검증 요구는
 [MeshNode 「구현 및 contract test 검증 요구」](03-mesh-node.ko.md)가 소유한다.

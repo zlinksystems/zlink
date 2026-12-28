@@ -380,6 +380,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
 
     public IZLinkBackendSpotNode Node { get; }
 
+    internal int PendingOperationCount => Node.RequestOperations.PendingOperationCount;
+
     internal ZLinkSpotNodeRegistration Registration { get; }
 
     internal ZLinkActivationConcurrencyAdmission ActivationAdmission => _activationAdmission;

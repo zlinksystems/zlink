@@ -2687,7 +2687,7 @@ store record golden fixture. Each item maps to one test.
 - Historical record generations and reordered concurrent issuance responses are not rollback.
   Only a smaller counter-current-value observation performed after the prior observation counts.
 - When the Session owner's own lease changes, only the Session fence is refreshed, with binding identity and
-  sequence preserved, and relay, seal, replacement, and close are permitted. Commands 42/51/54 carrying the
+  sequence preserved, and relay, seal, replacement, and close are permitted. Commands 42/51/54/57 carrying the
   immediately previous generation are accepted without a Store read under Session binding §5's same-binding
   conditions, and the copy is refreshed. Other lifecycles, bindings, and other generations are rejected. Actor owner
   values in command 42 follow Session binding §8.3, and command 51's source fence follows the existing decisions in

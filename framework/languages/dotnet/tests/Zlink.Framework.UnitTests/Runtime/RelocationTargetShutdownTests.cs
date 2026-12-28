@@ -337,6 +337,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             if (observeWork)
             {
                 await WaitUntilAsync(() => source.Runtime.DrainAdmission.IsSealed);
+                var activation = await sourceSpot.Task;
+                await WaitUntilAsync(() => activation._serial.HasRelocationBarrier);
                 trace.Record("sourceSealed");
             }
             if (order == 3)

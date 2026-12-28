@@ -9,6 +9,37 @@ public sealed class RequestSubmissionTurnTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(10);
 
+    [Fact]
+    public async Task Owner_resolved_lifecycle_request_submits_after_the_host_drain_signal()
+    {
+        await using var pair = await Pair.CreateAsync(connect: false);
+        using var payload = Message.From("lifecycle-request");
+        var request = pair
+            .Source.RequestToOwnerNodeAsync(
+                pair.Target.RoutingId,
+                [payload],
+                Budget,
+                CancellationToken.None
+            )
+            .AsTask();
+        await Pair.UntilAsync(() => pair.Source.PendingOperationCount == 1);
+
+        pair.OutboundDraining.Cancel();
+
+        Assert.False(request.IsCompleted);
+        pair.Connect();
+        await pair.ReadyAsync();
+        using var received = new MeshReceiveBatch();
+        await pair.ReceiveAsync(received);
+        using var reply = Message.From("lifecycle-reply");
+        Assert.Equal(SubmitResult.Ok, received[0].Reply([reply]));
+        using var result = await request.WaitAsync(Budget);
+        Assert.Equal(
+            "lifecycle-reply",
+            System.Text.Encoding.UTF8.GetString(result.ApplicationPayloadView!.Value.GetSpan(0))
+        );
+    }
+
 #if DEBUG
     [Fact]
     public async Task Queued_selector_carries_only_its_counter_observer_into_nested_turns()
@@ -426,6 +457,7 @@ public sealed class RequestSubmissionTurnTests
     private sealed class Pair : IAsyncDisposable
     {
         private readonly IContext _context = Systems.Zlink.Zlink.CreateContext();
+        internal readonly CancellationTokenSource OutboundDraining = new();
         internal readonly ControlledClock Clock = new();
         internal readonly ZLinkStateLane OperationLane = new();
         internal readonly ZLinkManagedMeshNode Source;
@@ -438,7 +470,8 @@ public sealed class RequestSubmissionTurnTests
                 _context,
                 "turn-contract",
                 deadlineTimeProvider: Clock,
-                operationLane: OperationLane
+                operationLane: OperationLane,
+                getOutboundDrainingToken: () => OutboundDraining.Token
             );
             Target = new ZLinkManagedMeshNode(_context, "turn-contract");
             Source.SetRoutingId(RoutingId.From("turn-contract-source"));
@@ -481,7 +514,7 @@ public sealed class RequestSubmissionTurnTests
                 return true;
             });
 
-        private static async Task UntilAsync(Func<bool> condition)
+        internal static async Task UntilAsync(Func<bool> condition)
         {
             using var guard = new CancellationTokenSource(Budget);
             while (!condition())
@@ -495,6 +528,7 @@ public sealed class RequestSubmissionTurnTests
         {
             await Source.DisposeAsync();
             await Target.DisposeAsync();
+            OutboundDraining.Dispose();
             _context.Dispose();
         }
     }

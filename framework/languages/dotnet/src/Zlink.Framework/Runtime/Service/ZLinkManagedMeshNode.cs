@@ -73,6 +73,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private readonly ZLinkDeadlineClock _deadlineClock;
     private readonly ILogger<ZLinkManagedMeshNode>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
+    private readonly Func<CancellationToken>? _getOutboundDrainingToken;
     internal readonly TimeProvider _deadlineTimeProvider;
     internal readonly ZLinkReceiveClock _receiveClock;
     private readonly ZLinkApplicationJobQueue? _applicationJobQueue;
@@ -297,7 +298,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ZLinkStateLane? operationLane = null,
         Dictionary<RoutingId, Peer>? peersByRid = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
-        TimeSpan? relocationStateAssemblyTimeout = null
+        TimeSpan? relocationStateAssemblyTimeout = null,
+        Func<CancellationToken>? getOutboundDrainingToken = null
     )
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
@@ -327,6 +329,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         _receiveClock = new ZLinkReceiveClock(_deadlineTimeProvider);
         _expireOperations = ExpireOperationsUnderOwner;
         _applicationJobQueue = applicationJobQueue;
+        _getOutboundDrainingToken = getOutboundDrainingToken;
         NativeTerminalReplySubmitOverride = nativeTerminalReplySubmitOverride is null
             ? null
             : (reply, _) => nativeTerminalReplySubmitOverride(reply);
@@ -5614,7 +5617,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 static failure => failure,
                 requestAdmission: requestAdmission,
                 absoluteDeadline: requestDeadline,
-                originalRequest: pendingRequest
+                originalRequest: pendingRequest,
+                getOutboundDrainingToken: _getOutboundDrainingToken
             )
             .ConfigureAwait(false);
     }
@@ -12096,7 +12100,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             cancellationToken,
             static reply => reply,
             static failure => failure,
-            null
+            null,
+            getOutboundDrainingToken: null
         );
 
     internal ValueTask<TReply> RequestToNodeDirectAsync<TReply>(
@@ -12120,7 +12125,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             receive,
             requestAdmission,
             static (id, fence, target, decode) =>
-                new NodeDirectRequest<TReply>(id, fence, decode) { LogicalTarget = target }
+                new NodeDirectRequest<TReply>(id, fence, decode) { LogicalTarget = target },
+            _getOutboundDrainingToken
         );
 
     private ValueTask<TReply> RequestNodeAsync<TReply>(
@@ -12138,7 +12144,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             RoutingId,
             Func<ManagedRequestCompletion, TReply>,
             PendingOperation<TReply>
-        >? prepareOperation = null
+        >? prepareOperation = null,
+        Func<CancellationToken>? getOutboundDrainingToken = null
     )
     {
         try
@@ -12171,7 +12178,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 receive,
                 requestAdmission: requestAdmission,
                 absoluteDeadline: requestDeadline,
-                originalRequest: operation
+                originalRequest: operation,
+                getOutboundDrainingToken: getOutboundDrainingToken
             );
 
             TReply Decode(IReadOnlyList<Message> reply)
@@ -12952,7 +12960,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ZLinkRequestAdmission? requestAdmission = null,
         PendingOperation? ownerOperation = null,
         TimeSpan? absoluteDeadline = null,
-        NativeDurableRequestLifetime? suppliedLifetime = null
+        NativeDurableRequestLifetime? suppliedLifetime = null,
+        Func<CancellationToken>? getOutboundDrainingToken = null
     ) =>
         RequestNativeDurableWireAsync(
             target,
@@ -12968,7 +12977,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             requestAdmission,
             ownerOperation,
             absoluteDeadline,
-            suppliedLifetime
+            suppliedLifetime,
+            getOutboundDrainingToken: getOutboundDrainingToken
         );
 
     private async ValueTask<TReply> RequestNativeDurableWireAsync<TReply, TState>(
@@ -12986,7 +12996,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         PendingOperation? ownerOperation = null,
         TimeSpan? absoluteDeadline = null,
         NativeDurableRequestLifetime? suppliedLifetime = null,
-        PendingOperation<TReply>? originalRequest = null
+        PendingOperation<TReply>? originalRequest = null,
+        Func<CancellationToken>? getOutboundDrainingToken = null
     )
     {
         IReadOnlyList<Message>? ownedWire = wire;
@@ -13089,7 +13100,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                                 );
                                             },
                                             _deadlineTimeProvider,
-                                            completion
+                                            completion,
+                                            getOutboundDrainingToken
                                         )
                                         .AsTask()
                                 );
@@ -13197,7 +13209,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             token,
                             () => ObservePeerRoute(target, targetNodeGeneration),
                             _deadlineTimeProvider,
-                            terminal
+                            terminal,
+                            getOutboundDrainingToken: IsApplicationRequest(pending.Kind)
+                                ? _getOutboundDrainingToken
+                                : null
                         )
                         .ConfigureAwait(false);
                 }
@@ -13258,15 +13273,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         catch (ZLinkFrameworkException error)
             when (error.Kind
-                    is ZLinkFrameworkErrorKind.Unavailable
+                    is ZLinkFrameworkErrorKind.ShuttingDown
+                        or ZLinkFrameworkErrorKind.Unavailable
                         or ZLinkFrameworkErrorKind.DeadlineExceeded
             )
         {
             complete(
                 pending,
-                error.Kind == ZLinkFrameworkErrorKind.Unavailable
-                    ? RequestResult.NotConnected
-                    : RequestResult.TimedOut,
+                error.Kind switch
+                {
+                    ZLinkFrameworkErrorKind.ShuttingDown => RequestResult.Terminated,
+                    ZLinkFrameworkErrorKind.Unavailable => RequestResult.NotConnected,
+                    _ => RequestResult.TimedOut,
+                },
                 Array.Empty<Message>()
             );
         }
@@ -13300,6 +13319,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             complete(pending, RequestResult.Terminated, Array.Empty<Message>());
         }
     }
+
+    private static bool IsApplicationRequest(MeshOperationKind kind) =>
+        kind
+            is MeshOperationKind.NodeRequest
+                or MeshOperationKind.ChannelRequest
+                or MeshOperationKind.SpotRequest
+                or MeshOperationKind.ActorRequest
+                or MeshOperationKind.InstanceSpotRequest;
 
     internal static SubmitResult NormalizeNativeSubmitFailure(
         ZlinkSubmitException.ErrorCode result,

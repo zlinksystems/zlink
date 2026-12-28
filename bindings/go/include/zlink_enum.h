@@ -198,7 +198,8 @@ typedef enum zlink_disconnect_reason_t
     ZLINK_DISCONNECT_REASON_UNKNOWN = 0,
     ZLINK_DISCONNECT_REASON_HANDSHAKE_FAILED = 3,
     ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR = 4,
-    ZLINK_DISCONNECT_REASON_CTX_TERM = 5
+    ZLINK_DISCONNECT_REASON_CTX_TERM = 5,
+    ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE = 6
 } zlink_disconnect_reason_t;
 
 typedef enum zlink_auto_hwm_recalc_reason_t
