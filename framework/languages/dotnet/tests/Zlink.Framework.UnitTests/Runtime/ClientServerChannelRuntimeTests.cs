@@ -2313,6 +2313,11 @@ public sealed partial class ClientServerChannelRuntimeTests(
             var target = Assert.Single(observer.Current.Status.Targets);
             Assert.Equal(ZLinkTopologyReason.Draining, target.UnavailableReason);
             Assert.False(observer.Current.Status.IsReady);
+            await WaitUntilAsync(
+                transport,
+                () => transport.SnapshotConnections().Single().Weight == 0,
+                TimeSpan.FromSeconds(2)
+            );
             var route = provider.GetRequiredService<IZLinkRouteClient>();
             var requestError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await route
