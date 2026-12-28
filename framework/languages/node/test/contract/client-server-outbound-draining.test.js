@@ -1,0 +1,315 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+
+const framework = require('../../packages/framework/dist/internal');
+const {
+  ZLinkChannelOutboundOperations
+} = require('../../packages/framework/dist/runtime/channels/channel-outbound-operations');
+const {
+  RequestRuntime
+} = require('../../packages/framework/dist/runtime/foundation/request-runtime');
+const {
+  ZLinkSubmitStatus
+} = require('../../packages/framework/dist/runtime/messaging/submission-result');
+const {
+  ZLinkBufferMessage
+} = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const {
+  encodeChannelReplyParts,
+  JSON_CONTENT_TYPE
+} = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+
+const WITHDRAW = Symbol.for('@zlink-systems/zlink:withdraw-request');
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+function createOutbound(options = {}) {
+  const draining = options.draining ?? new AbortController();
+  const admission = deferred();
+  const reply = deferred();
+  let targets = options.targets ?? [];
+  let changed;
+  let observations = 0;
+  let disposed = 0;
+  let withdrawals = 0;
+  const result = options.result ?? framework.SubmitResult.Backpressured;
+  const admitted =
+    result === framework.SubmitResult.Ok ? Promise.resolve() : admission.promise;
+  const withdrawResult = options.withdrawResult ?? true;
+  let waiting = result === framework.SubmitResult.Backpressured;
+  const endWait = () => { waiting = false; };
+  void admission.promise.then(endWait, endWait);
+  // As in the binding, only a submission that still waits for room can be withdrawn.
+  const withdraw = () => {
+    if (!waiting) return false;
+    withdrawals += 1;
+    if (withdrawResult) waiting = false;
+    if (withdrawResult) admission.reject(new DOMException('withdrawn', 'AbortError'));
+    return withdrawResult;
+  };
+  const sendSubmission = { result, admitted, withdraw };
+  const requestSubmission = {
+    result,
+    admitted,
+    reply: reply.promise
+  };
+  Object.defineProperty(requestSubmission, WITHDRAW, { value: withdraw });
+  const dealer = {
+    submitSend: options.submitSend ?? (() => sendSubmission),
+    submitRequest: options.submitRequest ?? (() => requestSubmission)
+  };
+  const sockets = {
+    clientDealerForOutbound: () => dealer,
+    clientServerActiveTargets: () => targets,
+    clientServerMonitoringSource: () => {
+      observations += 1;
+      return {
+        onChange(handler) { changed = handler; },
+        async dispose() { disposed += 1; }
+      };
+    }
+  };
+  const requests = new RequestRuntime();
+  const outbound = new ZLinkChannelOutboundOperations(
+    sockets,
+    { serializers: new Map() },
+    { flowCreationEnabled: () => false, beginOutbound: () => undefined },
+    requests,
+    () => draining.signal
+  );
+  return {
+    admission,
+    reply,
+    draining,
+    outbound,
+    requests,
+    get observations() { return observations; },
+    get disposed() { return disposed; },
+    get withdrawals() { return withdrawals; },
+    setTargets(value) { targets = value; },
+    notifyTopologyChange() { changed?.(); },
+    close() { requests.close(); }
+  };
+}
+
+function servingServer() {
+  return [{ state: 'serving', weight: 1 }];
+}
+
+function isShuttingDown(error) {
+  return error instanceof framework.ZLinkFrameworkException &&
+    error.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown;
+}
+
+test('Draining submits immediately when the ClientServer has a ready Server', async () => {
+  const h = createOutbound({ result: framework.SubmitResult.Ok, targets: servingServer() });
+  h.draining.abort();
+  try {
+    const result = h.outbound.send('orders', 'Ping', Buffer.from('send'));
+    assert.equal(result.status, ZLinkSubmitStatus.Submitted);
+    assert.equal(h.observations, 0, 'immediate admission does not subscribe to topology');
+    assert.equal(h.withdrawals, 0);
+  } finally {
+    h.close();
+  }
+});
+
+test('a backpressured send with no Server withdraws and cannot send later', async () => {
+  const h = createOutbound();
+  try {
+    const pending = h.outbound.send('orders', 'Ping', Buffer.from('send'));
+    h.draining.abort();
+    await assert.rejects(pending, isShuttingDown);
+    assert.equal(h.withdrawals, 1);
+    assert.equal(h.disposed, 1);
+    h.setTargets(servingServer());
+    h.notifyTopologyChange();
+    assert.equal(h.withdrawals, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('a backpressured request with no Server ends ShuttingDown at Draining', async () => {
+  const h = createOutbound();
+  try {
+    const pending = h.outbound.requestResult(
+      'orders', 'Ping', Buffer.from('request'), 30_000
+    ).pending;
+    h.draining.abort();
+    await assert.rejects(pending, isShuttingDown);
+    assert.equal(h.withdrawals, 1);
+    assert.equal(h.disposed, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('an admitted existing request waits for its reply while Draining', async () => {
+  const h = createOutbound({ result: framework.SubmitResult.Ok });
+  const existing = h.requests.begin(30_000);
+  h.draining.abort();
+  try {
+    const pending = h.outbound.requestResult(
+      'orders', 'Ping', Buffer.from('request'), 30_000, undefined, undefined, undefined, existing
+    ).pending;
+    assert.equal(h.observations, 0);
+    assert.equal(h.withdrawals, 0);
+    const replyParts = encodeChannelReplyParts(
+      {
+        kind: 1, // ZLinkChannelMessageKind.Request
+        channelName: 'orders',
+        messageName: 'Ping',
+        contentType: JSON_CONTENT_TYPE,
+        correlationId: '00000000000000000000000000000001',
+        deadline: null,
+        topic: null,
+        metadata: {}
+      },
+      { accepted: true },
+      undefined,
+      'record'
+    );
+    h.reply.resolve(replyParts.map((part) => ZLinkBufferMessage.from(part)));
+    assert.deepEqual(await pending, { accepted: true });
+  } finally {
+    h.close();
+  }
+});
+
+test('a ready Server keeps a capacity-backpressured send waiting until admission', async () => {
+  const h = createOutbound({ targets: servingServer() });
+  try {
+    let settled = false;
+    const pending = h.outbound.send('orders', 'Ping', Buffer.from('send')).then((value) => {
+      settled = true;
+      return value;
+    });
+    h.draining.abort();
+    await Promise.resolve();
+    assert.equal(h.observations, 1);
+    assert.equal(settled, false);
+    assert.equal(h.withdrawals, 0);
+    h.admission.resolve();
+    assert.equal((await pending).status, ZLinkSubmitStatus.Submitted);
+    assert.equal(h.disposed, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('a ready Server keeps a capacity-backpressured request waiting for reply', async () => {
+  const h = createOutbound({ targets: servingServer() });
+  try {
+    let settled = false;
+    const pending = h.outbound.requestResult(
+      'orders', 'Ping', Buffer.from('request'), 30_000
+    ).pending.then(
+      (value) => {
+        settled = true;
+        return value;
+      },
+      (error) => {
+        settled = true;
+        throw error;
+      }
+    );
+    h.draining.abort();
+    await Promise.resolve();
+    assert.equal(h.withdrawals, 0);
+    h.admission.resolve();
+    await Promise.resolve();
+    assert.equal(settled, false, 'accepted request remains pending for its reply');
+    const failure = new Error('reply received');
+    h.reply.reject(failure);
+    await assert.rejects(pending, (error) => error === failure);
+    assert.equal(h.disposed, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('a waiting send withdraws when its last ready Server disappears', async () => {
+  const h = createOutbound({ targets: servingServer() });
+  try {
+    const pending = h.outbound.send('orders', 'Ping', Buffer.from('send'));
+    h.draining.abort();
+    await Promise.resolve();
+    assert.equal(h.withdrawals, 0, 'the initial snapshot contains a serving Server');
+    h.setTargets([]);
+    h.notifyTopologyChange();
+    await assert.rejects(pending, isShuttingDown);
+    assert.equal(h.withdrawals, 1);
+    assert.equal(h.disposed, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('a racing accepted send retry completes successfully', async () => {
+  const h = createOutbound({ targets: [], withdrawResult: false });
+  try {
+    const pending = h.outbound.send('orders', 'Ping', Buffer.from('send'));
+    h.draining.abort();
+    await Promise.resolve();
+    assert.equal(h.withdrawals, 1);
+    h.admission.resolve();
+    assert.equal((await pending).status, ZLinkSubmitStatus.Submitted);
+  } finally {
+    h.close();
+  }
+});
+
+test('a racing send retry error is preserved', async () => {
+  const h = createOutbound({ targets: [], withdrawResult: false });
+  try {
+    const pending = h.outbound.send('orders', 'Ping', Buffer.from('send'));
+    h.draining.abort();
+    await Promise.resolve();
+    const failure = new Error('retry submit failed');
+    h.admission.reject(failure);
+    await assert.rejects(pending, (error) => error === failure);
+  } finally {
+    h.close();
+  }
+});
+
+test('a racing accepted request ends ShuttingDown without waiting for its reply', async () => {
+  const h = createOutbound({ targets: [], withdrawResult: false });
+  try {
+    const pending = h.outbound.requestResult(
+      'orders', 'Ping', Buffer.from('request'), 30_000
+    ).pending;
+    h.draining.abort();
+    await Promise.resolve();
+    h.admission.resolve();
+    await assert.rejects(pending, isShuttingDown);
+    assert.equal(h.withdrawals, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('a racing request retry error is preserved', async () => {
+  const h = createOutbound({ targets: [], withdrawResult: false });
+  try {
+    const pending = h.outbound.requestResult(
+      'orders', 'Ping', Buffer.from('request'), 30_000
+    ).pending;
+    h.draining.abort();
+    await Promise.resolve();
+    const failure = new Error('request retry failed');
+    h.admission.reject(failure);
+    await assert.rejects(pending, (error) => error === failure);
+  } finally {
+    h.close();
+  }
+});

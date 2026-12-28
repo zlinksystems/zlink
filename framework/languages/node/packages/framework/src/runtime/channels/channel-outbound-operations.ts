@@ -65,7 +65,8 @@ export class ZLinkChannelOutboundOperations {
     private readonly sockets: ZLinkChannelSocketRegistry,
     private readonly codecs: ZLinkChannelEnvelopeCodecRegistry,
     private readonly dispatchServices: ZLinkChannelDispatchServices,
-    private readonly requests = new RequestRuntime()
+    private readonly requests = new RequestRuntime(),
+    private readonly outboundDrainingSignal?: () => AbortSignal
   ) {}
 
   private pendingCounter(channelName: string): { count: number } {
@@ -127,14 +128,26 @@ export class ZLinkChannelOutboundOperations {
       return submittedResult;
     }
     const flow = flowEnabled ? currentFlowContext() : undefined;
+    let withdrawnForDrain = false;
+    const stopWatching = this.watchClientServerDrain(
+      channelName,
+      this.outboundDrainingSignal?.(),
+      submission.admitted,
+      () => {
+        withdrawnForDrain = submission.withdraw?.() === true;
+      }
+    );
     return submission.admitted.then(
       () => {
+        stopWatching();
         if (flow !== undefined)
           runWithFlow(flow, () => this.traceSend(channelName, packetName, undefined));
         else this.traceSend(channelName, packetName, undefined);
         return submittedResult;
       },
       (error: unknown) => {
+        stopWatching();
+        if (withdrawnForDrain) throw this.drainingShutdownError();
         if (isZLinkBackendResultError(error) && error.operation === 'submit') {
           return classifyClientServerSubmitFailure(error, 'One-way send');
         }
@@ -157,6 +170,54 @@ export class ZLinkChannelOutboundOperations {
       packetName,
       correlationId: undefined
     });
+  }
+
+  private watchClientServerDrain(
+    channelName: string,
+    signal: AbortSignal | undefined,
+    admitted: Promise<unknown>,
+    onNoServingServer: () => void
+  ): () => void {
+    if (signal === undefined) return () => {};
+    let disposed = false;
+    let stopObservation = () => {};
+    let onDraining = () => {};
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      signal.removeEventListener('abort', onDraining);
+      stopObservation();
+      stopObservation = () => {};
+    };
+    const check = () => {
+      if (disposed) return;
+      const hasServingServer = this.sockets
+        .clientServerActiveTargets(channelName)
+        .some((target) => target.state === 'serving' && target.weight > 0);
+      if (hasServingServer) return;
+      dispose();
+      onNoServingServer();
+    };
+    onDraining = () => {
+      if (disposed) return;
+      const observation = this.sockets.clientServerMonitoringSource(channelName);
+      observation.onChange(check);
+      stopObservation = () => {
+        void observation.dispose();
+      };
+      check();
+    };
+    void admitted.then(dispose, dispose);
+    if (signal.aborted) onDraining();
+    else signal.addEventListener('abort', onDraining, { once: true });
+    return dispose;
+  }
+
+  private drainingShutdownError(): ZLinkFrameworkException {
+    return new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ShuttingDown,
+      'Host is draining outbound calls.'
+    );
   }
 
   /**
@@ -383,6 +444,24 @@ export class ZLinkChannelOutboundOperations {
         },
         (error) => mapClientServerRequestError(channelName, error, signal)
       );
+      if (submission.result === SubmitResult.Backpressured) {
+        this.watchClientServerDrain(
+          channelName,
+          this.outboundDrainingSignal?.(),
+          submission.admitted,
+          () => {
+            const failure = this.drainingShutdownError();
+            if (operation.withdraw?.() === true) {
+              operation.fail(failure);
+              return;
+            }
+            void submission.admitted.then(
+              () => operation.fail(failure),
+              () => {}
+            );
+          }
+        );
+      }
       return {
         pending,
         decode: identityRequestReply<TReply>,
