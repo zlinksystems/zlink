@@ -492,15 +492,29 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         /** A placement exclusion returns the choice to the original host. */
         public void resumeSelection() {
+            reservation = null;
             creations.add(this);
             endIfLost();
             if (ended) throw rightLost();
         }
 
+        /**
+         * The requester owns selection. Once a local reservation is held, admission and the target
+         * already observe the term. The requester must still settle the submitted result (section
+         * 7).
+         */
+        public <T> CompletionStage<T> untilDispatch(CompletionStage<T> submission) {
+            return track(submission, true);
+        }
+
         /** The result of the creation, or the loss of the right if that comes first. */
         public <T> CompletionStage<T> untilLost(CompletionStage<T> creation) {
+            return track(creation, false);
+        }
+
+        private <T> CompletionStage<T> track(CompletionStage<T> creation, boolean requester) {
             // The object, if there is one, is tracked as an execution once its creation ended.
-            var step = stepUntilLost(creation).toCompletableFuture();
+            var step = stepUntilLost(creation, requester).toCompletableFuture();
             var result = step.whenComplete((value, failure) -> tracked());
             result.whenComplete(
                     (ignored, failure) -> {
@@ -541,12 +555,20 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         /** One step of the creation, which it does not wait for either once the right ended. */
         public <T> CompletionStage<T> stepUntilLost(CompletionStage<T> step) {
+            return stepUntilLost(step, false);
+        }
+
+        private <T> CompletionStage<T> stepUntilLost(CompletionStage<T> step, boolean requester) {
             var result = new CompletableFuture<T>();
             result.whenComplete(
                     (ignored, failure) -> {
                         if (result.isCancelled()) step.toCompletableFuture().cancel(false);
                     });
-            lost.whenComplete((ignored, failure) -> result.completeExceptionally(failure));
+            lost.whenComplete(
+                    (ignored, failure) -> {
+                        if (!requester || reservation == null)
+                            result.completeExceptionally(failure);
+                    });
             step.whenComplete(
                     (value, failure) -> {
                         if (failure == null) result.complete(value);

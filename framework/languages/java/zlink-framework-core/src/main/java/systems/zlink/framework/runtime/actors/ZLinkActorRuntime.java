@@ -1057,7 +1057,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                             getOrCreate,
                                             timeout,
                                             acceptedCreation));
-            return acceptedCreation == null ? submission : acceptedCreation.untilLost(submission);
+            return acceptedCreation == null
+                    ? submission
+                    : acceptedCreation.untilDispatch(submission);
         }
         long deadline = System.nanoTime() + timeout.toNanos();
         long deadlineUnixMs = System.currentTimeMillis() + Math.max(1L, timeout.toMillis());
