@@ -1154,9 +1154,19 @@ public sealed partial class HostRelocationSealStageTests
     [InlineData(true, true)]
     [InlineData(false, false)]
     [InlineData(true, false)]
-    public async Task Bound_replay_survives_source_loss_only_after_the_session_receives_20(
+    public Task Bound_replay_survives_source_loss_only_after_the_session_receives_20(
         bool ackFirst,
         bool standalone
+    ) => RunCapturedBoundRequestAsync(ackFirst, standalone, abortCapture: false);
+
+    [Fact]
+    public Task Blocked_spot_relocation_replays_the_bound_request_once_on_the_live_source() =>
+        RunCapturedBoundRequestAsync(ackFirst: false, standalone: false, abortCapture: true);
+
+    private static async Task RunCapturedBoundRequestAsync(
+        bool ackFirst,
+        bool standalone,
+        bool abortCapture
     )
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -1166,6 +1176,7 @@ public sealed partial class HostRelocationSealStageTests
         var trace = new RelocationBehaviorTrace
         {
             SourceActorCaptureGate = capture.Task,
+            ExpectedDeliveryNode = abortCapture ? "source" : "target",
             ConfigureEntry = entry =>
                 entry.Handlers.AddActorPacket<SealStageEntryPushHandler, BehaviorActor>(
                     nameof(SealStageWork)
@@ -1402,6 +1413,25 @@ public sealed partial class HostRelocationSealStageTests
                     await admitted.Task.WaitAsync(token);
                     await context.Backlog.WaitForBacklogAsync(context.ActorId).WaitAsync(token);
                     Assert.False(core.Task.IsCompleted);
+                    if (abortCapture)
+                    {
+                        // Abort with the request in the source backlog and both peers connected.
+                        capture.SetException(new IOException("Source capture failed."));
+                        var blocked = await move.WaitAsync(token);
+                        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, blocked.Outcome);
+                        release.SetResult();
+                        allowDelivery.SetResult();
+                        await Task.WhenAny(request, handler.Disconnected.Task).WaitAsync(token);
+                        Assert.True(request.IsCompletedSuccessfully, request.Exception?.Message);
+                        Assert.Equal("direct", (await request).Marker);
+                        await core.Task.WaitAsync(token);
+                        await result.Task.WaitAsync(token);
+                        Assert.Equal(1, Volatile.Read(ref completions));
+                        Assert.Equal("direct", Assert.Single(trace.DeliveredMarkers));
+                        await source.StopAsync().WaitAsync(token);
+                        Assert.False(source.Runtime.IsStarted);
+                        return;
+                    }
                     if (!ackFirst)
                     {
                         session.DisconnectPeer(source.LocalNodeRid);
@@ -1547,6 +1577,11 @@ public sealed partial class HostRelocationSealStageTests
             standalone: standalone,
             receiveOrder: order
         );
+        if (abortCapture)
+            Assert.Equal(
+                new[] { ZlinkStreamMessageKind.Send, ZlinkStreamMessageKind.Response },
+                order.ToArray()
+            );
     }
 
     private sealed record BoundMemberRelocationContext(
