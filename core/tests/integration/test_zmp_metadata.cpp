@@ -954,10 +954,12 @@ void test_completion_lane_record_charge_limit_disconnects_on_empty_reply_parts (
     const uint64_t request_sequence =
       read_raw_request_sequence (application);
 
-    std::vector<unsigned char> wire;
+    std::vector<unsigned char> wire = make_zmp_wire_frame (
+      test_zmp_wire::zmp_flag_more, test_zmp_wire::zmp_kind_reply,
+      request_sequence, NULL, 0);
     const std::vector<unsigned char> empty_more = make_zmp_wire_frame (
-      test_zmp_wire::zmp_flag_more, test_zmp_wire::zmp_kind_reply, request_sequence, NULL, 0);
-    for (size_t i = 0; i < 100000; ++i)
+      test_zmp_wire::zmp_flag_more, test_zmp_wire::zmp_kind_data, 0, NULL, 0);
+    for (size_t i = 1; i < 100000; ++i)
         test_zmp_wire::append_wire_frame (&wire, empty_more);
     (void) send_all (completion, wire.data (), wire.size ());
 
