@@ -28,6 +28,9 @@ class i_decoder
 
     virtual msg_t *msg () = 0;
 
+    //  Notify a framed decoder that its underlying byte stream ended.
+    virtual int stream_end () { return 0; }
+
     //  Sever every reference the decoder holds into the session that fed
     //  it: the frame admission subject and an outstanding frame reservation
     //  (the reservation storage itself lives inside the session). The engine

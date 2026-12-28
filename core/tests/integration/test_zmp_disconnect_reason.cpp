@@ -94,13 +94,12 @@ zlink_monitor_event_t disconnect_after_partial_frame (bool reset_)
     const unsigned char payload[] = {0x41, 0x42, 0x43, 0x44};
     const std::vector<unsigned char> frame = test_zmp_wire::make_zmp_wire_frame (
       0, test_zmp_wire::zmp_kind_data, 0, payload, sizeof (payload));
-    net::write (peer, net::buffer (frame.data (), 5));
+    boost::system::error_code ignored;
+    net::write (peer, net::buffer (frame.data (), 5), ignored);
     if (reset_) {
-        boost::system::error_code ignored;
         peer.set_option (net::socket_base::linger (true, 0), ignored);
         peer.close (ignored);
     } else {
-        boost::system::error_code ignored;
         peer.shutdown (tcp_t::socket::shutdown_send, ignored);
     }
 
