@@ -801,14 +801,18 @@ public_host_runtime_t::create_reserved_actor_async (std::string actor_type,
                                       previous->second);
         const auto adopted =
           co_await host->_objects.adopt_reserved_actor_owner (reserved, actor_type);
+        if (adopted == stateful::stateful_error_t::generation_stale)
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "reserved Actor generation is older than the local Actor");
         if (adopted != stateful::stateful_error_t::none)
             throw std::runtime_error ("reserved Actor generation does not match the local Actor");
         co_await _spot_actor_index_lane.run_task ([&] {
             const auto found = _actors.find (reserved.key);
             if (found == _actors.end () || found->second.first != previous->first
                 || (found->second.second != previous->second && found->second.second != reserved))
-                throw std::runtime_error (
-                  "reserved Actor generation does not match the local Actor");
+                throw framework_exception_t (
+                  framework_error_kind_t::unavailable,
+                  "reserved Actor generation is no longer current on the local host");
             found->second.second = reserved;
         });
         co_return actor_handle_t (host, framework_actor_ref (reserved, previous->first), reserved);

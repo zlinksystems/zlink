@@ -6,6 +6,7 @@
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
@@ -377,6 +378,20 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
     try {
         auto actor_ref = actor_ref_from_spot_route (request);
         auto runtime = _runtime;
+        struct actor_retirement_guard_t
+        {
+            spot_node_runtime_t runtime;
+            std::string actor_id;
+            std::uint64_t generation;
+            bool owns;
+            bool keep_until_local_cleanup = false;
+            ~actor_retirement_guard_t ()
+            {
+                if (owns && !keep_until_local_cleanup)
+                    runtime.finish_local_object_creation_retirement ("actor:" + actor_id, generation);
+            }
+        };
+        std::optional<actor_retirement_guard_t> actor_retirement;
         std::optional<runtime::protocol::session_relocation_route_t> session_relocation_route;
         if (!request.session_relocation_route.empty ()) {
             session_relocation_route =
@@ -532,6 +547,30 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
             return activate_core_transfer_t::run (runtime, request, authority_owner_generation);
         };
         if (request.finalize) {
+            if (request.core_transfer) {
+                const auto deadline = header.deadline
+                                        ? runtime::messaging::request_deadline_from_unix_ms (
+                                            static_cast<std::uint64_t> (
+                                              std::stoull (*header.deadline)))
+                                        : std::chrono::steady_clock::time_point::max ();
+                auto retirement = co_await runtime.begin_local_object_creation_retirement (
+                  "actor:" + request.actor_id, request.actor_generation, deadline);
+                if (!retirement) {
+                    complete (detail::propagate_failure<zlink::message_t> (
+                      retirement, "Actor retirement wait failed"));
+                    co_return;
+                }
+                actor_retirement.emplace (actor_retirement_guard_t{
+                  runtime, request.actor_id, request.actor_generation, retirement.value ().first});
+                if (retirement.value ().second
+                    && (runtime.stopping () || std::chrono::steady_clock::now () >= deadline)) {
+                    complete (result_t<zlink::message_t>::failure (
+                      runtime.stopping () ? framework_error_kind_t::shutting_down
+                                          : framework_error_kind_t::deadline_exceeded,
+                      "Actor transfer prepare ended while waiting for local retirement"));
+                    co_return;
+                }
+            }
             if (request.target_owner_lease_generation
                 > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())) {
                 complete (result_t<zlink::message_t>::failure (
@@ -578,6 +617,8 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
                       core_activated, "target Framework Actor relocation activation failed"));
                     co_return;
                 }
+                if (actor_retirement)
+                    actor_retirement->keep_until_local_cleanup = true;
             }
         }
 

@@ -197,11 +197,51 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                 run (std::decay_t<decltype (source)> source,
                      std::decay_t<decltype (registration)> registration,
                      serializer_registry_t *serializers,
+                     std::shared_ptr<location_repository_t> store,
                      stateful::object_ref_t object,
                      std::string stable_type,
                      std::vector<std::byte> payload,
-                     std::string content_type)
+                     std::string content_type,
+                     std::chrono::steady_clock::time_point deadline)
                 {
+                    detail::spot_node_runtime_t spots (registration->spot_state);
+                    auto retirement = co_await spots.begin_local_object_creation_retirement (
+                      "spot:" + object.key, object.object_generation, deadline);
+                    if (!retirement)
+                        co_return detail::propagate_failure<host::user_spot_materialize_result_t> (
+                          retirement, "User Spot retirement wait failed");
+                    const bool owns_retirement = retirement.value ().first;
+                    struct retirement_guard_t
+                    {
+                        detail::spot_node_runtime_t &runtime;
+                        std::string key;
+                        std::uint64_t generation;
+                        bool active;
+                        ~retirement_guard_t ()
+                        {
+                            if (active)
+                                runtime.finish_local_object_creation_retirement (key, generation);
+                        }
+                    } retirement_guard{spots, "spot:" + object.key, object.object_generation,
+                                       owns_retirement};
+                    if (retirement.value ().second) {
+                        const auto current = co_await store->read_authority (
+                          spot_authority_key (object.key));
+                        const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
+                        if (!snapshot
+                            || snapshot->allocation.object_kind
+                                 != placement_object_kind_t::user_spot
+                            || snapshot->allocation.state != placement_allocation_state_t::reserved
+                            || snapshot->object_generation != object.object_generation
+                            || snapshot->authority_owner_generation
+                                 != object.authority_owner_generation
+                            || snapshot->allocation.target.mesh_name != object.mesh_name
+                            || snapshot->allocation.target.node_rid.value () != object.node_id) {
+                            co_return result_t<host::user_spot_materialize_result_t>::failure (
+                              framework_error_kind_t::unavailable,
+                              "User Spot reservation changed while local retirement was pending");
+                        }
+                    }
                     std::vector<std::uint8_t> rid_bytes;
                     rid_bytes.reserve (object.key.size ());
                     for (const auto value : object.key)
@@ -219,7 +259,6 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                         registration->spot_state->native_spots_by_id.insert_or_assign (native_id,
                                                                                        native_spot);
                     });
-                    detail::spot_node_runtime_t spots (registration->spot_state);
                     std::optional<detail::local_spot_create_result_t> created;
                     std::function<task_t<void> (bool)> preparation_terminal;
                     std::exception_ptr failure;
@@ -244,29 +283,68 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                         });
                         std::rethrow_exception (failure);
                     }
+                    if (created->accepted && owns_retirement) {
+                        struct settle_retirement_t
+                        {
+                            static task_t<void> run (
+                              std::shared_ptr<detail::spot_node_builder_state_t> state,
+                              std::string key,
+                              std::uint64_t generation,
+                              std::function<task_t<void> (bool)> terminal,
+                              bool accepted)
+                            {
+                                std::exception_ptr failure;
+                                try {
+                                    if (terminal)
+                                        co_await terminal (accepted);
+                                }
+                                catch (...) {
+                                    failure = std::current_exception ();
+                                }
+                                if (!accepted)
+                                    detail::spot_node_runtime_t (state)
+                                      .finish_local_object_creation_retirement (key, generation);
+                                if (failure)
+                                    std::rethrow_exception (failure);
+                            }
+                        };
+                        auto terminal = std::move (preparation_terminal);
+                        preparation_terminal = [state = registration->spot_state,
+                                                key = "spot:" + object.key,
+                                                generation = object.object_generation,
+                                                terminal = std::move (terminal)] (bool accepted) {
+                            return settle_retirement_t::run (state, key, generation, terminal,
+                                                             accepted);
+                        };
+                    }
                     std::optional<protocol::application_payload_t> application_reply;
                     if (created->reply) {
                         application_reply = protocol::application_payload_t{
                           stable_type, "application/octet-stream",
                           detail::message_to_raw (*created->reply, *serializers).to_bytes ()};
                     }
-                    co_return host::user_spot_materialize_result_t{
+                    host::user_spot_materialize_result_t result{
                       created->state == spot_create_state_t::created
                         || created->state == spot_create_state_t::existing,
                       std::move (application_reply), std::move (preparation_terminal)};
+                    if (created->accepted)
+                        retirement_guard.active = false;
+                    co_return result;
                 }
             };
             _nodes[index]->configure_user_spot_operations (
               store,
               [this, weak_registration = std::weak_ptr (registration),
-               weak_source = std::weak_ptr (source)] (
+               weak_source = std::weak_ptr (source), store] (
                 const stateful::object_ref_t &object, const std::string &stable_type,
                 const std::vector<std::byte> &payload,
-                const std::string &content_type) -> task_t<host::user_spot_materialize_result_t> {
+                const std::string &content_type,
+                std::chrono::steady_clock::time_point deadline)
+                -> task_t<host::user_spot_materialize_result_t> {
                   return materialize_user_spot_t::run (
                     detail::lock_runtime_owner (weak_source),
-                    detail::lock_runtime_owner (weak_registration), _serializers, object,
-                    stable_type, payload, content_type);
+                    detail::lock_runtime_owner (weak_registration), _serializers, store, object,
+                    stable_type, payload, content_type, deadline);
               },
               [weak_registration = std::weak_ptr (registration)] (
                 const std::string &spot_id, std::uint64_t object_generation,

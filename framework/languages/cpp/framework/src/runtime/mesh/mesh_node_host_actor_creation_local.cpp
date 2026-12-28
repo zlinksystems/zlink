@@ -101,6 +101,35 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
         (void) co_await await_result (abort ());
         co_return detail::result_access_t::failure<actor_create_result_t> (*admission_error);
     }
+    auto retirement = co_await node->begin_local_object_creation_retirement (
+      "actor:" + std::string (actor_id.value ()), fence.object_generation, deadline);
+    if (!retirement) {
+        (void) co_await await_result (abort ());
+        co_return detail::propagate_failure<actor_create_result_t> (
+          retirement, "Actor creation could not wait for local retirement");
+    }
+    const bool owns_retirement = retirement.value ().first;
+    if (retirement.value ().second) {
+        const auto current = co_await await_result (
+          _location_store->read_authority (actor_authority_key (actor_id.value ())));
+        const auto *snapshot = current ? std::get_if<authority_snapshot_t> (&current.value ())
+                                       : nullptr;
+        if (!snapshot || snapshot->allocation.object_kind != placement_object_kind_t::actor
+            || snapshot->allocation.state != placement_allocation_state_t::reserved
+            || snapshot->object_generation != fence.object_generation
+            || snapshot->authority_owner_generation != fence.authority_owner_generation
+            || snapshot->store_version != fence.expected_store_version
+            || !snapshot->pending_creation
+            || snapshot->pending_creation->reservation_id != fence.reservation_id) {
+            if (owns_retirement)
+                node->finish_local_object_creation_retirement ("actor:" + std::string (actor_id.value ()),
+                                                              fence.object_generation);
+            (void) co_await await_result (abort ());
+            co_return result_t<actor_create_result_t>::failure (
+              framework_error_kind_t::unavailable,
+              "Actor reservation changed while local retirement was pending");
+        }
+    }
     const auto created = co_await await_result (node->create_application_actor_async (
       stable_type, std::string (actor_id.value ()), fence.object_generation,
       fence.authority_owner_generation));
@@ -109,9 +138,15 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
         (void) co_await await_result (abort ());
         if (created)
             node->settle_application_actor_creation (created.value (), false);
+        else if (owns_retirement)
+            node->finish_local_object_creation_retirement ("actor:" + std::string (actor_id.value ()),
+                                                          fence.object_generation);
         co_return cancel (*interrupted);
     }
     if (!created) {
+        if (owns_retirement)
+            node->finish_local_object_creation_retirement ("actor:" + std::string (actor_id.value ()),
+                                                          fence.object_generation);
         (void) co_await await_result (abort ());
         co_return detail::propagate_failure<actor_create_result_t> (
           created, "Actor runtime could not prepare the reservation");
@@ -149,7 +184,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     auto terminal = published->task ();
     detail::observe_task_completion (
       creation, [node, attempt, actor = created.value (), published,
-                 activation_admission = std::move (activation_admission)] (
+                 activation_admission = std::move (activation_admission), owns_retirement] (
                   const result_t<actor_create_result_t> &result) mutable {
           // complete_creation has published the Ready/Created terminal.
           // Publish the creation completion before opening Actor ingress.

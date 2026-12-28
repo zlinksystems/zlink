@@ -298,7 +298,8 @@ using user_spot_materializer_t =
   std::function<task_t<user_spot_materialize_result_t> (const stateful::object_ref_t &,
                                                         const std::string &,
                                                         const std::vector<std::byte> &,
-                                                        const std::string &)>;
+                                                        const std::string &,
+                                                        std::chrono::steady_clock::time_point)>;
 
 /* Close step 1 of one authority kind (Spot address messaging §7). An empty
  * `release` means step 1 ended the Close with `result` and left the authority

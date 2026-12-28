@@ -107,11 +107,15 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
 
     std::optional<actor_ref_t> actor;
     std::shared_ptr<void> admission;
+    bool owns_retirement = false;
     const auto finish = [&] (host::actor_create_operation_result_t result, bool ready = false) {
         ready = ready && !attempt.discarded ();
         admission.reset ();
         if (actor && !ready)
             node->settle_application_actor_creation (*actor, false);
+        else if (!actor && owns_retirement)
+            node->finish_local_object_creation_retirement ("actor:" + request.actor_id,
+                                                          fence.object_generation);
         completion (std::move (result));
         if (actor && ready)
             node->settle_application_actor_creation (*actor, true);
@@ -231,6 +235,20 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     if (admission_failure) {
         co_await abort (admission_failure);
         co_return;
+    }
+    auto retirement = co_await node->begin_local_object_creation_retirement (
+      "actor:" + request.actor_id, fence.object_generation,
+      messaging::request_deadline_from_unix_ms (request.deadline_unix_ms));
+    if (!retirement) {
+        co_await abort (retirement.exception ());
+        co_return;
+    }
+    owns_retirement = retirement.value ().first;
+    if (retirement.value ().second) {
+        if (const auto interrupted = creation_interruption (attempt, deadline)) {
+            co_await abort (*interrupted);
+            co_return;
+        }
     }
     auto created = co_await await_result (node->create_application_actor_async (
       request.stable_type, request.actor_id, fence.object_generation,

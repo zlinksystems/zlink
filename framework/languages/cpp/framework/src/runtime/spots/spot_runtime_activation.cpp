@@ -267,6 +267,22 @@ void spot_node_runtime_t::close_user_spot_owner (const std::string &spot_id,
                                                  runtime::host::spot_close_begin_t begin,
                                                  runtime::host::spot_close_done_t done)
 {
+    const auto state_owner = _state;
+    auto finish = [state_owner, spot_id, object_generation, done = std::move (done)] (
+                    result_t<bool> result) mutable {
+        std::exception_ptr failure;
+        try {
+            if (done)
+                done (std::move (result));
+        }
+        catch (...) {
+            failure = std::current_exception ();
+        }
+        spot_node_runtime_t (state_owner).finish_local_object_creation_retirement (
+          "spot:" + spot_id, object_generation);
+        if (failure)
+            std::rethrow_exception (failure);
+    };
     auto state = _state->lane
                    .run ([&] {
                        const auto found = _state->spot_contexts_by_id.find (spot_id);
@@ -277,13 +293,13 @@ void spot_node_runtime_t::close_user_spot_owner (const std::string &spot_id,
                    })
                    .get ();
     if (state) {
-        state->request_close (std::move (begin), std::move (done),
+        state->request_close (std::move (begin), std::move (finish),
                               spot_close_reason_t::explicit_close, deadline);
         return;
     }
     // 해당 generation의 local activation이 없으면 기존 authority owner가
     // Missing·다른 generation·owner fence를 분류합니다.
-    runtime::host::run_authority_close (std::move (begin), std::move (done), {});
+    runtime::host::run_authority_close (std::move (begin), std::move (finish), {});
 }
 
 bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point deadline_at,
@@ -588,6 +604,73 @@ void spot_node_runtime_t::attach_native_node (std::shared_ptr<runtime::host::mes
                 _state->instance_spot_idle_timer = std::move (timer);
         });
     }
+}
+
+task_t<result_t<std::pair<bool, bool>>>
+spot_node_runtime_t::begin_local_object_creation_retirement (
+  std::string object_key,
+  std::uint64_t object_generation,
+  std::chrono::steady_clock::time_point deadline)
+{
+    const auto state = _state;
+    struct decision_t
+    {
+        std::shared_ptr<spot_node_builder_state_t::local_object_creation_retirement_t> wait;
+        bool inserted = false;
+        bool shutting_down = false;
+    };
+    bool waited = false;
+    for (;;) {
+        auto decision = co_await state->lane.run_task ([state, &object_key, object_generation] {
+            decision_t result;
+            if (state->stopping.load (std::memory_order_acquire)) {
+                result.shutting_down = true;
+                return result;
+            }
+            const auto found = state->local_object_creation_retirements.find (object_key);
+            if (found != state->local_object_creation_retirements.end ()) {
+                if (found->second->object_generation < object_generation)
+                    result.wait = found->second;
+                return result;
+            }
+            auto retirement = std::make_shared<
+              spot_node_builder_state_t::local_object_creation_retirement_t> ();
+            retirement->object_generation = object_generation;
+            state->local_object_creation_retirements.emplace (object_key, std::move (retirement));
+            result.inserted = true;
+            return result;
+        });
+        if (decision.shutting_down)
+            co_return result_t<std::pair<bool, bool>>::failure (
+              framework_error_kind_t::shutting_down, "Spot host is stopping");
+        if (!decision.wait)
+            co_return result_t<std::pair<bool, bool>>::success (
+              std::pair<bool, bool>{decision.inserted, waited});
+
+        const auto completed = co_await runtime::observe_until (
+          decision.wait->terminal->task (), deadline);
+        if (!completed)
+            co_return detail::propagate_failure<std::pair<bool, bool>> (
+              completed, "Actor creation retirement wait ended");
+        waited = true;
+    }
+}
+
+void spot_node_runtime_t::finish_local_object_creation_retirement (
+  std::string object_key, std::uint64_t object_generation) noexcept
+{
+    const auto state = _state;
+    std::shared_ptr<spot_node_builder_state_t::local_object_creation_retirement_t> retirement;
+    state->lane.run_sync ([&] {
+        const auto found = state->local_object_creation_retirements.find (object_key);
+        if (found == state->local_object_creation_retirements.end ()
+            || found->second->object_generation != object_generation)
+            return;
+        retirement = std::move (found->second);
+        state->local_object_creation_retirements.erase (found);
+    });
+    if (retirement)
+        retirement->terminal->complete (result_t<void>::success ());
 }
 
 void spot_node_runtime_t::detach_native_node ()

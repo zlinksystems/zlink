@@ -152,6 +152,8 @@ void drain_spot_node_executors (spot_node_builder_state_t &node,
         std::shared_ptr<runtime::offload_executor_t> deadline_executor;
         std::shared_ptr<runtime::offload_executor_t> worker_executor;
         std::stop_source cancellation;
+        std::vector<std::shared_ptr<spot_node_builder_state_t::local_object_creation_retirement_t>>
+          local_actor_creations;
     };
     auto plan = node.lane.run_sync ([&] {
         drain_plan_t result;
@@ -176,8 +178,15 @@ void drain_spot_node_executors (spot_node_builder_state_t &node,
         result.cancellation = node.worker_cancellation;
         result.deadline_executor = node.deadline_executor;
         result.worker_executor = node.worker_executor;
+        for (auto &[_, creation] : node.local_object_creation_retirements)
+            result.local_actor_creations.push_back (std::move (creation));
+        node.local_object_creation_retirements.clear ();
         return result;
     });
+
+    for (const auto &creation : plan.local_actor_creations)
+        creation->terminal->complete (result_t<void>::failure (
+          framework_error_kind_t::shutting_down, "Spot host is stopping"));
 
     // Host relocation §14: accepted work retains its execution resources
     // until it settles, including cancellation after the host deadline.
