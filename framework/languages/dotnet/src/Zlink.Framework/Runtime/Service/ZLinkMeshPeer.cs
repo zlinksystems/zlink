@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Diagnostics;
+
 namespace Zlink.Framework.Runtime.Service;
 
 /// <summary>Owns one configured endpoint registration and its connection attempt.</summary>
@@ -90,8 +92,29 @@ internal sealed class ZLinkMeshPeer(ulong snapshotId)
             {
                 var ended = _connection;
                 _connection = null;
-                ended?.Cancel();
+                if (ended is not null)
+                    _ = EndConnectionAsync(ended);
             }
+        }
+    }
+
+    internal static Task CancelOutsideLaneAsync(CancellationTokenSource source)
+    {
+        // A seal waiter can reenter mesh state to abort the route. Publish
+        // cancellation now, without flowing the current lane to its callbacks.
+        using (ExecutionContext.SuppressFlow())
+            return source.CancelAsync();
+    }
+
+    private static async Task EndConnectionAsync(CancellationTokenSource connection)
+    {
+        try
+        {
+            await CancelOutsideLaneAsync(connection).ConfigureAwait(false);
+        }
+        catch (AggregateException failure)
+        {
+            ZLinkFrameworkDebugLog.TaskFailure(nameof(EndConnectionAsync), failure);
         }
     }
 

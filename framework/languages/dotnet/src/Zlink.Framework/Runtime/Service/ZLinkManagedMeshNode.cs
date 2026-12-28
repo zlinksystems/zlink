@@ -4717,12 +4717,13 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     {
         var failures = new ZLinkFailureCollector();
         CloseSubmissions();
-        var receiveLoop = RunState(() =>
+        var (receiveLoop, cancellation) = RunState(() =>
         {
-            _stop?.Cancel();
+            var callbacks = _stop is null ? Task.CompletedTask : Peer.CancelOutsideLaneAsync(_stop);
             SignalReceiveOwner();
-            return _receiveLoop;
+            return (_receiveLoop, callbacks);
         });
+        await failures.CaptureAsync(() => new ValueTask(cancellation)).ConfigureAwait(false);
         // The explicit wake above releases the receive wait. The router,
         // poller and monitor close only after the receive loop has
         // returned: a close while the loop is inside a Core call is refused with
