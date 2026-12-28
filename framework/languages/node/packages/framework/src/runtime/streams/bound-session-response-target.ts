@@ -123,11 +123,10 @@ export function boundSessionErrorPayload(error: unknown, remote = true): {
           ? ZLinkFrameworkErrorKind.Unavailable
           : ZLinkFrameworkErrorKind.InternalFailure
     ),
-    message:
-      remote && !(error instanceof ZLinkRouteDisconnectedError)
-        ? remoteErrorMessage(error)
-        : error instanceof Error
-          ? error.message
-          : String(error)
+    message: remote ? remoteErrorMessage(error) : localErrorMessage(error)
   };
+}
+
+function localErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
