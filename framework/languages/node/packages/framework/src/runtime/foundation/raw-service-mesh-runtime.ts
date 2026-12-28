@@ -333,13 +333,14 @@ export class RawServiceMeshRuntime {
     this.applicationJobQueue = options.applicationJobQueue;
     this.peerAdmissionSealed = options.peerAdmissionSealed;
     this.hostPreSubmitAbortSignal = options.preSubmitAbortSignal;
-    this.combinedApplicationPreSubmitSignal =
-      options.applicationPreSubmitAbortSignal === undefined
-        ? this.localApplicationDrain.signal
-        : AbortSignal.any([
-            this.localApplicationDrain.signal,
-            options.applicationPreSubmitAbortSignal
-          ]);
+    // Application requests end on Draining and on every stop that also ends lifecycle requests.
+    this.combinedApplicationPreSubmitSignal = AbortSignal.any([
+      this.localApplicationDrain.signal,
+      this.drainingStop.signal,
+      ...(options.applicationPreSubmitAbortSignal === undefined
+        ? []
+        : [options.applicationPreSubmitAbortSignal])
+    ]);
     if (this.hostPreSubmitAbortSignal !== undefined) {
       if (this.hostPreSubmitAbortSignal.aborted) {
         this.abortPreSubmitRequests(this.hostPreSubmitAbortSignal.reason);

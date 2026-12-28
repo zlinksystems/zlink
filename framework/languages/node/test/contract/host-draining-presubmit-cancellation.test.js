@@ -401,6 +401,30 @@ test(
   }
 );
 
+test('a requested shutdown ends an unsent mesh node request before draining', GUARD, async (t) => {
+  const routeWait = observeRouteWait(t);
+  const { client } = await startHosts(t, { connect: false });
+  let settled = false;
+  routeWait.arm();
+  const outcome = client
+    .requestToNode('echo')
+    .then(
+      (reply) => ({ ok: true, value: reply.value }),
+      (error) => ({ ok: false, kind: error.kind ?? error.name })
+    )
+    .finally(() => {
+      settled = true;
+    });
+  await routeWait.waitUntilSubscribed(() => settled);
+
+  client.host.shutdownRequested.abort(new Error('Shutdown requested.'));
+
+  await waitUntil(() => settled, 'request still waits after shutdown was requested', 5_000);
+  assert.equal(client.host.outboundDrainingSignal.aborted, false);
+  assert.deepEqual(await outcome, { ok: false, kind: ErrorKind.ShuttingDown });
+  routeWait.assertReleasedWithoutSend();
+});
+
 test('draining waits for an already-sent request to receive its reply', GUARD, async (t) => {
   const { client, entered, released } = await startHosts(t, { connect: true });
   const request = client.requestToNode('hold', LONG_TIMEOUT_MS);
