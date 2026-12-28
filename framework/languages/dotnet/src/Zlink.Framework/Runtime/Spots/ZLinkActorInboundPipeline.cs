@@ -1097,7 +1097,7 @@ internal sealed class ZLinkActorInboundPipeline(
         }
         finally
         {
-            await boundSession.DisposeAsync().ConfigureAwait(false);
+            await boundSession.DisposeAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 

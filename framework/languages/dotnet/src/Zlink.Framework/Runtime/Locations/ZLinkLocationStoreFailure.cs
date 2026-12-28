@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Systems.Zlink;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Spots;
 
@@ -87,18 +88,34 @@ internal static class ZLinkLocationStoreFailure
             );
 
     // A failed read, blob operation or relay can be retried after unavailability.
-    internal static bool IsUnavailable(Exception error, CancellationToken cancellationToken) =>
-        !cancellationToken.IsCancellationRequested
-        && error is not ZLinkRelocationDataLostException
-        && error
-            is IOException
-                or TimeoutException
-                or ZLinkFrameworkException
-                {
-                    Kind: ZLinkFrameworkErrorKind.Unavailable
-                        or ZLinkFrameworkErrorKind.Rejected
-                        or ZLinkFrameworkErrorKind.DeadlineExceeded,
-                };
+    internal static bool IsUnavailable(Exception error, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested || error is ZLinkRelocationDataLostException)
+            return false;
+
+        if (
+            error
+                is IOException
+                    or TimeoutException
+                    or ZLinkFrameworkException
+                    { RetryAdvice: ZLinkRetryAdvice.RetryAfterBackoff }
+        )
+            return true;
+
+        for (Exception? current = error; current is not null; current = current.InnerException)
+            if (
+                current
+                    is ZlinkSubmitException
+                    {
+                        Result: ZlinkSubmitException.ErrorCode.Backpressured
+                            or ZlinkSubmitException.ErrorCode.NotConnected
+                            or ZlinkSubmitException.ErrorCode.NotFound,
+                    }
+            )
+                return true;
+
+        return false;
+    }
 
     // A failed authority read can be retried only after transient unavailability,
     // never on cancellation, disposal, or permanent errors.

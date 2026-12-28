@@ -826,7 +826,7 @@ internal sealed class ZLinkSessionActorCoordinator(
         // carry a request seq from stream-level bookkeeping).
         if (header.Kind == ZlinkStreamMessageKind.Request && header.RequestSeq is not null)
         {
-            await using var boundSessionScope = ZLinkBoundSessionDispatchScope.Enter(
+            var boundSessionScope = ZLinkBoundSessionDispatchScope.Enter(
                 actorRef.ActorId
             );
             try
@@ -852,7 +852,7 @@ internal sealed class ZLinkSessionActorCoordinator(
             }
             finally
             {
-                await boundSessionScope.DrainAsync(cancellationToken).ConfigureAwait(false);
+                await boundSessionScope.DisposeAsync(cancellationToken).ConfigureAwait(false);
             }
             return;
         }

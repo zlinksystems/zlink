@@ -1,3 +1,4 @@
+using Systems.Zlink;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Runtime.Locations;
 
@@ -61,11 +62,11 @@ public sealed class ReconciliationRunnerTests
     }
 
     [Fact]
-    public async Task LocationRuntime_S9_3_Reconciliation_UsesTerminalClassification()
+    public async Task LocationRuntime_Section9_3_Reconciliation()
     {
-        var unavailable = new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.Unavailable,
-            "Temporary route absence."
+        var unavailable = new InvalidOperationException(
+            "The reply route could not be admitted.",
+            new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
         );
         var protocolError = new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.ProtocolError,
