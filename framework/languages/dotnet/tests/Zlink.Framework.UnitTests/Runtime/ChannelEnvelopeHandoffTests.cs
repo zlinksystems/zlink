@@ -249,7 +249,8 @@ public sealed class ChannelEnvelopeHandoffTests
         using var listener = new ActivityListener
         {
             ShouldListenTo = source =>
-                source.Name == Zlink.Framework.Runtime.Diagnostics.ZLinkTelemetry.ActivitySourceName,
+                source.Name
+                == Zlink.Framework.Runtime.Diagnostics.ZLinkTelemetry.ActivitySourceName,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) =>
                 ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = activity =>

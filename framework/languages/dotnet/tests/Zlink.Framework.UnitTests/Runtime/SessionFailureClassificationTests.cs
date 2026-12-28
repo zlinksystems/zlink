@@ -277,7 +277,10 @@ public sealed partial class EntrySpotActorDispatchTests
             using var error = System.Text.Json.JsonDocument.Parse(reply!.Value.Body);
             Assert.Equal(code, error.RootElement.GetProperty("code").GetString());
             if (failure == "handler")
-                Assert.Equal("The request failed.", error.RootElement.GetProperty("message").GetString());
+                Assert.Equal(
+                    "The request failed.",
+                    error.RootElement.GetProperty("message").GetString()
+                );
             Assert.False(runtime.TryGetActorBoundSession(actorRef.ActorId, out _));
         }
         finally
