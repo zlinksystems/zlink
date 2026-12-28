@@ -49,14 +49,18 @@ public sealed class SpotShutdownExecutionTests
             .Build();
         await host.StartAsync();
         var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
-        var catalog = runtime.GetSpotNodeRuntime("forced-stop-late-spot").Catalog;
+        var node = runtime.GetSpotNodeRuntime("forced-stop-late-spot");
+        var catalog = node.Catalog;
         await host
             .Services.GetRequiredService<IZLinkSpotManager>()
             .GetOrCreate("seed", "seed")
             .InMesh("forced-stop-late-spot")
             .Async();
-        var lateCreate = catalog
-            .CreateAsync(typeof(LateClosingSpot), ZLinkMessage.Empty, CancellationToken.None)
+        var lateCreate = host
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .Create("late")
+            .InMesh("forced-stop-late-spot")
+            .Async()
             .AsTask();
         await probe.InitializationEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var shutdownSnapshotReached = new TaskCompletionSource(
@@ -75,12 +79,15 @@ public sealed class SpotShutdownExecutionTests
         };
 
         using var forceStop = new CancellationTokenSource();
-        var stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
+        var stopping = node.ForceStopAsync(forceStop.Token).AsTask();
         try
         {
             await shutdownSnapshotReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
             probe.ReleaseInitialization.TrySetResult();
-            Assert.Equal(ZLinkSpotCreateState.Created, (await lateCreate).State);
+            Assert.Equal(
+                ZLinkSpotCreateState.Created,
+                (await lateCreate.WaitAsync(TimeSpan.FromSeconds(5))).State
+            );
             forceStop.Cancel();
             releaseClose.TrySetResult();
             await Assert.ThrowsAsync<OperationCanceledException>(() =>
@@ -92,6 +99,7 @@ public sealed class SpotShutdownExecutionTests
         finally
         {
             forceStop.Cancel();
+            probe.ReleaseInitialization.TrySetResult();
             releaseClose.TrySetResult();
             await host.StopAsync();
         }
@@ -134,7 +142,6 @@ public sealed class SpotShutdownExecutionTests
             .Async();
         var node = runtime.GetSpotNodeRuntime("forced-stop-close-fallback");
         var activation = Assert.Single(node.Spots);
-        var spot = Assert.IsType<LateClosingSpot>(activation.Spot);
         var joinedClose = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -146,9 +153,14 @@ public sealed class SpotShutdownExecutionTests
         );
         using var forceStop = new CancellationTokenSource();
         node.Catalog.CloseTransactionJoined = () => joinedClose.TrySetResult();
-        var member = (
-            await runtime.CreateActorAsync("member", "member")
-        ).Actor;
+        Assert.IsType<ZLinkActorCreateResult.Created>(
+            await host
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate("member", "member")
+                .InMesh("forced-stop-close-fallback")
+                .Async()
+        );
+        var member = Assert.IsType<MemberActor>(await runtime.FindActorAsync("member"));
         Assert.True(
             (await activation.JoinActorAsync(member, ZLinkMessage.Empty, CancellationToken.None))
                 .Accepted
@@ -165,12 +177,14 @@ public sealed class SpotShutdownExecutionTests
             closeQueued.TrySetResult();
             releaseClose.Task.GetAwaiter().GetResult();
         };
-        var explicitClose = spot.Context.CloseAsync(CancellationToken.None).AsTask();
+        var explicitClose = Task.Run(async () =>
+            await node.Catalog.CloseAsync(activation.SpotId, CancellationToken.None)
+        );
         Task? stopping = null;
         try
         {
             await closeQueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
+            stopping = node.ForceStopAsync(forceStop.Token).AsTask();
             await joinedClose.Task.WaitAsync(TimeSpan.FromSeconds(5));
             forceStop.Cancel();
             releaseClose.TrySetResult();
