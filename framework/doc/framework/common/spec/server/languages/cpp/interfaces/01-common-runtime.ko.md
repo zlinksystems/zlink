@@ -302,9 +302,7 @@ public:
 } // namespace zlink::framework
 ```
 
-그래서 handler나 callback 안에서 app_t::run을 부르면 host를 시작하지 않고 실패한다. run은 invalid_operation을 기록하고 1을 반환하며, app의 상태는 바꾸지 않는다.
-
-위 수명 규칙은 app의 내부 owner와 standalone owner 모두에 적용한다. 정상적인 소멸자
+위 수명 규칙은 app의 내부 owner와 standalone owner 모두에 적용한다. 그래서 handler나 callback 안에서 app_t::run을 부르면 host를 시작하지 않고 실패한다. run은 invalid_operation을 기록하고 1을 반환하며, app의 상태는 바꾸지 않는다. 정상적인 소멸자
 실행만으로도 같은 drain·join이 끝난다. 호출자는 owner를 닫거나 소멸한 뒤에 process를 종료한다.
 Owner가 해제되지 않은 채 process가 끝나는 경우에는 암묵적인 전역 drain이 없으며 남은 callback의
 완료를 보장하지 않는다. Callback이 참조하는 application 자원도 owner 종료가 끝날 때까지 유지한다.

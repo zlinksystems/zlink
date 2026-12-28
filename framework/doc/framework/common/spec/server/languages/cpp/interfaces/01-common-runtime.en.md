@@ -339,9 +339,7 @@ public:
 } // namespace zlink::framework
 ```
 
-So calling app_t::run in a handler or callback fails before the host starts. run records invalid_operation, returns 1, and leaves the app state unchanged.
-
-These lifetime rules apply to both an app's internal owner and standalone owners.
+These lifetime rules apply to both an app's internal owner and standalone owners. So calling app_t::run in a handler or callback fails before the host starts. run records invalid_operation, returns 1, and leaves the app state unchanged.
 Normal destructor execution alone completes the same drain and join. The caller
 closes or destroys owners before terminating the process. If the process ends
 without releasing an owner, there is no implicit global drain and completion of
