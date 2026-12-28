@@ -1024,15 +1024,19 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                     mesh::service_mailbox_t::application_dispatch_t resume = {});
 
   private:
-    bool track_owned_infrastructure_task (task_t<void> task);
+    std::shared_ptr<void> reserve_owned_infrastructure_task ();
+    void observe_owned_infrastructure_task (task_t<void> task);
+    void release_owned_infrastructure_task () noexcept;
     void drain_owned_infrastructure_tasks () noexcept;
     task_t<void> complete_session_relocation_seal (
       protocol::session_relocation_seal_t seal,
       location_owner_token_t owner,
       std::vector<std::uint8_t> response_routing_id,
-      std::function<void (const std::vector<std::uint8_t> &)> reconcile);
+      std::function<void (const std::vector<std::uint8_t> &)> reconcile,
+      std::shared_ptr<void> reservation);
     task_t<void> complete_bound_session_close (mesh::service_mailbox_record_t record,
-                                               task_t<void> close);
+                                               task_t<void> close,
+                                               std::shared_ptr<void> reservation);
     template <typename Parts> bool reply_parts (const reply_token_t &token, Parts &&parts);
     mesh::service_node_descriptor_t
     expected_peer_descriptor (const std::string &endpoint,
@@ -1276,7 +1280,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       _late_session_route_update_reporter;
     std::mutex _owned_infrastructure_mutex;
     std::condition_variable _owned_infrastructure_changed;
-    std::vector<std::shared_ptr<task_t<void>>> _owned_infrastructure_tasks;
+    std::size_t _owned_infrastructure_task_count = 0;
     bool _owned_infrastructure_closing = false;
     using session_seal_local_completion_t = std::function<void (
       foundation::operation_terminal_t, std::optional<protocol::session_relocation_sealed_t>)>;

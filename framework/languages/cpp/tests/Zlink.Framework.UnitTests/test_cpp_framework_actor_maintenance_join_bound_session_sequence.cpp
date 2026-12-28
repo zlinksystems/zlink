@@ -5,6 +5,7 @@
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
 #include "../support/host_lifecycle_wait.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/state_lane_test_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
@@ -249,6 +250,13 @@ TEST (BoundSessionPush, DistinguishesUnboundActorFromCompletedDestroy)
 
 namespace
 {
+fw::task_t<void> wait_for_infrastructure_release (std::shared_ptr<void> reservation,
+                                                  fw::task_t<void> release)
+{
+    co_await release;
+    (void) reservation;
+}
+
 struct cleanup_push_host_t
 {
     fw::runtime::stateful::object_ref_t object () const
@@ -315,6 +323,36 @@ struct cleanup_push_host_t
       fw::node_rid_t::from_string (first_rid), actor_type, actor_id, 1);
 };
 } // namespace
+
+TEST (SessionActorBinding, OwnedInfrastructureTaskReservationDrainsOnClose)
+{
+    using namespace zlink::framework;
+    namespace host = runtime::host;
+    auto host_runtime = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{runtime::mesh::raw_mesh_node_options_t{
+        .descriptor = {"owned-infrastructure-drain", {'a'}, 1, 1, "tcp://127.0.0.1:0", {}},
+        .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
+    auto reservation = host::public_host_runtime_test_access_t::reserve_owned_infrastructure_task (
+      *host_runtime);
+    ASSERT_TRUE (reservation);
+    auto release = std::make_shared<task_completion_source_t<void>> ();
+    host::public_host_runtime_test_access_t::observe_owned_infrastructure_task (
+      *host_runtime,
+      wait_for_infrastructure_release (std::move (reservation), release->task ()));
+
+    std::atomic_bool drained = false;
+    std::thread closer ([&] {
+        host::public_host_runtime_test_access_t::drain_owned_infrastructure_tasks (*host_runtime);
+        drained.store (true, std::memory_order_release);
+    });
+    host::public_host_runtime_test_access_t::wait_for_infrastructure_closing (*host_runtime);
+    EXPECT_FALSE (host::public_host_runtime_test_access_t::reserve_owned_infrastructure_task (
+      *host_runtime));
+    EXPECT_FALSE (drained.load (std::memory_order_acquire));
+    release->complete (result_t<void>::success ());
+    closer.join ();
+    EXPECT_TRUE (drained.load (std::memory_order_acquire));
+}
 
 TEST (BoundSessionPush, CreationRejectReturnsNotFound)
 {
