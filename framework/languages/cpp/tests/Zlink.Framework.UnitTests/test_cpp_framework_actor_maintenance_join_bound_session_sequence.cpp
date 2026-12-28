@@ -1063,8 +1063,8 @@ TEST (SessionActorBinding, BindingLaneSubmitsPendingBeforeConcurrentPush)
         order.push_back ("new-push");
         co_return;
     };
-    std::promise<void> late_submission_queued;
-    const auto queued = late_submission_queued.get_future ().share ();
+    std::promise<void> late_submission_started;
+    const auto started = late_submission_started.get_future ().share ();
     std::thread late_thread;
     std::atomic_bool late_push_succeeded = false;
     std::atomic_bool late_submission_reached_lane = false;
@@ -1075,13 +1075,13 @@ TEST (SessionActorBinding, BindingLaneSubmitsPendingBeforeConcurrentPush)
             order.push_back ("pending-1");
         }
         late_thread = std::thread ([&] {
+            late_submission_started.set_value ();
             auto late = sessions.submit_outbound (actor.key, actor.object_generation, 41,
                                                   dispatch_options_t{}, late_submit);
-            late_submission_queued.set_value ();
             const auto outcome = std::move (late).result ();
             late_push_succeeded.store (outcome && outcome.value (), std::memory_order_release);
         });
-        queued.wait ();
+        started.wait ();
         late_submission_reached_lane.store (
           st::stream_session_registry_test_access_t::wait_for_lane_work (
             sessions, 1, std::chrono::steady_clock::now () + 2s),
@@ -1220,6 +1220,7 @@ TEST (SessionActorBinding, PendingCloseThatExpiresBeforeBindDoesNotCloseSession)
     std::atomic_bool request_pending = true;
     std::atomic_uint32_t physical_close_count = 0;
     std::atomic_uint32_t push_count = 0;
+    std::atomic_uint32_t completion_count = 0;
     const auto connection = sessions.open (
       client_rid.to_hex (), {}, owner_rid, 11, [&] {
           physical_close_count.fetch_add (1, std::memory_order_relaxed);
@@ -1233,7 +1234,11 @@ TEST (SessionActorBinding, PendingCloseThatExpiresBeforeBindDoesNotCloseSession)
       runtime::protocol::bound_session_close_t{0, actor.key, actor.object_generation, fence}, fence,
       [&request_pending] { return request_pending.load (std::memory_order_acquire); });
     auto close_done = std::async (std::launch::async,
-                                  [close = std::move (close)] () mutable { return close.result (); });
+                                  [close = std::move (close), &completion_count] () mutable {
+                                      auto result = close.result ();
+                                      completion_count.fetch_add (1, std::memory_order_relaxed);
+                                      return result;
+                                  });
     const auto deadline = std::chrono::steady_clock::now () + 2s;
     ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
       sessions, 1, deadline));
@@ -1241,6 +1246,7 @@ TEST (SessionActorBinding, PendingCloseThatExpiresBeforeBindDoesNotCloseSession)
     const auto [bind_error, binding] = sessions.bind_remote (connection, actor, 17, 19, {}, 62);
     ASSERT_EQ (bind_error, st::stateful_error_t::none);
     EXPECT_FALSE (close_done.get ());
+    EXPECT_EQ (completion_count.load (std::memory_order_relaxed), 1);
     EXPECT_EQ (physical_close_count.load (std::memory_order_relaxed), 0);
 
     const auto push = [&push_count] (const st::stream_binding_t &,
@@ -1249,6 +1255,67 @@ TEST (SessionActorBinding, PendingCloseThatExpiresBeforeBindDoesNotCloseSession)
         co_return;
     };
     auto submitted = sessions.submit_outbound (actor.key, actor.object_generation, 62,
+                                               dispatch_options_t{}, push);
+    const auto pushed = std::move (submitted).result ();
+    ASSERT_TRUE (pushed);
+    EXPECT_TRUE (pushed.value ());
+    EXPECT_EQ (push_count.load (std::memory_order_relaxed), 1);
+}
+
+TEST (SessionActorBinding, PendingCloseThatIsCancelledBeforeBindDoesNotCloseSession)
+{
+    using namespace zlink::framework;
+    namespace st = runtime::stateful;
+    const auto owner_rid = zlink::routing_id_t::from ("cancelled-close-owner");
+    const auto client_rid = zlink::routing_id_t::from ("cancelled-close-client");
+    const st::object_ref_t actor{st::object_kind_t::actor,
+                                 "cancelled-close-actor",
+                                 7,
+                                 13,
+                                 "cancelled-close",
+                                 "actor-owner"};
+    st::stream_session_registry_t sessions (
+      [actor] (const std::string &key) -> std::optional<st::object_ref_t> {
+          return key == actor.key ? std::optional (actor) : std::nullopt;
+      });
+    std::atomic_bool request_pending = true;
+    std::atomic_uint32_t physical_close_count = 0;
+    std::atomic_uint32_t push_count = 0;
+    std::atomic_uint32_t completion_count = 0;
+    const auto connection = sessions.open (
+      client_rid.to_hex (), {}, owner_rid, 11, [&] {
+          physical_close_count.fetch_add (1, std::memory_order_relaxed);
+          return task_t<void> (result_t<void>::success ());
+      });
+    ASSERT_EQ (sessions.begin_bind (connection, actor.key, actor.object_generation, 66),
+               st::stateful_error_t::none);
+    const runtime::protocol::retired_bound_session_route_fence_t fence{
+      owner_rid.to_bytes (), 11, "session-owner", 23, client_rid.to_bytes (), 66};
+    auto close = sessions.close_current (
+      runtime::protocol::bound_session_close_t{0, actor.key, actor.object_generation, fence}, fence,
+      [&request_pending] { return request_pending.load (std::memory_order_acquire); });
+    auto close_done = std::async (std::launch::async,
+                                  [close = std::move (close), &completion_count] () mutable {
+                                      auto result = close.result ();
+                                      completion_count.fetch_add (1, std::memory_order_relaxed);
+                                      return result;
+                                  });
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    ASSERT_TRUE (st::stream_session_registry_test_access_t::wait_for_pending_submissions (
+      sessions, 1, deadline));
+    request_pending.store (false, std::memory_order_release);
+    const auto [bind_error, binding] = sessions.bind_remote (connection, actor, 17, 19, {}, 66);
+    ASSERT_EQ (bind_error, st::stateful_error_t::none);
+    EXPECT_FALSE (close_done.get ());
+    EXPECT_EQ (completion_count.load (std::memory_order_relaxed), 1);
+    EXPECT_EQ (physical_close_count.load (std::memory_order_relaxed), 0);
+
+    const auto push = [&push_count] (const st::stream_binding_t &,
+                                     st::stream_push_diagnostics_t *) -> task_t<void> {
+        push_count.fetch_add (1, std::memory_order_relaxed);
+        co_return;
+    };
+    auto submitted = sessions.submit_outbound (actor.key, actor.object_generation, 66,
                                                dispatch_options_t{}, push);
     const auto pushed = std::move (submitted).result ();
     ASSERT_TRUE (pushed);
